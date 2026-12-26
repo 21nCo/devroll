@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { link, lstat, readdir, realpath, rename, rm } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { link, lstat, readdir, readlink, realpath, rename, rm } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { syncDirectory, writeNewFile } from "@devroll/local-daemon";
 import { compareText } from "../compare-text.js";
 import { errnoCode, IterbarStoreError } from "./errors.js";
@@ -41,19 +41,57 @@ export async function assertNotLinked(...paths: readonly string[]): Promise<void
   }
 }
 
-/**
- * Throws `corrupt_store` when `path` is a link that does not resolve strictly inside `projectRoot`.
- */
-export async function assertLinkedInside(projectRoot: string, path: string): Promise<void> {
+/** Refuses a path whose bytes would change when used in a string-based containment check. */
+function pathText(bytes: Buffer): string | undefined {
+  const path = bytes.toString("utf8");
+  return bytes.equals(Buffer.from(path, "utf8")) ? path : undefined;
+}
+
+/** Finds the real parent of a missing leaf at the end of a link chain. */
+async function missingLinkTargetParent(path: string): Promise<string | undefined> {
+  let parent = pathText(await realpath(dirname(path), { encoding: "buffer" }));
+  if (parent === undefined) return;
+  let current = join(parent, basename(path));
+  const seen = new Set<string>();
+  while (await isLinked(current)) {
+    if (seen.has(current)) return;
+    seen.add(current);
+    const link = pathText(await readlink(current, { encoding: "buffer" }));
+    if (link === undefined) return;
+    const name = basename(link);
+    if (!name || !link.endsWith(name)) return; // A trailing separator requires a directory.
+    // Leave '..' to realpath, which resolves it after following any preceding directory links.
+    const target = isAbsolute(link) ? link : `${parent}${sep}${link}`;
+    parent = pathText(await realpath(dirname(target), { encoding: "buffer" }));
+    if (parent === undefined) return;
+    current = join(parent, name);
+  }
+  return parent;
+}
+
+/** Throws `corrupt_store` for a link outside the project, or for a missing target without an allowed parent. */
+export async function assertLinkedInside(
+  projectRoot: string,
+  path: string,
+  { allowMissingTarget = false } = {},
+): Promise<void> {
   if (!(await isLinked(path))) return;
-  const root = await realpath(projectRoot);
+  const root = pathText(await realpath(projectRoot, { encoding: "buffer" }));
+  let resolved: string | undefined;
   let cause: unknown;
   try {
-    const target = relative(root, await realpath(path));
-    if (target !== "" && target !== ".." && !target.startsWith(`..${sep}`) && !isAbsolute(target)) return;
+    resolved = await realpath(path, { encoding: "buffer" }).then(pathText, (error: unknown) => {
+      if (allowMissingTarget && errnoCode(error) === "ENOENT") return missingLinkTargetParent(path);
+      throw error;
+    });
   } catch (error) {
     if (errnoCode(error) !== "ENOENT" && errnoCode(error) !== "ELOOP") throw error;
     cause = error;
+  }
+  if (root !== undefined && resolved !== undefined && resolved !== root) {
+    const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
+    // Windows can have case-sensitive siblings despite path.relative folding their names.
+    if (resolved.startsWith(prefix)) return;
   }
   throw new IterbarStoreError("corrupt_store", `${path} is a symbolic link that does not lead inside the project; remove it`, { cause });
 }

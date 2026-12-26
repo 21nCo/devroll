@@ -346,7 +346,7 @@ export class ControlRunLog {
     if (this.#closed) return;
     await this.#assertHeld();
     if (this.#projectRoot === undefined) await assertNotLinked(this.#file);
-    else await assertLinkedInside(this.#projectRoot, this.#file);
+    else await assertLinkedInside(this.#projectRoot, this.#file, { allowMissingTarget: true });
     const separator = this.#needsNewline ? "\n" : "";
     // A failed append may leave part of a line behind; the next one then starts on a new line.
     this.#needsNewline = true;

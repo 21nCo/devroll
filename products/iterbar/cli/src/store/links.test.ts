@@ -177,6 +177,53 @@ describe("links inside .iterbar/", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32").each(["before", "after"] as const)(
+    "recreates an in-project run log whose target disappears %s opening the store",
+    async (removed) => {
+      const { directory, tmpDirectory } = iterbarPaths(root);
+      const vault = join(root, "vault");
+      const target = join(vault, "runs.jsonl");
+      const file = join(directory, CONTROL_RUNS_FILE);
+      await mkdir(directory);
+      await mkdir(vault);
+      await writeFile(target, "");
+      await symlink("runs.jsonl", join(vault, "latest"));
+      await symlink("../vault/latest", file);
+
+      if (removed === "before") await rm(target);
+      const store = await open();
+      if (removed === "after") await rm(target);
+      const onError = vi.fn();
+      const log = new ControlRunLog(directory, tmpDirectory, { projectRoot: root, onError, assertHeld: () => store.assertHeld() });
+      const run = await log.append({ pageUrl: "http://localhost:5173/", controlId: "seed.urgent", ok: true, agent: "agent-a" });
+      await log.close();
+      expect(onError).not.toHaveBeenCalled();
+      expect(await readFile(target, "utf8")).toBe(`${JSON.stringify(run)}\n`);
+      expect(await new ControlRunLog(directory, tmpDirectory, { projectRoot: root }).list()).toEqual([run]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["outside", "missing parent", "loop", "invalid path text"] as const)(
+    "refuses a dangling run log with an unsafe target (%s)",
+    async (kind) => {
+      const { directory } = iterbarPaths(root);
+      const file = join(directory, CONTROL_RUNS_FILE);
+      await mkdir(directory);
+      await linkFolder(join(outside, "folder"), join(root, "redirect"));
+      const target = {
+        outside: "../redirect/../never-created.jsonl",
+        "missing parent": "../missing/runs.jsonl",
+        loop: CONTROL_RUNS_FILE,
+        "invalid path text": Buffer.from([0xff]),
+      }[kind];
+      await symlink(target, file);
+
+      await expect(open()).rejects.toMatchObject(refused);
+      await expectOutsideUntouched();
+      expect(await readdir(root)).toEqual([".iterbar", "redirect"]);
+    },
+  );
+
   it.skipIf(process.platform === "win32")("does not append control runs through a linked file", async () => {
     const { directory, tmpDirectory } = iterbarPaths(root);
     await mkdir(tmpDirectory, { recursive: true });

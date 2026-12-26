@@ -22,6 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startDaemon, type RunningDaemon } from "../daemon/daemon.js";
 import { acceptedEvents } from "../daemon/test-support/announcement.js";
 import { bearer, json, multipart, send, type EventClient } from "../daemon/test-support/client.js";
+import { formatId } from "./ids.js";
 import { openFeedbackStore, type FeedbackStore, type OpenFeedbackStoreOptions } from "./store.js";
 import { chooseVariantDraft, commentDraft, temporaryProject } from "./test-support/helpers.js";
 
@@ -329,6 +330,33 @@ describe("store delivery and acknowledgement marks", () => {
     setClock("2026-11-05T10:06:00.000Z");
     await store.acknowledge([{ feedbackId: openItem.id, key: openKey }]);
     expect(pendingEventKeys(await store.get(openItem.id))).toEqual([openReplyKey]);
+  });
+
+  it.each(["mark", "reply"] as const)("keeps unrelated entries when a first %s records delivery", async (action) => {
+    const store = await openStore();
+    const item = await store.create(plainDraft);
+    const done = await store.setStatus(item.id, "done");
+    const key = feedbackEventKey(item.id);
+    setClock("2026-11-05T10:01:00.000Z");
+    const reservedKey = replyEventKey(formatId("reply", { ms: clockMs, sequence: 0 }));
+    const kept = { [reservedKey]: { acknowledgedAt: done.updatedAt, extra: { count: 1 } } };
+    const file = feedbackRecordPath(root, item.id);
+    const raw = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
+    await writeFile(file, JSON.stringify({ ...raw, delivery: { ...kept, legacy: "old metadata" } }));
+    expect((await store.get(item.id)).delivery).toBeUndefined();
+
+    if (action === "mark") {
+      const [marked] = await store.markDelivered([{ feedbackId: item.id, key }], "agent-a");
+      expect(marked?.delivery).toMatchObject({ acknowledgedAt: done.updatedAt, deliveredTo: "agent-a" });
+    } else {
+      const replied = await store.reply(item.id, { author: userAuthor, text: "Please check mobile." });
+      const newKey = replyEventKey(replied.replies[0]!.id);
+      expect(newKey).not.toBe(reservedKey);
+      expect(pendingEventKeys(replied)).toEqual([newKey]);
+    }
+
+    const stored = JSON.parse(await readFile(file, "utf8")) as { delivery: Record<string, unknown> };
+    expect(stored.delivery).toEqual({ ...kept, ...(await store.get(item.id)).delivery });
   });
 
   it("keeps unknown fields inside delivery entries and unrelated well-formed entries when marking delivery", async () => {

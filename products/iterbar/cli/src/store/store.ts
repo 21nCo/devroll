@@ -7,6 +7,8 @@ import {
   acknowledgeRequestSchema,
   assertSafeId,
   attachmentFileName,
+  eventDeliverySchema,
+  eventKeySchema,
   feedbackDelivery,
   feedbackDraftSchema,
   feedbackListQuerySchema,
@@ -19,6 +21,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   parseMessage,
   parseMessageJson,
+  replyEventKey,
   replySchema,
   SCHEMA_VERSION,
   type AttachmentRef,
@@ -193,6 +196,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Keeps well-formed unrelated entries that the reader hid before the first delivery write. */
+function initialDelivery(raw: unknown, delivery: Record<string, EventDelivery>): Record<string, unknown> {
+  if (!isRecord(raw)) return { ...delivery };
+  const unrelated = Object.entries(raw).filter(([key, entry]) => (
+    eventKeySchema.safeParse(key).success && eventDeliverySchema.safeParse(entry).success
+  ));
+  return { ...Object.fromEntries(unrelated), ...delivery };
+}
+
 function sameFile(a: BigIntStats, b: BigIntStats | null | undefined): boolean {
   return b !== null && b !== undefined && a.dev === b.dev && a.ino === b.ino;
 }
@@ -206,7 +218,7 @@ const PNG_SIGNATURE = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x
 async function assertStoreNotLinked(paths: IterbarPaths): Promise<void> {
   await assertLinkedInside(paths.projectRoot, paths.directory);
   await assertNotLinked(paths.tmpDirectory, paths.feedbackDirectory);
-  await assertLinkedInside(paths.projectRoot, join(paths.directory, CONTROL_RUNS_FILE));
+  await assertLinkedInside(paths.projectRoot, join(paths.directory, CONTROL_RUNS_FILE), { allowMissingTarget: true });
 }
 
 /** Makes the folder `path` unless it exists; `assertAllowed` refuses one that is there but may not be used. */
@@ -777,12 +789,19 @@ class FileFeedbackStore implements FeedbackStore {
     assertSafeId(feedbackId, "feedback id");
     return this.#exclusive(async () => {
       const current = await this.#require(feedbackId);
-      const tick = this.#clock.tick();
+      const rawDelivery = current.json.delivery;
+      let tick = this.#clock.tick();
+      let replyId = formatId("reply", tick);
+      // A new user reply must not inherit an unrelated delivery entry already using its key.
+      while (input?.author?.kind === "user" && isRecord(rawDelivery) && Object.hasOwn(rawDelivery, replyEventKey(replyId))) {
+        tick = this.#clock.tick();
+        replyId = formatId("reply", tick);
+      }
       const timestamp = formatTimestamp(tick);
       // Parsed on its own, so that only reply fields are stored, never other properties of the caller's input.
       const reply = parseMessage(
         replySchema,
-        { id: formatId("reply", tick), author: input?.author, text: input?.text, createdAt: timestamp },
+        { id: replyId, author: input?.author, text: input?.text, createdAt: timestamp },
         "reply",
       );
       // The schema has checked that the stored replies are an array.
@@ -794,7 +813,7 @@ class FileFeedbackStore implements FeedbackStore {
       // status change (such as done) cannot implicitly acknowledge the new reply and a legacy handled item keeps its
       // prior events acknowledged.
       if (reply.author.kind === "user" && current.feedback.delivery === undefined) {
-        changes.delivery = feedbackDelivery(current.feedback);
+        changes.delivery = initialDelivery(rawDelivery, feedbackDelivery(current.feedback));
       }
       return this.#update(current, changes);
     });
@@ -954,7 +973,7 @@ class FileFeedbackStore implements FeedbackStore {
         const rawDelivery = storedDelivery !== undefined && isRecord(current.json.delivery)
           ? current.json.delivery
           : undefined;
-        const nextDelivery: Record<string, unknown> = rawDelivery ? { ...rawDelivery } : { ...delivery };
+        const nextDelivery = rawDelivery ? { ...rawDelivery } : initialDelivery(current.json.delivery, delivery);
         let timestamp: string | undefined;
         const now = () => (timestamp ??= formatTimestamp(this.#clock.tick()));
         let matched = false;
