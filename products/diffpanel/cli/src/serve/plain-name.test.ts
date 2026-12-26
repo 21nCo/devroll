@@ -12,7 +12,7 @@ import type { AttachFallback, AttachHandle, PlainNames } from "@devfn/proxy/atta
 import { defaultDiffpanelHome } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { serve, startReviewDaemon, stopReviewDaemon } from "./index.js";
+import { serve, standardLibraryFolder, startReviewDaemon, stopReviewDaemon } from "./index.js";
 
 // DevFn and the browser are fakes: no test claims a name, starts a proxy or opens a window on this computer.
 const fakes = vi.hoisted(() => ({
@@ -216,6 +216,19 @@ describe("only the library in the standard folder gets the plain name", () => {
       expect(stderr).toBe("");
     });
     expect(fakes.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a library below another XDG_DATA_HOME on loopback", async () => {
+    const data = join(userHome, "xdg-data");
+    // Only Linux reads the variable, so the platform is passed here.
+    expect(standardLibraryFolder({ XDG_DATA_HOME: data }, "linux", userHome)).toBe(join(userHome, ".local", "share", "diffpanel"));
+    vi.stubEnv("XDG_DATA_HOME", data);
+    await serveLibrary(join(data, "diffpanel"), async (port) => {
+      expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
+      expect(stderr).toContain(`is only for the library in the standard folder, ${home}.`);
+    });
+    expect(fakes.ensurePlainNames).not.toHaveBeenCalled();
+    expect(fakes.attach).not.toHaveBeenCalled();
   });
 
   it("never serves the tab address of one library from another", async () => {

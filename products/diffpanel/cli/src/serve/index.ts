@@ -406,6 +406,16 @@ interface ServedAddress {
   readonly reason?: string;
 }
 
+/**
+ * The one library folder that may have the plain name: the default without any variable that moves the library.
+ * `XDG_DATA_HOME` is one of them, or two libraries under different values would both count as the standard one.
+ */
+export function standardLibraryFolder(environment = process.env, platform = process.platform, homeDirectory?: string): string {
+  return defaultDiffpanelHome(
+    { ...environment, DIFFPANEL_HOME: undefined, CONDUCTOR_HOME: undefined, XDG_DATA_HOME: undefined }, platform, homeDirectory,
+  );
+}
+
 /** Whether two paths name one folder on disk, through links and other spellings of its path. */
 async function isSameFolder(path: string, other: string): Promise<boolean> {
   try {
@@ -430,7 +440,7 @@ async function attachPlainName(
   const loopback = (reason: string): ServedAddress => ({ url: daemon.url, hosts: [], reason });
   let setupReason: string | undefined;
   try {
-    const standardHome = defaultDiffpanelHome({ ...process.env, DIFFPANEL_HOME: undefined, CONDUCTOR_HOME: undefined });
+    const standardHome = standardLibraryFolder();
     if (!await isSameFolder(home, standardHome)) {
       return loopback(`https://${PLAIN_NAME}.localhost is only for the library in the standard folder, ${standardHome}.`);
     }

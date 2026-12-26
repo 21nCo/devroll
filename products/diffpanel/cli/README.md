@@ -48,8 +48,8 @@ lists review requests sent over MCP and lets you read reports, make decisions an
 The address is `https://diffpanel.localhost`, served by the local proxy of
 [DevFn](https://www.npmjs.com/package/@devfn/proxy), which comes with Diffpanel. The first `diffpanel serve` in a terminal
 lists the setup this needs on your computer and asks once before doing it. Only the library in the standard folder gets
-this name: with `DIFFPANEL_HOME` set to another folder, `serve` skips the setup and uses `http://127.0.0.1:<port>`. When
-the address is a different one, `serve` says why on stderr:
+this name: with `DIFFPANEL_HOME`, or `XDG_DATA_HOME` on Linux, set to another folder, `serve` skips the setup and uses
+`http://127.0.0.1:<port>`. When the address is a different one, `serve` says why on stderr:
 
 - `https://diffpanel.localhost:8443` when you decline the setup, or port 443 does not reach the proxy. This address needs
   a usable Caddy binary (one on `PATH`, or one that an earlier DevFn setup downloaded); without it, `serve` uses
