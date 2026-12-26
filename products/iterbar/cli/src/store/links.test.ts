@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, write
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { feedbackEventKey } from "@iterbar/core";
-import { attachmentsDirectoryPath, feedbackDirectoryPath, iterbarPaths } from "@iterbar/core/node";
+import { attachmentPath, attachmentsDirectoryPath, feedbackDirectoryPath, iterbarPaths } from "@iterbar/core/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONTROL_RUNS_FILE, ControlRunLog } from "../daemon/controls.js";
 import { openFeedbackStore, type FeedbackStore } from "./store.js";
@@ -170,7 +170,7 @@ describe("links inside .iterbar/", () => {
     async (kind) => {
       const { directory } = iterbarPaths(root);
       await mkdir(directory);
-      const target = kind === "outside" ? join(outside, "keep.txt") : join(root, "missing.jsonl");
+      const target = kind === "outside" ? join(outside, "keep.txt") : join(outside, "missing.jsonl");
       await symlink(target, join(directory, CONTROL_RUNS_FILE));
       await expect(open()).rejects.toMatchObject(refused);
       await expectOutsideUntouched();
@@ -224,6 +224,56 @@ describe("links inside .iterbar/", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32").each(["before", "after"] as const)(
+    "recreates a run log in the project root when its target disappears %s opening",
+    async (removed) => {
+      const { directory, tmpDirectory } = iterbarPaths(root);
+      const target = join(root, "runs.jsonl");
+      await mkdir(directory);
+      await writeFile(target, "");
+      await symlink("../runs.jsonl", join(directory, CONTROL_RUNS_FILE));
+      if (removed === "before") await rm(target);
+      const store = await open();
+      if (removed === "after") await rm(target);
+
+      const item = await store.create(plainDraft);
+      const log = new ControlRunLog(directory, tmpDirectory, { projectRoot: root, assertHeld: () => store.assertHeld() });
+      const run = await log.append({ pageUrl: item.pageUrl, controlId: "seed.urgent", ok: true, agent: "agent-a" });
+      expect(await readFile(target, "utf8")).toBe(`${JSON.stringify(run)}\n`);
+      await log.close();
+    },
+  );
+
+  it("reports a refused run log link before its first read", async () => {
+    const { directory, tmpDirectory } = (await open()).paths;
+    await linkFolder(root, join(directory, CONTROL_RUNS_FILE));
+    const onError = vi.fn();
+    const log = new ControlRunLog(directory, tmpDirectory, { projectRoot: root, onError });
+    expect(await log.list()).toEqual([]);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(refused));
+  });
+
+  it("refuses to read records after the feedback folder became a link", async () => {
+    const store = await open();
+    const item = await store.create(plainDraft);
+    const moved = join(root, "moved-feedback");
+    await rename(store.paths.feedbackDirectory, moved);
+    await linkFolder(moved, store.paths.feedbackDirectory);
+    await expect(store.get(item.id)).rejects.toMatchObject(refused);
+    await expect(store.list()).rejects.toMatchObject(refused);
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a linked attachment file", async () => {
+    const store = await open();
+    const item = await store.create(plainDraft, { screenshot: PNG });
+    const attachment = item.screenshot!;
+    const path = attachmentPath(root, item.id, attachment);
+    const moved = join(root, "moved-screenshot.png");
+    await rename(path, moved);
+    await symlink(moved, path);
+    await expect(store.readAttachment(item.id, attachment.id)).rejects.toMatchObject(refused);
+  });
+
   it.skipIf(process.platform === "win32")("does not append control runs through a linked file", async () => {
     const { directory, tmpDirectory } = iterbarPaths(root);
     await mkdir(tmpDirectory, { recursive: true });
@@ -231,7 +281,7 @@ describe("links inside .iterbar/", () => {
     const reported: unknown[] = [];
     const log = new ControlRunLog(directory, tmpDirectory, { onError: (error) => reported.push(error) });
     await log.append({ pageUrl: "http://localhost:5173/", controlId: "seed.urgent", ok: true, agent: "agent-a" });
-    expect(reported).toMatchObject([refused]);
+    expect(reported).toMatchObject([refused, refused]);
     await expectOutsideUntouched();
   });
 });

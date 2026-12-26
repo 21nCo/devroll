@@ -286,11 +286,17 @@ export class ControlRunLog {
     this.#onError = options.onError ?? (() => undefined);
   }
 
+  async #assertLogPath(): Promise<void> {
+    if (this.#projectRoot === undefined) await assertNotLinked(this.#file);
+    else await assertLinkedInside(this.#projectRoot, this.#file, { allowMissingTarget: true });
+  }
+
   /** Reads the file once; one that can't be read is reported and the log starts empty. */
   #load(): Promise<void> {
     this.#loaded ??= (async () => {
       let text: string;
       try {
+        await this.#assertLogPath();
         text = await readFile(this.#file, "utf8");
       } catch (error) {
         if (errnoCode(error) !== "ENOENT") this.#onError(error);
@@ -345,8 +351,7 @@ export class ControlRunLog {
   async #write(entry: ControlRunEntry): Promise<void> {
     if (this.#closed) return;
     await this.#assertHeld();
-    if (this.#projectRoot === undefined) await assertNotLinked(this.#file);
-    else await assertLinkedInside(this.#projectRoot, this.#file, { allowMissingTarget: true });
+    await this.#assertLogPath();
     const separator = this.#needsNewline ? "\n" : "";
     // A failed append may leave part of a line behind; the next one then starts on a new line.
     this.#needsNewline = true;

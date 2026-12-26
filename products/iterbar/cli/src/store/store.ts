@@ -168,7 +168,7 @@ export interface FeedbackStore {
   close(): Promise<void>;
   /**
    * Throws `lock_lost` unless this process still holds the store lock, `store_closed` once the store is closed, and
-   * `corrupt_store` when one of the store's folders is a refused link.
+   * `corrupt_store` when a store folder or the run log is a refused link.
    */
   assertHeld(): Promise<void>;
 }
@@ -420,7 +420,7 @@ class FileFeedbackStore implements FeedbackStore {
   /** Reads a record; `null` when its directory or `feedback.json` does not exist (yet). */
   async #read(feedbackId: string): Promise<StoredRecord | null> {
     const path = feedbackRecordPath(this.#root, feedbackId);
-    await assertNotLinked(feedbackDirectoryPath(this.#root, feedbackId));
+    await assertNotLinked(this.paths.feedbackDirectory, feedbackDirectoryPath(this.#root, feedbackId));
     let text: string;
     try {
       text = await readFile(path, "utf8");
@@ -484,6 +484,7 @@ class FileFeedbackStore implements FeedbackStore {
     if (filter.batchId !== undefined) await this.#writes;
     const since = filter.since === undefined ? undefined : Date.parse(filter.since);
     const items: Feedback[] = [];
+    await assertNotLinked(this.paths.feedbackDirectory);
     for (const entry of await listDirectory(this.paths.feedbackDirectory)) {
       if (!entry.isDirectory() || !isSafeId(entry.name)) continue;
       const feedback = (await this.#read(entry.name))?.feedback;
@@ -510,7 +511,7 @@ class FileFeedbackStore implements FeedbackStore {
       throw new IterbarStoreError("not_found", `Feedback ${feedbackId} has no attachment ${attachmentId}`);
     }
     const path = attachmentPath(this.#root, feedbackId, attachment);
-    await assertNotLinked(attachmentsDirectoryPath(this.#root, feedbackId));
+    await assertNotLinked(attachmentsDirectoryPath(this.#root, feedbackId), path);
     let data: Buffer;
     try {
       data = await readFile(path);

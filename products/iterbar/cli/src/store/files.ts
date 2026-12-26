@@ -47,8 +47,8 @@ function pathText(bytes: Buffer): string | undefined {
   return bytes.equals(Buffer.from(path, "utf8")) ? path : undefined;
 }
 
-/** Finds the real parent of a missing leaf at the end of a link chain. */
-async function missingLinkTargetParent(path: string): Promise<string | undefined> {
+/** Resolves a missing leaf at the end of a link chain through its real parent. */
+async function missingLinkTarget(path: string): Promise<string | undefined> {
   let parent = pathText(await realpath(dirname(path), { encoding: "buffer" }));
   if (parent === undefined) return;
   let current = join(parent, basename(path));
@@ -66,10 +66,10 @@ async function missingLinkTargetParent(path: string): Promise<string | undefined
     if (parent === undefined) return;
     current = join(parent, name);
   }
-  return parent;
+  return current;
 }
 
-/** Throws `corrupt_store` for a link outside the project, or for a missing target without an allowed parent. */
+/** Throws `corrupt_store` for a link that does not lead strictly inside the project. */
 export async function assertLinkedInside(
   projectRoot: string,
   path: string,
@@ -81,7 +81,7 @@ export async function assertLinkedInside(
   let cause: unknown;
   try {
     resolved = await realpath(path, { encoding: "buffer" }).then(pathText, (error: unknown) => {
-      if (allowMissingTarget && errnoCode(error) === "ENOENT") return missingLinkTargetParent(path);
+      if (allowMissingTarget && errnoCode(error) === "ENOENT") return missingLinkTarget(path);
       throw error;
     });
   } catch (error) {
