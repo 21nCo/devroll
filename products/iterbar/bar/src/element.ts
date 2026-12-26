@@ -9,7 +9,7 @@ import { AgentRuns } from "./dev/agent-runs.js";
 import { DevSheet, readControlsApi } from "./dev/dev-sheet.js";
 import { captureDevState } from "./dev/snapshot.js";
 import { isApplePlatform, parseDevShortcut, type DevShortcut } from "./dev/shortcut.js";
-import { ComposerStore, DraftStore, localId, RESTORED_SCREENSHOT_REASON, type StoredDraft } from "./draft-persistence.js";
+import { afterOtherDraftsTurns, attemptWithoutEvidence, ComposerStore, DraftStore, inDraftsTurn, localId, removeStoredEvidence, RESTORED_SCREENSHOT_REASON, type StoredDraft } from "./draft-persistence.js";
 import { DraftTray, type DraftView } from "./drafts.js";
 import { EvidenceCapture } from "./evidence/capture.js";
 import { pageEvidence, type EvidenceSnapshot } from "./evidence/recorder.js";
@@ -56,6 +56,9 @@ export interface CommentModeEventDetail {
 
 /** Most drafts the tray holds at once. */
 const MAX_DRAFTS = 100;
+
+/** What a draft says when its evidence was removed but a stored list that has it could not be written. */
+const EVIDENCE_STUCK = "Evidence not removed everywhere: the browser's storage refused the change, so another tab may still send it. This tab sends the draft without it. Press Remove evidence to try again.";
 
 /** Delay that coalesces bursts of registry changes into one slot report. */
 const REPORT_DELAY_MS = 150;
@@ -280,7 +283,8 @@ function restoredPick(stored: StoredDraft): DraftPick {
 
 /** A comment in the draft tray, kept until Send all and stored in the browser; its batch fields are described on {@link BatchDraft}. */
 interface Draft extends BatchDraft {
-  readonly id: string;
+  /** Changes only when another tab's text takes over the id (see #keepConflicts). */
+  id: string;
   /**
    * Sent with every send of the draft as it is now, so the daemon files it once even if a resend overtakes a send still
    * arriving. An edit, or removing its evidence, makes a new attempt: the changed comment is filed, as a copy.
@@ -446,6 +450,36 @@ export class IterbarBarElement extends ElementBase {
   /** The stores of the projects the bar had before, until the tray has been stored with the current one. */
   #movingFrom: DraftStore[] = [];
   /**
+   * The drafts, by id, whose evidence was removed here, or seen to be removed by another tab. Kept when they leave the
+   * tray: another tab's text of one may still be stored, or come from another project, and goes without evidence too.
+   */
+  readonly #evidenceRemoved = new Set<string>();
+  /**
+   * By the id of a text kept as a draft of its own, the id of the draft it was a text of, until the tray is stored: no store
+   * knows the new id before that, and evidence another tab removes from that draft meanwhile is off for this text too.
+   */
+  readonly #keptFrom = new Map<string, string>();
+  /** The kept texts, by id, that left the tray as their edit was cancelled: one another tab changed by then stays stored. */
+  readonly #cancelled = new Set<string>();
+  /** The tray was last stored as it was then, whole; not when another tab's text was in the way, or there was no room. */
+  #traySaved = true;
+  /** The drafts, by id, whose evidence was removed here while a stored list that has it could not be written. */
+  #evidenceStuck: ReadonlySet<string> = new Set();
+  /** The projects the bar was given whose stored drafts are not in the tray yet, in order. */
+  readonly #moves: {
+    readonly project: string | null;
+    /** The text, by id, of each draft that was in the tray then. */
+    readonly held: ReadonlyMap<string, string>;
+    /** The ones of `held` that were removed or sent here since. */
+    readonly removed: Set<string>;
+    /** Evidence was on then and has not been turned off since; otherwise its drafts are restored without. */
+    evidence: boolean;
+  }[] = [];
+  /** What waits for this tab's turn to read and write the stored trays, in the order it was asked for. */
+  readonly #waitingWork = new Set<() => void>();
+  /** Work on the stored trays is running, so what it calls belongs to the same turn. */
+  #hasTurn = false;
+  /**
    * Each batch not yet fully sent: its size as last posted, the places it gave out, and the comments the daemon stored.
    * A retry keeps the indexes it gave and numbers drafts new to the batch after them. Kept across a change of daemon:
    * whether a batch goes on is decided from the store's records at the next Send all (see planBatch).
@@ -523,7 +557,8 @@ export class IterbarBarElement extends ElementBase {
     });
     this.#tray = new DraftTray({
       onSendAll: () => void this.#sendAll(),
-      onRemove: (id) => this.#removeDraft(id),
+      // Only a draft being edited shows Cancel, and it has no Remove: this is then the cancelled edit of a kept text.
+      onRemove: (id) => this.#removeDraft(id, this.#tray.element.querySelector(`[data-draft-id="${CSS.escape(id)}"] [data-role=draft-cancel]`) !== null),
       onRemoveEvidence: (id) => this.#removeDraftEvidence(id),
       recentEvidence: () => pageEvidence().recentCount(),
       onBeforeEdit: () => this.#syncDrafts(),
@@ -779,10 +814,10 @@ export class IterbarBarElement extends ElementBase {
     this.#sendEvidence?.remove();
     this.#batchEvidence?.capture.remove();
     for (const draft of this.#drafts) {
-      // Without its evidence a draft is a new attempt: a copy already filed with it does not stand in for it.
-      if (draft.evidence) draft.attemptId = localId("attempt");
-      draft.evidence = false;
+      if (draft.evidence) this.#takeEvidenceOff(draft);
     }
+    // The ones still waiting to be restored lose theirs too, also when it is on again by then.
+    for (const move of this.#moves) move.evidence = false;
     this.#saveDrafts();
     if (!this.#sendingPick) this.#composerChanged();
     // In place: a draft being edited keeps its editor.
@@ -945,7 +980,9 @@ export class IterbarBarElement extends ElementBase {
     this.#threads.flushDeletes();
     window.removeEventListener("keydown", this.#onKeydown, true);
     window.removeEventListener("resize", this.#queueLayout);
-    window.removeEventListener("pagehide", this.#onPageHide);
+    // Not told of other tabs' changes any more. This and a save still waiting also run if the page closes first; the
+    // pagehide listener goes once nothing waits (see #runWaiting).
+    this.#inTurn(this.#keepConflicts);
     window.removeEventListener("pageshow", this.#onPageShow);
     window.removeEventListener("storage", this.#onStorage);
     this.#heightObserver?.disconnect();
@@ -971,9 +1008,14 @@ export class IterbarBarElement extends ElementBase {
     this.#followComposer(false);
   }
 
-  /** Leaving the page sends a delete still waiting for its undo, so a reload does not bring the threads back. */
+  /**
+   * Leaving the page sends a delete still waiting for its undo, so a reload does not bring the threads back, and stores the
+   * tray without waiting for its turn, which may not come any more.
+   */
   readonly #onPageHide = (): void => {
     this.#threads.flushDeletes();
+    for (const work of this.#waitingWork) this.#runWaiting(work);
+    this.#keepConflicts();
   };
 
   /** Back or Forward brought this page out of the browser's memory: a later page of the tab may have changed the comment. */
@@ -1516,14 +1558,137 @@ export class IterbarBarElement extends ElementBase {
     this.#announce(`Draft added. ${count} ${count === 1 ? "draft" : "drafts"} waiting; Send all is in the draft tray.`);
   }
 
-  /** Stores the tray as it is now. */
-  #saveDrafts(): void {
-    const drafts = this.#storedDrafts();
-    const saved = this.#draftStore?.save(drafts) ?? false;
-    // Until the tray has moved, an earlier project's copy follows it, so a sent or removed draft leaves that one too.
-    for (const store of this.#movingFrom) store.save(saved ? [] : drafts);
-    if (saved) this.#movingFrom = [];
+  /** Runs `work` in this tab's turn at the stored trays. Asked for again while it waits, it still runs once. */
+  #inTurn(work: () => void): void {
+    if (this.#hasTurn) {
+      work();
+      return;
+    }
+    if (this.#waitingWork.has(work)) return;
+    this.#waitingWork.add(work);
+    inDraftsTurn(() => this.#runWaiting(work));
+    // A removed bar took the listener off once nothing waited; late work needs it again until its turn comes.
+    if (!this.isConnected && this.#waitingWork.size > 0) window.addEventListener("pagehide", this.#onPageHide);
   }
+
+  /** Runs `work`, unless it no longer waits: the page was left, or an earlier turn included it. */
+  #runWaiting(work: () => void): void {
+    if (!this.#waitingWork.delete(work)) return;
+    this.#hasTurn = true;
+    try {
+      work();
+    } finally {
+      this.#hasTurn = false;
+      if (!this.isConnected && this.#waitingWork.size === 0) window.removeEventListener("pagehide", this.#onPageHide);
+    }
+  }
+
+  /** Stores the tray, as it is when this tab's turn comes. */
+  #saveDrafts(): void {
+    this.#inTurn(this.#storeTray);
+  }
+
+  readonly #storeTray = (): void => {
+    this.#writeTray();
+    if (!this.isConnected) this.#keepConflicts();
+  };
+
+  #writeTray(): void {
+    // Before a draft that is gone leaves the tray, which has to say so when its evidence is stuck.
+    this.#removeStoredEvidence();
+    const gone = this.#dropLost();
+    const drafts = this.#storedDrafts();
+    const saved = this.#draftStore?.save(drafts, this.#evidenceRemoved, this.#cancelled, gone) ?? false;
+    // Until the tray has moved, an earlier project's copy follows it, so a sent or removed draft leaves that one too.
+    for (const store of this.#movingFrom) store.save(saved ? [] : drafts, this.#evidenceRemoved, this.#cancelled, gone);
+    this.#removeStoredEvidence();
+    if (saved) {
+      this.#movingFrom = [];
+      this.#keptFrom.clear();
+    }
+    this.#traySaved = saved && this.#evidenceStuck.size === 0;
+  }
+
+  /**
+   * Takes evidence removed here off the stored drafts, in every project: another tab may have moved one to a project that is
+   * not this tab's. A draft here says so when a list refuses it.
+   */
+  #removeStoredEvidence(): void {
+    const before = this.#evidenceStuck;
+    this.#evidenceStuck = removeStoredEvidence(this.#evidenceRemoved);
+    if (!this.#drafts.some(({ id }) => before.has(id) !== this.#evidenceStuck.has(id))) return;
+    // First in place, which moves focus on a button that goes to the same draft's Remove.
+    this.#refreshDraftEvidence();
+    this.#renderDrafts(true);
+  }
+
+  /**
+   * Takes what other tabs took: the drafts they sent or removed, and evidence they removed, or may have removed before they
+   * sent or removed the draft, at once, as their version may be gone when this tab's is stored. While a batch is sent its
+   * drafts stay in the tray for Send all to withdraw. The ids of the drafts that are gone and still in the tray.
+   */
+  #dropLost(): ReadonlySet<string> {
+    const stores = [...(this.#draftStore ? [this.#draftStore] : []), ...this.#movingFrom];
+    const { gone, bare } = DraftStore.lost(this.#storedDrafts(), stores, this.#keptFrom);
+    for (const theirs of bare) {
+      const draft = this.#drafts.find(({ id }) => id === theirs.id)!;
+      draft.evidence = false;
+      draft.attemptId = theirs.text === draft.text ? theirs.attemptId : attemptWithoutEvidence(draft.attemptId);
+      this.#evidenceRemoved.add(draft.id);
+      // The next sync sees no difference any more, and cancelling an edit must not remove what another tab changed. A text
+      // kept here that no other tab has seen still goes with its edit; one may be stored while the tray is not, whole.
+      if (!this.#keptFrom.has(draft.id) || stores.some((store) => store.knows(draft.id))) this.#tray.releaseEdit(draft.id);
+    }
+    if (bare.length > 0) this.#refreshDraftEvidence();
+    // A save that waits withdraws them in its turn, when it is known whether evidence removed here is still stored in another
+    // project: such a draft stays, so its removal can be tried again.
+    const leaving = this.#sendingBatch || this.#waitingWork.has(this.#storeTray) ? [] : this.#drafts.filter(({ id }) => gone.has(id) && !this.#evidenceStuck.has(id));
+    for (const draft of leaving) {
+      // The text being typed stays, without the evidence.
+      draft.evidence = false;
+      const edit = this.#tray.unsavedEdit;
+      if (edit?.id === draft.id) this.#tray.moveEdit(this.#keepText(draft, edit.text));
+      this.#withdrawGone(draft);
+    }
+    if (leaving.length > 0) this.#renderDrafts(true);
+    return gone;
+  }
+
+  /**
+   * Settles, in the tray and in storage, the drafts whose text another tab changed too, when no `storage` event may come
+   * to do it: the page closes, or the bar was removed. Unlike {@link #syncDrafts} it may run while a batch is sent, so
+   * this tab's draft stays the one it is, under a new id, and the other tab's text joins the tray before it. An edit the
+   * other tab's text kept out of storage is also stored when that text is gone by now, or changed back.
+   */
+  readonly #keepConflicts = (): void => {
+    // Before a draft gets a new id, by which no store knows it.
+    this.#dropLost();
+    let settled = false;
+    for (const store of [this.#draftStore, ...this.#movingFrom]) {
+      for (const theirs of store?.takeConflicts(this.#storedDrafts()) ?? []) {
+        const edit = this.#tray.unsavedEdit;
+        const index = this.#drafts.findIndex(({ id }) => id === theirs.id);
+        const draft = this.#drafts[index]!;
+        draft.id = localId("draft");
+        this.#keptFrom.set(draft.id, theirs.id);
+        // Evidence one of the tabs removed is off for both texts.
+        if (draft.evidence && !theirs.evidence) {
+          draft.evidence = false;
+          draft.attemptId = attemptWithoutEvidence(draft.attemptId);
+        }
+        this.#drafts.splice(index, 0, {
+          id: theirs.id, attemptId: theirs.attemptId, pick: { ...draft.pick, withdraw: new AbortController() }, text: theirs.text,
+          state: "draft", error: null, batchId: null, batchIndex: null, mayBeStored: false, mayBeStoredInEarlierBatch: false,
+          evidence: theirs.evidence,
+        });
+        if (edit?.id === theirs.id) this.#tray.moveEdit(this.#keepText(draft, edit.text, theirs.id));
+        this.#tray.releaseEdit(theirs.id);
+        settled = true;
+      }
+    }
+    if (settled || !this.#traySaved) this.#writeTray();
+    if (settled) this.#renderDrafts(true);
+  };
 
   readonly #onStorage = (event: StorageEvent): void => {
     if (this.#draftStore?.concerns(event)) this.#syncDrafts();
@@ -1531,10 +1696,12 @@ export class IterbarBarElement extends ElementBase {
 
   /** Takes over what another tab did to the drafts in the tray: one sent or removed there goes, an edited one changes. */
   #syncDrafts(): void {
-    // Nothing in the tray changes while a batch is sent; Send all syncs again before the next one.
+    // Only removed evidence goes while a batch is sent; Send all syncs again before the next one.
+    this.#dropLost();
     if (!this.#draftStore || this.#sendingBatch || this.#drafts.length === 0) return;
     const before = this.#storedDrafts();
-    const current = new Map(this.#draftStore.sync(before).map((draft) => [draft.id, draft]));
+    // One missing only from the tray's own project is still in one it is leaving.
+    const current = new Map([...before, ...this.#draftStore.sync(before)].map((draft) => [draft.id, draft]));
     const conflicts = new Set<string>();
     for (const theirs of this.#draftStore.takeConflicts(before)) {
       current.set(theirs.id, theirs);
@@ -1548,16 +1715,17 @@ export class IterbarBarElement extends ElementBase {
     const edit = this.#tray.unsavedEdit;
     for (const draft of [...this.#drafts]) {
       const now = current.get(draft.id);
-      if (now?.text !== draft.text) {
+      // Not a text kept just now.
+      if (!now) continue;
+      if (now.text !== draft.text) {
+        // Evidence another tab removed is off for the texts kept here too.
+        if (!now.evidence) draft.evidence = false;
         // Each goes right after `draft`, so the text being typed comes last.
         if (edit?.id === draft.id) this.#tray.moveEdit(this.#keepText(draft, edit.text));
         if (conflicts.has(draft.id)) this.#keepText(draft, draft.text);
       }
-      if (!now) this.#withdrawDraft(draft);
-      else {
-        if (now.text !== draft.text || now.attemptId !== draft.attemptId) this.#tray.releaseEdit(draft.id);
-        this.#takeOver(draft, now);
-      }
+      if (now.text !== draft.text || now.attemptId !== draft.attemptId) this.#tray.releaseEdit(draft.id);
+      this.#takeOver(draft, now);
     }
     // Writes only what is new: a kept text, or evidence that stays removed.
     this.#saveDrafts();
@@ -1574,8 +1742,10 @@ export class IterbarBarElement extends ElementBase {
   }
 
   /** This tab's `text` of `draft`, which another tab changed, sent or removed, becomes a draft of its own; its id. */
-  #keepText(draft: Draft, text: string): string {
+  #keepText(draft: Draft, text: string, source = draft.id): string {
     const id = localId("draft");
+    this.#keptFrom.set(id, source);
+    this.#traySaved = false;
     this.#drafts.splice(this.#drafts.indexOf(draft) + 1, 0, {
       id, attemptId: localId("attempt"), pick: { ...draft.pick, withdraw: new AbortController() }, text, state: "draft", error: null,
       batchId: null, batchIndex: null, mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence: draft.evidence,
@@ -1595,34 +1765,69 @@ export class IterbarBarElement extends ElementBase {
    * Drafts already in the tray stay in it when the project changes, and are stored with the new project from then on.
    */
   #restoreDrafts(): void {
+    this.#moves.push({ project: this.#project, held: new Map(this.#drafts.map(({ id, text }) => [id, text])), removed: new Set(), evidence: this.#evidence });
+    this.#inTurn(this.#restoreTray);
+  }
+
+  readonly #restoreTray = (): void => {
+    // A removal asked for after this must not find its draft loaded again.
+    if (this.#waitingWork.delete(this.#storeTray)) this.#storeTray();
+    // One after the other, so the drafts of a project the bar only passed through come along too.
+    for (let move = this.#moves.shift(); move; move = this.#moves.shift()) this.#moveTray(move);
+  };
+
+  /** Moves the tray to the project `target`, and adds its stored drafts, except the ones removed since it was asked for. */
+  #moveTray({ project: target, held: before, removed, evidence }: {
+    project: string | null; held: ReadonlyMap<string, string>; removed: ReadonlySet<string>; evidence: boolean;
+  }): void {
     const previous = this.#draftStore;
-    if (previous && previous.project === this.#project) return;
+    if (previous && previous.project === target) return;
     // What other tabs did in the earlier project comes along, and a project the tray never left keeps what it knew.
     this.#syncDrafts();
-    const store = this.#movingFrom.find(({ project }) => project === this.#project) ?? new DraftStore(this.#project);
+    const store = this.#movingFrom.find(({ project }) => project === target) ?? new DraftStore(target);
     this.#draftStore = store;
-    const held = new Set(this.#drafts.map((draft) => draft.id));
-    const restored = store.load(MAX_DRAFTS - this.#drafts.length, held).map((stored): Draft => ({
-      id: stored.id,
-      // Without its evidence a draft is a new attempt, as when evidence is turned off.
-      attemptId: stored.evidence && !this.#evidence ? localId("attempt") : stored.attemptId,
-      pick: restoredPick(stored),
-      text: stored.text, state: "draft", error: null, batchId: null, batchIndex: null,
-      mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence: stored.evidence && this.#evidence,
-    }));
+    const held = new Map(this.#drafts.map(({ id, text }) => [id, text]));
+    // What the tray held when the change was asked for and no longer does: removed, or edited since.
+    // A cancelled one that is still stored is another tab's version.
+    const replaced = new Map([...before].filter(([id, text]) =>
+      (removed.has(id) && !this.#cancelled.has(id)) || (held.get(id) ?? text) !== text));
+    const restored = store.load(MAX_DRAFTS - this.#drafts.length, new Set(held.keys()), replaced).map((stored): Draft => {
+      const attached = stored.evidence && evidence && !this.#evidenceRemoved.has(stored.id);
+      return {
+        id: stored.id,
+        // Without its evidence a draft is a new attempt, as when evidence is turned off.
+        attemptId: stored.evidence && !attached ? attemptWithoutEvidence(stored.attemptId) : stored.attemptId,
+        pick: restoredPick(stored),
+        text: stored.text, state: "draft", error: null, batchId: null, batchIndex: null,
+        mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence: attached,
+      };
+    });
     this.#drafts = [...restored, ...this.#drafts];
     if (previous) this.#movingFrom.push(previous);
-    this.#movingFrom = this.#movingFrom.filter(({ project }) => project !== this.#project);
+    this.#movingFrom = this.#movingFrom.filter(({ project }) => project !== target);
     // The project may hold another text of a draft moved to it.
     this.#syncDrafts();
     this.#saveDrafts();
-    if (restored.length > 0) this.#renderDrafts();
+    // The user may be in the panel already, when the turn came late.
+    if (restored.length > 0) this.#renderDrafts(true);
+  }
+
+  /** `id` was removed or sent here: a project the tray has yet to move to must not bring it back. */
+  #leftTray(id: string): void {
+    for (const { removed } of this.#moves) removed.add(id);
   }
 
   /** `draft` was sent: it leaves the tray and storage. */
   #draftSent(draft: Draft): void {
     this.#drafts = this.#drafts.filter((each) => each !== draft);
+    this.#leftTray(draft.id);
     this.#saveDrafts();
+  }
+
+  /** `draft` was sent or removed by another tab. */
+  #withdrawGone(draft: Draft): void {
+    for (const store of [this.#draftStore, ...this.#movingFrom]) store?.forget(draft.id);
+    this.#withdrawDraft(draft);
   }
 
   /** Takes `draft` out of the tray, and out of the batch it was numbered in. */
@@ -1642,11 +1847,15 @@ export class IterbarBarElement extends ElementBase {
     if (!this.#drafts.some((each) => each.batchId === draft.batchId)) this.#batches.delete(draft.batchId);
   }
 
-  #removeDraft(id: string): void {
+  /** Takes the draft `id` out of the tray; `cancelled` when it was only kept for an edit that is cancelled. */
+  #removeDraft(id: string, cancelled = false): void {
     if (this.#sendingBatch) return;
     const index = this.#drafts.findIndex((draft) => draft.id === id);
     if (index < 0) return;
     this.#withdrawDraft(this.#drafts[index]!);
+    this.#leftTray(id);
+    if (cancelled) this.#cancelled.add(id);
+    else this.#cancelled.delete(id);
     this.#saveDrafts();
     this.#picker.mark(null);
     this.#renderDrafts();
@@ -1659,18 +1868,31 @@ export class IterbarBarElement extends ElementBase {
     (button ?? this.#panelClose).focus();
   }
 
+  /** `draft` goes without evidence: a new attempt, so a copy already filed with it does not stand in for the draft without. */
+  #takeEvidenceOff(draft: Draft): void {
+    draft.evidence = false;
+    draft.attemptId = attemptWithoutEvidence(draft.attemptId);
+    this.#evidenceRemoved.add(draft.id);
+  }
+
   /** Removes a draft's evidence: Send all posts it without. */
   #removeDraftEvidence(id: string): void {
     const draft = this.#drafts.find((each) => each.id === id);
-    if (!draft?.evidence || this.#sendingBatch) return;
-    draft.evidence = false;
-    // A new attempt, so a copy already filed with the evidence does not stand in for the draft without it.
-    draft.attemptId = localId("attempt");
+    if (!draft || this.#sendingBatch || !(draft.evidence || this.#evidenceStuck.has(id))) return;
+    if (draft.evidence) this.#takeEvidenceOff(draft);
     this.#saveDrafts();
-    // In place, so a draft being edited keeps its editor; the button goes with the evidence, and focus on it moves to
-    // the same draft's Remove.
-    this.#refreshDraftEvidence();
-    this.#announce("Evidence removed from the draft.");
+    // Said only once it is stored, in the turn after the save's: a Send all in another tab goes by what is stored.
+    inDraftsTurn(() => {
+      this.#removeStoredEvidence();
+      if (this.#evidenceStuck.has(id)) {
+        this.#announce(EVIDENCE_STUCK);
+        return;
+      }
+      // In place, so a draft being edited keeps its editor; the button goes with the evidence, and focus on it moves to
+      // the same draft's Remove.
+      this.#refreshDraftEvidence();
+      this.#announce("Evidence removed from the draft.");
+    });
   }
 
   #editDraft(id: string, text: string): void {
@@ -1752,21 +1974,34 @@ export class IterbarBarElement extends ElementBase {
       this.#renderDrafts(true);
       try {
         const [screenshot] = await Promise.all([draft.pick.screenshot, draft.evidence ? evidence?.ready() : undefined]);
-        // Another tab may have edited, sent or removed it since Send all was pressed.
-        const [now] = this.#draftStore?.sync(this.#storedDrafts().filter(({ id }) => id === draft.id)) ?? [];
-        if (now) this.#takeOver(draft, now);
-        else {
-          this.#withdrawDraft(draft);
+        // Another tab may have edited, sent or removed it, or its evidence, since Send all was pressed.
+        this.#dropLost();
+        /** Posts the draft as it is stored now; `null` when it is gone. Nothing waits between the last read and the post. */
+        const post = async () => {
+          const mine = this.#storedDrafts().filter(({ id }) => id === draft.id);
+          // With no store yet, the stored drafts are still waiting to be restored: no other tab knows this one.
+          const [now] = this.#draftStore?.sync(mine) ?? mine;
+          if (now) this.#takeOver(draft, now);
+          // The last word on whether it goes, and with evidence.
+          if (this.#dropLost().has(draft.id)) {
+            this.#withdrawGone(draft);
+            return null;
+          }
+          // Read now, right before the post: removed, or evidence turned off, while it was being collected, the screenshot
+          // taken or an earlier draft posted, it goes without (a removed capture stays removed if evidence is turned on).
+          const snapshot = draft.evidence && this.#evidence ? evidence?.snapshot ?? null : null;
+          return connection.sendFeedback(this.#feedbackDraft(draft.pick, draft.text, screenshot, snapshot,
+            { id: batchId, size, index: draft.batchIndex!, continues: batchAnchor(batch) }, draft.attemptId),
+            screenshot.ok ? screenshot.png : null, snapshot?.file ?? null);
+        };
+        // With evidence, a removal that still waits to be stored in another tab counts too, and none is stored, or said to
+        // be, between the last read and the post. A page that closes meanwhile posts nothing.
+        const feedback = await (draft.evidence ? afterOtherDraftsTurns(post) : post());
+        if (!feedback) {
           size = postedSize(batch);
           withdrawn += 1;
           continue;
         }
-        // Read now, right before the post: removed, or evidence turned off, while it was being collected, the screenshot
-        // taken or an earlier draft posted, it goes without (a removed capture stays removed if evidence is turned on).
-        const snapshot = draft.evidence && this.#evidence ? evidence?.snapshot ?? null : null;
-        const feedback = await connection.sendFeedback(this.#feedbackDraft(draft.pick, draft.text, screenshot, snapshot,
-          { id: batchId, size, index: draft.batchIndex!, continues: batchAnchor(batch) }, draft.attemptId),
-          screenshot.ok ? screenshot.png : null, snapshot?.file ?? null);
         // A daemon from before batches stores the comment but drops its batch. One that already filed this draft, from
         // a send still arriving when an earlier Send all gave up on it, answers with that item, in its own batch.
         if (feedback.batchId === undefined) ungrouped = true;
@@ -1925,14 +2160,16 @@ export class IterbarBarElement extends ElementBase {
 
   #draftViews(): DraftView[] {
     return this.#drafts.map((draft) => ({
-      id: draft.id, label: draft.pick.label, text: draft.text, state: draft.state, error: draft.error, evidence: this.#draftEvidence(draft),
+      id: draft.id, label: draft.pick.label, text: draft.text, state: draft.state,
+      error: draft.error ?? (this.#evidenceStuck.has(draft.id) ? EVIDENCE_STUCK : null), evidence: this.#draftEvidence(draft),
       elementMissing: draft.pick.element === null && this.#pins.draftElement(draft.id) === null,
     }));
   }
 
   /** What a draft shows about its evidence: its window opens at Send all, and is being sent when the draft is. */
   #draftEvidence(draft: Draft): DraftView["evidence"] {
-    if (!draft.evidence) return null;
+    // One still stored with evidence keeps the button that removes it.
+    if (!draft.evidence) return this.#evidenceStuck.has(draft.id) ? { state: "pending" } : null;
     const batch = this.#batchEvidence;
     // Drafts added while a batch is being sent wait for the next Send all, and its window.
     if (!batch?.drafts.has(draft)) return { state: "pending" };
