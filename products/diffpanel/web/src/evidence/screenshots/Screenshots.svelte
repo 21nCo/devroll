@@ -3,8 +3,8 @@
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { plural } from "../../submit/model";
   import Compare from "./compare/Compare.svelte";
-  import { isChanged, type CompareMode, type ScreenshotPair, type ScreenshotsEvidence } from "./compare/pair";
-  import { imageHref, loadPair, rememberMode, rememberedMode, shotDetails, type Shot } from "./library";
+  import { imageHref, isChanged, libraryPair, type CompareMode, type ScreenshotsEvidence } from "./compare/pair";
+  import { loadDiff, rememberMode, rememberedMode, shotDetails, shotKey, type LibraryDiff } from "./library";
   import ScreenshotSide from "./ScreenshotSide.svelte";
 
   let { block }: { block: ScreenshotsEvidence } = $props();
@@ -13,27 +13,36 @@
   let interactive = $state(false);
   onMount(() => { interactive = true; });
 
-  let at = $state(0);
+  const sides = ["Before", "After"] as const;
+  let selectedId = $state<string>();
   let pickedMode = $state<CompareMode>();
   let marked = $state(false);
   let strip: HTMLElement | undefined = $state();
-  const shot = $derived(block.shots[at] ?? block.shots[0]);
-  let result = $state.raw<{ shot: Shot; pair: ScreenshotPair | null }>();
-  const pair = $derived(result?.shot === shot ? result?.pair : undefined);
-  const compared = new SvelteMap<string, "Changed" | "Same">();
+  const at = $derived(Math.max(0, block.shots.findIndex(({ id }) => id === selectedId)));
+  const shot = $derived(block.shots[at]);
+  const key = $derived(shot && shotKey(shot));
+  const before = $derived(shot?.before);
+  const after = $derived(shot?.after);
+  const label = $derived(shot?.label ?? "");
+  let result = $state.raw<{ key: string; diff: LibraryDiff | null }>();
+  const diff = $derived(result?.key === key ? result?.diff : undefined);
+  const pair = $derived(diff && before && after
+    ? libraryPair(label, { ref: before, ...diff.beforeSize }, { ref: after, ...diff.afterSize }, diff)
+    : null);
+  const compared = new SvelteMap<string, LibraryDiff>();
   const missingImages = new SvelteSet<string>();
+  const missing = $derived((!!before && missingImages.has(before)) || (!!after && missingImages.has(after)));
 
   $effect(() => {
-    if (!shot?.before || !shot.after) return;
-    const current = shot;
-    const threshold = block.threshold;
+    if (!key || !before || !after) return;
+    const current = key;
     const controller = new AbortController();
-    void loadPair(current, controller.signal).then((nextPair) => {
+    void loadDiff(before, after, controller.signal).then((nextDiff) => {
       if (controller.signal.aborted) return;
-      result = { shot: current, pair: nextPair };
-      if (nextPair) compared.set(current.id, isChanged(nextPair.diff, threshold) ? "Changed" : "Same");
+      result = { key: current, diff: nextDiff };
+      if (nextDiff) compared.set(current, nextDiff);
     }).catch(() => {
-      if (!controller.signal.aborted) result = { shot: current, pair: null };
+      if (!controller.signal.aborted) result = { key: current, diff: null };
     });
     return () => controller.abort();
   });
@@ -45,10 +54,13 @@
   }
 
   async function step(event: KeyboardEvent) {
-    if (block.shots.length < 2 || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey
+    if (block.shots.length < 2 || event.defaultPrevented || event.metaKey
       || (event.key !== "[" && event.key !== "]")) return;
+    const macOption = event.altKey && !event.ctrlKey && navigator.platform.startsWith("Mac");
+    if ((event.altKey || event.ctrlKey) && !event.getModifierState("AltGraph") && !macOption) return;
     event.preventDefault();
-    at = (at + (event.key === "]" ? 1 : -1) + block.shots.length) % block.shots.length;
+    const next = (at + (event.key === "]" ? 1 : -1) + block.shots.length) % block.shots.length;
+    selectedId = block.shots[next]?.id;
     await tick();
     const selected = strip?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
     selected?.focus({ preventScroll: true });
@@ -67,29 +79,38 @@
     <div class="body">
       {#if block.caption}<p class="muted sm">{block.caption}</p>{/if}
       <p class="xs muted"><strong>{shot.label}</strong> · {shotDetails(shot)}</p>
-      {#if pair}
+      {#if pair && !missing}
+        <!-- A stored diff can outlive either image. Check both sources even in modes that draw only one. -->
+        {#each new Set([before, after]) as ref (ref)}
+          {#if ref}<img src={imageHref(ref)} alt="" hidden onerror={() => missingImages.add(ref)} />{/if}
+        {/each}
         <Compare {pair} threshold={block.threshold} bind:mode={() => pickedMode ?? block.mode ?? rememberedMode(), pickMode} bind:marked />
-      {:else if shot.before && shot.after && pair === undefined}
+      {:else if before && after && !missing && diff === undefined}
         <p class="loading xs muted" role="status">Loading comparison…</p>
       {:else}
-        {#if shot.before && shot.after && !missingImages.has(shot.before) && !missingImages.has(shot.after)}
+        {#if before && after && !missing}
           <p class="xs muted">Comparison unavailable</p>
         {/if}
-        {#key shot}
+        {#key key}
           <div class="sides">
-            <ScreenshotSide side="Before" label={shot.label} ref={shot.before} onfailure={() => shot.before && missingImages.add(shot.before)} />
-            <ScreenshotSide side="After" label={shot.label} ref={shot.after} onfailure={() => shot.after && missingImages.add(shot.after)} />
+            {#each sides as side}
+              {@const ref = side === "Before" ? before : after}
+              <ScreenshotSide {side} label={shot.label} ref={ref ?? null} missing={!!ref && missingImages.has(ref)}
+                onfailure={() => ref && missingImages.add(ref)} />
+            {/each}
           </div>
         {/key}
       {/if}
 
       {#if block.shots.length > 1}
         <div class="strip" role="group" aria-label="Viewports and themes" bind:this={strip}>
-          {#each block.shots as view, index (view.id)}
+          {#each block.shots as view (view.id)}
             {@const missing = (view.before && missingImages.has(view.before)) || (view.after && missingImages.has(view.after))}
             {@const thumbnail = [view.after, view.before].find((ref) => ref && !missingImages.has(ref))}
-            {@const status = missing ? "Missing" : !view.before ? "New" : !view.after ? "Removed" : compared.get(view.id)}
-            <button type="button" class="thumb" aria-pressed={shot.id === view.id} onclick={() => (at = index)}>
+            {@const comparedDiff = compared.get(shotKey(view))}
+            {@const status = missing ? "Missing" : !view.before ? "New" : !view.after ? "Removed"
+              : comparedDiff && (isChanged(comparedDiff, block.threshold) ? "Changed" : "Same")}
+            <button type="button" class="thumb" aria-pressed={shot.id === view.id} onclick={() => (selectedId = view.id)}>
               <span class="preview" aria-hidden="true">
                 {#if thumbnail}
                   {#key thumbnail}<img src={imageHref(thumbnail)} alt="" loading="lazy" onerror={() => missingImages.add(thumbnail)} />{/key}

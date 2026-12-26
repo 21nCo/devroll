@@ -28,7 +28,7 @@
       {:else if entry.type === "issues"}
         <IssueList issues={entry} />
       {:else if entry.type === "screenshots"}
-        {#key entry}<Screenshots block={entry} />{/key}
+        {#key entry.id}<Screenshots block={entry} />{/key}
       {:else if entry.type === "link"}
         {@const href = safeHref(entry.url)}
         <div class="link sm" data-evidence="link">

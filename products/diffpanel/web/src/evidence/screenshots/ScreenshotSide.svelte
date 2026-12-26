@@ -1,14 +1,14 @@
 <script lang="ts">
-  import { imageHref } from "./library";
+  import { imageHref } from "./compare/pair";
 
-  let { side, label, ref, onfailure }: {
+  let { side, label, ref, missing, onfailure }: {
     side: "Before" | "After";
     label: string;
     ref: string | null;
+    missing: boolean;
     onfailure: () => void;
   } = $props();
   let loaded = $state(false);
-  let missing = $state(false);
 </script>
 
 <figure>
@@ -16,7 +16,7 @@
   <div class="frame" class:missing>
     {#if ref && !missing}
       <img src={imageHref(ref)} alt="{label}, {side.toLowerCase()}" class:loaded onload={() => (loaded = true)}
-        onerror={() => { missing = true; onfailure(); }} />
+        onerror={onfailure} />
     {:else if ref}
       <strong class="sm">The {side.toLowerCase()} image is missing from the library</strong>
       <code class="xs">{ref}</code>
