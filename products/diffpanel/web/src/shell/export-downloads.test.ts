@@ -11,10 +11,17 @@ const bundle = monday as unknown as ReviewRequest;
 const ID = bundle.reviewId;
 const REPORT = "build-health";
 
-// jsdom cannot follow a link. The address is read after the click, as a browser does.
-const stay = (event: Event) => event.preventDefault();
+// jsdom cannot follow a link. The address is read when the click's handlers have run, as a browser does.
+let requested: string | null;
+const stay = (event: Event) => {
+  requested = (event.target as Element).closest("a")?.getAttribute("href") ?? null;
+  event.preventDefault();
+};
 
-beforeEach(() => window.addEventListener("click", stay));
+beforeEach(() => {
+  requested = null;
+  window.addEventListener("click", stay);
+});
 afterEach(() => {
   cleanup();
   window.removeEventListener("click", stay);
@@ -41,9 +48,14 @@ async function openSheet(): Promise<HTMLElement> {
 const address = (dialog: HTMLElement, format: "HTML" | "JSON") =>
   within(dialog).getByRole("link", { name: `Download ${format}` }).getAttribute("href")!;
 
+/** What a click asks the daemon for. The address drawn in the page is the same before and after it. */
 async function clicked(dialog: HTMLElement, format: "HTML" | "JSON"): Promise<URLSearchParams> {
+  const drawn = address(dialog, format);
+  expect(drawn).not.toContain("pair=");
   await fireEvent.click(within(dialog).getByRole("link", { name: `Download ${format}` }));
-  return new URL(address(dialog, format), "http://localhost").searchParams;
+  const search = new URL(requested!, "http://localhost").searchParams;
+  await waitFor(() => expect(address(dialog, format)).toBe(drawn));
+  return search;
 }
 
 describe("the download links of an open Export sheet", () => {

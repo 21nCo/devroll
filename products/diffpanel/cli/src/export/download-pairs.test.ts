@@ -3,8 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { isDecisionItem, type ReviewRequest } from "diffpanel";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startReviewDaemon } from "../serve/index.js";
+import { DownloadPairs } from "./download-pairs.js";
 import { decisionId, mondayBundle, otherReport, renderer, reportId } from "./fixture.js";
 
 const FIRST = "2026-12-20T09:21:00.000Z";
@@ -93,6 +94,16 @@ describe("the two downloads of one pair", () => {
     expect(builds).toBe(1);
   });
 
+  it("carry the first decisions in the HTML too, when the JSON came first", async () => {
+    const page = async (pair: string) => (await download(`format=html&pair=${pair}`)).text();
+    const before = await page("sheet-1");
+    expect(await json("pair=sheet-2")).toMatchObject({ exportedAt: FIRST, decided: 0 });
+    // The clock stays, so only the decision can tell the pages apart.
+    await changeReview(FIRST);
+    expect(await page("sheet-2")).toBe(before);
+    expect(await page("sheet-3")).not.toBe(before);
+  });
+
   it("are a new export each without a pair ID, and with another pair ID", async () => {
     expect(await html("")).toBe(FIRST);
     expect(await html("pair=sheet-1")).toBe(FIRST);
@@ -121,10 +132,15 @@ describe("the two downloads of one pair", () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });
     gate = () => held;
+    const asked = vi.spyOn(DownloadPairs.prototype, "get");
     const both = Promise.all([html("pair=sheet-1"), json("pair=sheet-1")]);
-    // Long enough for the second request to arrive while the first build is held.
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    release();
+    try {
+      // Both requests are at the pair before the first build may finish.
+      await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(2), 5_000);
+    } finally {
+      asked.mockRestore();
+      release();
+    }
     const [page, source] = await both;
     expect([page, source.exportedAt]).toEqual([FIRST, FIRST]);
     expect(builds).toBe(1);

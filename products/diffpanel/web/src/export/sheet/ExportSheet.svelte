@@ -43,6 +43,14 @@
   function downloadUrl(format: "html" | "json", pairId?: string): string {
     return exportUrl(reviewId, revision, format, plan.reportId, { item: place < 0 ? undefined : place, pair: pairId });
   }
+  /**
+   * Gives the request of this click the pair ID. The browser reads the address right after the click's handlers; then the
+   * link gets its drawn address back, so an address copied from it is still an export of its own.
+   */
+  function download({ currentTarget: link }: { currentTarget: HTMLAnchorElement }, format: "html" | "json") {
+    link.href = downloadUrl(format, pair);
+    setTimeout(() => link.setAttribute("href", downloadUrl(format)));
+  }
 
   let sheet: HTMLElement | undefined = $state();
   let mounted = false;
@@ -176,14 +184,14 @@
         <div class="sm mono" data-testid="html-name">{plan.files.html}</div>
         <div class="xs muted">Opens in any browser without Diffpanel: styles and fonts are inside the file{choice === "review" ? ", and links between reports stay in the page" : ""}.</div>
       </div>
-      <a class="btn sm" href={downloadUrl("html")} onclick={(event) => (event.currentTarget.href = downloadUrl("html", pair))} download={plan.files.html}>Download HTML</a>
+      <a class="btn sm" href={downloadUrl("html")} onclick={(event) => download(event, "html")} download={plan.files.html}>Download HTML</a>
     </div>
     <div class="file">
       <div class="grow">
         <div class="sm mono" data-testid="json-name">{plan.files.json}</div>
         <div class="xs muted">The source: {choice === "review" ? "the request, the decisions and the report receipts" : "this report, its receipt and the decisions it shows"} as they are now.</div>
       </div>
-      <a class="btn sm" href={downloadUrl("json")} onclick={(event) => (event.currentTarget.href = downloadUrl("json", pair))} download={plan.files.json}>Download JSON</a>
+      <a class="btn sm" href={downloadUrl("json")} onclick={(event) => download(event, "json")} download={plan.files.json}>Download JSON</a>
     </div>
     <p class="xs muted">{plural(plan.reports, "report")}{plan.decisions ? `, ${plural(plan.decisions, "decision")} with their state at export` : ""}. Revision {revision}.</p>
   </section>
