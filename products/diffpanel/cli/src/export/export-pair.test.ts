@@ -1,5 +1,4 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,11 +9,20 @@ import { type ExportFileSystem, writeExport } from "./export.js";
 
 // The page and its JSON source always come from one export. Synthetic texts only: the repository is public.
 
-const drive = vi.hoisted(() => ({ hardLinks: true, releases: true }));
+const drive = vi.hoisted(() => ({
+  hardLinks: true,
+  releases: true,
+  /** Runs once, right before the lock of an export is moved away. */
+  beforeRelease: undefined as (() => Promise<void>) | undefined,
+  /** The next lock is taken, and reported as a failure. */
+  hidesNextLock: false,
+}));
 
 afterEach(() => {
   drive.hardLinks = true;
   drive.releases = true;
+  drive.beforeRelease = undefined;
+  drive.hidesNextLock = false;
 });
 
 const noHardLinks = () => Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
@@ -31,7 +39,16 @@ vi.mock("node:fs/promises", async (original) => {
     }) as typeof fs.link,
     rename: (async (from, to) => {
       if (!drive.releases && String(to).includes(".released.")) throw Object.assign(new Error("drive is busy"), { code: "EBUSY" });
+      if (String(to).includes(".claim.released.")) {
+        const before = drive.beforeRelease;
+        drive.beforeRelease = undefined;
+        await before?.();
+      }
       await fs.rename(from, to);
+      if (drive.hidesNextLock && String(to).endsWith(".claim")) {
+        drive.hidesNextLock = false;
+        throw Object.assign(new Error("no answer from the drive"), { code: "EIO" });
+      }
     }) as typeof fs.rename,
   };
 });
@@ -89,6 +106,15 @@ async function pausedExport(text: string, folder = directory) {
   });
   return { resume, written };
 }
+
+/** The lock folder of the export that is paused in `directory`, and what it records. */
+async function currentLock() {
+  const folder = join(directory, (await readdir(directory)).find((name) => name.endsWith(".claim"))!);
+  const [record] = await readdir(folder);
+  return { folder, record: record!, owner: JSON.parse(await readFile(join(folder, record!), "utf8")) as Record<string, unknown> };
+}
+
+const endedPid = () => spawnSync(process.execPath, ["--eval", ""]).pid;
 
 describe("two exports at the same time", () => {
   it("makes the second export of the same names wait, and leaves a matching pair", async () => {
@@ -219,6 +245,62 @@ describe("two exports at the same time", () => {
     expect((await names(folder)).filter((name) => /\.(lock|claim)/.test(name))).toEqual([]);
   }, 20_000);
 
+  it("leaves the lock of another export alone when the drive goes away during the release", async () => {
+    const folder = join(directory, "exports");
+    const away = join(directory, "unplugged");
+    let other!: Awaited<ReturnType<typeof pausedExport>>;
+    const locks = async () => (await names(folder)).filter((name) => name.endsWith(".claim"));
+    drive.beforeRelease = async () => {
+      await rename(folder, away);
+      other = await pausedExport("other", folder);
+    };
+    await expect(writeExport(built("first"), folder)).rejects.toThrow();
+    try {
+      expect(await locks()).toHaveLength(1);
+      expect(await readdir(join(folder, (await locks())[0]!))).toHaveLength(1);
+    } finally {
+      other.resume();
+      await other.written;
+    }
+    expect(await names(folder)).toEqual(["a.html", "a.json"]);
+    // The first drive comes back with the lock of the first export, which this process still frees.
+    await rm(folder, { recursive: true });
+    await rename(away, folder);
+    await writeExport(built("second"), folder);
+    expect(await readFile(join(folder, "a.html"), "utf8")).toBe("second");
+    expect(await readFile(join(folder, "a.json"), "utf8")).toBe("second");
+    expect(await locks()).toEqual([]);
+  }, 20_000);
+
+  it("uses and frees a lock that the drive gave it while reporting a failure", async () => {
+    drive.hidesNextLock = true;
+    await writeExport(built("first"), directory);
+    expect(drive.hidesNextLock).toBe(false);
+    expect(await pair()).toEqual(["first", "first"]);
+    expect(await names()).toEqual(["a.html", "a.json"]);
+  }, 20_000);
+
+  it.each(["a container or another computer", undefined])("does not take over a lock when its process cannot be looked up here (%s)", async (processes) => {
+    const first = await pausedExport("first");
+    const { folder, record, owner } = await currentLock();
+    first.resume();
+    await first.written;
+    // Its process ID is free on this computer, which says nothing about a process elsewhere.
+    await mkdir(folder);
+    await writeFile(join(folder, record), JSON.stringify({ ...owner, pid: endedPid(), processes }));
+    let done = false;
+    const second = writeExport(built("second"), directory).then(() => { done = true; });
+    try {
+      await Promise.race([second, delay(3_000)]);
+      expect(done).toBe(false);
+      expect(await pair()).toEqual(["first", "first"]);
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+      await second;
+    }
+    expect(await pair()).toEqual(["second", "second"]);
+  }, 20_000);
+
   it.each([true, false])("makes the second export wait when only one of the two can make hard links (the first: %s)", async (firstCan) => {
     drive.hardLinks = firstCan;
     const first = await pausedExport("first");
@@ -267,12 +349,15 @@ describe("a drive without hard links", () => {
   });
 
   it("lets only one of many exports past the lock of an ended process, and leaves nothing of it", async () => {
-    const lock = `.${createHash("sha256").update("a.html").digest("hex").slice(0, 32)}.claim`;
-    const { pid } = spawnSync(process.execPath, ["--eval", ""]);
-    const ended = (token: string) => JSON.stringify({ token: token.repeat(24), pid, createdAt: new Date(Date.now() - 60_000).toISOString() });
-    for (const [folder, token] of [[lock, "a"], [`${lock}.waiting.${"b".repeat(24)}`, "b"]] as const) {
-      await mkdir(join(directory, folder));
-      await writeFile(join(directory, folder, "owner.json"), ended(token));
+    const paused = await pausedExport("paused");
+    const { folder: lock, record, owner } = await currentLock();
+    paused.resume();
+    await paused.written;
+    const pid = endedPid();
+    for (const [folder, letter] of [[lock, "a"], [`${lock}.waiting.${"b".repeat(24)}`, "b"]] as const) {
+      const token = letter.repeat(24);
+      await mkdir(folder);
+      await writeFile(join(folder, record.replace(String(owner.token), token)), JSON.stringify({ ...owner, token, pid }));
     }
     let inside = 0;
     let most = 0;
@@ -309,6 +394,22 @@ describe("a second file that cannot be put in place", () => {
   it("leaves an empty folder empty", async () => {
     await expect(writeExport(built("new"), directory, diskFull)).rejects.toThrow("disk full");
     expect(await names()).toEqual([]);
+  });
+
+  it.each([
+    { step: "first", earlier: true }, { step: "first", earlier: false },
+    { step: "second", earlier: true }, { step: "second", earlier: false },
+  ])("keeps the new pair when the $step step was done but reported as failed (over an earlier export: $earlier)", async ({ step, earlier }) => {
+    if (earlier) await writeExport(built("old"), directory);
+    await writeExport(built("new"), directory, {
+      writeFile,
+      rename: (async (from, to) => {
+        await rename(from, to);
+        if (String(to).endsWith(step === "first" ? ".html" : ".json")) throw Object.assign(new Error("no answer from the drive"), { code: "EIO" });
+      }) as typeof rename,
+    });
+    expect(await pair()).toEqual(["new", "new"]);
+    expect(await names()).toEqual(["a.html", "a.json"]);
   });
 
   it("reports the first error and keeps a copy of the earlier page when it cannot be put back", async () => {
