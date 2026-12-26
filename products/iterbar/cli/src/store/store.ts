@@ -42,7 +42,7 @@ import {
   iterbarPaths,
 } from "@iterbar/core/node";
 import { errnoCode, IterbarStoreError } from "./errors.js";
-import { assertLinkedInside, assertNotLinked, createFileAtomic, isLinked, renameDirectory, replaceFileAtomic, syncDirectory, writeFileAtomic, writeNewFile } from "./files.js";
+import { assertLinkedInside, assertNotLinked, CONTROL_RUNS_FILE, createFileAtomic, isLinked, renameDirectory, replaceFileAtomic, syncDirectory, writeFileAtomic, writeNewFile } from "./files.js";
 import { formatId, formatTimestamp, StoreClock } from "./ids.js";
 import { acquireStoreLock, type StoreLockHandle } from "./lock.js";
 
@@ -200,12 +200,13 @@ function sameFile(a: BigIntStats, b: BigIntStats | null | undefined): boolean {
 const PNG_SIGNATURE = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
 
 /**
- * Refuses a store whose folders lead out of the project: `.iterbar/` may be a link to a folder inside the project, the
- * folders in it may not be links. The project root itself may be reached through one.
+ * The project root may be reached through a link. Links at `.iterbar/` or its run log must resolve inside the project.
+ * The tmp and feedback folders must be real directories.
  */
 async function assertStoreNotLinked(paths: IterbarPaths): Promise<void> {
   await assertLinkedInside(paths.projectRoot, paths.directory);
   await assertNotLinked(paths.tmpDirectory, paths.feedbackDirectory);
+  await assertLinkedInside(paths.projectRoot, join(paths.directory, CONTROL_RUNS_FILE));
 }
 
 /** Makes the folder `path` unless it exists; `assertAllowed` refuses one that is there but may not be used. */
@@ -1173,7 +1174,7 @@ async function sweep(paths: IterbarPaths, clock: StoreClock): Promise<void> {
 /**
  * Opens the feedback store of an absolute project root, creating `.iterbar/` and its `.gitignore` on first
  * use, and takes the single-writer lock. Throws `store_locked` ({@link StoreLockedError}) while another live
- * process owns the store, and `corrupt_store` when a folder of the store is a refused link. The project root must exist.
+ * process owns the store, and `corrupt_store` for a refused store link. The project root must exist.
  */
 export async function openFeedbackStore(projectRoot: string, options: OpenFeedbackStoreOptions = {}): Promise<FeedbackStore> {
   const paths = iterbarPaths(projectRoot);

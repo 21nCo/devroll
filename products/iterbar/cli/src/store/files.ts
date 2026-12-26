@@ -7,6 +7,9 @@ import { errnoCode, IterbarStoreError } from "./errors.js";
 
 export { syncDirectory, writeNewFile };
 
+/** The run log's file in `.iterbar/`. */
+export const CONTROL_RUNS_FILE = "control-runs.jsonl";
+
 let temporaryCounter = 0;
 
 /** A fresh file name in `.iterbar/tmp/`, unique across processes. */
@@ -39,21 +42,20 @@ export async function assertNotLinked(...paths: readonly string[]): Promise<void
 }
 
 /**
- * Throws `corrupt_store` when `directory` is a link, unless it leads to a place strictly inside `projectRoot`: a
- * project may keep its store in another of its own folders. A link that leads to nothing is refused.
+ * Throws `corrupt_store` when `path` is a link that does not resolve strictly inside `projectRoot`.
  */
-export async function assertLinkedInside(projectRoot: string, directory: string): Promise<void> {
-  if (!(await isLinked(directory))) return;
+export async function assertLinkedInside(projectRoot: string, path: string): Promise<void> {
+  if (!(await isLinked(path))) return;
   const root = await realpath(projectRoot);
   let cause: unknown;
   try {
-    const path = relative(root, await realpath(directory));
-    if (path !== "" && path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path)) return;
+    const target = relative(root, await realpath(path));
+    if (target !== "" && target !== ".." && !target.startsWith(`..${sep}`) && !isAbsolute(target)) return;
   } catch (error) {
     if (errnoCode(error) !== "ENOENT" && errnoCode(error) !== "ELOOP") throw error;
     cause = error;
   }
-  throw new IterbarStoreError("corrupt_store", `${directory} is a symbolic link that does not lead to a folder inside the project; remove it`, { cause });
+  throw new IterbarStoreError("corrupt_store", `${path} is a symbolic link that does not lead inside the project; remove it`, { cause });
 }
 
 /** Every file under `directory`, as paths relative to it, sorted by code unit. */

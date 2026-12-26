@@ -26,7 +26,7 @@ import {
 import { WebSocket } from "ws";
 import type { z } from "zod";
 import { errnoCode } from "../store/errors.js";
-import { assertNotLinked, removeFile, temporaryPath, writeNewFile } from "../store/files.js";
+import { assertLinkedInside, assertNotLinked, CONTROL_RUNS_FILE, removeFile, temporaryPath, writeNewFile } from "../store/files.js";
 import { readJson } from "./http.js";
 import type { RouteContext } from "./routes.js";
 
@@ -39,8 +39,7 @@ export const MAX_CONTROL_RUNS = 200;
 /** Runs an unfiltered `GET /feedback` lists next to the feedback. */
 export const LISTED_CONTROL_RUNS = 20;
 
-/** The run log's file in `.iterbar/`. */
-export const CONTROL_RUNS_FILE = "control-runs.jsonl";
+export { CONTROL_RUNS_FILE };
 
 function controlError(status: number, code: DaemonErrorCode, message: string): DaemonHttpError<DaemonErrorCode> {
   return new DaemonHttpError<DaemonErrorCode>(status, code, message);
@@ -253,6 +252,7 @@ function safeParse<T>(validate: () => T): T | undefined {
  */
 export class ControlRunLog {
   readonly #file: string;
+  readonly #projectRoot: string | undefined;
   readonly #tmpDirectory: string;
   readonly #now: () => number;
   readonly #onError: (error: unknown) => void;
@@ -273,12 +273,14 @@ export class ControlRunLog {
    * after that, so a run log another daemon now owns is never appended to or replaced.
    */
   constructor(directory: string, tmpDirectory: string, options: {
+    projectRoot?: string;
     now?: () => number;
     onError?: (error: unknown) => void;
     assertHeld?: () => Promise<void>;
   } = {}) {
     this.#assertHeld = options.assertHeld ?? (() => Promise.resolve());
     this.#file = join(directory, CONTROL_RUNS_FILE);
+    this.#projectRoot = options.projectRoot;
     this.#tmpDirectory = tmpDirectory;
     this.#now = options.now ?? Date.now;
     this.#onError = options.onError ?? (() => undefined);
@@ -343,8 +345,8 @@ export class ControlRunLog {
   async #write(entry: ControlRunEntry): Promise<void> {
     if (this.#closed) return;
     await this.#assertHeld();
-    // An append would follow a link the project ships to a file outside it.
-    await assertNotLinked(this.#file);
+    if (this.#projectRoot === undefined) await assertNotLinked(this.#file);
+    else await assertLinkedInside(this.#projectRoot, this.#file);
     const separator = this.#needsNewline ? "\n" : "";
     // A failed append may leave part of a line behind; the next one then starts on a new line.
     this.#needsNewline = true;

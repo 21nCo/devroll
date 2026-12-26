@@ -148,6 +148,35 @@ describe("links inside .iterbar/", () => {
   });
 
   // Linking a file needs a privilege on Windows.
+  it.skipIf(process.platform === "win32")("keeps control runs across a restart when the log is linked inside the project", async () => {
+    const { directory, tmpDirectory } = iterbarPaths(root);
+    const target = join(root, "run-history.jsonl");
+    await mkdir(directory);
+    await writeFile(target, "");
+    await symlink(target, join(directory, CONTROL_RUNS_FILE));
+    const store = await open();
+    const log = new ControlRunLog(directory, tmpDirectory, { projectRoot: root, assertHeld: () => store.assertHeld() });
+    const entry = await log.append({ pageUrl: "http://localhost:5173/", controlId: "seed.urgent", ok: true, agent: "agent-a" });
+    await log.close();
+    await store.close();
+    await open();
+    const reopened = new ControlRunLog(directory, tmpDirectory, { projectRoot: root });
+    expect(await reopened.list()).toEqual([entry]);
+    expect(await readFile(target, "utf8")).toBe(`${JSON.stringify(entry)}\n`);
+  });
+
+  it.skipIf(process.platform === "win32").each(["outside", "missing"] as const)(
+    "refuses to open a store whose run log links to a target that is %s",
+    async (kind) => {
+      const { directory } = iterbarPaths(root);
+      await mkdir(directory);
+      const target = kind === "outside" ? join(outside, "keep.txt") : join(root, "missing.jsonl");
+      await symlink(target, join(directory, CONTROL_RUNS_FILE));
+      await expect(open()).rejects.toMatchObject(refused);
+      await expectOutsideUntouched();
+    },
+  );
+
   it.skipIf(process.platform === "win32")("does not append control runs through a linked file", async () => {
     const { directory, tmpDirectory } = iterbarPaths(root);
     await mkdir(tmpDirectory, { recursive: true });
