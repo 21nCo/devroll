@@ -153,14 +153,22 @@ export async function startReviewDaemon({
     async onClose() {
       streams.abort();
       autoArchive?.stop();
-      try {
-        await onClose?.();
-      } finally {
-        await autoArchive?.idle();
-        await Promise.allSettled(pending);
-        await openingStore?.catch(() => undefined);
-        await store?.close();
+      // Every step runs even when an earlier one fails; the first error is the one to report.
+      const errors: unknown[] = [];
+      for (const step of [
+        () => onClose?.(), () => autoArchive?.idle(), () => Promise.allSettled(pending),
+        () => openingStore?.catch(() => undefined), () => store?.close(),
+      ]) {
+        try {
+          await step();
+        } catch (error) {
+          errors.push(error);
+        }
       }
+      for (const error of errors.slice(1)) {
+        process.stderr.write(`diffpanel: closing also failed: ${String(error).replace(/[\r\n]+\s*/g, " ")}\n`);
+      }
+      if (errors.length > 0) throw errors[0];
     },
     routes: {
       match: matchRoute,
