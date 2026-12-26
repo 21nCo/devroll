@@ -1,13 +1,24 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type ExportFileSystem, writeExport } from "./export.js";
 
 // The page and its JSON source always come from one export. Synthetic texts only: the repository is public.
+
+// Stands in for a drive without hard links: a lock in a folder of this name fails the way it does on exFAT.
+vi.mock("@devfn/ports", async (original) => {
+  const ports = await original<typeof import("@devfn/ports")>();
+  return {
+    ...ports,
+    withFileLock: ((lock, ...rest) => lock.includes("no-hard-links")
+      ? Promise.reject(Object.assign(new Error("operation not supported"), { code: "ENOTSUP" }))
+      : ports.withFileLock(lock, ...rest)) as typeof ports.withFileLock,
+  };
+});
 
 let directory: string;
 
@@ -15,7 +26,13 @@ beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), "diffpanel-export-pair-"));
 });
 
-afterEach(() => rm(directory, { recursive: true, force: true }));
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await rm(directory, { recursive: true, force: true });
+});
+
+/** The folder's entries in a fixed order; `readdir` promises none. */
+const names = async (folder = directory) => (await readdir(folder)).sort();
 
 const built = (text: string, name = "a") => ({ html: text, json: text, files: { html: `${name}.html`, json: `${name}.json` } });
 const pair = async (name = "a") => [await readFile(join(directory, `${name}.html`), "utf8"), await readFile(join(directory, `${name}.json`), "utf8")];
@@ -32,12 +49,12 @@ function beforeSecondStep(before: () => Promise<void>): ExportFileSystem {
 }
 
 /** Starts an export and stops it between its two steps, until `resume` is called. */
-async function pausedExport(text: string) {
+async function pausedExport(text: string, folder = directory) {
   let resume!: () => void;
   const resumed = new Promise<void>((done) => { resume = done; });
   let written!: Promise<unknown>;
   await new Promise<void>((reached, failed) => {
-    written = writeExport(built(text), directory, beforeSecondStep(() => {
+    written = writeExport(built(text), folder, beforeSecondStep(() => {
       reached();
       return resumed;
     }));
@@ -67,7 +84,7 @@ describe("two exports at the same time", () => {
     expect(steps).toBe(2);
     expect(await pair()).toEqual(["second", "second"]);
     // The lock is gone too.
-    expect(await readdir(directory)).toEqual(["a.html", "a.json"]);
+    expect(await names()).toEqual(["a.html", "a.json"]);
   });
 
   it("does not make an export with other names wait", async () => {
@@ -82,7 +99,7 @@ describe("two exports at the same time", () => {
       await first.written;
     }
     expect(await pair()).toEqual(["first", "first"]);
-    expect(await readdir(directory)).toEqual(["a.html", "a.json", "b.html", "b.json"]);
+    expect(await names()).toEqual(["a.html", "a.json", "b.html", "b.json"]);
   });
 
   it("exports past the lock of an ended process, and repairs the pair it left", async () => {
@@ -115,7 +132,44 @@ describe("two exports at the same time", () => {
     // The temporary name adds 18 characters to a file name of at most 255.
     const name = "n".repeat(255 - 18 - ".html".length);
     await writeExport(built("long", name), directory);
-    expect(await readdir(directory)).toEqual([`${name}.html`, `${name}.json`]);
+    expect(await names()).toEqual([`${name}.html`, `${name}.json`]);
+  });
+
+  it("frees the target when the lock cannot be released at once", async () => {
+    const lockFolder = async () => join(directory, (await readdir(directory)).find((name) => name.endsWith(".lock"))!);
+    let blocker = "";
+    await writeExport(built("first"), directory, beforeSecondStep(async () => {
+      // The lock is released by renaming it to this name, which a folder with something in it prevents.
+      const lock = await lockFolder();
+      const { token } = JSON.parse(await readFile(join(lock, "owner.json"), "utf8")) as { token: string };
+      blocker = `${lock}.released.${token}`;
+      await mkdir(join(blocker, "in-the-way"), { recursive: true });
+    }));
+    await rm(blocker, { recursive: true });
+    expect(await names()).toEqual(["a.html", "a.json"]);
+    await writeExport(built("second"), directory);
+    expect(await pair()).toEqual(["second", "second"]);
+  });
+
+  it("keeps exports apart on a drive without hard links too", async () => {
+    for (const variable of ["HOME", "USERPROFILE", "APPDATA"]) vi.stubEnv(variable, join(directory, "home"));
+    const folder = join(directory, "no-hard-links");
+    const first = await pausedExport("first", folder);
+    let done = false;
+    const second = writeExport(built("second"), folder).then(() => { done = true; });
+    try {
+      await Promise.race([second, delay(500)]);
+      expect(done).toBe(false);
+      expect(await readFile(join(folder, "a.html"), "utf8")).toBe("first");
+    } finally {
+      first.resume();
+      await Promise.all([first.written, second]);
+    }
+    expect(await readFile(join(folder, "a.html"), "utf8")).toBe("second");
+    expect(await readFile(join(folder, "a.json"), "utf8")).toBe("second");
+    expect(await names(folder)).toEqual(["a.html", "a.json"]);
+    const left = await readdir(join(directory, "home"), { recursive: true });
+    expect(left.filter((name) => name.includes(".lock"))).toEqual([]);
   });
 });
 
@@ -128,15 +182,15 @@ describe("a second file that cannot be put in place", () => {
     await writeExport(built("old"), directory);
     await expect(writeExport(built("new"), directory, diskFull)).rejects.toThrow("disk full");
     expect(await pair()).toEqual(["old", "old"]);
-    expect(await readdir(directory)).toEqual(["a.html", "a.json"]);
+    expect(await names()).toEqual(["a.html", "a.json"]);
   });
 
   it("leaves an empty folder empty", async () => {
     await expect(writeExport(built("new"), directory, diskFull)).rejects.toThrow("disk full");
-    expect(await readdir(directory)).toEqual([]);
+    expect(await names()).toEqual([]);
   });
 
-  it("reports the first error when the earlier page cannot be put back either", async () => {
+  it("reports the first error and keeps a copy of the earlier page when it cannot be put back", async () => {
     await writeExport(built("old"), directory);
     let steps = 0;
     const failing = {
@@ -149,6 +203,8 @@ describe("a second file that cannot be put in place", () => {
     };
     await expect(writeExport(built("new"), directory, failing)).rejects.toThrow("disk full");
     expect(steps).toBe(3);
-    expect(await readdir(directory)).toEqual(["a.html", "a.json"]);
+    const [copy, ...rest] = await names();
+    expect(rest).toEqual(["a.html", "a.json"]);
+    expect(await readFile(join(directory, copy!), "utf8")).toBe("old");
   });
 });
