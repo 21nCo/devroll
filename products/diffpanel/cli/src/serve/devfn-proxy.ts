@@ -11,7 +11,7 @@ import {
   processGroupStatus, processIdentityStatus, startedProcessBirthSignature, stopProcessGroup,
 } from "@devfn/processes";
 import {
-  CaddyProxyController, PROXY_SUPERVISOR_FILE, type ProxySupervisorRecord, readSupervisorRecord, supervisionEnabled,
+  CaddyProxyController, PROXY_SUPERVISOR_FILE, type ProxySupervisorRecord, readSupervisorRecord,
 } from "@devfn/proxy";
 import {
   attach, type AttachFallback, type AttachHandle, type AttachOptions, type PlainNames, validateAttachName,
@@ -19,8 +19,8 @@ import {
 
 /** The https port of the address without DevFn's setup. No administrator is needed to use it. */
 const FALLBACK_HTTPS_PORT = 8443;
-/** Leaves the rest of the 5 s that `serve --stop` waits to the daemon. */
-const GIVE_UP_MS = 4_000;
+/** `serve --stop` waits 5 s in all, of which the daemon may first take 2 s to end its open requests. */
+const GIVE_UP_MS = 2_500;
 /** The time in which the proxy may end by itself before it is forced to. */
 const PROXY_STOP_MS = 1_500;
 /** Enough for a peer `serve`'s Caddy startup and route health probe to finish before this one gives up waiting. */
@@ -369,7 +369,9 @@ async function attachToOwnProxy(
   const giveUp = (releaseRoute?: () => Promise<void>) =>
     giveUpOwnProxy(stateDir, env, sharedClaim, (stopAskedAt ?? performance.now()) + GIVE_UP_MS, releaseRoute);
   try {
-    const handle = await attach({ ...target, stateDir, env });
+    // DevFn would try a failed release again as the process ends, and start the stopped proxy for it. `serve` releases on
+    // every signal and close itself.
+    const handle = await attach({ ...target, stateDir, env, registerExitHandlers: false });
     if ((handle as Attached).fallback) {
       await sharedClaim.release().catch(() => undefined);
       return handle;
@@ -411,9 +413,18 @@ async function giveUpOwnProxy(
     if (routeReleased || proxyStopped || !await mayHaveOwnRoute(stateDir, env)) await succeeds(() => sharedClaim.release());
     return true;
   };
-  const ended = await Promise.race([allSteps(), sleep(Math.max(0, deadline - performance.now()), false, { ref: false })]);
+  const steps = allSteps();
+  const ended = await Promise.race([steps, sleep(Math.max(0, deadline - performance.now()), false, { ref: false })]);
   if (errors.length > 0) throw errors[0];
-  if (!ended) throw new Error("Diffpanel's local proxy did not stop in time.");
+  if (!ended) {
+    // The caller of a failed attach reports the attach error instead.
+    if (releaseRoute) {
+      void steps.then(() => {
+        if (errors.length > 0) process.stderr.write(`diffpanel: could not release the local proxy: ${String(errors[0])}\n`);
+      });
+    }
+    throw new Error("Diffpanel's local proxy did not stop in time.");
+  }
 }
 
 interface RouteOwners {
@@ -465,10 +476,13 @@ async function stopUnusedProxy(stateDir: string, env: NodeJS.ProcessEnv): Promis
   await withRoutingLock(stateDir, async () => {
     const { own, ownCommitted, others } = await routeOwners(stateDir, env);
     if (others) return;
-    const { owner } = await effectiveProxySettings(stateDir, env);
+    const { owner, running } = await effectiveProxySettings(stateDir, env);
     const supervisor = own ? await readSupervisorRecord(stateDir) : undefined;
-    const proxyKnown = owner !== null || (!own && !await exists(join(stateDir, "proxy-owner.json")));
-    const supervisorKnown = !own || (ownCommitted && supervisionEnabled(env)
+    // While the route was never committed, a record of an ended proxy can be older than the one that was started for it.
+    const proxyKnown = own ? running || (ownCommitted && owner !== null)
+      : owner !== null || !await exists(join(stateDir, "proxy-owner.json"));
+    // Also with supervision turned off here: another DevFn command may have started a supervisor for this route.
+    const supervisorKnown = !own || (ownCommitted
       ? supervisor !== undefined && await supervises(supervisor)
       : supervisor !== undefined || !await exists(join(stateDir, PROXY_SUPERVISOR_FILE)));
 

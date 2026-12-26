@@ -231,25 +231,33 @@ describe("when DevFn's release fails", () => {
     await expectNameClaimed();
   });
 
-  it("frees the shared name without a supervisor when supervision is turned off", async () => {
+  it("keeps the shared name without a supervisor's record also when supervision is turned off here", async () => {
+    // Another DevFn command with supervision on may have started one.
     vi.stubEnv("DEVFN_PROXY_SUPERVISOR", "off");
     const attached = await attachOwn();
     await rm(join(ownDir, "proxy-supervisor.json"));
     await expect(attached.release()).rejects.toThrow(RELEASE_FAILED);
-    await expectProxyStoppedBeforeNameWasFree();
+    expect(proxyRuns()).toBe(false);
+    await expectNameClaimed();
   });
 
-  it("stops waiting within the 5 s of `serve --stop`, but keeps DevFn's lock and the name until the stop has ended", async () => {
+  it("leaves no release for DevFn to try again as the process ends, which would start the proxy again", async () => {
+    await attachOwn();
+    expect(fakes.attach).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stateDir: ownDir, registerExitHandlers: false }));
+  });
+
+  // The daemon may take 2 of the 5 s of `serve --stop` to end its open requests before it releases the name.
+  it("stops waiting within 3 s, but keeps DevFn's lock and the name until the stop has ended", async () => {
     let endStop = () => {};
     fakes.stopProcessGroup.mockReturnValue(new Promise<void>((resolve) => { endStop = resolve; }));
     fakes.release.mockImplementation(async () => {
-      await sleep(3_000);
+      await sleep(1_500);
       throw new Error(RELEASE_FAILED);
     });
     const attached = await attachOwn();
     const startedAt = performance.now();
     await expect(attached.release()).rejects.toThrow(RELEASE_FAILED);
-    expect(performance.now() - startedAt).toBeLessThan(4_800);
+    expect(performance.now() - startedAt).toBeLessThan(3_000);
     await expectNameClaimed();
 
     let nextCommandRan = false;
@@ -268,13 +276,29 @@ describe("when DevFn's release fails", () => {
     // The time counts from the moment the stop was asked for.
     const now = performance.now.bind(performance);
     stopping.abort();
-    vi.spyOn(performance, "now").mockImplementation(() => now() + 3_900);
+    vi.spyOn(performance, "now").mockImplementation(() => now() + 2_400);
     const startedAt = now();
     await expect(attached.release()).rejects.toThrow("did not stop in time");
     expect(now() - startedAt).toBeLessThan(2_000);
     expect(proxyRuns()).toBe(true);
     await expectNameClaimed();
   });
+
+  it("still reports the release error when it comes after the wait has ended", async () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    let failRelease = () => {};
+    fakes.release.mockReturnValue(new Promise((_, reject) => { failRelease = () => reject(new Error(RELEASE_FAILED)); }));
+    const stopping = new AbortController();
+    const attached = await attachOwn(stopping.signal);
+    const now = performance.now.bind(performance);
+    stopping.abort();
+    vi.spyOn(performance, "now").mockImplementation(() => now() + 2_400);
+    await expect(attached.release()).rejects.toThrow("did not stop in time");
+    expect(stderr).not.toHaveBeenCalled();
+    failRelease();
+    await vi.waitFor(() => expect(stderr).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(RELEASE_FAILED)), { timeout: 10_000 });
+    await expectProxyStoppedBeforeNameWasFree();
+  }, 20_000);
 
   it("keeps the shared name when the route state cannot be read", async () => {
     const attached = await attachOwn();
@@ -352,6 +376,22 @@ describe("when the start fails and DevFn's rollback fails too", () => {
     });
     await expect(attachOwn()).rejects.toThrow(START_FAILED);
     expect(proxyRuns()).toBe(true);
+    await expectNameClaimed();
+  });
+
+  it("keeps the shared name when the route was never committed and the recorded proxy has ended", async () => {
+    // A proxy that was started for the route may then run without a record.
+    fakes.attach.mockImplementation(async () => {
+      await recordAttached();
+      await rm(join(ownDir, "proxy-supervisor.json"));
+      await writeRoutes([]);
+      await writeRoutes([route(OWN, HOSTNAME)], "proxy-routes.pending.json");
+      const ended = new Promise((resolve) => proxy.once("exit", resolve));
+      proxy.kill("SIGKILL");
+      await ended;
+      throw new Error(START_FAILED);
+    });
+    await expect(attachOwn()).rejects.toThrow(START_FAILED);
     await expectNameClaimed();
   });
 
