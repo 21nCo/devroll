@@ -297,7 +297,7 @@ async function dispatch(
     const rawRevision = url.searchParams.get("revision");
     const built = await buildExport(store, exports.renderer, {
       reviewId, reportId: url.searchParams.get("report") ?? undefined, revision: rawRevision === null ? undefined : searchInteger(rawRevision, "revision"),
-    }, exports.now);
+    }, exports.now, exports.screenshots);
     const data = Buffer.from(format === "html" ? built.html : built.json);
     response.writeHead(200, {
       ...headers,

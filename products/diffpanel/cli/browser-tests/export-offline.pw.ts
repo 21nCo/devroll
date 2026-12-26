@@ -3,10 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, test } from "@playwright/test";
+import { TINY_PNGS } from "../src/testing/tiny-pngs";
 
 // Opens each HTML export from disk with the network blocked, as it would open from a mail attachment or a backup.
-type Input = { request: { reviewId: string }; decisions: unknown; reportId?: string; exportedAt: string };
-const { renderExport } = (await import(new URL("../../web/dist/export/render.js", import.meta.url).href)) as {
+type Input = { request: { reviewId: string }; decisions: unknown; reportId?: string; exportedAt: string; screenshots?: unknown };
+const { inlineScreenshots, renderExport } = (await import(new URL("../../web/dist/export/render.js", import.meta.url).href)) as {
+  inlineScreenshots: (input: Input, open: () => Promise<unknown>) => Promise<unknown>;
   renderExport: (input: Input) => { html: string; json: string; files: { html: string } };
 };
 
@@ -121,5 +123,64 @@ test("follows the system's light or dark setting, live, with the network blocked
 
   await page.emulateMedia({ colorScheme: "light" });
   expect(await colours()).toEqual(light);
+  expect(opened.requests).toEqual([]);
+});
+
+// A page of a synthetic app: the after image moves the button and recolours it.
+function screenshot(side: "before" | "after") {
+  const image = { width: 2000, height: 1000, data: new Uint8Array(2000 * 1000 * 4) };
+  const button = side === "before" ? { x: 200, colour: [40, 90, 200] } : { x: 1200, colour: [20, 140, 80] };
+  for (let y = 0; y < image.height; y += 1) {
+    for (let x = 0; x < image.width; x += 1) {
+      const inside = x >= button.x && x < button.x + 400 && y >= 600 && y < 700;
+      image.data.set([...(inside ? button.colour : [245, 245, 245]), 255], (y * image.width + x) * 4);
+    }
+  }
+  return image;
+}
+
+test("compares screenshots in every mode, with the network blocked", async ({ page }) => {
+  const before = `sha256:${"a".repeat(64)}`;
+  const after = `sha256:${"b".repeat(64)}`;
+  const request = structuredClone(monday);
+  const shot = { viewport: { width: 2000, height: 1000 }, theme: "light", before, after };
+  request.items.find((item: { type?: string }) => item.type !== "report").evidence = [{
+    type: "screenshots", id: "ui", title: "Sample page", for: { items: ["hunk-1"] }, mode: "side",
+    shots: [{ id: "changed", label: "Changed", ...shot }, { id: "new", label: "New", ...shot, before: null }],
+  }];
+  const area = (x: number) => ({ x, y: 600, width: 400, height: 100 });
+  const size = { width: 2000, height: 1000 };
+  const input = { ...EXAMPLES[0]![1], request };
+  const screenshots = await inlineScreenshots(input, async () => ({
+    image: async (ref: string) => screenshot(ref === before ? "before" : "after"),
+    diff: async () => ({
+      diff: { ...size, beforeSize: size, afterSize: size, changedPixels: 80_000, totalPixels: 2_000_000, areas: [area(200), area(1200)] },
+      // Stretched over the comparison, as the viewer does with any mask.
+      mask: TINY_PNGS[0]!,
+    }),
+    close: () => {},
+  }));
+  const failed: string[] = [];
+  page.on("pageerror", (error) => failed.push(error.message));
+  const opened = await openExport(page, { ...input, screenshots });
+
+  const viewer = page.getByRole("region", { name: "Screenshots: Sample page" });
+  const loaded = () => viewer.locator("img:visible").evaluateAll((images) => images.map((image) => (image as HTMLImageElement).naturalWidth));
+  for (const [name, mode, images] of [["Side by side", "side", 2], ["Slider", "slider", 2], ["Toggle", "toggle", 1], ["Onion skin", "onion", 2], ["Changes", "diff", 2]] as const) {
+    await viewer.getByRole("button", { name, exact: true }).click();
+    const compare = viewer.locator(`[data-compare="${mode}"]`);
+    await expect(compare).toBeVisible();
+    await expect(compare.locator("[data-compare-summary]")).toHaveText("4% of pixels changed · 2 areas");
+    await expect(compare.locator("img:visible")).toHaveCount(images);
+    // The screenshots are carried 1600 px wide.
+    await expect.poll(async () => (await loaded()).filter((width) => width === 1600).length).toBeGreaterThanOrEqual(mode === "toggle" || mode === "diff" ? 1 : 2);
+  }
+  await viewer.getByRole("button", { name: "Slider", exact: true }).click();
+  await viewer.getByRole("slider").fill("20");
+  await expect(viewer.locator('[data-side="after"]')).toHaveCSS("clip-path", "inset(-2px -2px -2px 20%)");
+  await viewer.getByRole("button", { name: /^New/ }).click();
+  await expect(viewer.getByText("New screen")).toBeVisible();
+  await expect(viewer.getByAltText("New, after")).toBeVisible();
+  expect(failed).toEqual([]);
   expect(opened.requests).toEqual([]);
 });

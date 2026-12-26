@@ -3,6 +3,7 @@ import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDecisionItem, type ReviewDecisions, type ReviewRequest } from "diffpanel";
+import type { ScreenshotSource } from "./screenshots.js";
 
 // One export, made the same way for `diffpanel export` and the serve endpoint: the review as stored, rendered by the
 // web package's export renderer (built into dist/web/export), to a self-contained page and the JSON file behind it.
@@ -14,6 +15,8 @@ export interface ExportRenderInput {
   exportedAt: string;
   reportId?: string;
   revisioned: true;
+  /** What `inlineScreenshots` answered. */
+  screenshots?: unknown;
 }
 
 export interface ExportFileNames {
@@ -22,6 +25,8 @@ export interface ExportFileNames {
 }
 
 export interface ExportRenderer {
+  /** Reads the screenshots the export shows, each once, into data the page carries. */
+  inlineScreenshots?(input: ExportRenderInput, open: () => Promise<ScreenshotSource>): Promise<unknown>;
   renderExport(input: ExportRenderInput): { html: string; json: string; files: ExportFileNames };
 }
 
@@ -60,6 +65,8 @@ export interface ExportServices {
   renderer: () => Promise<ExportRenderer>;
   now: () => Date;
   directory: string;
+  /** Opens the image library the screenshots are read from. Without it, a page shows its screenshots as missing. */
+  screenshots?: () => Promise<ScreenshotSource>;
   /** Receives non-fatal automatic export errors (for example, a disk failure after Submit). */
   onError?: (error: unknown) => void;
 }
@@ -81,6 +88,7 @@ export interface BuiltExport {
 
 export async function buildExport(
   source: ExportSource, load: () => Promise<ExportRenderer>, { reviewId, reportId, revision }: ExportRequest, now: () => Date = () => new Date(),
+  openScreenshots?: () => Promise<ScreenshotSource>,
 ): Promise<BuiltExport> {
   const review = await source.getReview(reviewId, revision);
   if (!review) {
@@ -96,10 +104,12 @@ export async function buildExport(
       throw new ExportError("not-a-report", `Item "${reportId}" is a decision, not a report: only a report can be exported on its own.`);
     }
   }
-  const { renderExport } = await load();
-  const result = renderExport({
+  const { renderExport, inlineScreenshots } = await load();
+  const input: ExportRenderInput = {
     request, decisions, exportedAt: now().toISOString(), revisioned: true, ...(reportId === undefined ? {} : { reportId }),
-  });
+  };
+  if (openScreenshots && inlineScreenshots) input.screenshots = await inlineScreenshots(input, openScreenshots);
+  const result = renderExport(input);
   return { revision: request.revision, html: result.html, json: result.json, files: result.files };
 }
 
