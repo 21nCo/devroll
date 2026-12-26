@@ -89,7 +89,7 @@ confirmed: if the plan or a decision changed in the meantime, they are refused a
 ### Configuration
 
 The review library lives in `~/Library/Application Support/Diffpanel` on macOS. Set `DIFFPANEL_HOME` to use another
-folder, for example an isolated one per project or for tests.
+folder, for example an isolated one per project or for tests; `serve` then uses `http://127.0.0.1:<port>`.
 
 ## Install the library
 

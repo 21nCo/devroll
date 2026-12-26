@@ -406,15 +406,34 @@ interface ServedAddress {
   readonly reason?: string;
 }
 
-/** Puts the daemon on `https://diffpanel.localhost` through DevFn; its loopback address when no proxy can serve that. */
+/** Whether two paths name one folder on disk, through links and other spellings of its path. */
+async function isSameFolder(path: string, other: string): Promise<boolean> {
+  try {
+    const [one, two] = await Promise.all([stat(path, { bigint: true }), stat(other, { bigint: true })]);
+    return one.dev === two.dev && one.ino === two.ino;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+/**
+ * Puts the daemon on `https://diffpanel.localhost` through DevFn; its loopback address when no proxy can serve that.
+ * Only the library in the standard folder gets the name. If libraries took turns on it, a tab left open from one would
+ * read from and write to the next.
+ */
 async function attachPlainName(
-  daemon: { url: string; info: { port: number } }, interactive: boolean, signal: AbortSignal,
+  home: string, daemon: { url: string; info: { port: number } }, interactive: boolean, signal: AbortSignal,
   /** Receives the claim on the name as soon as it begins, so that a stop can wait for it and release it. */
   onClaim: (claim: Promise<Attached>) => void,
 ): Promise<ServedAddress> {
   const loopback = (reason: string): ServedAddress => ({ url: daemon.url, hosts: [], reason });
   let setupReason: string | undefined;
   try {
+    const standardHome = defaultDiffpanelHome({ ...process.env, DIFFPANEL_HOME: undefined, CONDUCTOR_HOME: undefined });
+    if (!await isSameFolder(home, standardHome)) {
+      return loopback(`https://${PLAIN_NAME}.localhost is only for the library in the standard folder, ${standardHome}.`);
+    }
     const plainNames = await ensurePlainNames({ app: PLAIN_NAME, interactive, signal });
     if (!plainNames.ready) setupReason = plainNames.reason;
     const target = { name: PLAIN_NAME, port: daemon.info.port, signal };
@@ -460,7 +479,9 @@ export async function serve({ port, stop }: { port?: string; stop?: boolean }): 
   let claim: Promise<Attached> | undefined;
   const stopping = new AbortController();
   const abort = () => stopping.abort();
+  const home = defaultDiffpanelHome();
   const daemon = await startReviewDaemon({
+    home,
     port: selectedPort,
     extraHosts: () => address?.hosts ?? [],
     // Under the lifetime lock, so the name is free again once `serve --stop` reports success.
@@ -487,7 +508,7 @@ export async function serve({ port, stop }: { port?: string; stop?: boolean }): 
   try {
     // A daemon started in the background, as `diffpanel mcp` does, neither asks for the setup nor opens a browser.
     const interactive = process.stdout.isTTY === true;
-    address = await attachPlainName(daemon, interactive, stopping.signal, (started) => { claim = started; });
+    address = await attachPlainName(home, daemon, interactive, stopping.signal, (started) => { claim = started; });
     if (!stopping.signal.aborted) {
       process.stdout.write(`${address.url}\n`);
       if (address.reason) process.stderr.write(`diffpanel: ${address.reason}\n`);

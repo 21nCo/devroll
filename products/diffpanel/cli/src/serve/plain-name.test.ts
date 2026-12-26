@@ -1,6 +1,6 @@
 import type * as ChildProcess from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { get } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import { FilePortRegistry, readLocalNameClaims } from "@devfn/ports";
 import { startedProcessBirthSignature } from "@devfn/processes";
 import type * as DevfnAttach from "@devfn/proxy/attach";
 import type { AttachFallback, AttachHandle, PlainNames } from "@devfn/proxy/attach";
+import { defaultDiffpanelHome } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { serve, startReviewDaemon, stopReviewDaemon } from "./index.js";
@@ -28,6 +29,9 @@ const PLAIN_URL = "https://diffpanel.localhost";
 const PROXY_PORTS = ["DEVFN_PROXY_ADMIN_PORT", "DEVFN_PROXY_HTTP_PORT", "DEVFN_PROXY_HTTPS_PORT"] as const;
 const DECLINED: PlainNames = { ready: false, reason: "Plain names are turned off (test)." };
 
+/** A temporary home directory, so that the standard library folder is never this computer's own. */
+let userHome: string;
+/** The standard library folder in `userHome`. It also holds DevFn's state folders. */
 let home: string;
 let stdout: string;
 let stderr: string;
@@ -44,8 +48,12 @@ function handle(url: string, extra: Partial<AttachHandle> = {}) {
 }
 
 beforeEach(async () => {
-  home = await mkdtemp(join(tmpdir(), "diffpanel-plain-name-"));
-  vi.stubEnv("DIFFPANEL_HOME", home);
+  userHome = await mkdtemp(join(tmpdir(), "diffpanel-plain-name-"));
+  for (const name of ["HOME", "USERPROFILE", "APPDATA"]) vi.stubEnv(name, userHome);
+  for (const name of ["DIFFPANEL_HOME", "CONDUCTOR_HOME", "XDG_DATA_HOME"]) vi.stubEnv(name, undefined);
+  home = defaultDiffpanelHome();
+  if (!home.startsWith(userHome)) throw new Error(`The test library ${home} is outside ${userHome}`);
+  await mkdir(home, { recursive: true });
   vi.stubEnv("XDG_STATE_HOME", home);
   for (const name of PROXY_PORTS) vi.stubEnv(name, undefined);
   tty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
@@ -71,7 +79,7 @@ afterEach(async () => {
     vi.unstubAllEnvs();
     if (tty) Object.defineProperty(process.stdout, "isTTY", tty);
     else delete (process.stdout as { isTTY?: boolean }).isTTY;
-    await rm(home, { recursive: true, force: true });
+    await rm(userHome, { recursive: true, force: true });
   }
 });
 
@@ -157,6 +165,74 @@ it("prints and opens the plain name, and releases it on serve --stop", async () 
   await serve({ stop: true });
   await serving;
   expect(fakes.release).toHaveBeenCalledTimes(1);
+});
+
+describe("only the library in the standard folder gets the plain name", () => {
+  /** Serves the library in `folder`, and stops it once `check` is done. */
+  async function serveLibrary(folder: string, check: (port: number) => Promise<void>, variable = "DIFFPANEL_HOME") {
+    vi.stubEnv(variable, folder);
+    stdout = "";
+    stderr = "";
+    const running = serve({ port: "0" });
+    void running.catch(() => undefined);
+    try {
+      await vi.waitFor(() => expect(stdout).toContain("\n"), { timeout: 4_000 });
+      await check((JSON.parse(await readFile(join(folder, "daemon.json"), "utf8")) as { port: number }).port);
+    } finally {
+      await stopReviewDaemon(folder);
+      await running;
+      vi.stubEnv(variable, undefined);
+    }
+  }
+
+  it.each(["DIFFPANEL_HOME", "CONDUCTOR_HOME"])("keeps a library in another folder on loopback, without setup or claim (%s)", async (variable) => {
+    await serveLibrary(join(userHome, "other"), async (port) => {
+      expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
+      expect(stderr).toBe(`diffpanel: ${PLAIN_URL} is only for the library in the standard folder, ${home}.\n`);
+      expect(opened()).toEqual([`http://127.0.0.1:${port}`]);
+      expect(await status(port, { "sec-fetch-site": "same-origin", host: `127.0.0.1:${port}` })).toBe(200);
+    }, variable);
+    expect(fakes.ensurePlainNames).not.toHaveBeenCalled();
+    expect(fakes.attach).not.toHaveBeenCalled();
+    for (const state of ["devfn", "devfn-diffpanel", "devfn-diffpanel.lock"]) expect(existsSync(join(home, state))).toBe(false);
+  });
+
+  it("keeps a library in another folder on loopback when the standard folder does not exist", async () => {
+    await rm(home, { recursive: true });
+    await serveLibrary(join(userHome, "other"), async (port) => { expect(stdout).toBe(`http://127.0.0.1:${port}\n`); });
+    expect(fakes.ensurePlainNames).not.toHaveBeenCalled();
+    expect(existsSync(home)).toBe(false);
+  });
+
+  it.each(["its path", "a link to it"])("gives the name when DIFFPANEL_HOME is the standard folder (%s)", async (label) => {
+    const link = join(userHome, "link");
+    if (label === "a link to it") await symlink(home, link, "junction");
+    await serveLibrary(label === "a link to it" ? link : home, async () => {
+      expect(stdout).toBe(`${PLAIN_URL}\n`);
+      expect(stderr).toBe("");
+    });
+    expect(fakes.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("never serves the tab address of one library from another", async () => {
+    const page = { "sec-fetch-site": "same-origin" };
+    const other = join(userHome, "other");
+    const refusesTheName = async (port: number) => {
+      expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
+      expect(await status(port, { ...page, host: "diffpanel.localhost", origin: PLAIN_URL })).toBe(403);
+    };
+    await serveLibrary(home, async (port) => {
+      expect(stdout).toBe(`${PLAIN_URL}\n`);
+      expect(await status(port, { ...page, host: "diffpanel.localhost", origin: PLAIN_URL })).toBe(200);
+      // While the first library runs, and below after it has stopped.
+      await serveLibrary(other, async (otherPort) => {
+        await refusesTheName(otherPort);
+        expect(await status(port, { ...page, host: `127.0.0.1:${otherPort}` })).toBe(403);
+      });
+    });
+    await serveLibrary(other, refusesTheName);
+    expect(fakes.attach).toHaveBeenCalledTimes(1);
+  });
 });
 
 it.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)("releases the name on %s", async (signal) => {
