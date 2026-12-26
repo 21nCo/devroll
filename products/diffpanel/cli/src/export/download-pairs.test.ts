@@ -6,6 +6,7 @@ import { isDecisionItem, type ReviewRequest } from "diffpanel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startReviewDaemon } from "../serve/index.js";
 import { DownloadPairs } from "./download-pairs.js";
+import type { BuiltExport } from "./export.js";
 import { decisionId, mondayBundle, otherReport, renderer, reportId } from "./fixture.js";
 
 const FIRST = "2026-12-20T09:21:00.000Z";
@@ -183,6 +184,31 @@ describe("the two downloads of one pair", () => {
     expect(builds).toBe(5);
     await json("pair=sheet-2");
     expect(builds).toBe(6);
+  });
+
+  it("share one build that runs longer than 10 minutes, and the 10 minutes start when it is done", async () => {
+    vi.useFakeTimers({ now: new Date(FIRST) });
+    try {
+      const pairs = new DownloadPairs();
+      const finish: Array<(built: BuiltExport) => void> = [];
+      const ask = () => pairs.get("sheet-1", { reviewId: "synthetic-review", revision: 1 }, () => new Date(),
+        () => new Promise<BuiltExport>((resolve) => { finish.push(resolve); }));
+      const page = ask();
+      await vi.advanceTimersByTimeAsync(11 * 60_000);
+      const source = ask();
+      expect(finish).toHaveLength(1);
+      const built = {} as BuiltExport;
+      finish[0]!(built);
+      expect(await page).toBe(built);
+      expect(await source).toBe(built);
+      await vi.advanceTimersByTimeAsync(10 * 60_000 - 1);
+      expect(await ask()).toBe(built);
+      await vi.advanceTimersByTimeAsync(1);
+      void ask();
+      expect(finish).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("belong to the latest revision when the address names none", async () => {
