@@ -17,11 +17,18 @@ afterEach(() => {
   drive.releases = true;
 });
 
-// Stands in for a drive that lets nobody move a lock away. The lock library does not go through this mock.
+const noHardLinks = () => Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
+
+// Stands in for a drive without hard links, and for one that lets nobody move a lock away. The lock library does not go
+// through this mock.
 vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof import("node:fs/promises")>();
   return {
     ...fs,
+    link: (async (from, to) => {
+      if (!drive.hardLinks) throw noHardLinks();
+      await fs.link(from, to);
+    }) as typeof fs.link,
     rename: (async (from, to) => {
       if (!drive.releases && String(to).includes(".released.")) throw Object.assign(new Error("drive is busy"), { code: "EBUSY" });
       await fs.rename(from, to);
@@ -29,14 +36,14 @@ vi.mock("node:fs/promises", async (original) => {
   };
 });
 
-// Stands in for a computer without hard links, home folder included: a lock fails the way it does on exFAT.
+// Without hard links the lock of the library fails everywhere, also in a home folder.
 vi.mock("@devfn/ports", async (original) => {
   const ports = await original<typeof import("@devfn/ports")>();
   return {
     ...ports,
     withFileLock: ((lock, ...rest) => drive.hardLinks
       ? ports.withFileLock(lock, ...rest)
-      : Promise.reject(Object.assign(new Error("operation not supported"), { code: "ENOTSUP" }))) as typeof ports.withFileLock,
+      : Promise.reject(noHardLinks())) as typeof ports.withFileLock,
   };
 });
 

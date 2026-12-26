@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -141,7 +141,7 @@ export async function writeExport(
   let keepEarlier = false;
   try {
     for (const { data, temporary } of entries) await fs.writeFile(temporary, data, { flag: "wx", mode: 0o600 });
-    await withTargetLock(target, built.files.html, async () => {
+    await withTargetLock(target, built.files.html, html!.temporary, async () => {
       const replaces = await copyIfPresent(html!.path, earlier);
       await fs.rename(html!.temporary, html!.path);
       try {
@@ -175,26 +175,31 @@ async function copyIfPresent(from: string, to: string): Promise<boolean> {
   }
 }
 
-/** What `link` fails with on a drive without hard links (exFAT, for example), which the lock needs; Windows says EISDIR. */
+/** What `link` fails with on a drive without hard links (exFAT, for example); Windows says EISDIR. */
 const NO_HARD_LINKS = new Set(["ENOTSUP", "EOPNOTSUPP", "EPERM", "ENOSYS", "EISDIR"]);
 
 /**
  * Runs `action` while no other process on this computer exports `name` into `target`. The lock is always in the target
- * folder, so every writer meets there whatever its environment; a drive without hard links gets the lock below.
+ * folder, so every writer meets there whatever its environment. withFileLock needs hard links, and where they are
+ * missing it can leave an empty lock behind that blocks for minutes, so it is not even tried there. `file` is any file
+ * in the target folder, to find out.
  */
-async function withTargetLock(target: string, name: string, action: () => Promise<void>): Promise<void> {
-  let entered = false;
+async function withTargetLock(target: string, name: string, file: string, action: () => Promise<void>): Promise<void> {
   // A digest, because both locks add a suffix of their own, which a long file name leaves no room for.
   const path = join(target, `.${sha256(name).slice(0, 32)}`);
+  await (await hasHardLinks(file, `${path}.${randomBytes(6).toString("hex")}.tmp`)
+    ? withReleasedLock(`${path}.lock`, action)
+    : withFolderLock(`${path}.claim`, action));
+}
+
+async function hasHardLinks(file: string, probe: string): Promise<boolean> {
   try {
-    return await withReleasedLock(`${path}.lock`, () => {
-      entered = true;
-      return action();
-    });
+    await link(file, probe);
   } catch (error) {
-    if (entered || !NO_HARD_LINKS.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    return !NO_HARD_LINKS.has((error as NodeJS.ErrnoException).code ?? "");
   }
-  await withFolderLock(`${path}.claim`, action);
+  await rm(probe, { force: true });
+  return true;
 }
 
 /**
