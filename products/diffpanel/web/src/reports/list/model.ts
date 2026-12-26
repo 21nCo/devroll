@@ -23,10 +23,16 @@ export function reportGlance(report: Report): Report["glance"] {
   }
 }
 
+// Nothing changes a report in place: a new revision brings new report objects.
+const attentionCounts = new WeakMap<Report, number>();
+
 export function attentionCount(report: Report): number {
+  const known = attentionCounts.get(report);
+  if (known !== undefined) return known;
   let count = 0;
   for (const block of blocksInOrder(report.blocks)) {
     if (block.type === "list" && block.style === "attention") count += block.items.length;
   }
+  attentionCounts.set(report, count);
   return count;
 }
