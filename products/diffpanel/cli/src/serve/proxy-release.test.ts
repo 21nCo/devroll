@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defaultStateDir, FilePortRegistry, readLocalNameClaims } from "@devfn/ports";
+import { setTimeout as sleep } from "node:timers/promises";
+import { defaultStateDir, FilePortRegistry, readLocalNameClaims, withRoutingLock } from "@devfn/ports";
 import type * as DevfnProcesses from "@devfn/processes";
 import { startedProcessBirthSignature } from "@devfn/processes";
 import { CaddyProxyController } from "@devfn/proxy";
@@ -30,6 +31,7 @@ let root = "";
 let sharedDir: string;
 let ownDir: string;
 let proxy: ChildProcess;
+let supervisor: ChildProcess;
 /** Every process a test started, ended after it. */
 let children: ChildProcess[];
 /** The names claimed in DevFn's shared state at the moment the proxy ended. */
@@ -49,12 +51,12 @@ function startProcess(script = "setInterval(() => {}, 1000)") {
   return child;
 }
 
-/** DevFn's supervisor as it is recorded while it watches the proxy. */
-async function recordSupervisor(supervisor: ChildProcess) {
+/** DevFn's supervisor as it is recorded, by default while it watches the proxy. */
+async function recordSupervisor(state = "watching") {
   const now = new Date().toISOString();
   await writeFile(join(ownDir, "proxy-supervisor.json"), JSON.stringify({
     pid: supervisor.pid, birthSignature: await startedProcessBirthSignature(supervisor.pid!), startedAt: now,
-    state: "watching", updatedAt: now, events: [],
+    state, updatedAt: now, events: [],
   }));
 }
 
@@ -62,7 +64,7 @@ async function writeRoutes(routes: object[], file = "proxy-routes.json") {
   await writeFile(join(ownDir, file), JSON.stringify({ version: 1, routes }));
 }
 
-/** The separate folder as DevFn leaves it while this process is attached: a running proxy, the claim and the route. */
+/** The separate folder as DevFn leaves it while this process is attached: a running proxy with its supervisor, the claim and the route. */
 async function recordAttached() {
   await mkdir(ownDir, { recursive: true });
   const recordedAt = new Date().toISOString();
@@ -75,10 +77,11 @@ async function recordAttached() {
     holder: `attach (pid ${process.pid})`, kind: "attach", pid: process.pid,
     birthSignature: await startedProcessBirthSignature(process.pid), recordedAt, cleanupPending: true,
   }] }));
+  await recordSupervisor();
   await writeRoutes([route(OWN, HOSTNAME)]);
 }
 
-const attachOwn = () => attachToDevFn({ name: "diffpanel", port: 7377 }, { ready: false, reason: "Turned off (test)." });
+const attachOwn = (signal?: AbortSignal) => attachToDevFn({ name: "diffpanel", port: 7377, ...(signal ? { signal } : {}) }, { ready: false, reason: "Turned off (test)." });
 const sharedNames = async () => (await readLocalNameClaims(sharedDir)).claims.map((claim) => claim.hostname);
 const sharedStates = async () =>
   (await new FilePortRegistry(join(sharedDir, "registry.json")).read()).invocations.map((item) => item.state);
@@ -106,13 +109,14 @@ beforeEach(async () => {
   sharedDir = defaultStateDir(process.env);
   if (!sharedDir.startsWith(root)) throw new Error(`The test state ${sharedDir} is outside ${root}`);
   ownDir = `${sharedDir}-diffpanel`;
-  for (const name of ["DEVFN_PROXY_ADMIN_PORT", "DEVFN_PROXY_HTTP_PORT"]) vi.stubEnv(name, undefined);
+  for (const name of ["DEVFN_PROXY_ADMIN_PORT", "DEVFN_PROXY_HTTP_PORT", "DEVFN_PROXY_SUPERVISOR"]) vi.stubEnv(name, undefined);
   // DevFn's shared proxy would need an administrator, so serve uses its own.
   vi.stubEnv("DEVFN_PROXY_HTTPS_PORT", "443");
 
   claimedAtExit = undefined;
   children = [];
   proxy = startProcess();
+  supervisor = startProcess();
   proxy.once("exit", () => {
     try {
       const { claims } = JSON.parse(readFileSync(join(sharedDir, "local-names.json"), "utf8")) as { claims: { hostname: string }[] };
@@ -164,15 +168,12 @@ describe("when DevFn's release fails", () => {
     fakes.stopProcessGroup.mockRejectedValue(new Error(STOP_FAILED));
     const attached = await attachOwn();
     await expect(attached.release()).rejects.toThrow(RELEASE_FAILED);
-    expect(fakes.stopProcessGroup).toHaveBeenCalledTimes(1);
     expect(proxyRuns()).toBe(true);
     await expectNameClaimed();
   });
 
   it("stops DevFn's supervisor too, which would start the proxy again for the route that is left", async () => {
     const attached = await attachOwn();
-    const supervisor = startProcess();
-    await recordSupervisor(supervisor);
     await expect(attached.release()).rejects.toThrow(RELEASE_FAILED);
     await vi.waitFor(() => expect(runs(supervisor)).toBe(false));
     await expectProxyStoppedBeforeNameWasFree();
@@ -180,8 +181,6 @@ describe("when DevFn's release fails", () => {
 
   it("stops the supervisor also while the proxy is down and waits for its restart", async () => {
     const attached = await attachOwn();
-    const supervisor = startProcess();
-    await recordSupervisor(supervisor);
     const ended = new Promise((resolve) => proxy.once("exit", resolve));
     proxy.kill("SIGKILL");
     await ended;
@@ -192,8 +191,6 @@ describe("when DevFn's release fails", () => {
 
   it("keeps the shared name when the supervisor does not stop", async () => {
     const attached = await attachOwn();
-    const supervisor = startProcess();
-    await recordSupervisor(supervisor);
     const { stopProcessGroup } = await vi.importActual<typeof DevfnProcesses>("@devfn/processes");
     fakes.stopProcessGroup.mockImplementation(async (...args: Parameters<typeof stopProcessGroup>) => {
       if (args[0].pid === supervisor.pid) throw new Error(STOP_FAILED);
@@ -205,36 +202,78 @@ describe("when DevFn's release fails", () => {
     await expectNameClaimed();
   });
 
-  it.each(["proxy-owner.json", "proxy-supervisor.json"])("keeps the shared name when %s cannot be read", async (file) => {
+  it.each([
+    ["is missing", (path: string) => rm(path)],
+    ["cannot be read", (path: string) => writeFile(path, "{")],
+  ])("keeps the shared name when the record of the proxy %s", async (_, damage) => {
     const attached = await attachOwn();
-    await writeFile(join(ownDir, file), "{");
+    await damage(join(ownDir, "proxy-owner.json"));
     await expect(attached.release()).rejects.toThrow(RELEASE_FAILED);
     expect(proxyRuns()).toBe(true);
     await expectNameClaimed();
   });
 
-  it("gives up on a proxy that does not end within the time `serve --stop` waits, and keeps the shared name", async () => {
-    fakes.stopProcessGroup.mockReturnValue(new Promise(() => {}));
+  // DevFn starts the supervisor before it records it, so a supervisor without a record may wait for the routing lock.
+  it.each([
+    ["no record", () => rm(join(ownDir, "proxy-supervisor.json"))],
+    ["an unreadable record", () => writeFile(join(ownDir, "proxy-supervisor.json"), "{")],
+    ["only the record of one that stopped", () => recordSupervisor("stopped")],
+    ["only the record of one that is gone", async () => {
+      const ended = new Promise((resolve) => supervisor.once("exit", resolve));
+      supervisor.kill("SIGKILL");
+      await ended;
+    }],
+  ])("stops the proxy but keeps the shared name when the supervisor left %s", async (_, damage) => {
     const attached = await attachOwn();
-    const startedAt = performance.now();
+    await damage();
     await expect(attached.release()).rejects.toThrow(RELEASE_FAILED);
-    expect(performance.now() - startedAt).toBeLessThan(5_000);
+    expect(proxyRuns()).toBe(false);
     await expectNameClaimed();
   });
 
-  it("leaves the proxy less time to stop after a slow release", async () => {
-    let elapsed = 0;
-    const now = performance.now.bind(performance);
-    vi.spyOn(performance, "now").mockImplementation(() => now() + elapsed);
+  it("frees the shared name without a supervisor when supervision is turned off", async () => {
+    vi.stubEnv("DEVFN_PROXY_SUPERVISOR", "off");
+    const attached = await attachOwn();
+    await rm(join(ownDir, "proxy-supervisor.json"));
+    await expect(attached.release()).rejects.toThrow(RELEASE_FAILED);
+    await expectProxyStoppedBeforeNameWasFree();
+  });
+
+  it("stops waiting within the 5 s of `serve --stop`, but keeps DevFn's lock and the name until the stop has ended", async () => {
+    let endStop = () => {};
+    fakes.stopProcessGroup.mockReturnValue(new Promise<void>((resolve) => { endStop = resolve; }));
     fakes.release.mockImplementation(async () => {
-      elapsed = 3_000;
+      await sleep(3_000);
       throw new Error(RELEASE_FAILED);
     });
     const attached = await attachOwn();
+    const startedAt = performance.now();
     await expect(attached.release()).rejects.toThrow(RELEASE_FAILED);
-    // The usual time to end by itself is 1,500 ms.
-    expect(fakes.stopProcessGroup.mock.calls.map((call: unknown[]) => call[2])).toEqual([600]);
-    await expectProxyStoppedBeforeNameWasFree();
+    expect(performance.now() - startedAt).toBeLessThan(4_800);
+    await expectNameClaimed();
+
+    let nextCommandRan = false;
+    const nextCommand = withRoutingLock(ownDir, async () => { nextCommandRan = true; });
+    await sleep(300);
+    expect(nextCommandRan).toBe(false);
+    endStop();
+    await nextCommand;
+    await vi.waitFor(expectNameFree);
+  }, 20_000);
+
+  it("stops waiting for a route release that does not end, and keeps the shared name", async () => {
+    fakes.release.mockReturnValue(new Promise(() => {}));
+    const stopping = new AbortController();
+    const attached = await attachOwn(stopping.signal);
+    // The time counts from the moment the stop was asked for.
+    const now = performance.now.bind(performance);
+    stopping.abort();
+    vi.spyOn(performance, "now").mockImplementation(() => now() + 3_900);
+    const startedAt = now();
+    await expect(attached.release()).rejects.toThrow("did not stop in time");
+    expect(now() - startedAt).toBeLessThan(2_000);
+    expect(proxyRuns()).toBe(true);
+    await expectNameClaimed();
   });
 
   it("keeps the shared name when the route state cannot be read", async () => {
@@ -290,10 +329,35 @@ describe("when the start fails and DevFn's rollback fails too", () => {
     await expectProxyStoppedBeforeNameWasFree();
   });
 
+  it("needs no supervisor when the route was never committed, because DevFn starts it only afterwards", async () => {
+    fakes.attach.mockImplementation(async () => {
+      await recordAttached();
+      await rm(join(ownDir, "proxy-supervisor.json"));
+      await writeRoutes([]);
+      await writeRoutes([route(OWN, HOSTNAME)], "proxy-routes.pending.json");
+      throw new Error(START_FAILED);
+    });
+    await expect(attachOwn()).rejects.toThrow(START_FAILED);
+    await expectProxyStoppedBeforeNameWasFree();
+  });
+
+  it("keeps the shared name and reports the start error when Caddy started but was never recorded", async () => {
+    fakes.attach.mockImplementation(async () => {
+      await recordAttached();
+      await rm(join(ownDir, "proxy-owner.json"));
+      await rm(join(ownDir, "proxy-supervisor.json"));
+      await writeRoutes([]);
+      await writeRoutes([route(OWN, HOSTNAME)], "proxy-routes.pending.json");
+      throw new Error(START_FAILED);
+    });
+    await expect(attachOwn()).rejects.toThrow(START_FAILED);
+    expect(proxyRuns()).toBe(true);
+    await expectNameClaimed();
+  });
+
   it("keeps the shared name and reports the start error when the proxy does not stop either", async () => {
     fakes.stopProcessGroup.mockRejectedValue(new Error(STOP_FAILED));
     await expect(attachOwn()).rejects.toThrow(START_FAILED);
-    expect(fakes.stopProcessGroup).toHaveBeenCalledTimes(1);
     expect(proxyRuns()).toBe(true);
     await expectNameClaimed();
   });
