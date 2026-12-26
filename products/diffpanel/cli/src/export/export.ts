@@ -1,7 +1,9 @@
-import { randomBytes } from "node:crypto";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { constants } from "node:fs";
+import { copyFile, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { withFileLock } from "@devfn/ports";
 import { isDecisionItem, type ReviewDecisions, type ReviewRequest } from "diffpanel";
 
 // One export, made the same way for `diffpanel export` and the serve endpoint: the review as stored, rendered by the
@@ -115,10 +117,11 @@ export interface WrittenExport {
 
 /**
  * Writes both files into `directory` (made when missing). Each is written under a temporary name in the same folder and
- * renamed into place, so an earlier export of the same revision is replaced file by file, never half written, and a
- * failed write leaves no temporary file behind. The two renames are not one step: if the process stops between them,
- * or two exports of one target overlap, the page may sit beside the source of another export of the same revision;
- * each file is still whole and valid.
+ * renamed into place, so an earlier export of the same revision is never half written, and a failed write leaves no
+ * temporary file behind. A lock per target name, held for the two renames only, keeps the pair of one export together
+ * when another process exports the same target. When the second rename fails, the earlier page is put back, or the new
+ * one is removed when there was none. The renames are still not one step: a process killed between them leaves the page
+ * of one export beside the source of another until the next export replaces both.
  */
 export async function writeExport(
   built: Pick<BuiltExport, "html" | "json" | "files">, directory: string, fs: ExportFileSystem = { writeFile, rename },
@@ -128,13 +131,41 @@ export async function writeExport(
   const entries = [
     { name: built.files.html, data: built.html },
     { name: built.files.json, data: built.json },
-  ].map(({ name, data }) => ({ data, path: join(target, name), temporary: join(target, `.${name}.${randomBytes(6).toString("hex")}.tmp`) }));
+  ].map(({ name, data }) => ({ data, path: join(target, name), temporary: temporaryPath(target, name) }));
+  const [html, json] = entries;
+  const earlier = temporaryPath(target, built.files.html);
+  // A digest, because the lock adds a suffix of its own when it is released, which a long file name leaves no room for.
+  const lock = join(target, `.${createHash("sha256").update(built.files.html).digest("hex").slice(0, 32)}.lock`);
   try {
     for (const { data, temporary } of entries) await fs.writeFile(temporary, data, { flag: "wx", mode: 0o600 });
-    for (const { temporary, path } of entries) await fs.rename(temporary, path);
+    await withFileLock(lock, async () => {
+      const replaces = await copyIfPresent(html!.path, earlier);
+      await fs.rename(html!.temporary, html!.path);
+      try {
+        await fs.rename(json!.temporary, json!.path);
+      } catch (error) {
+        // The first error is the one to report, also when the page cannot be put back.
+        await (replaces ? fs.rename(earlier, html!.path) : rm(html!.path, { force: true })).catch(() => undefined);
+        throw error;
+      }
+    });
   } finally {
-    await Promise.all(entries.map(({ temporary }) => rm(temporary, { force: true })));
+    await Promise.all([...entries.map(({ temporary }) => temporary), earlier].map((path) => rm(path, { force: true })));
   }
-  const [html, json] = entries;
   return { directory: dirname(html!.path), paths: { html: html!.path, json: json!.path } };
+}
+
+function temporaryPath(directory: string, name: string): string {
+  return join(directory, `.${name}.${randomBytes(6).toString("hex")}.tmp`);
+}
+
+/** Copies `from` to the new file `to`; false when there is no `from`. */
+async function copyIfPresent(from: string, to: string): Promise<boolean> {
+  try {
+    await copyFile(from, to, constants.COPYFILE_EXCL);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
 }
