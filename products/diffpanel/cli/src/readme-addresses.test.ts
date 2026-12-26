@@ -16,8 +16,9 @@ describe.each(readmes)("the %s README", (_package, readme) => {
   it("names CONDUCTOR_HOME as a setting that moves the library folder", async () => {
     const naming = (await paragraphs(readme)).filter((paragraph) => paragraph.includes("`CONDUCTOR_HOME`"));
     expect(naming).toHaveLength(1);
-    expect(naming[0]).toContain("`CONDUCTOR_HOME` also moves the library");
-    expect(naming[0]).toContain("`DIFFPANEL_HOME`, which wins when both are set");
+    expect(naming[0]).toContain(
+      "`CONDUCTOR_HOME` also moves the library, like `DIFFPANEL_HOME`, which wins when both are set,",
+    );
     expect(naming[0]).toContain("`http://127.0.0.1:<port>`");
   });
 
