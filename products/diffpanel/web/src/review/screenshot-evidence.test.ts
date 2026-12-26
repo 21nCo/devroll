@@ -1,0 +1,158 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import { createReviewDecisions, type ReviewRequest } from "diffpanel";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Evidence } from "../evidence/model";
+import type { ScreenshotsEvidence } from "../evidence/screenshots/compare/pair";
+import type { Shot } from "../evidence/screenshots/library";
+import type { DecisionClient, StoredReview } from "../lib/api";
+import ReviewScreen from "./ReviewScreen.svelte";
+
+// Synthetic review only: the repository is public.
+const ref = (digit: string) => `sha256:${digit.repeat(64)}`;
+const [BEFORE, AFTER, GONE] = [ref("a"), ref("b"), ref("c")];
+const desktop: Shot = { id: "desktop", label: "Desktop", viewport: { width: 1440, height: 900 }, theme: "light", before: BEFORE, after: AFTER };
+const phone: Shot = { id: "phone", label: "Phone", viewport: { width: 390, height: 844 }, theme: "light", before: BEFORE, after: BEFORE };
+const added: Shot = { id: "added", label: "Settings", viewport: { width: 1440, height: 900 }, before: null, after: AFTER };
+const broken: Shot = { id: "broken", label: "Tablet", viewport: { width: 760, height: 900 }, before: GONE, after: AFTER };
+
+const block = (id: string, extra: Partial<ScreenshotsEvidence> = {}): ScreenshotsEvidence => ({
+  type: "screenshots", id, title: `Sample ${id}`, for: { items: ["one"] }, shots: [desktop, phone], ...extra,
+});
+const link = (label: string): Evidence => ({ type: "link", label, url: "https://example.test/spec" });
+
+const applyDecision = vi.fn<DecisionClient["applyDecision"]>();
+
+function show(evidence: Evidence[]) {
+  const request: ReviewRequest = {
+    schema: "diffpanel.review/1", reviewId: "sample-review", revision: 1, title: "Sample review", ask: "Decide the sample item.",
+    requestedBy: { agent: "sample-agent" }, createdAt: "2026-12-16T09:30:00.000Z", groups: [{ id: "first", title: "First group" }],
+    items: [{
+      id: "one", title: "Sample item", group: "first", summary: "A sample change to a screen.", recommended: "ship",
+      recommendationReason: "The sample is small.", comment: { requiredFor: [] }, basis: [], evidence,
+      actions: [{ id: "ship", kind: "accept", label: "Ship it", outcome: "The sample change ships." }],
+    }],
+  };
+  const decisions = createReviewDecisions(request, "0".repeat(64), []);
+  applyDecision.mockResolvedValue(decisions);
+  const review: StoredReview = { request, decisions, progress: [], replies: [], cursor: 1 };
+  return render(ReviewScreen, { review, client: { applyDecision }, onreload: () => {}, onupdate: () => {} });
+}
+
+const cards = () => screen.getAllByRole("region", { name: /^Screenshots: / });
+const tab = (name: string | RegExp) => within(screen.getByRole("group", { name: "Viewports" })).getByRole("button", { name });
+const mode = (name: string) => screen.findByRole("button", { name });
+const pressed = (element: HTMLElement) => element.getAttribute("aria-pressed");
+
+let fetched: string[];
+beforeEach(() => {
+  fetched = [];
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    const query = new URL(path, "https://example.test").searchParams;
+    const [before, after] = [query.get("before"), query.get("after")];
+    fetched.push(`${before} ${after}`);
+    if (before === GONE) return new Response(null, { status: 404 });
+    return Response.json({
+      beforeSize: { width: 144, height: 90 }, afterSize: { width: 144, height: 90 }, width: 144, height: 90,
+      changedPixels: before === after ? 0 : 1296, totalPixels: 12960, areas: [],
+    });
+  }));
+});
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+it("shows one card in the evidence list, in the order the agent sent", async () => {
+  show([link("First source"), block("checkout"), link("Second source")]);
+  await mode("Slider");
+  const [card, ...others] = cards();
+  expect(others).toEqual([]);
+  const evidence = screen.getByRole("region", { name: "Evidence" });
+  expect(evidence.contains(card!)).toBe(true);
+  const [first, second] = ["First source", "Second source"].map((name) => within(evidence).getByRole("link", { name }));
+  expect(first!.compareDocumentPosition(card!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(card!.compareDocumentPosition(second!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it("shows a card per block, each with its own viewport", async () => {
+  show([block("option A"), block("option B")]);
+  const [a, b] = cards();
+  expect(cards().map((card) => card.getAttribute("aria-label"))).toEqual(["Screenshots: Sample option A", "Screenshots: Sample option B"]);
+  await fireEvent.click(within(a!).getByRole("button", { name: /^Phone/ }));
+  expect(pressed(within(a!).getByRole("button", { name: /^Phone/ }))).toBe("true");
+  expect(pressed(within(b!).getByRole("button", { name: /^Desktop/ }))).toBe("true");
+});
+
+it("opens in Slider, whatever mode was picked last, and offers the other modes and Mark changes", async () => {
+  localStorage.setItem("diffpanel:screenshot-compare-mode", "onion");
+  show([block("checkout")]);
+  expect(pressed(await mode("Slider"))).toBe("true");
+  expect(screen.getByRole("slider", { name: "Divider between before and after" })).toBeTruthy();
+  await fireEvent.click(await mode("Mark changes"));
+  expect(pressed(await mode("Mark changes"))).toBe("true");
+  for (const name of ["Side by side", "Toggle", "Onion skin", "Changes"]) {
+    await fireEvent.click(await mode(name));
+    expect(pressed(await mode(name))).toBe("true");
+  }
+});
+
+it("opens in the mode its block sets", async () => {
+  show([block("checkout", { mode: "toggle" })]);
+  expect(pressed(await mode("Toggle"))).toBe("true");
+  expect(pressed(await mode("Slider"))).toBe("false");
+});
+
+it("switches viewports by tab and by [ and ], and loads each comparison once", async () => {
+  show([block("checkout")]);
+  await screen.findByAltText("Desktop, before");
+  await waitFor(() => expect(tab("Phone Same")).toBeTruthy());
+  await fireEvent.click(tab(/^Phone/));
+  expect(await screen.findByAltText("Phone, before")).toBeTruthy();
+  expect(screen.queryByAltText("Desktop, before")).toBeNull();
+  await fireEvent.keyDown(tab(/^Phone/), { key: "]" });
+  expect(pressed(tab(/^Desktop/))).toBe("true");
+  expect(document.activeElement).toBe(tab(/^Desktop/));
+  await fireEvent.keyDown(tab(/^Desktop/), { key: "[" });
+  expect(pressed(tab(/^Phone/))).toBe("true");
+  expect(document.activeElement).toBe(tab(/^Phone/));
+  expect(fetched.sort()).toEqual([`${BEFORE} ${BEFORE}`, `${BEFORE} ${AFTER}`].sort());
+});
+
+it("marks each tab as changed, same, new or missing before it is opened", async () => {
+  const { container } = show([block("checkout", { shots: [desktop, phone, added, broken] })]);
+  await waitFor(() => expect(tab("Desktop Changed")).toBeTruthy());
+  await waitFor(() => expect(tab("Phone Same")).toBeTruthy());
+  expect(tab("Settings New")).toBeTruthy();
+  expect(tab("Tablet")).toBeTruthy();
+  await fireEvent.error(container.querySelector(`img[hidden][src="/api/assets/${encodeURIComponent(GONE)}"]`)!);
+  expect(tab("Tablet Missing")).toBeTruthy();
+  expect(pressed(tab("Desktop Changed"))).toBe("true");
+});
+
+it("tells tabs with the same label apart", async () => {
+  show([block("checkout", { shots: [desktop, { ...desktop, id: "dark", theme: "dark" }, phone] })]);
+  await mode("Slider");
+  expect(tab(/^Desktop · light/)).toBeTruthy();
+  expect(tab(/^Desktop · dark/)).toBeTruthy();
+  expect(tab(/^Phone/)).toBeTruthy();
+  cleanup();
+
+  show([block("checkout", { shots: [{ ...desktop, state: "Empty cart" }, { ...desktop, id: "full", state: "Full cart" }, phone] })]);
+  await mode("Slider");
+  expect(tab(/^Empty cart/)).toBeTruthy();
+  expect(tab(/^Full cart/)).toBeTruthy();
+});
+
+it("shows a placeholder for a missing image and still takes the decision", async () => {
+  const { container } = show([block("checkout", { shots: [broken] })]);
+  await fireEvent.error(container.querySelector(`img[hidden][src="/api/assets/${encodeURIComponent(GONE)}"]`)!);
+  expect(screen.getByText("The before image is missing from the library")).toBeTruthy();
+  expect(screen.getByText(GONE)).toBeTruthy();
+  expect(screen.getByAltText("Tablet, after")).toBeTruthy();
+  const bar = screen.getByRole("group", { name: /^Decision for/ });
+  await fireEvent.click(within(bar).getByRole("button", { name: /Ship it/ }));
+  expect(applyDecision).toHaveBeenCalledWith("sample-review", 1, expect.objectContaining({ type: "decide", itemId: "one", actionId: "ship" }));
+});

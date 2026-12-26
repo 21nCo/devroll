@@ -1,13 +1,19 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
+  import Segments from "../../shell/Segments.svelte";
   import { plural } from "../../submit/model";
   import Compare from "./compare/Compare.svelte";
   import { imageHref, isChanged, libraryPair, type CompareMode, type ScreenshotsEvidence } from "./compare/pair";
-  import { loadDiff, rememberMode, rememberedMode, shotDetails, shotKey, type LibraryDiff } from "./library";
+  import { loadDiff, rememberMode, rememberedMode, shotDetails, shotKey, tabLabels, type LibraryDiff, type Shot } from "./library";
   import ScreenshotSide from "./ScreenshotSide.svelte";
 
-  let { block }: { block: ScreenshotsEvidence } = $props();
+  let { block, switcher = "strip" }: {
+    block: ScreenshotsEvidence;
+    /** Tabs above the images, as in a decision review, which also opens in Slider and caps the image height. */
+    switcher?: "strip" | "tabs";
+  } = $props();
+  const tabs = $derived(switcher === "tabs");
 
   // The screenshot viewer uses the local daemon. The standalone HTML export has its own rendering path.
   let interactive = $state(false);
@@ -25,16 +31,16 @@
   const after = $derived(shot?.after);
   const label = $derived(shot?.label ?? "");
   let result = $state.raw<{ key: string; diff: LibraryDiff | null }>();
-  const diff = $derived(result?.key === key ? result?.diff : undefined);
+  const compared = new SvelteMap<string, LibraryDiff>();
+  const diff = $derived(key ? compared.get(key) ?? (result?.key === key ? result.diff : undefined) : undefined);
   const pair = $derived(diff && before && after
     ? libraryPair(label, { ref: before, ...diff.beforeSize }, { ref: after, ...diff.afterSize }, diff)
     : null);
-  const compared = new SvelteMap<string, LibraryDiff>();
   const missingImages = new SvelteSet<string>();
   const missing = $derived((!!before && missingImages.has(before)) || (!!after && missingImages.has(after)));
 
   $effect(() => {
-    if (!key || !before || !after) return;
+    if (!key || !before || !after || untrack(() => compared.has(key))) return;
     const current = key;
     const controller = new AbortController();
     void loadDiff(before, after, controller.signal).then((nextDiff) => {
@@ -46,6 +52,37 @@
     });
     return () => controller.abort();
   });
+
+  // Every tab says whether its shot changed, so the other comparisons load too: one at a time, the open one last,
+  // because the effect above already loads it. The list is a string, so a refresh with the same shots starts nothing.
+  const tabPairs = $derived(JSON.stringify(tabs && block.shots.length > 1 ? block.shots.filter((view) => view.before && view.after) : []));
+  $effect(() => {
+    const open = untrack(() => key);
+    const views = (JSON.parse(tabPairs) as Shot[]).sort((a, b) => Number(shotKey(a) === open) - Number(shotKey(b) === open));
+    const controller = new AbortController();
+    void (async () => {
+      for (const view of views) {
+        if (controller.signal.aborted) return;
+        if (untrack(() => compared.has(shotKey(view)))) continue;
+        const loaded = await loadDiff(view.before!, view.after!, controller.signal).catch(() => null);
+        if (loaded && !controller.signal.aborted) compared.set(shotKey(view), loaded);
+      }
+    })();
+    return () => controller.abort();
+  });
+
+  const labels = $derived(tabLabels(block.shots));
+  const tabOptions = $derived(block.shots.map(({ id }, index) => ({ id, label: labels[index]! })));
+  /** The images to check for a missing file. Tabs check every shot, for their dots; the filmstrip has thumbnails. */
+  const sources = $derived([...new Set((tabs ? block.shots : shot ? [shot] : []).flatMap((view) => [view.before, view.after]))]);
+
+  function statusOf(view: Shot): "Missing" | "New" | "Removed" | "Changed" | "Same" | undefined {
+    if ((view.before && missingImages.has(view.before)) || (view.after && missingImages.has(view.after))) return "Missing";
+    if (!view.before) return "New";
+    if (!view.after) return "Removed";
+    const comparedDiff = compared.get(shotKey(view));
+    return comparedDiff && (isChanged(comparedDiff, block.threshold) ? "Changed" : "Same");
+  }
 
   function pickMode(next: CompareMode | undefined) {
     if (!next) return;
@@ -78,13 +115,30 @@
     </header>
     <div class="body">
       {#if block.caption}<p class="muted sm">{block.caption}</p>{/if}
+      {#if tabs && block.shots.length > 1}
+        <div class="tabs" bind:this={strip}>
+          <Segments label="Viewports" options={tabOptions} value={shot.id} onpick={(id) => (selectedId = id)}>
+            {#snippet marker(id)}
+              {@const status = statusOf(block.shots.find((view) => view.id === id)!)}
+              {#if status}
+                {" "}<span class="dot" class:same={status === "Same"} class:missing={status === "Missing"} title={status} aria-hidden="true"></span><span class="sr">{status}</span>
+              {/if}
+            {/snippet}
+          </Segments>
+        </div>
+      {/if}
       <p class="xs muted"><strong>{shot.label}</strong> · {shotDetails(shot)}</p>
-      {#if pair && !missing}
+      {#if tabs || (pair && !missing)}
         <!-- A stored diff can outlive either image. Check both sources even in modes that draw only one. -->
-        {#each new Set([before, after]) as ref (ref)}
+        {#each sources as ref (ref)}
           {#if ref}<img src={imageHref(ref)} alt="" hidden onerror={() => missingImages.add(ref)} />{/if}
         {/each}
-        <Compare {pair} threshold={block.threshold} bind:mode={() => pickedMode ?? block.mode ?? rememberedMode(), pickMode} bind:marked />
+      {/if}
+      {#if pair && !missing}
+        <div class="shown" class:capped={tabs} style:--ratio={pair.diff.width / pair.diff.height}>
+          <Compare {pair} threshold={block.threshold}
+            bind:mode={() => pickedMode ?? block.mode ?? (tabs ? "slider" : rememberedMode()), pickMode} bind:marked />
+        </div>
       {:else if before && after && !missing && diff === undefined}
         <p class="loading xs muted" role="status">Loading comparison…</p>
       {:else}
@@ -92,7 +146,7 @@
           <p class="xs muted">Comparison unavailable</p>
         {/if}
         {#key key}
-          <div class="sides">
+          <div class="sides" class:capped={tabs}>
             {#each sides as side}
               {@const ref = side === "Before" ? before : after}
               <ScreenshotSide {side} label={shot.label} ref={ref ?? null} missing={!!ref && missingImages.has(ref)}
@@ -102,14 +156,11 @@
         {/key}
       {/if}
 
-      {#if block.shots.length > 1}
+      {#if !tabs && block.shots.length > 1}
         <div class="strip" role="group" aria-label="Viewports and themes" bind:this={strip}>
           {#each block.shots as view (view.id)}
-            {@const missing = (view.before && missingImages.has(view.before)) || (view.after && missingImages.has(view.after))}
             {@const thumbnail = [view.after, view.before].find((ref) => ref && !missingImages.has(ref))}
-            {@const comparedDiff = compared.get(shotKey(view))}
-            {@const status = missing ? "Missing" : !view.before ? "New" : !view.after ? "Removed"
-              : comparedDiff && (isChanged(comparedDiff, block.threshold) ? "Changed" : "Same")}
+            {@const status = statusOf(view)}
             <button type="button" class="thumb" aria-pressed={shot.id === view.id} onclick={() => (selectedId = view.id)}>
               <span class="preview" aria-hidden="true">
                 {#if thumbnail}
@@ -118,12 +169,14 @@
               </span>
               <span class="name xs">
                 <strong>{view.label}</strong>
-                {#if status}<span class="chip" class:warn={missing} class:ok={status === "Same"}>{status}</span>{/if}
+                {#if status}<span class="chip" class:warn={status === "Missing"} class:ok={status === "Same"}>{status}</span>{/if}
               </span>
               <span class="xs muted">{shotDetails(view)}</span>
             </button>
           {/each}
         </div>
+      {/if}
+      {#if block.shots.length > 1}
         <p class="xs muted"><kbd>[</kbd> <kbd>]</kbd> Previous or next view</p>
       {/if}
     </div>
@@ -137,6 +190,16 @@
   p { margin: 0; }
   .loading { padding: 16px 0; }
   .sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .shown { min-width: 0; }
+  /* An image keeps its shape, so its height is capped through its width. The labels at its ends follow it. */
+  .capped { --cap: min(360px, 50vh); }
+  .shown.capped :global(:is(.stack, .ends, .compare > .frame, .sides > figure)) { width: 100%; max-width: calc(var(--cap) * var(--ratio)); margin-inline: auto; }
+  .sides.capped :global(img) { max-height: var(--cap); }
+  .tabs { min-width: 0; }
+  .tabs :global(button) { height: auto; min-height: 24px; }
+  .dot { display: inline-block; width: 6px; height: 6px; margin-left: 3px; border-radius: 50%; vertical-align: middle; background: var(--dp-accent); }
+  .dot.same { background: var(--dp-ok); }
+  .dot.missing { background: var(--dp-warn); }
   .strip { display: flex; align-items: stretch; gap: 8px; min-width: 0; padding: 3px; overflow-x: auto; }
   .thumb { display: grid; align-content: start; gap: 4px; width: 168px; max-width: 85%; flex: none; padding: 4px; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); background: var(--dp-card); color: var(--dp-fg); text-align: left; cursor: pointer; }
   .thumb:hover { border-color: var(--dp-border-strong); }

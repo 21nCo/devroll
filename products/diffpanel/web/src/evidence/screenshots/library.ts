@@ -32,7 +32,22 @@ export function shotDetails({ viewport, theme, state }: Shot): string {
   return [`${viewport.width}×${viewport.height}`, theme, state].filter(Boolean).join(" · ");
 }
 
-/** Fetch only the selected comparison. A missing diff still leaves the individual sides to show. */
+/** One tab label per shot. Shots that share a label are told apart by their state alone, or by theme, state or size. */
+export function tabLabels(shots: readonly Shot[]): string[] {
+  const details: ((shot: Shot) => string | undefined)[] = [
+    ({ theme }) => theme, ({ state }) => state, ({ viewport }) => `${viewport.width}×${viewport.height}`,
+  ];
+  const isOwnState = ({ state }: Shot) => !!state && shots.filter((other) => other.state === state || other.label === state).length === 1;
+  return shots.map((shot) => {
+    const twins = shots.filter(({ label }) => label === shot.label);
+    if (twins.length === 1) return shot.label;
+    if (twins.every(isOwnState)) return shot.state!;
+    const tell = details.find((detail) => twins.every(detail) && new Set(twins.map(detail)).size === twins.length);
+    return `${shot.label} · ${(tell ?? shotDetails)(shot)}`;
+  });
+}
+
+/** Fetch one comparison. A missing diff still leaves the individual sides to show. */
 export async function loadDiff(before: string, after: string, signal: AbortSignal): Promise<LibraryDiff | null> {
   const response = await fetch(`/api/assets/diff.json?${new URLSearchParams({ before, after })}`, { signal });
   if (response.status === 404) return null;

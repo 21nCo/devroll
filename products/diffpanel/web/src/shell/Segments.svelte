@@ -1,16 +1,20 @@
 <!-- A labelled row of buttons that picks one of a few options. -->
 <script lang="ts" generics="Id extends string">
-  let { label, options, value, onpick }: {
+  import type { Snippet } from "svelte";
+
+  let { label, options, value, onpick, marker }: {
     label: string;
     options: readonly { id: Id; label: string }[];
     value: Id;
     onpick: (id: Id) => void;
+    /** Drawn after an option's label, such as a status dot. */
+    marker?: Snippet<[Id]>;
   } = $props();
 </script>
 
 <div class="seg" role="group" aria-label={label}>
   {#each options as option (option.id)}
-    <button type="button" aria-pressed={value === option.id} onclick={() => onpick(option.id)}>{option.label}</button>
+    <button type="button" aria-pressed={value === option.id} onclick={() => onpick(option.id)}>{option.label}{@render marker?.(option.id)}</button>
   {/each}
 </div>
 

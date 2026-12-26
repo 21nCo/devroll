@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { ComponentProps } from "svelte";
   import Icon from "../shell/Icon.svelte";
   import CodeBlock from "./CodeBlock.svelte";
   import DiffBlock from "./DiffBlock.svelte";
@@ -7,11 +8,13 @@
   import Screenshots from "./screenshots/Screenshots.svelte";
   import SequenceDiagram from "./SequenceDiagram.svelte";
 
-  let { evidence, repository, label = "Evidence" }: {
+  let { evidence, repository, label = "Evidence", switcher }: {
     evidence: readonly Evidence[];
     repository?: string;
     /** The heading above the blocks; null leaves it out, as inside a report, where each block stands alone. */
     label?: string | null;
+    /** How a screenshots block moves between its viewports; decision reviews use tabs. */
+    switcher?: ComponentProps<typeof Screenshots>["switcher"];
   } = $props();
 </script>
 
@@ -28,7 +31,7 @@
       {:else if entry.type === "issues"}
         <IssueList issues={entry} />
       {:else if entry.type === "screenshots"}
-        {#key entry.id}<Screenshots block={entry} />{/key}
+        {#key entry.id}<Screenshots block={entry} {switcher} />{/key}
       {:else if entry.type === "link"}
         {@const href = safeHref(entry.url)}
         <div class="link sm" data-evidence="link">
