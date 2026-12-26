@@ -36,7 +36,6 @@ export function buildCliLaunch(input: LaunchInput): Launch {
   assertScope(input);
   if (Object.keys(input).some((name) => !OPTIONS.has(name))) invalidLaunch();
   const { kind, platform, cwd, permission, version, prompt, model = "", delivery, effort, resume } = input;
-  if (platform === "win32") throw new HarnessError("HARNESSFN_UNSUPPORTED_PLATFORM", "Windows CLI launches are not qualified.");
   assertDirectory(platform, cwd);
   if (!checkCliVersion(version, cliRange(kind, "one-shot")).ok) invalidLaunch();
   const codex = kind === "codex";

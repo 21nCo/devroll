@@ -95,6 +95,12 @@ Hosts that supervise their own processes can opt into `@harnessfn/core/protocol`
 
 Run the returned arguments without a shell. Prompts in argv are visible in process listings. Codex also supports stdin. The host enforces OS argument limits, owns teardown and protects native records. Feed stdout bytes to `createCliParser`, stop on parser failure and call `finish` with the actual exit. Completion requires a successful terminal record and clean exit. Hosts using `normalizeRecord` directly must cap each line at 1 MiB before decoding and enforce completion themselves.
 
+## Owned one-shot turns
+
+Import `startOwnedTurn` and `createCliQueue` from `@harnessfn/core/owned` to opt into bounded, single-reader events and strict one-shot completion. Supply a `ProcessOwner` that prepares a gated process, cleans up failed preparation and stops the whole tree. Persist its opaque proof and recheck permission in `persistAndCheck`. The owner must check cancellation at release, deliver stdin only after authorization and finish output before resolving `exited`. Windows requires an explicit owner that creates suspended processes and assigns them to a Job before release.
+
+Leaving the event stream cancels the turn. Overflow preserves the accepted prefix. Always await the separate `result`, even without a reader. Keep exit details private. On `owner-unknown`, retain the proof and reserve the slot until the host reconciles ownership. Existing session factories are unchanged.
+
 ## Writing an adapter
 
 `AgentKind` is an open string, so another CLI needs only an adapter: an object with a `kind`, `capabilities`, a `description`, `probe` and `start`. Nothing in this package has to change. `@harnessfn/core/kit` exports what the two built-in adapters are made of, and `src/example-adapter.ts` (`@harnessfn/core/example`) is a complete adapter for a made-up CLI in about 200 lines.
