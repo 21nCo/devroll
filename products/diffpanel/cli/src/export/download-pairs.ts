@@ -6,49 +6,47 @@ import type { BuiltExport, ExportRequest } from "./export.js";
 const MAX_PAIRS = 4;
 const MAX_AGE_MS = 10 * 60_000;
 
-interface Pair {
+interface FinishedPair {
   built: Promise<BuiltExport>;
-  /** Set when the build is done. Until then the pair stays, so that its other request never starts a second build. */
-  finished?: {
-    /** The age of the pair counts from here. */
-    at: number;
-    /** Frees the memory when nobody asks again. */
-    timer: NodeJS.Timeout;
-  };
+  /** When the build was done. The age of the pair counts from here. */
+  at: number;
+  /** Frees the memory when nobody asks again. */
+  timer: NodeJS.Timeout;
 }
 
 export class DownloadPairs {
-  readonly #pairs = new Map<string, Pair>();
+  /** A running build stays for its pair, so that the other request never starts a second one. */
+  readonly #building = new Map<string, Promise<BuiltExport>>();
+  /** The oldest first. Only these count toward the limit. */
+  readonly #finished = new Map<string, FinishedPair>();
 
   /** The export this pair ID already has for this review, revision and report, or the one `build` makes. */
   get(pairId: string, { reviewId, revision, reportId }: ExportRequest & { revision: number }, now: () => Date, build: () => Promise<BuiltExport>): Promise<BuiltExport> {
     const key = JSON.stringify([pairId, reviewId, revision, reportId ?? null]);
-    const kept = this.#pairs.get(key);
+    const running = this.#building.get(key);
+    if (running) return running;
+    const kept = this.#finished.get(key);
     if (kept) {
-      if (!kept.finished) return kept.built;
       // Timers stand still while the computer sleeps, so the age decides. A clock set back also ends the pair.
-      const age = now().getTime() - kept.finished.at;
+      const age = now().getTime() - kept.at;
       if (age >= 0 && age < MAX_AGE_MS) return kept.built;
-      this.#drop(key, kept);
+      this.#drop(key);
     }
-    const pair: Pair = { built: build() };
-    this.#pairs.set(key, pair);
-    pair.built.then(() => this.#finish(key, pair, now().getTime()), () => this.#drop(key, pair));
-    return pair.built;
+    const built = build();
+    this.#building.set(key, built);
+    built.then(() => this.#finish(key, built, now().getTime()), () => this.#building.delete(key));
+    return built;
   }
 
-  /** Counts the pair among the finished ones, as the newest, and lets the oldest of them go when there are too many. */
-  #finish(key: string, pair: Pair, at: number): void {
-    if (this.#pairs.get(key) !== pair) return;
-    pair.finished = { at, timer: setTimeout(() => this.#drop(key, pair), MAX_AGE_MS).unref() };
-    this.#pairs.delete(key);
-    this.#pairs.set(key, pair);
-    const finished = [...this.#pairs].filter(([, entry]) => entry.finished);
-    if (finished.length > MAX_PAIRS) this.#drop(...finished[0]!);
+  /** Moves the pair to the finished ones, as the newest, and lets the oldest of them go when there are too many. */
+  #finish(key: string, built: Promise<BuiltExport>, at: number): void {
+    this.#building.delete(key);
+    this.#finished.set(key, { built, at, timer: setTimeout(() => this.#drop(key), MAX_AGE_MS).unref() });
+    if (this.#finished.size > MAX_PAIRS) this.#drop(this.#finished.keys().next().value!);
   }
 
-  #drop(key: string, pair: Pair): void {
-    clearTimeout(pair.finished?.timer);
-    if (this.#pairs.get(key) === pair) this.#pairs.delete(key);
+  #drop(key: string): void {
+    clearTimeout(this.#finished.get(key)?.timer);
+    this.#finished.delete(key);
   }
 }

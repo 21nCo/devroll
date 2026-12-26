@@ -51,6 +51,10 @@
     link.href = downloadUrl(format, pair);
     setTimeout(() => link.setAttribute("href", downloadUrl(format)));
   }
+  /** The middle button follows a link too, but sends `auxclick` in place of `click`. The right button sends it as well. */
+  function auxDownload(event: MouseEvent & { currentTarget: HTMLAnchorElement }, format: "html" | "json") {
+    if (event.button === 1) download(event, format);
+  }
 
   let sheet: HTMLElement | undefined = $state();
   let mounted = false;
@@ -184,14 +188,14 @@
         <div class="sm mono" data-testid="html-name">{plan.files.html}</div>
         <div class="xs muted">Opens in any browser without Diffpanel: styles and fonts are inside the file{choice === "review" ? ", and links between reports stay in the page" : ""}.</div>
       </div>
-      <a class="btn sm" href={downloadUrl("html")} onclick={(event) => download(event, "html")} download={plan.files.html}>Download HTML</a>
+      <a class="btn sm" href={downloadUrl("html")} onclick={(event) => download(event, "html")} onauxclick={(event) => auxDownload(event, "html")} download={plan.files.html}>Download HTML</a>
     </div>
     <div class="file">
       <div class="grow">
         <div class="sm mono" data-testid="json-name">{plan.files.json}</div>
         <div class="xs muted">The source: {choice === "review" ? "the request, the decisions and the report receipts" : "this report, its receipt and the decisions it shows"} as they are now.</div>
       </div>
-      <a class="btn sm" href={downloadUrl("json")} onclick={(event) => download(event, "json")} download={plan.files.json}>Download JSON</a>
+      <a class="btn sm" href={downloadUrl("json")} onclick={(event) => download(event, "json")} onauxclick={(event) => auxDownload(event, "json")} download={plan.files.json}>Download JSON</a>
     </div>
     <p class="xs muted">{plural(plan.reports, "report")}{plan.decisions ? `, ${plural(plan.decisions, "decision")} with their state at export` : ""}. Revision {revision}.</p>
   </section>

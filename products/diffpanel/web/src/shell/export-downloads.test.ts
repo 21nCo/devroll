@@ -11,7 +11,8 @@ const bundle = monday as unknown as ReviewRequest;
 const ID = bundle.reviewId;
 const REPORT = "build-health";
 
-// jsdom cannot follow a link. The address is read when the click's handlers have run, as a browser does.
+// jsdom cannot follow a link. The address is read when the click's handlers have run, as a browser does. The middle
+// button sends `auxclick`.
 let requested: string | null;
 const stay = (event: Event) => {
   requested = (event.target as Element).closest("a")?.getAttribute("href") ?? null;
@@ -21,10 +22,12 @@ const stay = (event: Event) => {
 beforeEach(() => {
   requested = null;
   window.addEventListener("click", stay);
+  window.addEventListener("auxclick", stay);
 });
 afterEach(() => {
   cleanup();
   window.removeEventListener("click", stay);
+  window.removeEventListener("auxclick", stay);
   history.replaceState(null, "", "/");
 });
 
@@ -79,6 +82,22 @@ describe("the download links of an open Export sheet", () => {
     const again = (await clicked(await openSheet(), "HTML")).get("pair");
     expect(again).toMatch(/^[A-Za-z0-9-]{1,64}$/);
     expect(again).not.toBe(pair);
+  });
+
+  it("carry the same pair ID for a middle click, and none for a right click", async () => {
+    open(bundle, REPORT);
+    const dialog = await openSheet();
+    const pair = (await clicked(dialog, "HTML")).get("pair")!;
+    expect(pair).toMatch(/^[A-Za-z0-9-]{1,64}$/);
+    for (const format of ["HTML", "JSON"] as const) {
+      const link = within(dialog).getByRole("link", { name: `Download ${format}` });
+      const drawn = address(dialog, format);
+      await fireEvent(link, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 2 }));
+      expect(requested).toBe(drawn);
+      await fireEvent(link, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }));
+      expect(new URL(requested!, "http://localhost").searchParams.getAll("pair")).toEqual([pair]);
+      await waitFor(() => expect(address(dialog, format)).toBe(drawn));
+    }
   });
 
   it("name a report with a very long ID by its place in the revision", async () => {

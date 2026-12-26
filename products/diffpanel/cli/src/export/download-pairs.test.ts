@@ -82,6 +82,12 @@ async function changeReview(to = LATER): Promise<void> {
   time = to;
 }
 
+/** Handles a failure from the start, so one that comes while the test waits for something else is still the test's own. */
+function early<T>(work: Promise<T>): Promise<T> {
+  work.catch(() => {});
+  return work;
+}
+
 async function refusal(query: string): Promise<{ status: number; code: string }> {
   const response = await call(`export?${query}`);
   return { status: response.status, code: (await response.json() as { error: { code: string } }).error.code };
@@ -134,7 +140,7 @@ describe("the two downloads of one pair", () => {
     const held = new Promise<void>((resolve) => { release = resolve; });
     gate = () => held;
     const asked = vi.spyOn(DownloadPairs.prototype, "get");
-    const both = Promise.all([html("pair=sheet-1"), json("pair=sheet-1")]);
+    const both = early(Promise.all([html("pair=sheet-1"), json("pair=sheet-1")]));
     try {
       // Both requests are at the pair before the first build may finish.
       await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(2), 5_000);
@@ -160,13 +166,13 @@ describe("the two downloads of one pair", () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });
     gate = () => held;
-    const page = html("pair=sheet-1");
+    const page = early(html("pair=sheet-1"));
     try {
       await vi.waitFor(() => expect(builds).toBe(1), 5_000);
       gate = async () => {};
       for (const pair of [2, 3, 4, 5]) await html(`pair=sheet-${pair}`);
       const asked = vi.spyOn(DownloadPairs.prototype, "get");
-      const source = json("pair=sheet-1");
+      const source = early(json("pair=sheet-1"));
       try {
         await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(1), 5_000);
       } finally {
