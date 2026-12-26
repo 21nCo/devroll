@@ -4,8 +4,12 @@ import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { crc32 } from "node:zlib";
 import {
+  acknowledgeRequestSchema,
   assertSafeId,
   attachmentFileName,
+  eventDeliverySchema,
+  eventKeySchema,
+  feedbackDelivery,
   feedbackDraftSchema,
   feedbackListQuerySchema,
   feedbackSchema,
@@ -13,11 +17,16 @@ import {
   InvalidMessageError,
   isSafeId,
   iterbarLayout,
+  markDeliveredRequestSchema,
   MAX_ATTACHMENT_BYTES,
   parseMessage,
   parseMessageJson,
+  replyEventKey,
   replySchema,
+  SCHEMA_VERSION,
   type AttachmentRef,
+  type EventDelivery,
+  type EventRef,
   type EvidenceAttachment,
   type Feedback,
   type FeedbackDraft,
@@ -36,7 +45,7 @@ import {
   iterbarPaths,
 } from "@iterbar/core/node";
 import { errnoCode, IterbarStoreError } from "./errors.js";
-import { createFileAtomic, renameDirectory, syncDirectory, writeFileAtomic, writeNewFile } from "./files.js";
+import { assertLinkedInside, assertNotLinked, CONTROL_RUNS_FILE, createFileAtomic, isLinked, renameDirectory, replaceFileAtomic, syncDirectory, writeFileAtomic, writeNewFile } from "./files.js";
 import { formatId, formatTimestamp, StoreClock } from "./ids.js";
 import { acquireStoreLock, type StoreLockHandle } from "./lock.js";
 
@@ -49,6 +58,17 @@ export interface FeedbackFiles {
 }
 
 export interface CreateOptions {
+  readonly announce?: (feedback: Feedback) => void;
+}
+
+/** One event's stored delivery state after a delivery or acknowledgement mark. */
+export interface MarkedEvent {
+  readonly feedbackId: string;
+  readonly key: string;
+  readonly delivery: EventDelivery;
+}
+
+export interface DeliveryMarkOptions {
   readonly announce?: (feedback: Feedback) => void;
 }
 
@@ -119,6 +139,24 @@ export interface FeedbackStore {
    * before a later write fails is still announced.
    */
   setBatchSize(batchId: string, size: number, options?: { readonly announce?: (feedback: Feedback) => void }): Promise<Feedback[]>;
+  /**
+   * Marks events as received by `deliveredTo`, through the single write queue. Keeps each event's first `deliveredAt`
+   * and records `deliveredTo` as the last agent to receive it. Skips events whose item or event does not exist.
+   * `options.announce` is called once a change is visible (even if flushing it fails), or on retry if the first
+   * attempt could not announce it.
+   */
+  markDelivered(
+    events: readonly EventRef[],
+    deliveredTo: ReplyAuthor["name"],
+    options?: DeliveryMarkOptions,
+  ): Promise<MarkedEvent[]>;
+  /**
+   * Marks events as acknowledged, for all agents, through the single write queue. Keeps each event's first
+   * `acknowledgedAt`, persisting a legacy handled item's implied acknowledgement when confirmed. Skips events whose
+   * item or event does not exist. `options.announce` is called once a change is visible (even if flushing it fails),
+   * or on retry if the first attempt could not announce it.
+   */
+  acknowledge(events: readonly EventRef[], options?: DeliveryMarkOptions): Promise<MarkedEvent[]>;
   /** Deletes an item and its attachments; throws `not_found` when it does not exist. */
   delete(feedbackId: string): Promise<void>;
   /**
@@ -128,7 +166,10 @@ export interface FeedbackStore {
   deleteAll(): Promise<{ deleted: string[]; failed: string[]; leftover: string[] }>;
   /** Waits for pending writes, then releases the lock. Idempotent. */
   close(): Promise<void>;
-  /** Throws `lock_lost` unless this process still holds the store lock, `store_closed` once the store is closed. */
+  /**
+   * Throws `lock_lost` unless this process still holds the store lock, `store_closed` once the store is closed, and
+   * `corrupt_store` when a store folder or the run log is a refused link.
+   */
   assertHeld(): Promise<void>;
 }
 
@@ -151,17 +192,42 @@ async function statOrNull(path: string): Promise<BigIntStats | null | undefined>
   return stat(path, { bigint: true }).catch((error: unknown) => (errnoCode(error) === "ENOENT" ? null : undefined));
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Keeps well-formed unrelated entries that the reader hid before the first delivery write. */
+function initialDelivery(raw: unknown, delivery: Record<string, EventDelivery>): Record<string, unknown> {
+  if (!isRecord(raw)) return { ...delivery };
+  const unrelated = Object.entries(raw).filter(([key, entry]) => (
+    eventKeySchema.safeParse(key).success && eventDeliverySchema.safeParse(entry).success
+  ));
+  return { ...Object.fromEntries(unrelated), ...delivery };
+}
+
 function sameFile(a: BigIntStats, b: BigIntStats | null | undefined): boolean {
   return b !== null && b !== undefined && a.dev === b.dev && a.ino === b.ino;
 }
 
 const PNG_SIGNATURE = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
 
-async function ensureDirectory(path: string): Promise<void> {
+/**
+ * The project root may be reached through a link. Links at `.iterbar/` or its run log must resolve inside the project.
+ * The tmp and feedback folders must be real directories.
+ */
+async function assertStoreNotLinked(paths: IterbarPaths): Promise<void> {
+  await assertLinkedInside(paths.projectRoot, paths.directory);
+  await assertNotLinked(paths.tmpDirectory, paths.feedbackDirectory);
+  await assertLinkedInside(paths.projectRoot, join(paths.directory, CONTROL_RUNS_FILE), { allowMissingTarget: true });
+}
+
+/** Makes the folder `path` unless it exists; `assertAllowed` refuses one that is there but may not be used. */
+async function ensureDirectory(path: string, assertAllowed: (path: string) => Promise<void> = assertNotLinked): Promise<void> {
   try {
     await mkdir(path);
   } catch (error) {
     if (errnoCode(error) !== "EEXIST") throw error;
+    await assertAllowed(path);
   }
 }
 
@@ -302,6 +368,18 @@ class FileFeedbackStore implements FeedbackStore {
   #closed = false;
   /** Private folders of failed writes that Delete all removed but could not flush yet. */
   #unflushedStaging: string[] = [];
+  /**
+   * Items whose visible record this store has flushed to disk. Any other item, such as every item after a restart, may
+   * hold a rewrite an earlier attempt did not flush, so its directory is synced before a mark on it is confirmed.
+   */
+  readonly #flushedRecords = new Set<string>();
+  /**
+   * Whether an item was put into the feedback folder since this store last flushed that folder, so a power loss could
+   * still drop it, marks included. Opening the store flushes the folder, so this starts out false.
+   */
+  #feedbackDirectoryUnflushed = false;
+  /** Items whose latest delivery rewrite is visible on disk, but has not been announced yet. */
+  readonly #pendingDeliveryAnnounce = new Set<string>();
   #closing: Promise<void> | undefined;
 
   constructor(paths: IterbarPaths, lock: StoreLockHandle, clock: StoreClock, options: OpenFeedbackStoreOptions) {
@@ -321,15 +399,17 @@ class FileFeedbackStore implements FeedbackStore {
     if (this.#closed) throw new IterbarStoreError("store_closed", "The feedback store is closed");
   }
 
-  assertHeld(): Promise<void> {
+  async assertHeld(): Promise<void> {
     this.#assertOpen();
-    return this.#lock.assertHeld();
+    await assertStoreNotLinked(this.paths);
+    await this.#lock.assertHeld();
   }
 
-  /** Runs `write` after every earlier write, while this process still holds the lock. */
+  /** Runs `write` after every earlier write, while this process still holds the lock and no store folder is a refused link. */
   #exclusive<T>(write: () => Promise<T>): Promise<T> {
     this.#assertOpen();
     const run = this.#writes.then(async () => {
+      await assertStoreNotLinked(this.paths);
       await this.#lock.assertHeld();
       return write();
     });
@@ -340,6 +420,7 @@ class FileFeedbackStore implements FeedbackStore {
   /** Reads a record; `null` when its directory or `feedback.json` does not exist (yet). */
   async #read(feedbackId: string): Promise<StoredRecord | null> {
     const path = feedbackRecordPath(this.#root, feedbackId);
+    await assertNotLinked(this.paths.feedbackDirectory, feedbackDirectoryPath(this.#root, feedbackId));
     let text: string;
     try {
       text = await readFile(path, "utf8");
@@ -372,8 +453,16 @@ class FileFeedbackStore implements FeedbackStore {
     return record;
   }
 
+  /** Flushes the feedback folder, which holds the items' names. Runs in the write queue, as publishing an item does. */
+  async #syncFeedbackDirectory(): Promise<void> {
+    await syncDirectory(this.paths.feedbackDirectory);
+    this.#feedbackDirectoryUnflushed = false;
+  }
+
   async #writeRecord(id: string, record: object): Promise<void> {
+    this.#flushedRecords.delete(id);
     await writeFileAtomic(this.paths.tmpDirectory, feedbackRecordPath(this.#root, id), `${JSON.stringify(record, null, 2)}\n`);
+    this.#flushedRecords.add(id);
   }
 
   /**
@@ -395,6 +484,7 @@ class FileFeedbackStore implements FeedbackStore {
     if (filter.batchId !== undefined) await this.#writes;
     const since = filter.since === undefined ? undefined : Date.parse(filter.since);
     const items: Feedback[] = [];
+    await assertNotLinked(this.paths.feedbackDirectory);
     for (const entry of await listDirectory(this.paths.feedbackDirectory)) {
       if (!entry.isDirectory() || !isSafeId(entry.name)) continue;
       const feedback = (await this.#read(entry.name))?.feedback;
@@ -421,6 +511,7 @@ class FileFeedbackStore implements FeedbackStore {
       throw new IterbarStoreError("not_found", `Feedback ${feedbackId} has no attachment ${attachmentId}`);
     }
     const path = attachmentPath(this.#root, feedbackId, attachment);
+    await assertNotLinked(attachmentsDirectoryPath(this.#root, feedbackId), path);
     let data: Buffer;
     try {
       data = await readFile(path);
@@ -458,7 +549,7 @@ class FileFeedbackStore implements FeedbackStore {
         if (earlier) {
           // Its first write may have failed to flush it; it is answered only once it is on disk, and announced (if it was
           // not yet) since it is visible.
-          const flushed = await syncDirectory(this.paths.feedbackDirectory).then(() => null, (error: unknown) => ({ error }));
+          const flushed = await this.#syncFeedbackDirectory().then(() => null, (error: unknown) => ({ error }));
           this.#announce(attemptId, earlier, options);
           if (flushed) throw flushed.error;
           return earlier;
@@ -531,6 +622,7 @@ class FileFeedbackStore implements FeedbackStore {
         // to rename, so the rename fails rather than publish there.
         if (batchContinues !== undefined) await this.#assertBatchContinues(batchContinues, content.batchId!);
         await this.#beforePublish?.(id);
+        this.#feedbackDirectoryUnflushed = true;
         await renameDirectory(staging, directory);
       } catch (error) {
         await rm(staging, { recursive: true, force: true }).catch(() => undefined);
@@ -579,7 +671,7 @@ class FileFeedbackStore implements FeedbackStore {
       // store rather than assume either.
       if (attemptId !== undefined) this.#rememberAttempt(attemptId, feedback, made);
       // Announced once it is visible, even if the flush then fails: the bar may find it by a lookup and never resend it.
-      const flushed = await syncDirectory(this.paths.feedbackDirectory).then(() => null, (error: unknown) => ({ error }));
+      const flushed = await this.#syncFeedbackDirectory().then(() => null, (error: unknown) => ({ error }));
       this.#announce(attemptId, feedback, options);
       if (flushed) throw flushed.error;
       return feedback;
@@ -603,7 +695,7 @@ class FileFeedbackStore implements FeedbackStore {
     const moved = await statOrNull(away);
     if (moved !== undefined && sameFile(made, moved)) {
       // Unpublished once the move is on disk, which a refusal waits for; if removing it fails, the next open sweeps it.
-      if (!(await syncDirectory(this.paths.feedbackDirectory).then(() => true, () => false))) return "unflushed";
+      if (!(await this.#syncFeedbackDirectory().then(() => true, () => false))) return "unflushed";
       await removeStaging(away).catch(() => undefined);
       return "out";
     }
@@ -630,7 +722,7 @@ class FileFeedbackStore implements FeedbackStore {
     if (stored.unresolved) {
       // Taken back out, but not durably: filed again only once a flush makes the take-back final.
       try {
-        await syncDirectory(this.paths.feedbackDirectory);
+        await this.#syncFeedbackDirectory();
       } catch (error) {
         throw new Error(`An earlier send of this draft (${stored.id}) was taken back out of the store, but that could not be saved yet`, { cause: error });
       }
@@ -698,16 +790,33 @@ class FileFeedbackStore implements FeedbackStore {
     assertSafeId(feedbackId, "feedback id");
     return this.#exclusive(async () => {
       const current = await this.#require(feedbackId);
-      const tick = this.#clock.tick();
+      const rawDelivery = current.json.delivery;
+      let tick = this.#clock.tick();
+      let replyId = formatId("reply", tick);
+      // A new user reply must not inherit an unrelated delivery entry already using its key.
+      while (input?.author?.kind === "user" && isRecord(rawDelivery) && Object.hasOwn(rawDelivery, replyEventKey(replyId))) {
+        tick = this.#clock.tick();
+        replyId = formatId("reply", tick);
+      }
       const timestamp = formatTimestamp(tick);
       // Parsed on its own, so that only reply fields are stored, never other properties of the caller's input.
       const reply = parseMessage(
         replySchema,
-        { id: formatId("reply", tick), author: input?.author, text: input?.text, createdAt: timestamp },
+        { id: replyId, author: input?.author, text: input?.text, createdAt: timestamp },
         "reply",
       );
       // The schema has checked that the stored replies are an array.
-      return this.#update(current, { replies: [...(current.json.replies as unknown[]), reply], updatedAt: timestamp });
+      const changes: Partial<Record<keyof Feedback, unknown>> = {
+        replies: [...(current.json.replies as unknown[]), reply],
+        updatedAt: timestamp,
+      };
+      // Adding a user reply to an item without a delivery record stores its prior delivery state first, so a later
+      // status change (such as done) cannot implicitly acknowledge the new reply and a legacy handled item keeps its
+      // prior events acknowledged.
+      if (reply.author.kind === "user" && current.feedback.delivery === undefined) {
+        changes.delivery = initialDelivery(rawDelivery, feedbackDelivery(current.feedback));
+      }
+      return this.#update(current, changes);
     });
   }
 
@@ -760,6 +869,160 @@ class FileFeedbackStore implements FeedbackStore {
     });
   }
 
+  async markDelivered(
+    events: readonly EventRef[],
+    deliveredTo: ReplyAuthor["name"],
+    options: DeliveryMarkOptions = {},
+  ): Promise<MarkedEvent[]> {
+    this.#assertOpen();
+    const request = parseMessage(
+      markDeliveredRequestSchema,
+      { schemaVersion: SCHEMA_VERSION, events, deliveredTo },
+      "mark delivered request",
+    );
+    return this.#markDelivery(request.events, (entry, storedEntry, now) => {
+      if (storedEntry?.deliveredAt !== undefined && storedEntry.deliveredTo === request.deliveredTo) return null;
+      return {
+        ...entry,
+        deliveredAt: entry.deliveredAt ?? now(),
+        deliveredTo: request.deliveredTo,
+      };
+    }, options);
+  }
+
+  async acknowledge(events: readonly EventRef[], options: DeliveryMarkOptions = {}): Promise<MarkedEvent[]> {
+    this.#assertOpen();
+    const request = parseMessage(
+      acknowledgeRequestSchema,
+      { schemaVersion: SCHEMA_VERSION, events },
+      "acknowledge request",
+    );
+    return this.#markDelivery(request.events, (entry, storedEntry, now) => {
+      if (storedEntry?.acknowledgedAt !== undefined) return null;
+      return { ...entry, acknowledgedAt: entry.acknowledgedAt ?? now() };
+    }, options);
+  }
+
+  /**
+   * Completes any outstanding directory sync and announcement for the visible record of `feedbackId`, including the
+   * feedback folder's own sync when `create` could not finish it.
+   * Like `create`, a visible change is announced even if the directory sync fails; if `announce` throws or is absent
+   * while the sync failed, it stays pending for the next retry. Only succeeds once the directory sync has succeeded.
+   */
+  async #finishDeliveryWrite(feedbackId: string, feedback: Feedback, options: DeliveryMarkOptions): Promise<void> {
+    let flushError: unknown = null;
+    let flushFailed = false;
+    try {
+      if (this.#feedbackDirectoryUnflushed) await this.#syncFeedbackDirectory();
+      if (!this.#flushedRecords.has(feedbackId)) {
+        await syncDirectory(feedbackDirectoryPath(this.#root, feedbackId));
+        this.#flushedRecords.add(feedbackId);
+      }
+    } catch (error) {
+      flushError = error;
+      flushFailed = true;
+    }
+    if (this.#pendingDeliveryAnnounce.has(feedbackId)) {
+      if (options.announce !== undefined) {
+        try {
+          options.announce(feedback);
+          this.#pendingDeliveryAnnounce.delete(feedbackId);
+        } catch (error) {
+          if (!flushFailed) throw error;
+          // Both failed: keep both pending and report the flush failure below.
+        }
+      } else if (!flushFailed) {
+        this.#pendingDeliveryAnnounce.delete(feedbackId);
+      }
+    }
+    if (flushFailed) throw flushError;
+  }
+
+  /**
+   * Applies `apply` to each requested event through the single write queue, grouping by item so each changed item is
+   * written and announced once, and deduplicating returned events in first-seen request order.
+   */
+  async #markDelivery(
+    events: readonly EventRef[],
+    apply: (entry: EventDelivery, storedEntry: EventDelivery | undefined, now: () => string) => EventDelivery | null,
+    options: DeliveryMarkOptions,
+  ): Promise<MarkedEvent[]> {
+    const order: EventRef[] = [];
+    const keysByFeedback = new Map<string, Set<string>>();
+    for (const ref of events) {
+      let keys = keysByFeedback.get(ref.feedbackId);
+      if (!keys) {
+        keys = new Set();
+        keysByFeedback.set(ref.feedbackId, keys);
+      }
+      if (keys.has(ref.key)) continue;
+      keys.add(ref.key);
+      order.push(ref);
+    }
+
+    return this.#exclusive(async () => {
+      const stored = new Map<string, Record<string, EventDelivery>>();
+      for (const [feedbackId, keys] of keysByFeedback) {
+        const current = await this.#read(feedbackId);
+        if (!current) {
+          this.#flushedRecords.delete(feedbackId);
+          this.#pendingDeliveryAnnounce.delete(feedbackId);
+          continue;
+        }
+        const delivery = feedbackDelivery(current.feedback);
+        const storedDelivery = current.feedback.delivery;
+        const rawDelivery = storedDelivery !== undefined && isRecord(current.json.delivery)
+          ? current.json.delivery
+          : undefined;
+        const nextDelivery = rawDelivery ? { ...rawDelivery } : initialDelivery(current.json.delivery, delivery);
+        let timestamp: string | undefined;
+        const now = () => (timestamp ??= formatTimestamp(this.#clock.tick()));
+        let matched = false;
+        let changed = false;
+        for (const key of keys) {
+          if (!Object.hasOwn(delivery, key)) continue;
+          matched = true;
+          const storedEntry = storedDelivery && Object.hasOwn(storedDelivery, key) ? storedDelivery[key] : undefined;
+          const next = apply(delivery[key]!, storedEntry, now);
+          if (!next) continue;
+          const rawEntry = rawDelivery && Object.hasOwn(rawDelivery, key) && isRecord(rawDelivery[key])
+            ? rawDelivery[key]
+            : undefined;
+          nextDelivery[key] = rawEntry ? { ...rawEntry, ...next } : next;
+          delivery[key] = next;
+          changed = true;
+        }
+        if (changed) {
+          const updatedAt = timestamp ?? formatTimestamp(this.#clock.tick());
+          const json = { ...current.json, delivery: nextDelivery, updatedAt };
+          const feedback = parseMessage(feedbackSchema, json, "feedback");
+          this.#flushedRecords.delete(feedbackId);
+          await replaceFileAtomic(
+            this.paths.tmpDirectory,
+            feedbackRecordPath(this.#root, feedbackId),
+            `${JSON.stringify(json, null, 2)}\n`,
+          );
+          // Once renamed into place, the updated record is visible to readers: a failed directory sync or announcement
+          // is completed on retry instead of skipped as a no-op.
+          this.#pendingDeliveryAnnounce.add(feedbackId);
+          await this.#finishDeliveryWrite(feedbackId, feedback, options);
+          stored.set(feedbackId, feedbackDelivery(feedback));
+        } else {
+          if (matched) await this.#finishDeliveryWrite(feedbackId, current.feedback, options);
+          stored.set(feedbackId, delivery);
+        }
+      }
+      const marked: MarkedEvent[] = [];
+      for (const ref of order) {
+        const itemDelivery = stored.get(ref.feedbackId);
+        if (itemDelivery && Object.hasOwn(itemDelivery, ref.key)) {
+          marked.push({ feedbackId: ref.feedbackId, key: ref.key, delivery: itemDelivery[ref.key]! });
+        }
+      }
+      return marked;
+    });
+  }
+
   async delete(feedbackId: string): Promise<void> {
     this.#assertOpen();
     assertSafeId(feedbackId, "feedback id");
@@ -806,7 +1069,7 @@ class FileFeedbackStore implements FeedbackStore {
       // to remove now: without the flush, a power loss could still bring those folders back.
       const unflushed = [...new Set([...this.#unflushedStaging, ...staged])];
       if (deleted.length > 0 || unflushed.length > 0) {
-        await syncDirectory(this.paths.feedbackDirectory).then(
+        await this.#syncFeedbackDirectory().then(
           () => { this.#unflushedStaging = []; },
           () => {
             this.#unflushedStaging = unflushed;
@@ -831,11 +1094,13 @@ class FileFeedbackStore implements FeedbackStore {
       // The delete is made durable before it is reported: if the sync fails, the removal could still be lost to a
       // crash, so the delete fails (the record may or may not be back after a restart; a listing shows which).
       await syncDirectory(feedbackDirectoryPath(this.#root, feedbackId));
+      this.#flushedRecords.delete(feedbackId);
+      this.#pendingDeliveryAnnounce.delete(feedbackId);
       // The record is gone for good: what follows is cleanup. If it fails, the next open sweeps the directory, which no
       // longer has a record.
       try {
         await rm(feedbackDirectoryPath(this.#root, feedbackId), { recursive: true, force: true });
-        await syncDirectory(this.paths.feedbackDirectory);
+        await this.#syncFeedbackDirectory();
       } catch {
         // Left for the sweep.
       }
@@ -858,8 +1123,8 @@ async function removeStaging(path: string): Promise<void> {
 /**
  * Removes what an interrupted writer left behind: every temporary file, every new item's private folder that was never
  * renamed into place, every feedback directory without a `feedback.json` (a delete that could not clean up), and every
- * attachment file its record does not reference. Directories whose record cannot be read are left untouched. Advances
- * the clock past every existing id and timestamp.
+ * attachment file its record does not reference. Directories whose record cannot be read are left untouched, as is a
+ * linked attachments folder. Advances the clock past every existing id and timestamp.
  */
 async function sweep(paths: IterbarPaths, clock: StoreClock): Promise<void> {
   for (const entry of await listDirectory(paths.tmpDirectory)) {
@@ -905,11 +1170,20 @@ async function sweep(paths: IterbarPaths, clock: StoreClock): Promise<void> {
       clock.observeId(reply.id);
       clock.observeTimestamp(reply.createdAt);
     }
+    for (const entry of Object.values(feedback.delivery ?? {})) {
+      if (entry.deliveredAt !== undefined) clock.observeTimestamp(entry.deliveredAt);
+      if (entry.acknowledgedAt !== undefined) clock.observeTimestamp(entry.acknowledgedAt);
+    }
     const keep = new Set(referencedAttachments(feedback).map((ref) => {
       clock.observeId(ref.id);
       return attachmentFileName(ref);
     }));
     const attachments = attachmentsDirectoryPath(paths.projectRoot, feedbackId);
+    if (await isLinked(attachments)) {
+      // Cleaning up through it could remove files outside the project. Only this item's attachments are affected.
+      console.warn(`[iterbar] Did not clean up ${attachments}: it is a symbolic link, which Iterbar does not follow; remove it`);
+      continue;
+    }
     for (const file of await listDirectory(attachments)) {
       if (!keep.has(file.name)) await rm(join(attachments, file.name), { recursive: true, force: true });
     }
@@ -920,12 +1194,12 @@ async function sweep(paths: IterbarPaths, clock: StoreClock): Promise<void> {
 /**
  * Opens the feedback store of an absolute project root, creating `.iterbar/` and its `.gitignore` on first
  * use, and takes the single-writer lock. Throws `store_locked` ({@link StoreLockedError}) while another live
- * process owns the store. The project root must exist.
+ * process owns the store, and `corrupt_store` for a refused store link. The project root must exist.
  */
 export async function openFeedbackStore(projectRoot: string, options: OpenFeedbackStoreOptions = {}): Promise<FeedbackStore> {
   const paths = iterbarPaths(projectRoot);
   try {
-    await ensureDirectory(paths.directory);
+    await ensureDirectory(paths.directory, (path) => assertLinkedInside(paths.projectRoot, path));
   } catch (error) {
     if (errnoCode(error) === "ENOENT") {
       throw new IterbarStoreError("not_found", `Project root ${paths.projectRoot} does not exist`, { cause: error });
@@ -939,6 +1213,8 @@ export async function openFeedbackStore(projectRoot: string, options: OpenFeedba
   const lock = await acquireStoreLock(paths.lockFile, paths.tmpDirectory);
   try {
     const clock = new StoreClock(options.now);
+    // Checked again right before the sweep, which removes files.
+    await assertStoreNotLinked(paths);
     await sweep(paths, clock);
     await lock.confirmAcquired();
     return new FileFeedbackStore(paths, lock, clock, options);

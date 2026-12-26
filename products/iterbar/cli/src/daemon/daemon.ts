@@ -77,6 +77,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<RunningD
   const statusChanges = new KeyedSerializer();
   const controls = new ControlPages(options.controlTimeoutMs === undefined ? {} : { timeoutMs: options.controlTimeoutMs });
   const controlRuns = new ControlRunLog(store.paths.directory, store.paths.tmpDirectory, {
+    projectRoot: store.paths.projectRoot,
     ...(options.now ? { now: options.now } : {}),
     onError: reportSafely(options.onError),
     assertHeld: () => store.assertHeld(),

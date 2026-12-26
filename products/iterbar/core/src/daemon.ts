@@ -28,9 +28,10 @@ export const DAEMON_HOST = "127.0.0.1";
 /**
  * Request features a daemon supports beyond its schema version, listed in `daemon.json` so a client can tell before it
  * relies on one: a daemon from before a feature ignores the field (`expectedStatus`: it would set the status anyway)
- * or lacks the route (`announcement`: `POST /announcement` and `GET /announcement`).
+ * or lacks the route (`announcement`: `POST /announcement` and `GET /announcement`; `delivery`: `POST /delivery/delivered`
+ * and `POST /delivery/acknowledged`).
  */
-export const DAEMON_FEATURES = Object.freeze(["expectedStatus", "controls", "announcement"] as const);
+export const DAEMON_FEATURES = Object.freeze(["expectedStatus", "controls", "announcement", "delivery"] as const);
 
 export type DaemonFeature = (typeof DAEMON_FEATURES)[number];
 
@@ -92,6 +93,10 @@ export const daemonEndpoints = Object.freeze({
   announceUpdate: { method: "POST", path: "/announcement" },
   /** The current update announcement, for a bar that connects while one is active. */
   getAnnouncement: { method: "GET", path: "/announcement" },
+  /** Marks feedback events as received by an agent; keeps each event's first `deliveredAt`. */
+  markDelivered: { method: "POST", path: "/delivery/delivered" },
+  /** Marks feedback events as acknowledged, for all agents. */
+  acknowledge: { method: "POST", path: "/delivery/acknowledged" },
   /** WebSocket upgrade for {@link daemonEventSchema} messages. */
   events: { method: "GET", path: "/events" },
 } as const);
@@ -190,7 +195,7 @@ export const eventRefSchema = z.object(eventRefFields).superRefine(checkEventRef
 
 const eventRefsSchema = z.array(eventRefSchema).min(1).max(MAX_DELIVERY_EVENTS);
 
-/** Marks events as received by an agent. Sending it again keeps each event's first `deliveredAt`. */
+/** `POST /delivery/delivered`: marks events as received by an agent. Sending it again keeps each event's first `deliveredAt`. */
 export const markDeliveredRequestSchema = z.object({
   schemaVersion: schemaVersionSchema,
   events: eventRefsSchema,
@@ -199,8 +204,8 @@ export const markDeliveredRequestSchema = z.object({
 });
 
 /**
- * Marks events as acknowledged, for all agents. It names each event, never a whole thread, so a user reply the agent
- * has not seen yet stays pending.
+ * `POST /delivery/acknowledged`: marks events as acknowledged, for all agents. It names each event, never a whole
+ * thread, so a user reply the agent has not seen yet stays pending.
  */
 export const acknowledgeRequestSchema = z.object({
   schemaVersion: schemaVersionSchema,
