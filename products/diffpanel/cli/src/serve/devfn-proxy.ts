@@ -337,60 +337,103 @@ async function claimOnOwnProxy(
 ): Promise<Attached> {
   const reservation = await reserveSharedName(sharedDir, name, hostname, target);
   if ("held" in reservation) return heldFallback(target, hostname, reservation.held);
+  let env: NodeJS.ProcessEnv;
   try {
-    return await attachToOwnProxy(target, ownDir, reservation.claim);
+    env = await ownProxyEnvironment(ownDir);
   } catch (error) {
     await reservation.claim.release().catch(() => undefined);
     throw error;
   }
+  return attachToOwnProxy(target, ownDir, env, reservation.claim);
 }
 
-/** A DevFn proxy with its own state and ports, which runs only while Diffpanel uses it. */
-async function attachToOwnProxy(
-  target: Target, stateDir: string, sharedClaim: SharedNameClaim,
-): Promise<AttachHandle> {
+async function ownProxyEnvironment(stateDir: string): Promise<NodeJS.ProcessEnv> {
   // One that a killed `serve` left behind keeps its ports.
   const left = await effectiveProxySettings(stateDir, process.env);
-  const env = proxyEnvironment(left.running ? left.settings : {
+  return proxyEnvironment(left.running ? left.settings : {
     adminPort: await allocateEphemeralPort(), httpPort: await allocateEphemeralPort(), httpsPort: FALLBACK_HTTPS_PORT,
   });
+}
+
+/** A DevFn proxy with its own state and ports, which runs only while Diffpanel uses it. Takes over `sharedClaim`. */
+async function attachToOwnProxy(
+  target: Target, stateDir: string, env: NodeJS.ProcessEnv, sharedClaim: SharedNameClaim,
+): Promise<AttachHandle> {
   try {
     const handle = await attach({ ...target, stateDir, env });
     if ((handle as Attached).fallback) {
       await sharedClaim.release().catch(() => undefined);
       return handle;
     }
-    return {
-      ...handle,
-      async release() {
-        // Every step runs even when an earlier one fails; the first error is the one to report.
-        const errors: unknown[] = [];
-        for (const step of [() => handle.release(), () => stopUnusedProxy(stateDir, env), () => sharedClaim.release()]) {
-          try {
-            await step();
-          } catch (error) {
-            errors.push(error);
-          }
-        }
-        if (errors.length > 0) throw errors[0];
-      },
-    };
+    return { ...handle, release: () => giveUpOwnProxy(stateDir, env, sharedClaim, () => handle.release()) };
   } catch (error) {
     // The proxy may have started before the attach failed or was cancelled. The attach error is the one to report.
-    await stopUnusedProxy(stateDir, env).catch(() => undefined);
+    await giveUpOwnProxy(stateDir, env, sharedClaim).catch(() => undefined);
     throw error;
   }
 }
 
-/** Stops the proxy unless another `serve` still has its name there. DevFn itself keeps a proxy without routes running. */
+/**
+ * Takes the route away, then stops the proxy, then frees the shared name. Every step runs even when an earlier one
+ * fails; the first error is the one to report. The shared name stays claimed while this process's route may still be
+ * served: another project could otherwise take a name that the separate proxy still answers for.
+ */
+async function giveUpOwnProxy(
+  stateDir: string, env: NodeJS.ProcessEnv, sharedClaim: SharedNameClaim, releaseRoute?: () => Promise<void>,
+): Promise<void> {
+  const errors: unknown[] = [];
+  const succeeds = async (step: () => Promise<void>) => {
+    try {
+      await step();
+      return true;
+    } catch (error) {
+      errors.push(error);
+      return false;
+    }
+  };
+  const routeReleased = releaseRoute !== undefined && await succeeds(releaseRoute);
+  const proxySettled = await succeeds(() => stopUnusedProxy(stateDir, env));
+  // A step can also fail after the route is gone, or a failed attach can have removed it itself.
+  if (routeReleased || proxySettled || !await mayHaveOwnRoute(stateDir, env)) await succeeds(() => sharedClaim.release());
+  if (errors.length > 0) throw errors[0];
+}
+
+/**
+ * Whose routes the separate proxy has, in committed or unfinished state. Reads the files only: `routes()` first
+ * finishes an interrupted change through Caddy, which fails just when DevFn could not remove a route. DevFn removes an
+ * attach's claim only after its route, so a route of this process still has a claim with its process ID.
+ */
+async function routeOwners(stateDir: string, env: NodeJS.ProcessEnv): Promise<{ own: boolean; others: boolean }> {
+  const proxy = new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env });
+  await proxy.assertProxyShareable();
+  const routed = await proxy.routedInstanceIds();
+  if (routed.length === 0) return { own: false, others: false };
+  const { claims } = await readLocalNameClaims(stateDir);
+  const own = new Set(claims.filter((claim) => isAttachLocalNameClaim(claim) && claim.pid === process.pid)
+    .map((claim) => claim.instanceId));
+  return { own: routed.some((id) => own.has(id)), others: routed.some((id) => !own.has(id)) };
+}
+
+/** State that cannot be read counts as a route. */
+async function mayHaveOwnRoute(stateDir: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+  try {
+    return await withRoutingLock(stateDir, async () => (await routeOwners(stateDir, env)).own);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Stops the proxy unless another `serve` still has its name there. A route that this process could not remove does not
+ * keep it running. DevFn itself keeps a proxy without routes running.
+ */
 async function stopUnusedProxy(stateDir: string, env: NodeJS.ProcessEnv): Promise<void> {
   if (!await exists(stateDir)) return;
   // Every route change takes this lock, so none can be added between the check and the stop.
   await withRoutingLock(stateDir, async () => {
     const { running, owner } = await effectiveProxySettings(stateDir, env);
     if (!running || !owner) return;
-    const proxy = new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env });
-    if ((await proxy.routes()).length > 0) return;
+    if ((await routeOwners(stateDir, env)).others) return;
     await stopProcessGroup(owner, "Diffpanel's local proxy", PROXY_STOP_MS);
   });
 }
