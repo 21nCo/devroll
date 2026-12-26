@@ -166,7 +166,13 @@ export async function startReviewDaemon({
         }
       }
       for (const error of errors.slice(1)) {
-        process.stderr.write(`diffpanel: closing also failed: ${String(error).replace(/[\r\n]+\s*/g, " ")}\n`);
+        let reason = "an error that cannot be shown as text";
+        try {
+          reason = String(error).replace(/[\r\n]+\s*/g, " ");
+        } catch { /* Keep the fallback. */ }
+        try {
+          process.stderr.write(`diffpanel: closing also failed: ${reason}\n`);
+        } catch { /* The first error still has to be thrown. */ }
       }
       if (errors.length > 0) throw errors[0];
     },
