@@ -190,6 +190,9 @@ async function withTargetLock(target: string, name: string, file: string, action
   const path = join(target, `.${sha256(name).slice(0, 32)}`);
   const inner = `${path}.lock`;
   await withFolderLock(`${path}.claim`, inner, async () => {
+    // Nobody else is in the inner lock now. One that is there was left by an ended process, and withFileLock would wait
+    // for seconds before it takes it over; if it cannot be moved, that is what happens.
+    await removeInnerLock(inner).catch(() => undefined);
     await (await hasHardLinks(file, `${path}.${randomBytes(6).toString("hex")}.tmp`) ? withFileLock(inner, action) : action());
   });
 }
@@ -350,12 +353,15 @@ async function moveAside({ lock, inner, owner, released }: HeldLock): Promise<vo
   if (!names.includes(basename(released))) {
     if (await readOwner(lock) !== owner) throw new Error("The lock of this export is not in its folder any more.");
     // withFileLock does not report a failed release. Its lock is only taken under this one, so nobody else holds it.
-    if (names.includes(basename(inner))) {
-      const innerReleased = `${inner}.released.${randomBytes(6).toString("hex")}`;
-      await rename(inner, innerReleased);
-      await rm(innerReleased, { recursive: true, force: true }).catch(() => undefined);
-    }
+    if (names.includes(basename(inner))) await removeInnerLock(inner);
     await rename(lock, released);
   }
+  await rm(released, { recursive: true, force: true }).catch(() => undefined);
+}
+
+/** Only for the holder of the folder lock around `inner`. */
+async function removeInnerLock(inner: string): Promise<void> {
+  const released = `${inner}.released.${randomBytes(6).toString("hex")}`;
+  await rename(inner, released);
   await rm(released, { recursive: true, force: true }).catch(() => undefined);
 }
