@@ -33,6 +33,8 @@ const DECLINED: PlainNames = { ready: false, reason: "Plain names are turned off
 let userHome: string;
 /** The standard library folder in `userHome`. It also holds DevFn's state folders. */
 let home: string;
+/** Whether `home` is known to be temporary. Without it, the cleanup must not stop the daemon there. */
+let isolated = false;
 let stdout: string;
 let stderr: string;
 let tty: PropertyDescriptor | undefined;
@@ -53,6 +55,7 @@ beforeEach(async () => {
   for (const name of ["DIFFPANEL_HOME", "CONDUCTOR_HOME", "XDG_DATA_HOME"]) vi.stubEnv(name, undefined);
   home = defaultDiffpanelHome();
   if (!home.startsWith(userHome)) throw new Error(`The test library ${home} is outside ${userHome}`);
+  isolated = true;
   await mkdir(home, { recursive: true });
   vi.stubEnv("XDG_STATE_HOME", home);
   for (const name of PROXY_PORTS) vi.stubEnv(name, undefined);
@@ -70,7 +73,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   try {
-    await stopReviewDaemon(home);
+    if (isolated) await stopReviewDaemon(home);
     await serving;
   } finally {
     serving = undefined;
@@ -79,7 +82,8 @@ afterEach(async () => {
     vi.unstubAllEnvs();
     if (tty) Object.defineProperty(process.stdout, "isTTY", tty);
     else delete (process.stdout as { isTTY?: boolean }).isTTY;
-    await rm(userHome, { recursive: true, force: true });
+    if (isolated) await rm(userHome, { recursive: true, force: true });
+    isolated = false;
   }
 });
 
