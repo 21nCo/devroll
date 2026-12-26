@@ -3,10 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { feedbackEventKey } from "@iterbar/core";
 import { attachmentsDirectoryPath, feedbackDirectoryPath, iterbarPaths } from "@iterbar/core/node";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONTROL_RUNS_FILE, ControlRunLog } from "../daemon/controls.js";
 import { openFeedbackStore, type FeedbackStore } from "./store.js";
-import { commentDraft, temporaryProject } from "./test-support/helpers.js";
+import { commentDraft, PNG, temporaryProject } from "./test-support/helpers.js";
 
 const plainDraft = { ...commentDraft, evidenceWindow: null };
 const refused = { code: "corrupt_store", message: expect.stringContaining("symbolic link") };
@@ -55,14 +55,56 @@ describe("links inside .iterbar/", () => {
     await expectOutsideUntouched();
   });
 
-  it("does not clean up through an item's linked attachments folder", async () => {
+  it("refuses a .iterbar that leads to nothing or to the project itself", async () => {
+    const { directory } = iterbarPaths(root);
+    await linkFolder(join(root, "gone"), directory);
+    await expect(openFeedbackStore(root)).rejects.toMatchObject(refused);
+    await rm(directory);
+    await linkFolder(root, directory);
+    await expect(openFeedbackStore(root)).rejects.toMatchObject(refused);
+    expect(await readdir(root)).toEqual([".iterbar"]);
+  });
+
+  it("uses a .iterbar linked to a folder inside the project, until it leads outside", async () => {
+    const { directory } = iterbarPaths(root);
+    const vault = join(root, "vault");
+    await mkdir(vault);
+    await linkFolder(vault, directory);
     const store = await open();
     const item = await store.create(plainDraft);
+    const events = [{ feedbackId: item.id, key: feedbackEventKey(item.id) }];
+    expect(await store.markDelivered(events, "agent-a")).toHaveLength(1);
+    expect(await readdir(join(vault, "feedback"))).toEqual([item.id]);
+    await rm(directory);
+    await linkFolder(outside, directory);
+    await expect(store.acknowledge(events)).rejects.toMatchObject(refused);
+    await expect(store.assertHeld()).rejects.toMatchObject(refused);
+    await expectOutsideUntouched();
+    // Back in place, so the store can release its lock.
+    await rm(directory);
+    await linkFolder(vault, directory);
+    expect(await store.acknowledge(events)).toHaveLength(1);
+  });
+
+  it("opens past an item's linked attachments folder without cleaning up through it", async () => {
+    const store = await open();
+    const item = await store.create(plainDraft, { screenshot: PNG });
+    const other = await store.create(plainDraft);
     await store.close();
     const attachments = attachmentsDirectoryPath(root, item.id);
     await rm(attachments, { recursive: true });
     await linkFolder(outside, attachments);
-    await expect(openFeedbackStore(root)).rejects.toMatchObject(refused);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const reopened = await open();
+      expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(attachments));
+      for (const { id } of [item, other]) {
+        expect(await reopened.acknowledge([{ feedbackId: id, key: feedbackEventKey(id) }])).toHaveLength(1);
+      }
+      await expect(reopened.readAttachment(item.id, item.screenshot?.id ?? "")).rejects.toMatchObject(refused);
+    } finally {
+      warn.mockRestore();
+    }
     await expectOutsideUntouched();
   });
 

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { link, lstat, readdir, rename, rm } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { link, lstat, readdir, realpath, rename, rm } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { syncDirectory, writeNewFile } from "@devroll/local-daemon";
 import { compareText } from "../compare-text.js";
 import { errnoCode, IterbarStoreError } from "./errors.js";
@@ -15,6 +15,16 @@ export function temporaryPath(tmpDirectory: string, label: string): string {
   return join(tmpDirectory, `${label}-${process.pid}-${temporaryCounter}-${randomBytes(6).toString("hex")}.tmp`);
 }
 
+/** Whether `path` is a symbolic link (or a Windows junction); `false` when it does not exist. */
+export async function isLinked(path: string): Promise<boolean> {
+  try {
+    return (await lstat(path)).isSymbolicLink();
+  } catch (error) {
+    if (errnoCode(error) === "ENOENT") return false;
+    throw error;
+  }
+}
+
 /**
  * Throws `corrupt_store` when one of `paths` is a symbolic link (or a Windows junction): a project can ship one inside
  * its `.iterbar/`, and writing or cleaning up through it would reach files outside the project. A path that does not
@@ -22,15 +32,28 @@ export function temporaryPath(tmpDirectory: string, label: string): string {
  */
 export async function assertNotLinked(...paths: readonly string[]): Promise<void> {
   for (const path of paths) {
-    let linked: boolean;
-    try {
-      linked = (await lstat(path)).isSymbolicLink();
-    } catch (error) {
-      if (errnoCode(error) === "ENOENT") continue;
-      throw error;
+    if (await isLinked(path)) {
+      throw new IterbarStoreError("corrupt_store", `${path} is a symbolic link, which Iterbar does not follow; remove it`);
     }
-    if (linked) throw new IterbarStoreError("corrupt_store", `${path} is a symbolic link, which Iterbar does not follow; remove it`);
   }
+}
+
+/**
+ * Throws `corrupt_store` when `directory` is a link, unless it leads to a place strictly inside `projectRoot`: a
+ * project may keep its store in another of its own folders. A link that leads to nothing is refused.
+ */
+export async function assertLinkedInside(projectRoot: string, directory: string): Promise<void> {
+  if (!(await isLinked(directory))) return;
+  const root = await realpath(projectRoot);
+  let cause: unknown;
+  try {
+    const path = relative(root, await realpath(directory));
+    if (path !== "" && path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path)) return;
+  } catch (error) {
+    if (errnoCode(error) !== "ENOENT" && errnoCode(error) !== "ELOOP") throw error;
+    cause = error;
+  }
+  throw new IterbarStoreError("corrupt_store", `${directory} is a symbolic link that does not lead to a folder inside the project; remove it`, { cause });
 }
 
 /** Every file under `directory`, as paths relative to it, sorted by code unit. */
