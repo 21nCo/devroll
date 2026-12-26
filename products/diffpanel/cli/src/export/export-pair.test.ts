@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,14 +10,33 @@ import { type ExportFileSystem, writeExport } from "./export.js";
 
 // The page and its JSON source always come from one export. Synthetic texts only: the repository is public.
 
-// Stands in for a drive without hard links: a lock in a folder of this name fails the way it does on exFAT.
+const drive = vi.hoisted(() => ({ hardLinks: true, releases: true }));
+
+afterEach(() => {
+  drive.hardLinks = true;
+  drive.releases = true;
+});
+
+// Stands in for a drive that lets nobody move a lock away. The lock library does not go through this mock.
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    rename: (async (from, to) => {
+      if (!drive.releases && String(to).includes(".released.")) throw Object.assign(new Error("drive is busy"), { code: "EBUSY" });
+      await fs.rename(from, to);
+    }) as typeof fs.rename,
+  };
+});
+
+// Stands in for a computer without hard links, home folder included: a lock fails the way it does on exFAT.
 vi.mock("@devfn/ports", async (original) => {
   const ports = await original<typeof import("@devfn/ports")>();
   return {
     ...ports,
-    withFileLock: ((lock, ...rest) => lock.includes("no-hard-links")
-      ? Promise.reject(Object.assign(new Error("operation not supported"), { code: "ENOTSUP" }))
-      : ports.withFileLock(lock, ...rest)) as typeof ports.withFileLock,
+    withFileLock: ((lock, ...rest) => drive.hardLinks
+      ? ports.withFileLock(lock, ...rest)
+      : Promise.reject(Object.assign(new Error("operation not supported"), { code: "ENOTSUP" }))) as typeof ports.withFileLock,
   };
 });
 
@@ -151,10 +171,32 @@ describe("two exports at the same time", () => {
     expect(await pair()).toEqual(["second", "second"]);
   });
 
-  it("keeps exports apart on a drive without hard links too", async () => {
-    for (const variable of ["HOME", "USERPROFILE", "APPDATA"]) vi.stubEnv(variable, join(directory, "home"));
-    const folder = join(directory, "no-hard-links");
+  it("frees the target after a drive that was busy for long recovers, while the process runs on", async () => {
+    // The lock for this drive is released by the mocked rename.
+    drive.hardLinks = false;
+    drive.releases = false;
+    await expect(writeExport(built("second"), directory)).rejects.toThrow("drive is busy");
+    // The files are in place; only the lock is still there.
+    expect(await pair()).toEqual(["second", "second"]);
+    expect(await names()).toHaveLength(3);
+    drive.releases = true;
+    await writeExport(built("third"), directory);
+    expect(await pair()).toEqual(["third", "third"]);
+    expect(await names()).toEqual(["a.html", "a.json"]);
+  }, 20_000);
+});
+
+describe("a drive without hard links", () => {
+  beforeEach(() => { drive.hardLinks = false; });
+
+  it("makes the second export wait, also when its home folder is another one", async () => {
+    const homes = (name: string) => {
+      for (const variable of ["HOME", "USERPROFILE", "APPDATA"]) vi.stubEnv(variable, join(directory, name));
+    };
+    const folder = join(directory, "exports");
+    homes("one");
     const first = await pausedExport("first", folder);
+    homes("two");
     let done = false;
     const second = writeExport(built("second"), folder).then(() => { done = true; });
     try {
@@ -168,8 +210,35 @@ describe("two exports at the same time", () => {
     expect(await readFile(join(folder, "a.html"), "utf8")).toBe("second");
     expect(await readFile(join(folder, "a.json"), "utf8")).toBe("second");
     expect(await names(folder)).toEqual(["a.html", "a.json"]);
-    const left = await readdir(join(directory, "home"), { recursive: true });
-    expect(left.filter((name) => name.includes(".lock"))).toEqual([]);
+    // Nothing was written outside the target.
+    expect(await names()).toEqual(["exports"]);
+  });
+
+  it("lets only one of many exports past the lock of an ended process, and leaves nothing of it", async () => {
+    const lock = `.${createHash("sha256").update("a.html").digest("hex").slice(0, 32)}.claim`;
+    const { pid } = spawnSync(process.execPath, ["--eval", ""]);
+    const ended = (token: string) => JSON.stringify({ token: token.repeat(24), pid, createdAt: new Date(Date.now() - 60_000).toISOString() });
+    for (const [folder, token] of [[lock, "a"], [`${lock}.waiting.${"b".repeat(24)}`, "b"]] as const) {
+      await mkdir(join(directory, folder));
+      await writeFile(join(directory, folder, "owner.json"), ended(token));
+    }
+    let inside = 0;
+    let most = 0;
+    const counted: ExportFileSystem = {
+      writeFile,
+      rename: (async (from, to) => {
+        const last = String(to).endsWith(".json");
+        if (!last) most = Math.max(most, inside += 1);
+        await delay(5);
+        await rename(from, to);
+        if (last) inside -= 1;
+      }) as typeof rename,
+    };
+    await Promise.all(Array.from({ length: 12 }, (_, index) => writeExport(built(`export ${index}`), directory, counted)));
+    expect(most).toBe(1);
+    const [html, json] = await pair();
+    expect(html).toBe(json);
+    expect(await names()).toEqual(["a.html", "a.json"]);
   });
 });
 
