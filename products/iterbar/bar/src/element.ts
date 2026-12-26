@@ -2289,7 +2289,9 @@ export class IterbarBarElement extends ElementBase {
         if (this.#connection === connection && this.#state.panel === "variants") void this.#slots.refreshPages();
       },
       onAnnouncement: (announcement) => {
-        if (this.#connection === connection) this.#updateNotice.update(announcement);
+        if (this.#connection === connection) {
+          this.#updateNotice.update(announcement && { daemonUrl: parsed.config.url, announcement });
+        }
       },
       onControlRequest: (request) => {
         if (this.#connection === connection) void this.#agentRuns.handle(request);
@@ -2478,6 +2480,14 @@ export class IterbarBarElement extends ElementBase {
       ? toolbarLeft(x, anchor, width, viewport.width, end)
       : leftForPosition(x, anchor, viewport.width);
     this.#dock.style.setProperty("--ib-left", `${Math.round(viewport.left + left)}px`);
+    if (this.#updateNotice.showing) {
+      // Reserve the space used by the other toolbar rows so a wrapped note cannot push the controls out of view.
+      const notice = this.#updateNotice.element;
+      const otherHeight = this.#logo.parentElement!.getBoundingClientRect().height - notice.getBoundingClientRect().height;
+      notice.style.setProperty("--ib-other-toolbar-height", `${Math.ceil(otherHeight)}px`);
+      if (notice.scrollHeight > notice.clientHeight) notice.tabIndex = 0;
+      else notice.removeAttribute("tabindex");
+    }
     if (matched) {
       this.#panel.style.width = `${Math.round(width)}px`;
       this.#panel.style.left = "0px";

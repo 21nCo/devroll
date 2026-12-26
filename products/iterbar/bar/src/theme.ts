@@ -236,6 +236,10 @@ export const BAR_CSS = String.raw`
 /* An agent's "Update coming" notice, in the same place. A long note wraps instead of being cut off; the controls then
    stay in line along the bottom (the cross axis starts there, see .toolbar), so the logo does not move. */
 .update-notice { min-width: 0; max-width: 440px; min-height: 30px; margin: 0 2px; padding: 5px 12px; border-radius: 15px; background: var(--ib-accent-soft); color: var(--ib-fg); overflow-wrap: anywhere; }
+.update-notice {
+  max-height: calc(100vh - var(--ib-margin) - var(--ib-bottom) - var(--ib-other-toolbar-height, 0px));
+  overflow-y: auto;
+}
 .toolbar:has(> .update-notice) { align-items: flex-start; }
 .toolbar:has(> .update-notice) > .divider { margin-block: 6px; }
 /* Expanded, the notice is a row of its own above the controls, as wide as they are. It asks for no width itself (a
