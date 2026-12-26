@@ -179,17 +179,19 @@ async function copyIfPresent(from: string, to: string): Promise<boolean> {
 const NO_HARD_LINKS = new Set(["ENOTSUP", "EOPNOTSUPP", "EPERM", "ENOSYS", "EISDIR"]);
 
 /**
- * Runs `action` while no other process on this computer exports `name` into `target`. The lock is always in the target
- * folder, so every writer meets there whatever its environment. withFileLock needs hard links, and where they are
- * missing it can leave an empty lock behind that blocks for minutes, so it is not even tried there. `file` is any file
- * in the target folder, to find out.
+ * Runs `action` while no other process on this computer exports `name` into `target`. The locks are always in the
+ * target folder, so every writer meets there whatever its environment. Every writer takes the folder lock first, because
+ * whether hard links work can differ between two writers of one folder. Inside it withFileLock is used where it can
+ * be: it needs hard links, and where they are missing it can leave an empty lock behind that blocks for minutes. `file`
+ * is any file in the target folder, to find out.
  */
 async function withTargetLock(target: string, name: string, file: string, action: () => Promise<void>): Promise<void> {
   // A digest, because both locks add a suffix of their own, which a long file name leaves no room for.
   const path = join(target, `.${sha256(name).slice(0, 32)}`);
-  await (await hasHardLinks(file, `${path}.${randomBytes(6).toString("hex")}.tmp`)
-    ? withReleasedLock(`${path}.lock`, action)
-    : withFolderLock(`${path}.claim`, action));
+  const inner = `${path}.lock`;
+  await withFolderLock(`${path}.claim`, inner, async () => {
+    await (await hasHardLinks(file, `${path}.${randomBytes(6).toString("hex")}.tmp`) ? withFileLock(inner, action) : action());
+  });
 }
 
 async function hasHardLinks(file: string, probe: string): Promise<boolean> {
@@ -202,35 +204,22 @@ async function hasHardLinks(file: string, probe: string): Promise<boolean> {
   return true;
 }
 
-/**
- * `withFileLock`, and the lock does not stay behind. That function ignores a failed release, and a lock left behind by
- * a process that lives on, such as the app, would block every later export of the target.
- */
-async function withReleasedLock(lock: string, action: () => Promise<void>): Promise<void> {
-  let owner: string | undefined;
-  await thenRelease(
-    () => withFileLock(lock, async () => {
-      owner = await readOwner(lock);
-      await action();
-    }),
-    async () => { if (owner !== undefined) await releaseIfHeld(lock, owner); },
-  );
-}
-
 const LOCK_TIMEOUT_MS = 10_000;
 const LOCK_RETRY_MS = 30;
 /** A lock is held for milliseconds, so its process is only looked up (a `ps` call on macOS) after so long without a change. */
 const HOLDER_CHECK_MS = 1_000;
 
 /**
- * A lock for drives without hard links, made with renames only. Each process makes a folder that records it and renames
+ * A lock made with renames only, so that it works on every drive. Each process makes a folder that records it and renames
  * that folder to `lock`, which fails while the lock is there, because a folder never replaces one that is not empty.
  *
  * The lock of an ended process is renamed to a name made from its own token. That folder stays while anybody else
  * waits: a waiter that judged the same ended lock, and comes late, then fails on it and cannot move the lock of the next
  * holder. Whoever judges a lock already has its own waiting folder, so without other waiting folders it can go.
+ *
+ * `inner` is a lock that `action` may take, and that is released together with this one.
  */
-async function withFolderLock(lock: string, action: () => Promise<void>): Promise<void> {
+async function withFolderLock(lock: string, inner: string, action: () => Promise<void>): Promise<void> {
   const token = randomBytes(12).toString("hex");
   const owner = JSON.stringify({
     token, pid: process.pid, birthSignature: await processBirthSignature(process.pid), createdAt: new Date().toISOString(),
@@ -261,7 +250,7 @@ async function withFolderLock(lock: string, action: () => Promise<void>): Promis
     await thenRelease(async () => {
       await action();
       await removeEndedLocks(lock);
-    }, () => releaseIfHeld(lock, owner));
+    }, () => release({ lock, inner, owner, released: `${lock}.released.${token}` }));
   } finally {
     await rm(waiting, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -321,18 +310,20 @@ const RELEASE_ATTEMPTS = 10;
 const RELEASE_RETRY_MS = 100;
 const LATE_RELEASE_RETRY_MS = 1_000;
 
+interface HeldLock { lock: string; inner: string; owner: string; released: string }
+
 /**
- * Moves the lock aside while it still records `owner`. Nobody else can take it: its owner, this process, is alive. When
- * that keeps failing, the export reports it, and this process goes on trying for as long as it runs, so that the target
- * is free again once the drive recovers. After that the lock is one of an ended process, which the next export removes.
+ * Frees the target. When that keeps failing, the export reports it, and this process goes on trying for as long as it
+ * runs, so that the target is free again once the drive recovers or is back. After that the lock is one of an ended
+ * process, which the next export removes.
  */
-async function releaseIfHeld(lock: string, owner: string): Promise<void> {
+async function release(held: HeldLock): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await moveAside(lock, owner);
+      return await moveAside(held);
     } catch (error) {
       if (attempt === RELEASE_ATTEMPTS) {
-        void releaseLate(lock, owner);
+        void releaseLate(held);
         throw error;
       }
       await delay(RELEASE_RETRY_MS);
@@ -340,22 +331,31 @@ async function releaseIfHeld(lock: string, owner: string): Promise<void> {
   }
 }
 
-async function releaseLate(lock: string, owner: string): Promise<void> {
+async function releaseLate(held: HeldLock): Promise<void> {
   for (let released = false; !released;) {
     // Does not keep a finished command running.
     await delay(LATE_RELEASE_RETRY_MS, undefined, { ref: false });
-    released = await moveAside(lock, owner).then(() => true, () => false);
+    released = await moveAside(held).then(() => true, () => false);
   }
 }
 
-async function moveAside(lock: string, owner: string): Promise<void> {
-  try {
-    if (await readOwner(lock) !== owner) return;
-    // The name withFileLock uses too, so that a later release removes what cannot be removed now.
-    const released = `${lock}.released.${randomBytes(6).toString("hex")}`;
+/**
+ * Moves both locks aside, and fails unless it did. A lock that is not there is no proof of a release: the drive may be
+ * gone and come back with it, and meanwhile another folder may be at its path. Nobody else takes the lock of a process
+ * that is alive, so a lock that records somebody else is left alone.
+ */
+async function moveAside({ lock, inner, owner, released }: HeldLock): Promise<void> {
+  const names = await readdir(dirname(lock));
+  // An earlier try can have moved the lock and still have failed, on a network drive for example.
+  if (!names.includes(basename(released))) {
+    if (await readOwner(lock) !== owner) throw new Error("The lock of this export is not in its folder any more.");
+    // withFileLock does not report a failed release. Its lock is only taken under this one, so nobody else holds it.
+    if (names.includes(basename(inner))) {
+      const innerReleased = `${inner}.released.${randomBytes(6).toString("hex")}`;
+      await rename(inner, innerReleased);
+      await rm(innerReleased, { recursive: true, force: true }).catch(() => undefined);
+    }
     await rename(lock, released);
-    await rm(released, { recursive: true, force: true }).catch(() => undefined);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
+  await rm(released, { recursive: true, force: true }).catch(() => undefined);
 }

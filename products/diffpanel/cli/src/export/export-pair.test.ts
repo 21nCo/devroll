@@ -191,6 +191,51 @@ describe("two exports at the same time", () => {
     expect(await pair()).toEqual(["third", "third"]);
     expect(await names()).toEqual(["a.html", "a.json"]);
   }, 20_000);
+
+  it.each([
+    { hardLinks: true, meanwhile: "nothing" },
+    { hardLinks: false, meanwhile: "nothing" },
+    { hardLinks: true, meanwhile: "an empty folder" },
+    { hardLinks: false, meanwhile: "an empty folder" },
+  ])("frees the target after its drive was gone, with $meanwhile in its place (hard links: $hardLinks)", async ({ hardLinks, meanwhile }) => {
+    drive.hardLinks = hardLinks;
+    const folder = join(directory, "exports");
+    const away = join(directory, "unplugged");
+    await expect(writeExport(built("first"), folder, {
+      writeFile,
+      rename: (async (from, to) => {
+        await rename(from, to);
+        if (!String(to).endsWith(".json")) return;
+        // Both files are in place; the lock goes away with the drive before it is released.
+        await rename(folder, away);
+        if (meanwhile === "an empty folder") await mkdir(folder);
+      }) as typeof rename,
+    })).rejects.toThrow();
+    await rm(folder, { recursive: true, force: true });
+    await rename(away, folder);
+    await writeExport(built("second"), folder);
+    expect(await readFile(join(folder, "a.html"), "utf8")).toBe("second");
+    expect(await readFile(join(folder, "a.json"), "utf8")).toBe("second");
+    expect((await names(folder)).filter((name) => /\.(lock|claim)/.test(name))).toEqual([]);
+  }, 20_000);
+
+  it.each([true, false])("makes the second export wait when only one of the two can make hard links (the first: %s)", async (firstCan) => {
+    drive.hardLinks = firstCan;
+    const first = await pausedExport("first");
+    drive.hardLinks = !firstCan;
+    let done = false;
+    const second = writeExport(built("second"), directory).then(() => { done = true; });
+    try {
+      await Promise.race([second, delay(500)]);
+      expect(done).toBe(false);
+      expect(await readFile(join(directory, "a.html"), "utf8")).toBe("first");
+    } finally {
+      first.resume();
+      await Promise.all([first.written, second]);
+    }
+    expect(await pair()).toEqual(["second", "second"]);
+    expect(await names()).toEqual(["a.html", "a.json"]);
+  });
 });
 
 describe("a drive without hard links", () => {
