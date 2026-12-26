@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
+import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { aborted } from "node:util";
@@ -406,12 +407,24 @@ interface ServedAddress {
   readonly reason?: string;
 }
 
+/** The home directory of the system account, whatever `HOME` says; none when the account has no entry, as in some containers. */
+function accountHome(): string | undefined {
+  try {
+    return userInfo().homedir || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * The one library folder that may have the plain name: the default without any variable that moves the library.
- * `XDG_DATA_HOME` is one of them, or two libraries under different values would both count as the standard one.
+ * The one library folder that may have the plain name: the default for the system account, without any variable that
+ * moves the library. `XDG_DATA_HOME` and `HOME` are such variables: two libraries under different values would otherwise
+ * both count as the standard one.
  */
-export function standardLibraryFolder(environment = process.env, platform = process.platform, homeDirectory?: string): string {
-  return defaultDiffpanelHome(
+export function standardLibraryFolder(
+  environment = process.env, platform = process.platform, homeDirectory = accountHome(),
+): string | undefined {
+  return homeDirectory === undefined ? undefined : defaultDiffpanelHome(
     { ...environment, DIFFPANEL_HOME: undefined, CONDUCTOR_HOME: undefined, XDG_DATA_HOME: undefined }, platform, homeDirectory,
   );
 }
@@ -441,6 +454,9 @@ async function attachPlainName(
   let setupReason: string | undefined;
   try {
     const standardHome = standardLibraryFolder();
+    if (standardHome === undefined) {
+      return loopback(`https://${PLAIN_NAME}.localhost is only for the library in the standard folder, and this account has no home directory.`);
+    }
     if (!await isSameFolder(home, standardHome)) {
       return loopback(`https://${PLAIN_NAME}.localhost is only for the library in the standard folder, ${standardHome}.`);
     }

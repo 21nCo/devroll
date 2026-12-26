@@ -2,6 +2,7 @@ import type * as ChildProcess from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { get } from "node:http";
+import type * as Os from "node:os";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -16,7 +17,7 @@ import { serve, standardLibraryFolder, startReviewDaemon, stopReviewDaemon } fro
 
 // DevFn and the browser are fakes: no test claims a name, starts a proxy or opens a window on this computer.
 const fakes = vi.hoisted(() => ({
-  ensurePlainNames: vi.fn(), attach: vi.fn(), release: vi.fn(), spawn: vi.fn(),
+  ensurePlainNames: vi.fn(), attach: vi.fn(), release: vi.fn(), spawn: vi.fn(), userInfo: vi.fn(),
 }));
 vi.mock("@devfn/proxy/attach", async (original) => ({
   ...await original<typeof DevfnAttach>(),
@@ -24,13 +25,15 @@ vi.mock("@devfn/proxy/attach", async (original) => ({
   attach: fakes.attach,
 }));
 vi.mock("node:child_process", async (original) => ({ ...await original<typeof ChildProcess>(), spawn: fakes.spawn }));
+// The account's own home directory does not follow HOME, so the tests replace it.
+vi.mock("node:os", async (original) => ({ ...await original<typeof Os>(), userInfo: fakes.userInfo }));
 
 const PLAIN_URL = "https://diffpanel.localhost";
 const PROXY_PORTS = ["DEVFN_PROXY_ADMIN_PORT", "DEVFN_PROXY_HTTP_PORT", "DEVFN_PROXY_HTTPS_PORT"] as const;
 const DECLINED: PlainNames = { ready: false, reason: "Plain names are turned off (test)." };
 
 /** A temporary home directory, so that the standard library folder is never this computer's own. */
-let userHome: string;
+let userHome = "";
 /** The standard library folder in `userHome`. It also holds DevFn's state folders. */
 let home: string;
 /** Whether `home` is known to be temporary. Without it, the cleanup must not stop the daemon there. */
@@ -50,9 +53,11 @@ function handle(url: string, extra: Partial<AttachHandle> = {}) {
 }
 
 beforeEach(async () => {
+  userHome = "";
   userHome = await mkdtemp(join(tmpdir(), "diffpanel-plain-name-"));
   for (const name of ["HOME", "USERPROFILE", "APPDATA"]) vi.stubEnv(name, userHome);
   for (const name of ["DIFFPANEL_HOME", "CONDUCTOR_HOME", "XDG_DATA_HOME"]) vi.stubEnv(name, undefined);
+  fakes.userInfo.mockReset().mockReturnValue({ homedir: userHome });
   home = defaultDiffpanelHome();
   if (!home.startsWith(userHome)) throw new Error(`The test library ${home} is outside ${userHome}`);
   isolated = true;
@@ -82,7 +87,7 @@ afterEach(async () => {
     vi.unstubAllEnvs();
     if (tty) Object.defineProperty(process.stdout, "isTTY", tty);
     else delete (process.stdout as { isTTY?: boolean }).isTTY;
-    if (isolated) await rm(userHome, { recursive: true, force: true });
+    if (userHome) await rm(userHome, { recursive: true, force: true });
     isolated = false;
   }
 });
@@ -227,6 +232,28 @@ describe("only the library in the standard folder gets the plain name", () => {
       expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
       expect(stderr).toContain(`is only for the library in the standard folder, ${home}.`);
     });
+    expect(fakes.ensurePlainNames).not.toHaveBeenCalled();
+    expect(fakes.attach).not.toHaveBeenCalled();
+  });
+
+  // On Windows, APPDATA names the standard folder, not the home directory.
+  it.skipIf(process.platform === "win32")("keeps a library below a changed HOME on loopback", async () => {
+    const standard = home;
+    vi.stubEnv("HOME", join(userHome, "changed"));
+    home = defaultDiffpanelHome();
+    expect(home.startsWith(join(userHome, "changed"))).toBe(true);
+    const port = await startServing();
+    expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
+    expect(stderr).toContain(`is only for the library in the standard folder, ${standard}.`);
+    expect(fakes.ensurePlainNames).not.toHaveBeenCalled();
+    expect(fakes.attach).not.toHaveBeenCalled();
+  });
+
+  it("stays on loopback when the account has no entry", async () => {
+    fakes.userInfo.mockImplementation(() => { throw new Error("uv_os_get_passwd returned ENOENT (test)"); });
+    const port = await startServing();
+    expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
+    expect(stderr).toContain("this account has no home directory.");
     expect(fakes.ensurePlainNames).not.toHaveBeenCalled();
     expect(fakes.attach).not.toHaveBeenCalled();
   });
