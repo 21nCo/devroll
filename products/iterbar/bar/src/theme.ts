@@ -146,9 +146,10 @@ export const BAR_CSS = String.raw`
  * Only the toolbar and the panel take pointer events, so the dock covers no more of the page than they do.
  */
 .dock {
+  --ib-dock-bottom: var(--ib-bottom);
   position: fixed;
   inset: auto;
-  bottom: var(--ib-bottom);
+  bottom: var(--ib-dock-bottom);
   /* Set by the bar (see #layout): the logo sits at the stored position and the expanded toolbar grows away from it. */
   left: var(--ib-left, calc(50% - 19px));
   z-index: 2147483647;
@@ -158,7 +159,7 @@ export const BAR_CSS = String.raw`
   width: max-content;
   max-width: calc(100% - 2 * var(--ib-margin));
   height: auto;
-  max-height: calc(100% - var(--ib-margin) - var(--ib-bottom));
+  max-height: calc(100% - var(--ib-dock-top, var(--ib-margin)) - var(--ib-dock-bottom));
   margin: 0;
   padding: 0;
   border: 0;
@@ -235,9 +236,28 @@ export const BAR_CSS = String.raw`
 
 /* An agent's "Update coming" notice, in the same place. A long note wraps instead of being cut off; the controls then
    stay in line along the bottom (the cross axis starts there, see .toolbar), so the logo does not move. */
-.update-notice { min-width: 0; max-width: 440px; min-height: 30px; margin: 0 2px; padding: 5px 12px; border-radius: 15px; background: var(--ib-accent-soft); color: var(--ib-fg); overflow-wrap: anywhere; }
+.dock:has(.update-notice) {
+  /* On short previews, give up margin before clipping a line of the notice or taking room from an open panel. */
+  --ib-notice-line: 1.4em;
+  --ib-notice-remaining: calc(100vh - var(--ib-other-toolbar-height, 0px));
+  --ib-dock-top: clamp(0px, calc(var(--ib-notice-remaining) - var(--ib-notice-line)), var(--ib-margin));
+  --ib-notice-panel-space: clamp(0px, calc(var(--ib-notice-remaining) - var(--ib-margin) - var(--ib-bottom)), var(--ib-notice-panel-reserve, 0px));
+  --ib-notice-room: calc(var(--ib-notice-remaining) - var(--ib-dock-top) - var(--ib-notice-panel-space));
+  --ib-dock-bottom: clamp(0px, calc(var(--ib-notice-room) - var(--ib-notice-line)), var(--ib-bottom));
+  --ib-notice-height: max(0px, calc(var(--ib-notice-room) - var(--ib-dock-bottom)));
+}
 .update-notice {
-  max-height: calc(100vh - var(--ib-margin) - var(--ib-bottom) - var(--ib-other-toolbar-height, 0px));
+  min-width: 0;
+  max-width: 440px;
+  min-height: min(30px, var(--ib-notice-height));
+  max-height: var(--ib-notice-height);
+  margin: 0 2px;
+  padding-inline: 12px;
+  padding-block: clamp(0px, calc((var(--ib-notice-height) - var(--ib-notice-line)) / 2), 5px);
+  border-radius: 15px;
+  background: var(--ib-accent-soft);
+  color: var(--ib-fg);
+  overflow-wrap: anywhere;
   overflow-y: auto;
 }
 .toolbar:has(> .update-notice) { align-items: flex-start; }
@@ -370,14 +390,14 @@ button:disabled { cursor: default; opacity: 0.55; }
    up with the toolbar and keeps it in view (see #layout). */
 .panel {
   --ib-panel-width: min(400px, calc(100vw - 2 * var(--ib-margin)));
-  --ib-panel-max: calc(100vh - var(--ib-bottom) - var(--ib-toolbar-height, 40px) - 8px - var(--ib-margin));
+  --ib-panel-max: calc(100vh - var(--ib-dock-bottom) - var(--ib-toolbar-height, 40px) - 8px - var(--ib-margin));
   position: absolute;
   bottom: calc(100% + 8px);
   left: 0;
   display: flex;
   flex-direction: column;
   width: var(--ib-panel-width);
-  max-height: min(70vh, 560px, calc(100vh - var(--ib-bottom) - var(--ib-toolbar-height, 40px) - 8px - var(--ib-margin)));
+  max-height: min(70vh, 560px, var(--ib-panel-max));
   border-radius: 12px;
   overflow: hidden;
 }

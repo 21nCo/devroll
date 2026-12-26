@@ -98,6 +98,9 @@ const PANEL_TITLES: Readonly<Record<PanelName, string>> = {
 
 /** The Variants popover's smallest width; the toolbar widens to it while the popover is open. */
 const VARIANTS_MIN_WIDTH_PX = 340;
+const PANEL_GAP_PX = 8;
+/** Leave room for the panel header and scrollable controls when a long notice is also showing. */
+const NOTICE_PANEL_BODY_PX = 64;
 
 /**
  * A daemon as the bar identifies it: its origin and token as parsed, so a URL written differently is the same daemon;
@@ -364,6 +367,7 @@ export class IterbarBarElement extends ElementBase {
   #heightObserver: ResizeObserver | null = null;
   readonly #detail = h("p", { class: "detail", "data-role": "status-detail", hidden: true });
   readonly #announcer = h("div", { class: "sr-only", "aria-live": "polite", "data-role": "announce" });
+  readonly #noticeAnnouncer = h("div", { class: "sr-only", "aria-live": "polite", "data-role": "announce-update" });
   #commentShortcut = DEFAULT_COMMENT_SHORTCUT;
   #commentShortcutPattern: RegExp | null = null;
   readonly #comment = h("button", {
@@ -472,11 +476,11 @@ export class IterbarBarElement extends ElementBase {
   });
   /** An agent's "Update coming" notice, after the toolbar's tools and before the chip of a held reload. */
   readonly #updateNotice = new UpdateNotice((text) => {
+    this.#noticeAnnouncer.textContent = text;
     if (text === null) this.#updateNotice.element.remove();
     else {
       if (this.#reloadHold.waiting) this.#reloadHold.chip.before(this.#updateNotice.element);
       else this.#logo.parentElement!.append(this.#updateNotice.element);
-      this.#announce(text);
     }
     this.#layout();
     if (this.#composer.open) this.#queuePlaceComposer();
@@ -631,7 +635,7 @@ export class IterbarBarElement extends ElementBase {
       onDraftElements: () => this.#refreshDraftEvidence(),
       onResolve: () => this.#findRestoredPick(),
     });
-    this.#root.append(this.#zoomProbe, this.#dock, this.#composer.element, this.#announcer);
+    this.#root.append(this.#zoomProbe, this.#dock, this.#composer.element, this.#announcer, this.#noticeAnnouncer);
     this.#picker = new ElementPicker({
       host: this,
       container: this.#root,
@@ -2480,14 +2484,6 @@ export class IterbarBarElement extends ElementBase {
       ? toolbarLeft(x, anchor, width, viewport.width, end)
       : leftForPosition(x, anchor, viewport.width);
     this.#dock.style.setProperty("--ib-left", `${Math.round(viewport.left + left)}px`);
-    if (this.#updateNotice.showing) {
-      // Reserve the space used by the other toolbar rows so a wrapped note cannot push the controls out of view.
-      const notice = this.#updateNotice.element;
-      const otherHeight = this.#logo.parentElement!.getBoundingClientRect().height - notice.getBoundingClientRect().height;
-      notice.style.setProperty("--ib-other-toolbar-height", `${Math.ceil(otherHeight)}px`);
-      if (notice.scrollHeight > notice.clientHeight) notice.tabIndex = 0;
-      else notice.removeAttribute("tabindex");
-    }
     if (matched) {
       this.#panel.style.width = `${Math.round(width)}px`;
       this.#panel.style.left = "0px";
@@ -2495,13 +2491,31 @@ export class IterbarBarElement extends ElementBase {
       this.#panel.style.removeProperty("width");
       this.#panel.style.removeProperty("left");
     }
-    if (!this.#panel.hidden && this.#panel.dataset.mode === "sheet") {
-      // The sheet runs the full height on its side, stopping above the toolbar where the toolbar is under it.
+    const toolbar = this.#logo.parentElement!;
+    const sheetOpen = !this.#panel.hidden && this.#panel.dataset.mode === "sheet";
+    let underSheet = false;
+    if (sheetOpen) {
       const sheet = this.#panel.getBoundingClientRect();
-      const toolbar = this.#logo.parentElement!.getBoundingClientRect();
+      const bounds = toolbar.getBoundingClientRect();
+      underSheet = bounds.right > sheet.left && bounds.left < sheet.right;
+    }
+    if (this.#updateNotice.showing) {
+      // A wrapped notice can use the space left by the controls and any panel above them.
+      const notice = this.#updateNotice.element;
+      const otherHeight = toolbar.getBoundingClientRect().height - notice.getBoundingClientRect().height;
+      const panelReserve = matched || underSheet
+        ? Math.ceil(this.#panel.firstElementChild!.getBoundingClientRect().height) + NOTICE_PANEL_BODY_PX + PANEL_GAP_PX
+        : 0;
+      this.#dock.style.setProperty("--ib-other-toolbar-height", `${Math.ceil(otherHeight)}px`);
+      this.#dock.style.setProperty("--ib-notice-panel-reserve", `${panelReserve}px`);
+      if (notice.scrollHeight > notice.clientHeight) notice.tabIndex = 0;
+      else notice.removeAttribute("tabindex");
+    }
+    if (sheetOpen) {
+      // The sheet runs the full height on its side, stopping above the toolbar where the toolbar is under it.
       const height = document.documentElement.clientHeight || window.innerHeight;
-      const under = toolbar.right > sheet.left && toolbar.left < sheet.right;
-      this.#panel.style.setProperty("--ib-sheet-bottom", `${under ? Math.round(height - toolbar.top + 8) : BAR_MARGIN_PX}px`);
+      const bottom = underSheet ? Math.round(height - toolbar.getBoundingClientRect().top + PANEL_GAP_PX) : BAR_MARGIN_PX;
+      this.#panel.style.setProperty("--ib-sheet-bottom", `${bottom}px`);
     }
     if (this.#tooltipFor) this.#showTooltip(this.#tooltipFor);
     // Pins keep off the toolbar and the panel wherever they are now.

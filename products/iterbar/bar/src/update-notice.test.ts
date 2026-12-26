@@ -39,6 +39,7 @@ describe("the Update coming notice", () => {
   let status: number;
 
   const notices = () => [...bar.shadowRoot!.querySelectorAll<HTMLElement>("[data-role=update-coming]")].map((notice) => notice.textContent);
+  const noticeAnnouncer = () => bar.shadowRoot!.querySelector("[data-role=announce-update]")!;
   const socket = () => FakeSocket.instances.at(-1)!;
   const settle = () => vi.advanceTimersByTimeAsync(0);
   const mount = (port = 4555) => {
@@ -90,7 +91,7 @@ describe("the Update coming notice", () => {
     expect(notices()).toEqual(["Update coming: switching branches"]);
     expect(bar.expanded).toBe(false);
     await vi.advanceTimersByTimeAsync(50);
-    const announcer = bar.shadowRoot!.querySelector("[data-role=announce]")!;
+    const announcer = noticeAnnouncer();
     expect(announcer.textContent).toBe("Update coming: switching branches");
     expect(announcer.getAttribute("aria-live")).toBe("polite");
   });
@@ -114,6 +115,22 @@ describe("the Update coming notice", () => {
     expect(notices()).toEqual(["Update coming: second"]);
     socket().announce(null);
     expect(notices()).toEqual([]);
+    expect(noticeAnnouncer().textContent).toBe("");
+  });
+
+  it("clears a withdrawn notice immediately without clearing another toolbar announcement", async () => {
+    await connect();
+    const logo = bar.shadowRoot!.querySelector("[data-role=logo]")!;
+    logo.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    await vi.advanceTimersByTimeAsync(50);
+    const generalAnnouncer = bar.shadowRoot!.querySelector("[data-role=announce]")!;
+    expect(generalAnnouncer.textContent).toMatch(/^Toolbar moved/);
+    socket().announce(announcement("starting an update"));
+    socket().announce(null);
+    expect(noticeAnnouncer().textContent).toBe("");
+    await vi.advanceTimersByTimeAsync(50);
+    expect(noticeAnnouncer().textContent).toBe("");
+    expect(generalAnnouncer.textContent).toMatch(/^Toolbar moved/);
   });
 
   it("expires on its own, also while the daemon is unreachable", async () => {
@@ -124,6 +141,7 @@ describe("the Update coming notice", () => {
     expect(notices()).toEqual(["Update coming: restarting the dev server"]);
     await vi.advanceTimersByTimeAsync(1);
     expect(notices()).toEqual([]);
+    expect(noticeAnnouncer().textContent).toBe("");
   });
 
   it("shows the current announcement to a bar that connects later, for the time it has left", async () => {
