@@ -69,8 +69,12 @@ export function libraryPair(label: string, before: LibraryImage, after: LibraryI
   };
 }
 
+export function imageHref(ref: string): string {
+  return `/api/assets/${encodeURIComponent(ref)}`;
+}
+
 function pairImage({ ref, width, height }: LibraryImage): PairImage {
-  return { src: `/api/assets/${encodeURIComponent(ref)}`, width, height };
+  return { src: imageHref(ref), width, height };
 }
 
 /** Percent of pixels that must change before a pair counts as changed, unless its block sets `threshold`. */

@@ -4,6 +4,7 @@
   import DiffBlock from "./DiffBlock.svelte";
   import IssueList from "./IssueList.svelte";
   import { safeHref, type Evidence } from "./model";
+  import Screenshots from "./screenshots/Screenshots.svelte";
   import SequenceDiagram from "./SequenceDiagram.svelte";
 
   let { evidence, repository, label = "Evidence" }: {
@@ -26,6 +27,8 @@
         <SequenceDiagram source={entry.source} />
       {:else if entry.type === "issues"}
         <IssueList issues={entry} />
+      {:else if entry.type === "screenshots"}
+        {#key entry.id}<Screenshots block={entry} />{/key}
       {:else if entry.type === "link"}
         {@const href = safeHref(entry.url)}
         <div class="link sm" data-evidence="link">
