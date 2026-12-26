@@ -20,15 +20,20 @@ describe.each(readmes)("the %s README", (_package, readme) => {
     expect(naming[0]).toContain("`http://127.0.0.1:<port>`");
   });
 
-  it("says with the address that its port can be the one DevFn's proxy uses", async () => {
+  it("says how port 443 and DevFn's proxy determine the address even if setup is declined", async () => {
     const address = (await paragraphs(readme)).filter((paragraph) => /[Tt]he address is `https:\/\/diffpanel\.localhost`/.test(paragraph));
     expect(address).toHaveLength(1);
-    expect(address[0]).toMatch(/DevFn proxy that runs, or is set to run, on another HTTPS port, and port 443 does not reach it, it uses and prints the address with that port instead of 8443, also when you decline the setup/);
+    expect(address[0]).toContain(
+      "When `serve` uses DevFn's shared proxy, it prints `https://diffpanel.localhost` if port 443 reaches that proxy, "
+      + "or the address with the proxy's own HTTPS port otherwise, even if you decline the setup.",
+    );
   });
 
-  it("calls 8443 the fallback port, which declining the setup does not always give", async () => {
+  it("ties port 8443 to Diffpanel's fallback proxy when port 443 cannot reach it", async () => {
     const fallback = (await paragraphs(readme)).filter((paragraph) => paragraph.includes("`https://diffpanel.localhost:8443`"));
     expect(fallback).toHaveLength(1);
-    expect(fallback[0]).toContain("`https://diffpanel.localhost:8443`, Diffpanel's fallback port,");
+    expect(fallback[0]).toContain(
+      "`https://diffpanel.localhost:8443` when `serve` uses Diffpanel's fallback proxy and port 443 does not reach it.",
+    );
   });
 });
