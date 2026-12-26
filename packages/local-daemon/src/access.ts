@@ -38,6 +38,8 @@ export interface AccessPolicy {
   readonly port: number;
   readonly token: string;
   readonly origins: OriginAllowList;
+  /** Exact `Host` values accepted besides the daemon's own address, for a local https proxy in front of it. */
+  readonly extraHosts?: () => readonly string[];
   readonly forbiddenOriginMessage?: string;
 }
 
@@ -54,10 +56,15 @@ const forbiddenOrigin = (policy: AccessPolicy) =>
 
 /**
  * True when the request names this daemon's own address. Any other `Host` (a DNS-rebound name, `localhost`,
- * another port) is refused, so a page that rebinds its own host name to 127.0.0.1 cannot reach the daemon.
+ * another port) is refused, so a page that rebinds its own host name to 127.0.0.1 cannot reach the daemon. The
+ * policy's extra hosts are the only exception.
  */
-function addressedToDaemon(headers: IncomingHttpHeaders, port: number): boolean {
-  return headers.host === `${DAEMON_HOST}:${port}`;
+function addressedToDaemon(headers: IncomingHttpHeaders, policy: AccessPolicy): boolean {
+  return headers.host === `${DAEMON_HOST}:${policy.port}` || addressedToExtraHost(headers, policy);
+}
+
+function addressedToExtraHost({ host }: IncomingHttpHeaders, { extraHosts }: AccessPolicy): boolean {
+  return host !== undefined && extraHosts !== undefined && extraHosts().includes(host);
 }
 
 /**
@@ -76,10 +83,13 @@ function tokenMatches(presented: string | null, token: string): boolean {
   return left.byteLength === right.byteLength && timingSafeEqual(left, right);
 }
 
-/** CORS headers that let an allowed page read the response; none for any other origin. */
+/** CORS headers that let an allowed page, or one served over https from the extra host it calls, read the response. */
 function corsHeaders(headers: IncomingHttpHeaders, policy: AccessPolicy): OutgoingHttpHeaders {
   const { origin } = headers;
-  return origin !== undefined && policy.origins.has(origin) ? { "access-control-allow-origin": origin } : {};
+  if (origin === undefined) return {};
+  const allowed = policy.origins.has(origin) ||
+    (addressedToExtraHost(headers, policy) && origin === `https://${headers.host}`);
+  return allowed ? { "access-control-allow-origin": origin } : {};
 }
 
 /**
@@ -88,7 +98,7 @@ function corsHeaders(headers: IncomingHttpHeaders, policy: AccessPolicy): Outgoi
  * request must come from an allowed origin (403).
  */
 export function authorize(headers: IncomingHttpHeaders, presentedToken: string | null, policy: AccessPolicy): AccessDecision {
-  if (!addressedToDaemon(headers, policy.port)) return { allowed: false, error: forbiddenHost(), headers: {} };
+  if (!addressedToDaemon(headers, policy)) return { allowed: false, error: forbiddenHost(), headers: {} };
   const cors = corsHeaders(headers, policy);
   if (!tokenMatches(presentedToken, policy.token)) return { allowed: false, error: unauthorized(), headers: cors };
   if (isBrowserRequest(headers) && cors["access-control-allow-origin"] === undefined) {
@@ -107,7 +117,7 @@ export function isPreflight(method: string | undefined, headers: IncomingHttpHea
  * answer is the same for every path. Only an allowed origin on the daemon's own address gets the CORS grant.
  */
 export function authorizePreflight(headers: IncomingHttpHeaders, policy: AccessPolicy): AccessDecision {
-  if (!addressedToDaemon(headers, policy.port)) return { allowed: false, error: forbiddenHost(), headers: {} };
+  if (!addressedToDaemon(headers, policy)) return { allowed: false, error: forbiddenHost(), headers: {} };
   const cors = corsHeaders(headers, policy);
   if (cors["access-control-allow-origin"] === undefined) return { allowed: false, error: forbiddenOrigin(policy), headers: {} };
   return {
