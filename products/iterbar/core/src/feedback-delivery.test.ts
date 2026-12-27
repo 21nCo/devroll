@@ -14,6 +14,7 @@ import {
   parseMessageJson,
   pendingEventKeys,
   safeParseMessage,
+  statusRequestSchema,
 } from "./index.js";
 
 const createdAt = "2026-11-03T10:00:00.000Z";
@@ -221,5 +222,16 @@ describe("delivery and acknowledgement messages", () => {
     const response = (delivery: object) => ({ schemaVersion: 2, events: [{ ...events[0], delivery }] });
     expect(safeParseMessage(acknowledgeResponseSchema, response(delivered)).success).toBe(false);
     expect(safeParseMessage(markDeliveredResponseSchema, response(acknowledged)).success).toBe(false);
+  });
+
+  it("accept an optional boolean keepDelivery on a status change", () => {
+    const request = { schemaVersion: 2, status: "done" };
+    expect(parseMessage(statusRequestSchema, request)).toEqual(request);
+    for (const keepDelivery of [true, false]) {
+      expect(parseMessage(statusRequestSchema, { ...request, keepDelivery })).toEqual({ ...request, keepDelivery });
+    }
+    for (const keepDelivery of ["yes", 1, null]) {
+      expect(safeParseMessage(statusRequestSchema, { ...request, keepDelivery }).success).toBe(false);
+    }
   });
 });

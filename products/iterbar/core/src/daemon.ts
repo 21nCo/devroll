@@ -27,11 +27,12 @@ export const DAEMON_HOST = "127.0.0.1";
 
 /**
  * Request features a daemon supports beyond its schema version, listed in `daemon.json` so a client can tell before it
- * relies on one: a daemon from before a feature ignores the field (`expectedStatus`: it would set the status anyway)
- * or lacks the route (`announcement`: `POST /announcement` and `GET /announcement`; `delivery`: `POST /delivery/delivered`
- * and `POST /delivery/acknowledged`).
+ * relies on one: a daemon from before a feature ignores the field (`expectedStatus`: it would set the status anyway;
+ * `keepDelivery`: the new status would decide what is pending) or lacks the route (`announcement`: `POST /announcement`
+ * and `GET /announcement`; `delivery`: `POST /delivery/delivered` and `POST /delivery/acknowledged`). `delivery` covers
+ * only its routes: Iterbar 0.7.0 lists it without `keepDelivery`.
  */
-export const DAEMON_FEATURES = Object.freeze(["expectedStatus", "controls", "announcement", "delivery"] as const);
+export const DAEMON_FEATURES = Object.freeze(["expectedStatus", "controls", "announcement", "delivery", "keepDelivery"] as const);
 
 export type DaemonFeature = (typeof DAEMON_FEATURES)[number];
 
@@ -170,6 +171,12 @@ export const statusRequestSchema = z.object({
    * answers `409 status_changed` and changes nothing. Absent from clients that predate it.
    */
   expectedStatus: feedbackStatusSchema.optional(),
+  /**
+   * On an item without a `delivery` record, stores what was pending and what was acknowledged before the change in the
+   * same write, so the new status does not decide it. A daemon that does not list the `keepDelivery` feature ignores
+   * the field, also when it lists `delivery`.
+   */
+  keepDelivery: z.boolean().optional(),
 });
 
 /** Bar -> daemon: how many comments a batch holds, now that it is all sent. Answered with the comments it changed. */
