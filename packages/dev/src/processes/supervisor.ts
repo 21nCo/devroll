@@ -307,7 +307,7 @@ export class ProcessSupervisor {
       startedAt: new Date().toISOString(),
       ...(input.shutdownTimeoutMs === undefined ? {} : { shutdownTimeoutMs: input.shutdownTimeoutMs }),
     };
-    return { child, managed, logOffset, cwd, environment, exited: () => exited };
+    return { child, managed, logOffset, cwd, environment, exited };
   }
 
   /**
