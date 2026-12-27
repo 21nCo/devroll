@@ -3,9 +3,9 @@ import { mkdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
-  ADMIN_PORT_ENV, allocateEphemeralPort, defaultStateDir, effectiveProxySettings, FilePortRegistry, HTTP_PORT_ENV,
-  HTTPS_PORT_ENV, isAttachLocalNameClaim, type ProxySettings, readLocalNameClaims, type StoredLocalNameClaim,
-  withFileLock, withRoutingLock, writeLocalNameClaims,
+  ADMIN_PORT_ENV, allocateEphemeralPort, defaultStateDir, effectiveProxySettings, FilePortRegistry,
+  FIXED_PUBLIC_ORIGIN_PORT, forwardTargetPortFor, HTTP_PORT_ENV, HTTPS_PORT_ENV, isAttachLocalNameClaim,
+  type ProxySettings, readLocalNameClaims, type StoredLocalNameClaim, withFileLock, withRoutingLock, writeLocalNameClaims,
 } from "@devroll/dev/ports";
 import {
   processGroupStatus, processIdentityStatus, startedProcessBirthSignature, stopProcessGroup,
@@ -17,6 +17,7 @@ import {
 
 /** The https port of the address without DevFn's setup. No administrator is needed to use it. */
 const FALLBACK_HTTPS_PORT = 8443;
+const MAX_PORT_ATTEMPTS = 10;
 /** `serve --stop` waits 5 s in all, of which the daemon may first take 2 s to end its open requests. */
 const GIVE_UP_AFTER_FAILURE_MS = 2_500;
 /** The time in which the proxy may end by itself before it is forced to. */
@@ -24,13 +25,13 @@ const PROXY_STOP_MS = 1_500;
 /** Enough for a peer `serve`'s Caddy startup and route health probe to finish before this one gives up waiting. */
 const OWNERSHIP_LOCK_TIMEOUT_MS = 30_000;
 /**
- * Messages from DevFn's proxy activation when its shared listeners fail to bind, lease or start (for example another
- * service holds port 443 or 80, a DevFn service leases a proxy listener port, or a non-DevFn Caddy holds the admin
- * port). Other fallbacks (a held name, a leased target port, unreadable state, or an uncertain reload) must not bypass
- * the shared state folder.
+ * Messages from DevFn's proxy activation when its shared listeners fail to bind or start (for example another service
+ * holds port 443 or 80, or a non-DevFn Caddy holds the admin port).
  */
 const LISTENER_START_FAILURE =
-  /Caddy listener port \d+ is (?:occupied|unavailable)|Proxy listener port \d+ is leased by |Unable to start the DevFn-owned Caddy proxy and confirm its listeners|(?:Caddy admin listener on port \d+ is missing or owned|non-DevFn Caddy admin endpoint is already running|admin port .* is (?:held|occupied))/;
+  /Caddy listener port \d+ is (?:occupied|unavailable)|Unable to start the DevFn-owned Caddy proxy and confirm its listeners|(?:Caddy admin listener on port \d+ is missing or owned|non-DevFn Caddy admin endpoint is already running|admin port .* is (?:held|occupied))/;
+// DevFn can refuse a listener lease before it writes a claim or route, even while its shared proxy runs.
+const PROXY_LISTENER_LEASE = /^(?:\S+ is not available: )?Proxy listener port \d+ is leased by /;
 const UNSAFE_TO_RETRY = /(?:rollback failed|may already serve)/i;
 
 type Target = Pick<AttachOptions, "name" | "port" | "signal">;
@@ -62,7 +63,7 @@ function heldFallback(target: Target, hostname: string, reason: string): AttachF
 function canRetryOnOwnProxy(reason: string, hostname: string): boolean {
   if (reason.toLowerCase().includes(`${hostname} is held by `)) return false;
   if (UNSAFE_TO_RETRY.test(reason)) return false;
-  return LISTENER_START_FAILURE.test(reason);
+  return LISTENER_START_FAILURE.test(reason) || PROXY_LISTENER_LEASE.test(reason);
 }
 
 function combineReason(primary: string, secondary: unknown): string {
@@ -266,7 +267,8 @@ async function reserveSharedName(
  *   occupies port 443 or 80, or a DevFn service leases a proxy listener port), tries Diffpanel's own 8443 proxy
  *   before falling back to loopback.
  * - Without setup, reuses a running shared proxy or starts it when all of its configured ports are 1024 or above,
- *   retrying on Diffpanel's own 8443 proxy if an unstarted shared proxy's admin or listener port is blocked.
+ *   retrying on Diffpanel's own 8443 proxy for a listener lease or if an unstarted shared proxy's admin or listener
+ *   port is blocked.
  *   Otherwise (such as Linux defaults 80 and 443, or only `DEVFN_PROXY_HTTPS_PORT=8443` leaving HTTP on 80), runs a
  *   separate proxy on 8443 so DevFn's shared proxy and its settings stay untouched while holding a shared name claim.
  */
@@ -322,7 +324,7 @@ async function retryOnOwnProxyIfListenerFailed(
 ): Promise<Attached> {
   if (target.signal?.aborted || !canRetryOnOwnProxy(reason, hostname)) return keepOriginal();
   const shared = await effectiveProxySettings(sharedDir, process.env);
-  if (shared.running) return keepOriginal();
+  if (shared.running && !PROXY_LISTENER_LEASE.test(reason)) return keepOriginal();
   try {
     const own = await claimOnOwnProxy(target, name, hostname, sharedDir, ownDir);
     if (own.fallback) {
@@ -353,9 +355,20 @@ async function claimOnOwnProxy(
 async function ownProxyEnvironment(stateDir: string): Promise<NodeJS.ProcessEnv> {
   // One that a killed `serve` left behind keeps its ports.
   const left = await effectiveProxySettings(stateDir, process.env);
-  return proxyEnvironment(left.running ? left.settings : {
-    adminPort: await allocateEphemeralPort(), httpPort: await allocateEphemeralPort(), httpsPort: FALLBACK_HTTPS_PORT,
-  });
+  if (left.running) return proxyEnvironment(left.settings);
+
+  const reserved = [FALLBACK_HTTPS_PORT, FIXED_PUBLIC_ORIGIN_PORT, forwardTargetPortFor()];
+  const adminPort = await allocateOwnProxyPort(reserved);
+  const httpPort = await allocateOwnProxyPort([...reserved, adminPort]);
+  return proxyEnvironment({ adminPort, httpPort, httpsPort: FALLBACK_HTTPS_PORT });
+}
+
+async function allocateOwnProxyPort(excluded: readonly (number | undefined)[]): Promise<number> {
+  for (let attempt = 0; attempt < MAX_PORT_ATTEMPTS; attempt += 1) {
+    const port = await allocateEphemeralPort();
+    if (!excluded.includes(port)) return port;
+  }
+  throw new Error(`Could not allocate a distinct port for Diffpanel's own proxy after ${MAX_PORT_ATTEMPTS} attempts.`);
 }
 
 /** A DevFn proxy with its own state and ports, which runs only while Diffpanel uses it. Takes over `sharedClaim`. */
