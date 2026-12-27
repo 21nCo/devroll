@@ -128,8 +128,19 @@ export interface FeedbackStore {
    * Changes an item's status; setting the current status changes nothing. With `expected`, only while the item still
    * has that status, checked in the same write: otherwise it throws `status_changed` and changes nothing, so a status
    * the user set meanwhile (an archive, say) is never overwritten by a claim made from an older read.
+   *
+   * With `options.keepDelivery`, a change to an item without a delivery record also stores its delivery state from
+   * before the change, so a user reply no agent has read stays pending when the item is set to `done`. Both are in one
+   * write: the record holds both or neither. As with every write of the store, when only the last flush, of the item's
+   * folder, fails, the call throws although the change may be stored. Where a platform or file system cannot flush
+   * folders, the change is as durable as every other write.
    */
-  setStatus(feedbackId: string, status: FeedbackStatus, expected?: FeedbackStatus): Promise<Feedback>;
+  setStatus(
+    feedbackId: string,
+    status: FeedbackStatus,
+    expected?: FeedbackStatus,
+    options?: { readonly keepDelivery?: boolean | undefined },
+  ): Promise<Feedback>;
   /**
    * Records that batch `batchId` holds `size` comments: on each of its stored comments that carries a size, in the write
    * queue. Resolves with every comment of the batch that carries a size, now `size`: one already at that size (a retry
@@ -820,7 +831,12 @@ class FileFeedbackStore implements FeedbackStore {
     });
   }
 
-  async setStatus(feedbackId: string, status: FeedbackStatus, expected?: FeedbackStatus): Promise<Feedback> {
+  async setStatus(
+    feedbackId: string,
+    status: FeedbackStatus,
+    expected?: FeedbackStatus,
+    options: { readonly keepDelivery?: boolean | undefined } = {},
+  ): Promise<Feedback> {
     this.#assertOpen();
     assertSafeId(feedbackId, "feedback id");
     const next = parseMessage(feedbackStatusSchema, status, "status");
@@ -831,7 +847,11 @@ class FileFeedbackStore implements FeedbackStore {
         throw new IterbarStoreError("status_changed", `Feedback ${feedbackId} is ${current.feedback.status}, not ${from}, so its status was not changed`);
       }
       if (current.feedback.status === next) return current.feedback;
-      return this.#update(current, { status: next, updatedAt: formatTimestamp(this.#clock.tick()) });
+      const changes: Partial<Record<keyof Feedback, unknown>> = { status: next, updatedAt: formatTimestamp(this.#clock.tick()) };
+      if (options.keepDelivery && current.feedback.delivery === undefined) {
+        changes.delivery = initialDelivery(current.json.delivery, feedbackDelivery(current.feedback));
+      }
+      return this.#update(current, changes);
     });
   }
 
