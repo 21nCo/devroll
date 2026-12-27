@@ -30,6 +30,7 @@ function draw(first: TableBlock) {
     },
     filter: (value: string) => fireEvent.input(within(table()).getByRole("searchbox"), { target: { value } }),
     sortBy: (name: string) => fireEvent.click(within(table()).getByRole("button", { name: new RegExp(`^${name}`) })),
+    sortByColumn: (index: number) => fireEvent.click(within(table()).getAllByRole("button")[index]!),
     query: () => within(table()).getByRole<HTMLInputElement>("searchbox").value,
     sorted: () => table().querySelector("th[aria-sort]")?.getAttribute("aria-sort") ?? null,
     /** The first cell of each visible row, in display order. */
@@ -96,6 +97,28 @@ describe("table state across revisions", () => {
     await page.sortBy("Count");
     expect(page.sorted()).toBe("descending");
     expect(page.names()).toEqual(["apple", "pear", "plum"]);
+  });
+
+  it.each(["text", "number"] as const)("clears the sort when a %s column with the same label takes its place", async (sort) => {
+    const before: TableBlock = {
+      ...FRUIT,
+      columns: [{ label: "Value", sort: "text" }, { label: "Value", sort }],
+      rows: [{ cells: ["pear", "20"] }, { cells: ["apple", "3"] }],
+    };
+    const page = draw(before);
+    await page.sortByColumn(0);
+    expect(page.names()).toEqual(["apple", "pear"]);
+
+    await page.revise({ ...before, rows: [...before.rows, { cells: ["banana", "8"] }] });
+    expect(page.sorted()).toBe("ascending");
+    expect(page.names()).toEqual(["apple", "banana", "pear"]);
+
+    await page.revise({ ...before, columns: [before.columns[1]!], rows: [{ cells: ["20"] }, { cells: ["3"] }] });
+    expect(page.sorted()).toBeNull();
+    expect(page.names()).toEqual(["20", "3"]);
+    await page.revise(before);
+    expect(page.sorted()).toBeNull();
+    expect(page.names()).toEqual(["pear", "apple"]);
   });
 
   it("tells an id from a title, and one label from two", () => {

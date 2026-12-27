@@ -73,6 +73,14 @@ export function tableKey(table: TableBlock): string {
   return JSON.stringify(table.id ?? [table.title, ...table.columns.map((column) => column.label)]);
 }
 
+/** Columns have no ids. A change in the number of matching columns makes the old position ambiguous. */
+export function sortableColumnKey(table: TableBlock, index: number): string | undefined {
+  const column = table.columns[index];
+  if (!column?.sort) return undefined;
+  const matches = table.columns.filter(({ label, sort }) => label === column.label && sort === column.sort).length;
+  return JSON.stringify([column.label, column.sort, matches]);
+}
+
 /** The sort still in force: none once a revision makes its column unsortable or removes it. */
 export function activeSort(table: TableBlock, sort: TableSort | undefined): TableSort | undefined {
   return sort !== undefined && table.columns[sort.column]?.sort !== undefined ? sort : undefined;
