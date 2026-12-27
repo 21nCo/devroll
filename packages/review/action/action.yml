@@ -151,4 +151,4 @@ runs:
           GITHUB_BASE_REF="${GITHUB_BASE_REF:-}" OPENAI_BASE_URL="$OPENAI_BASE_URL" \
           "$node_bin" "$tool_dir/node_modules/@devroll/cli/dist/bin.js" review --gate \
           --root "$workspace" --base "$DEVROLL_REVIEW_BASE" --head "$DEVROLL_REVIEW_HEAD" \
-          --pull-request "$DEVROLL_REVIEW_PR" --output "$DEVROLL_REVIEW_OUTPUT" --trusted-config-from-base "${issue_args[@]}"
+          --pull-request "$DEVROLL_REVIEW_PR" --output "$DEVROLL_REVIEW_OUTPUT" --trusted-config-from-base ${issue_args[@]+"${issue_args[@]}"}
