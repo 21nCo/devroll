@@ -6,51 +6,59 @@ covers them all.
 
 ## 0.7.0
 
-What you write in the bar is no longer lost when the page reloads. `@iterbar/vite` loads the bar, so updating the Vite
-plugin to 0.7.0 brings these changes. `@iterbar/variants`, `@iterbar/react` and `@iterbar/svelte` only move to 0.7.0
-with the others.
+A comment you are writing, and the drafts in the tray, now survive a page reload. `@iterbar/vite` loads the bar, so
+updating the Vite plugin to 0.7.0 brings the bar's changes. If your app uses `@iterbar/controls`, update it to 0.7.0 as
+well. `@iterbar/variants`, `@iterbar/react` and `@iterbar/svelte` only move to 0.7.0 with the others.
 
 ### Breaking
 
 - **Linked `.iterbar` folders.** The daemon no longer follows a symbolic link (or a Windows junction) out of the
-  project. `.iterbar`, and `control-runs.jsonl` in it, may be a link only when it leads inside the project, and
-  `.iterbar/feedback` and `.iterbar/tmp` must be real folders. With any other link the daemon doesn't start, and the
-  error names the link to remove. A project reached through a link works as before.
+  project. It doesn't start, and names the link to remove, when `.iterbar` or its `control-runs.jsonl` is a link that
+  doesn't lead inside the project, or when `.iterbar/feedback` or `.iterbar/tmp` is a link at all. A linked folder of a
+  single feedback item, or its linked `attachments` folder, doesn't stop the daemon, but is no longer read. A project
+  reached through a link works as before.
+- **A new daemon event.** `daemonEventSchema` in `@iterbar/core` has a new type, `update.announced`, whose
+  `announcement` can be `null`. Code that handles every `DaemonEvent` type needs a case for it.
 
 ### The bar
 
 - **Open comment.** A comment you are writing comes back after a reload in the same tab, with its text, its element and
   its evidence choice, for up to 7 days. A bar inside a frame doesn't keep it.
-- **Draft tray.** Drafts come back after a reload too, for up to 7 days, and tabs on the same project and origin share
-  them. They stay in the browser until you send them. A restored draft goes without its screenshot and dev state, and
-  says so when its element is no longer on the page.
+- **Draft tray.** Saved drafts come back after a reload too, for up to 7 days. They stay in the browser until you send
+  them. Tabs on the same project and origin share them: a tab picks up new drafts when it loads, and edits, sends and
+  removals of the drafts it has at once.
+- **What isn't kept.** A restored comment or draft goes without its screenshot and dev state. Unsaved changes to a draft
+  in the tray, replies in a thread and notes on a chosen variant are still lost on a reload.
 - **Retry.** A comment whose send was cut short by a reload, or failed on a daemon error, stays in the composer with a
-  **Retry** button. Retrying doesn't file it twice.
+  **Retry** button. Retrying an unchanged comment doesn't file it twice, unless the daemon restarted in between.
 - **Reloads wait for you.** While a comment is open, a draft waits in the tray or a comment is being sent, a full reload
-  from the Vite dev server is held, and the toolbar shows **Update ready, reload**. The page reloads when you click it.
-  Hot updates still apply at once. Holding is best effort: a reload that has already begun still happens.
+  that Vite asks for after an edit is held, and the toolbar shows **Update ready, reload**. The page reloads when you
+  click it. Hot updates still apply at once. A reload that has already begun, and the one Vite makes after the dev
+  server restarts, still happen; an open comment and saved drafts come back afterwards.
 
 ### Dev controls
 
 - `getDevControlsRegistry().setState(id, value)` updates a registered select or toggle from the page, without running
   its handler or adding a log entry.
-- The dev state sent with a comment lists control runs in the order they started, with the absolute times you saw, so an
-  agent can replay them exactly.
+- The dev state sent with a comment lists control runs in the order they started, and gives a time you set as an
+  absolute time, so replaying it no longer depends on the date.
 
 ### Agents, the daemon and the contracts
 
 - The MCP server has a new tool, `announce_update`, for an agent to announce a coming update to the preview instead of
-  replying in a thread. The bar doesn't show announcements yet.
+  replying in a thread. The daemon serves it at `POST /announcement` and `GET /announcement`. The bar doesn't show
+  announcements yet.
 - The agent skill covers held reloads and announcements. `init` keeps an existing copy of the skill that differs: run it
-  again with `--force` to replace it (this also replaces an Iterbar server entry you edited).
-- `@iterbar/core` and the daemon can record when an agent received and acknowledged each comment and reply
+  again with `--force` to replace it. For Claude Code and Cursor, `--force` also replaces an Iterbar server entry you
+  edited.
+- `@iterbar/core` and the daemon can record when an agent received and acknowledged each feedback item and user reply
   (`feedbackEvents`, `feedbackDelivery`, `pendingEventKeys`, `POST /delivery/delivered` and
   `POST /delivery/acknowledged`). The MCP server doesn't record this yet. Stored feedback stays readable.
 
 ### `iterbar check`
 
-- A build that bundles files a package ships in its own nested `node_modules`, without a `package.json` of their own, no
-  longer fails the check.
+- A build no longer fails the check because it bundles a package that ships another package's folder in its own nested
+  `node_modules` without a `package.json`.
 
 ## 0.6.0
 

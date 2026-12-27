@@ -73,8 +73,9 @@ checking it with `claude mcp get iterbar`, and approving the project's server in
 ## Known limits
 
 - **The store must stay inside the project.** `.iterbar`, and `control-runs.jsonl` in it, may be a symbolic link only
-  when it leads inside the project; `.iterbar/feedback` and `.iterbar/tmp` must be real folders. With any other link the
-  daemon doesn't start, and the error names the link to remove.
+  when it leads inside the project; `.iterbar/feedback` and `.iterbar/tmp` must be real folders. Otherwise the daemon
+  doesn't start, and the error names the link to remove. A linked folder of a single feedback item, or its linked
+  `attachments` folder, doesn't stop the daemon but is not read.
 - **A batch with a deleted comment stays incomplete.** `get_batch` counts the comments a batch was sent with; one the
   user deletes from the inbox afterwards is still counted, so `complete` stays `false`. Agents go ahead with the
   comments present once a minute has passed since the newest one, as the skill tells them.
