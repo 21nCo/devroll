@@ -12,7 +12,7 @@ well. `@iterbar/variants`, `@iterbar/react` and `@iterbar/svelte` only move to 0
 
 ### Breaking
 
-- **Linked `.iterbar` folders.** The daemon no longer follows a symbolic link (or a Windows junction) out of the
+- **Linked `.iterbar` folders.** The daemon no longer follows these symbolic links (or Windows junctions) out of the
   project. It doesn't start, and names the link to remove, when `.iterbar` or its `control-runs.jsonl` is a link that
   doesn't lead inside the project, or when `.iterbar/feedback` or `.iterbar/tmp` is a link at all. A linked folder of a
   single feedback item, or its linked `attachments` folder, doesn't stop the daemon, but is no longer read. A project
@@ -30,7 +30,7 @@ well. `@iterbar/variants`, `@iterbar/react` and `@iterbar/svelte` only move to 0
 - **What isn't kept.** A restored comment or draft goes without its screenshot and dev state. Unsaved changes to a draft
   in the tray, replies in a thread and notes on a chosen variant are still lost on a reload.
 - **Retry.** A comment whose send was cut short by a reload, or failed on a daemon error, stays in the composer with a
-  **Retry** button. Retrying an unchanged comment doesn't file it twice, unless the daemon restarted in between.
+  **Retry** button. Retrying an unchanged comment doesn't file it twice while the same daemon runs and remembers it (its last 1,000 sends).
 - **Reloads wait for you.** While a comment is open, a draft waits in the tray or a comment is being sent, a full reload
   that Vite asks for after an edit is held, and the toolbar shows **Update ready, reload**. The page reloads when you
   click it. Hot updates still apply at once. A reload that has already begun, and the one Vite makes after the dev
@@ -50,10 +50,10 @@ well. `@iterbar/variants`, `@iterbar/react` and `@iterbar/svelte` only move to 0
   announcements yet.
 - The agent skill covers held reloads and announcements. `init` keeps an existing copy of the skill that differs: run it
   again with `--force` to replace it. For Claude Code and Cursor, `--force` also replaces an Iterbar server entry you
-  edited.
+  edited. It never writes through linked files or folders, and says what to change yourself.
 - `@iterbar/core` and the daemon can record when an agent received and acknowledged each feedback item and user reply
   (`feedbackEvents`, `feedbackDelivery`, `pendingEventKeys`, `POST /delivery/delivered` and
-  `POST /delivery/acknowledged`). The MCP server doesn't record this yet. Stored feedback stays readable.
+  `POST /delivery/acknowledged`). The MCP server doesn't record this yet. Feedback that Iterbar stored before stays readable.
 
 ### `iterbar check`
 

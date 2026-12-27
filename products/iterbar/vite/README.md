@@ -184,7 +184,8 @@ When Vite asks for a full page reload while a comment is open in the bar, a draf
 being sent, the plugin holds the reload and the bar shows **Update ready, reload**; the page reloads when you click it.
 Hot updates are not held. Holding is best effort: a reload that has already begun, and the one Vite makes after the dev
 server restarts, still happen. A held reload also
-skips the page's own `vite:beforeFullReload` listeners registered after the bar mounted.
+skips the page's own `vite:beforeFullReload` listeners registered after the bar mounted, and a rejected promise from one
+registered before it shows up as an unhandled rejection.
 
 ## The daemon
 

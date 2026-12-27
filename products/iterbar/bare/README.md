@@ -71,7 +71,7 @@ You can keep commenting while your agent edits the code:
   for up to 7 days, without their screenshot and dev state. They stay in your browser until you send them. Unsaved
   changes to a draft and replies in a thread are not kept.
 - If a reload or a daemon error cuts a send short, the comment stays open with **Retry**. Retrying an unchanged comment
-  doesn't file it twice, unless the daemon restarted in between.
+  doesn't file it twice while the same daemon runs and remembers it (its last 1,000 sends).
 - When an edit needs a full reload while a comment is open, waiting in the tray or being sent, the bar holds it and
   shows **Update ready, reload**. Click it when you're ready. Hot updates still apply at once, and a restart of the dev
   server still reloads the page.
@@ -255,8 +255,9 @@ const { selections } = parseVariantParam(new URL(location.href).searchParams.get
 readPageApi()?.select({ schemaVersion: 2, slot: "hero", variant: "b" });
 ```
 
-`feedbackEvents` lists a record's events (the item, then the user's replies), and `feedbackDelivery` and
-`pendingEventKeys` say which of them an agent has received and acknowledged.
+`feedbackEvents` lists a record's events (the item, then the user's replies), `feedbackDelivery` gives each one's
+delivery and acknowledgement, and `pendingEventKeys` lists those not acknowledged yet. On a record without delivery
+data, the events of a done, resolved or archived item count as acknowledged.
 
 `parseMessage` throws `UnsupportedSchemaVersionError` (`code: "unsupported_schema_version"`) for another major protocol
 version and `InvalidMessageError` (`code: "invalid_message"`) for any other mismatch. The Node.js path helpers for

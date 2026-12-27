@@ -118,7 +118,7 @@ rather than `event.target` (the bar itself).
   bar inside a frame. A comment
   whose send was cut short by a reload or failed on a daemon error stays in
   the composer as unsent, with **Retry**: it carries the same attempt id, so
-  a daemon that already has the comment, and has not restarted since, does
+  a daemon that already has the comment, and still remembers the send (its last 1,000, until it restarts), does
   not file it twice. Changing the
   comment makes it a new one.
 - **Update ready, reload**: with the Iterbar Vite plugin (Vite 7), a full page
