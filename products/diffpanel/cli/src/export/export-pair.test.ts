@@ -26,6 +26,10 @@ const drive = vi.hoisted(() => ({
   removes: true,
   /** Nothing can be put back at the path of a page. Without hard links a part of it is written there first. */
   putsBack: true,
+  /** The next temporary names get these random parts. */
+  randomParts: [] as string[],
+  /** The next look at a temporary page finds no folder, as when the drive is gone for a moment. */
+  goneForNextLook: false,
 }));
 
 afterEach(() => {
@@ -37,6 +41,18 @@ afterEach(() => {
   drive.afterReading = undefined;
   drive.removes = true;
   drive.putsBack = true;
+  drive.randomParts = [];
+  drive.goneForNextLook = false;
+});
+
+vi.mock("node:crypto", async (original) => {
+  const crypto = await original<typeof import("node:crypto")>();
+  return {
+    ...crypto,
+    randomBytes: ((size: number) => size === 6 && drive.randomParts.length > 0
+      ? Buffer.from(drive.randomParts.shift()!, "hex")
+      : crypto.randomBytes(size)) as typeof crypto.randomBytes,
+  };
 });
 
 const noHardLinks = () => Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
@@ -45,8 +61,21 @@ const noHardLinks = () => Object.assign(new Error("operation not supported"), { 
 // through this mock.
 vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof import("node:fs/promises")>();
+  const lookAt = (path: unknown) => {
+    if (!drive.goneForNextLook || !/\.a\.html\.[0-9a-f]+\.tmp$/.test(String(path))) return;
+    drive.goneForNextLook = false;
+    throw Object.assign(new Error("no such file or directory"), { code: "ENOENT" });
+  };
   return {
     ...fs,
+    access: (async (path, mode) => {
+      lookAt(path);
+      await fs.access(path, mode);
+    }) as typeof fs.access,
+    stat: (async (path: string, options: object) => {
+      lookAt(path);
+      return fs.stat(path, options);
+    }) as typeof fs.stat,
     link: (async (from, to) => {
       if (!drive.hardLinks) throw noHardLinks();
       if (!drive.putsBack && drive.endsWith(to, "/a.html")) throw Object.assign(new Error("no answer from the drive"), { code: "EIO" });
@@ -648,11 +677,66 @@ describe("a second file that cannot be put in place", () => {
     });
     drive.unreadable = undefined;
     expect(aside).not.toBe("");
-    // As it was before the undo, with a copy of both pages.
+    // As it was before the undo, with a copy of the earlier page.
     expect(await pair()).toEqual(["new", "old"]);
     const kept = await copies();
-    expect(kept.map(({ text }) => text).sort()).toEqual(["new", "old"]);
+    expect(kept.map(({ text }) => text)).toEqual(["old"]);
     for (const { path } of kept) expect(message).toContain(path);
+  });
+
+  it.each([true, false])("does not remove the page of another export that it moved aside while the drive was gone for a moment (over an earlier export: %s)", async (earlier) => {
+    if (earlier) await writeExport(built("old"), directory);
+    const message = await failedExport({
+      writeFile,
+      rename: (async (from, to) => {
+        if (String(to).endsWith(".json")) {
+          await writeFile(join(directory, "a.html"), "other");
+          throw new Error("disk full");
+        }
+        await rename(from, to);
+        if (!String(from).endsWith("a.html")) return;
+        drive.goneForNextLook = true;
+        throw Object.assign(new Error("no answer from the drive"), { code: "EIO" });
+      }) as typeof rename,
+    });
+    expect(drive.goneForNextLook).toBe(false);
+    expect(message).toContain("disk full");
+    // At its path, or under the name that the error gives.
+    const found = [{ path: join(directory, "a.html"), text: await page().catch(() => "") }, ...(await copies()).filter(({ path }) => message.includes(path))];
+    expect(found.map(({ text }) => text)).toContain("other");
+  });
+
+  it.each([
+    { file: "page", others: [] },
+    { file: "JSON file", others: ["000000000001"] },
+    { file: "copy of the earlier page", others: ["000000000001", "000000000002"] },
+    { file: "page that is moved aside", others: ["000000000001", "000000000002", "000000000003"] },
+  ])("never removes or replaces a kept copy whose name its $file gets", async ({ file, others }) => {
+    // The copy that an earlier failed export kept, under the name that the next one gets.
+    const taken = "00000000000f";
+    const copy = join(directory, `.a.${file === "JSON file" ? "json" : "html"}.${taken}.tmp`);
+    await writeExport(built("old"), directory);
+    await writeFile(copy, "kept");
+    drive.randomParts = [...others, taken];
+    expect(await failedExport()).toMatch(/EEXIST|disk full/);
+    expect(await readFile(copy, "utf8")).toBe("kept");
+    expect(await pair()).toEqual(["old", "old"]);
+    // Nothing of the failed export stays.
+    expect(await names()).toEqual([expect.stringContaining(taken), "a.html", "a.json"]);
+  });
+
+  it.each([1, 2])("leaves no file behind when writing temporary file %s breaks off halfway", async (broken) => {
+    let writes = 0;
+    expect(await failedExport({
+      writeFile: (async (path: string, data: string, options: object) => {
+        writes += 1;
+        if (writes !== broken) return writeFile(path, data, options);
+        await writeFile(path, data.slice(0, 1), options);
+        throw Object.assign(new Error("no space for the rest"), { code: "ENOSPC" });
+      }) as typeof writeFile,
+      rename,
+    })).toBe("no space for the rest");
+    expect(await names()).toEqual([]);
   });
 
   it("reports the first error when the temporary files cannot be removed", async () => {
