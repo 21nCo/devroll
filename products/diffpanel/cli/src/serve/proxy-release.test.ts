@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -39,6 +40,8 @@ let supervisor: ChildProcess;
 let children: ChildProcess[];
 /** The names claimed in DevFn's shared state at the moment the proxy ended. */
 let claimedAtExit: string[] | undefined;
+/** Set by `holdStop`; the teardown calls it, also when the test failed before it ended the stop. */
+let finishHeldStop: (() => Promise<void>) | undefined;
 
 function route(instanceId: string, hostname: string) {
   return {
@@ -47,11 +50,26 @@ function route(instanceId: string, hostname: string) {
   };
 }
 
-/** A process in a group of its own, standing in for one of DevFn's. */
-function startProcess(script = "setInterval(() => {}, 1000)") {
-  const child = spawn(process.execPath, ["-e", script], { detached: true, stdio: "ignore" });
+/** A process in a group of its own, standing in for one of DevFn's. Rejects when it cannot start. */
+async function startProcess() {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
+  await once(child, "spawn");
   children.push(child);
   return child;
+}
+
+/** Keeps the stop of the processes pending until the returned function is called. For a stop that keeps the shared name. */
+function holdStop() {
+  let endStop = () => {};
+  fakes.stopProcessGroup.mockReturnValue(new Promise<void>((resolve) => { endStop = resolve; }));
+  const looks = vi.spyOn(CaddyProxyController.prototype, "routedInstanceIds");
+  finishHeldStop = async () => {
+    endStop();
+    // The routes are read once before the stop and once after it, each under DevFn's lock. The second is the last step.
+    await vi.waitFor(() => expect(looks).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+    await withRoutingLock(ownDir, () => Promise.resolve());
+  };
+  return endStop;
 }
 
 /** DevFn's supervisor as it is recorded while it watches the proxy. */
@@ -123,9 +141,10 @@ beforeEach(async () => {
   vi.stubEnv("DEVFN_PROXY_HTTPS_PORT", "443");
 
   claimedAtExit = undefined;
+  finishHeldStop = undefined;
   children = [];
-  proxy = startProcess();
-  supervisor = startProcess();
+  proxy = await startProcess();
+  supervisor = await startProcess();
   proxy.once("exit", () => {
     try {
       const { claims } = JSON.parse(readFileSync(join(sharedDir, "local-names.json"), "utf8")) as { claims: { hostname: string }[] };
@@ -151,9 +170,13 @@ afterEach(async () => {
     child.kill("SIGKILL");
     await ended;
   }));
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-  await rm(root, { recursive: true, force: true });
+  try {
+    await finishHeldStop?.();
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 describe("when DevFn's release fails", () => {
@@ -226,8 +249,7 @@ describe("when DevFn's release fails", () => {
 
   // The daemon may take 2 of the 5 s of `serve --stop` to end its open requests before it releases the name.
   it("stops waiting within 3 s after a failure, but keeps DevFn's lock until the stop has ended", async () => {
-    let endStop = () => {};
-    fakes.stopProcessGroup.mockReturnValue(new Promise<void>((resolve) => { endStop = resolve; }));
+    const endStop = holdStop();
     fakes.release.mockImplementation(async () => {
       await sleep(1_500);
       throw new Error(RELEASE_FAILED);
@@ -240,10 +262,13 @@ describe("when DevFn's release fails", () => {
 
     let nextCommandRan = false;
     const nextCommand = withRoutingLock(ownDir, async () => { nextCommandRan = true; });
-    await sleep(300);
-    expect(nextCommandRan).toBe(false);
-    endStop();
-    await nextCommand;
+    try {
+      await sleep(300);
+      expect(nextCommandRan).toBe(false);
+    } finally {
+      endStop();
+      await nextCommand;
+    }
     await expectNameClaimed();
   }, 20_000);
 
@@ -300,15 +325,19 @@ it("waits to the end of a release without a failure, however long it takes, and 
   vi.spyOn(performance, "now").mockImplementation(() => now() + 60_000);
   let endStop = () => {};
   fakes.stopProcessGroup.mockReturnValue(new Promise<void>((resolve) => { endStop = resolve; }));
-  let released = false;
-  const release = attached.release().then(() => { released = true; });
-  await vi.waitFor(() => expect(fakes.stopProcessGroup).toHaveBeenCalled());
-  // The 2.5 s that apply after a failure pass once more while the proxy is still ending.
-  await sleep(3_000);
-  expect(released).toBe(false);
-  await expectNameClaimed();
-  endStop();
-  await release;
+  let outcome: unknown = "pending";
+  const release = attached.release().then(() => { outcome = "released"; }, (error: unknown) => { outcome = error; });
+  try {
+    await vi.waitFor(() => expect(fakes.stopProcessGroup).toHaveBeenCalled());
+    // The 2.5 s that apply after a failure pass once more while the proxy is still ending.
+    await sleep(3_000);
+    expect(outcome).toBe("pending");
+    await expectNameClaimed();
+  } finally {
+    endStop();
+    await release;
+  }
+  expect(outcome).toBe("released");
   await expectNameFree();
 }, 20_000);
 
@@ -380,15 +409,12 @@ describe("when the start fails and DevFn's rollback fails too", () => {
 
   // The daemon may take 2 of the 5 s of `serve --stop` to end its open requests before it waits for the start to end.
   it("stops waiting although the proxy does not end", async () => {
-    let endStop = () => {};
-    fakes.stopProcessGroup.mockReturnValue(new Promise<void>((resolve) => { endStop = resolve; }));
+    holdStop();
     const startedAt = performance.now();
     await expect(attachOwn()).rejects.toThrow(START_FAILED);
     // The start itself takes some time before it fails.
     expect(performance.now() - startedAt).toBeLessThan(5_000);
     await expectNameClaimed();
-    endStop();
-    await withRoutingLock(ownDir, () => Promise.resolve());
   }, 20_000);
 
   it("keeps the shared name and reports the start error when the proxy does not stop either", async () => {
