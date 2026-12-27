@@ -117,8 +117,13 @@ test("a release target depends only on workspace packages released before it, pi
 test("the Devroll family releases in dependency order at one version", async () => {
   const targets = await readJson("release-packages.json");
   const names = ["@devroll/dev", "@devroll/harness", "@devroll/probe", "@devroll/review", "@devroll/tools", "@devroll/cli", "devroll"];
-  const family = targets.filter(({ name }) => name === "devroll" || name.startsWith("@devroll/"));
+  const family = targets.slice(0, names.length);
   assert.deepEqual(family.map(({ name }) => name), names);
+  assert.deepEqual(family.map(({ path }) => path),
+    ["dev", "harness", "probe", "review", "tools", "cli", "devroll"].map((directory) => `packages/${directory}`));
+  const workflow = await readFile(new URL(".github/workflows/publish-tag.yml", root), "utf8");
+  const triggers = [...workflow.matchAll(/^\s+- '([a-z0-9-]+)-v\*\.\*\.\*'$/gm)].map((match) => match[1]);
+  assert.deepEqual(triggers.slice(0, names.length), family.map(({ slug }) => slug));
   const manifests = await Promise.all(family.map(({ path }) => readJson(`${path}/package.json`)));
   assert.equal(new Set(manifests.map(({ version }) => version)).size, 1);
   const cli = manifests.at(-2);
@@ -127,6 +132,15 @@ test("the Devroll family releases in dependency order at one version", async () 
     assert.deepEqual(bare[field] ?? {}, {}, `devroll must have no ${field}`);
   }
   assert.equal(bare.devDependencies["@devroll/cli"], "workspace:*");
+  for (const [index, dependencies] of [
+    [1, ["@devroll/dev"]],
+    [2, ["@devroll/dev"]],
+    [3, ["@devroll/harness"]],
+    [5, ["@devroll/dev", "@devroll/probe", "@devroll/review", "@devroll/tools"]],
+  ]) {
+    const actual = Object.entries(manifests[index].dependencies).filter(([name]) => name.startsWith("@devroll/"));
+    assert.deepEqual(Object.fromEntries(actual), Object.fromEntries(dependencies.map((name) => [name, "workspace:*"])));
+  }
   assert.deepEqual(bare.bin, { devroll: "./bin/devroll.mjs", devfn: "./bin/devfn.mjs" });
   assert.deepEqual(cli.bin, { devroll: "./dist/bin.js", devfn: "./dist/devfn.js" });
 });

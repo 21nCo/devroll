@@ -9,6 +9,7 @@ on:
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
       - 'tsconfig*.json'
+      - 'scripts/verify-devroll-consumer.mjs'
       - '.github/workflows/windows-process.yml'
   workflow_dispatch:
 
@@ -25,6 +26,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22.13.0
@@ -40,6 +43,13 @@ jobs:
         run: pnpm --filter @devroll/front-door-launcher exec vitest run src/index.test.ts --maxWorkers=2 --minWorkers=1
       - name: Test Windows process lifecycle
         run: pnpm --filter @diffpanel/git exec vitest run src/process.test.ts src/windows-process.test.ts
+      - name: Test the verified Devroll process tree stop
+        run: pnpm --filter @devroll/dev exec vitest run test/processes/group-stop.test.ts -t "verified Windows tree stop"
+      - name: Build the Devroll CLI family
+        run: pnpm --filter '@devroll/cli...' build
+      - name: Run packed Devroll init with the native Windows file helper
+        shell: bash
+        run: pnpm exec node scripts/verify-devroll-consumer.mjs --windows
       - name: Enable 8.3 short names on the temp volume
         run: fsutil 8dot3name set 'C:' 0
       - name: Build the Iterbar Vite plugin's workspace dependencies

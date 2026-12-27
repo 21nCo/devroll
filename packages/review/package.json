@@ -7,7 +7,8 @@
   "files": [
     "dist",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "docker/harness-codex/Dockerfile"
   ],
   "types": "./dist/core/index.d.ts",
   "exports": {

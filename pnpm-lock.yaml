@@ -208,9 +208,6 @@ importers:
       '@types/pngjs':
         specifier: ^6.0.5
         version: 6.0.5
-      esbuild:
-        specifier: ^0.27.0
-        version: 0.27.7
       typescript:
         specifier: ^5.8.3
         version: 5.9.3

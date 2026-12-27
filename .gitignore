@@ -28,3 +28,5 @@ products/iterbar/bar/src/brand-mark.ts
 .probefn-staging/
 packages/probe/macos-helper/arm64/
 packages/probe/macos-helper/x64/
+.devroll/review/artifacts/
+.devroll/review/output/

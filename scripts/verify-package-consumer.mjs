@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { builtinModules } from "node:module";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 
+import { verifyDevrollConsumers } from "./verify-devroll-consumer.mjs";
+
 const root = resolve(import.meta.dirname, "..");
 const npmCli = resolve(dirname(process.execPath), process.platform === "win32"
   ? "node_modules/npm/bin/npm-cli.js"
@@ -25,6 +27,7 @@ const repository = join(temporaryRoot, "repository");
 const home = join(temporaryRoot, "home");
 const packagePaths = [
   "packages/devroll",
+  "packages/dev",
   "products/diffpanel/core",
   "products/diffpanel/generation",
   "products/diffpanel/git",
@@ -52,7 +55,7 @@ const frameworkPaths = [
   "products/iterbar/svelte",
 ];
 // Installed in consumers of their own below: the main consumer has no use for the commands or the dev bar.
-const separatelyInstalled = new Set(["products/diffpanel/cli", "products/iterbar/cli", "products/iterbar/bare", ...frameworkPaths]);
+const separatelyInstalled = new Set(["packages/dev", "products/diffpanel/cli", "products/iterbar/cli", "products/iterbar/bare", ...frameworkPaths]);
 // A package with workspace references is packed with pnpm, as the publish workflow packs it: pnpm writes their
 // versions into the packed manifest, where npm pack would leave the workspace references.
 const hasWorkspaceReferences = (packagePath) => readFileSync(join(root, packagePath, "package.json"), "utf8").includes('"workspace:');
@@ -234,7 +237,7 @@ try {
   const diffpanelCliConsumer = join(temporaryRoot, "diffpanel-cli-consumer");
   await mkdir(diffpanelCliConsumer, { recursive: true });
   await writeFile(join(diffpanelCliConsumer, "package.json"), JSON.stringify({ name: "diffpanel-cli-consumer", private: true, type: "module" }, null, 2));
-  npmInstall(diffpanelCliConsumer, ...["core", "generation", "git", "storage", "cli"].map((name) => diffpanelTarball(`products/diffpanel/${name}`)));
+  npmInstall(diffpanelCliConsumer, diffpanelTarball("packages/dev"), ...["core", "generation", "git", "storage", "cli"].map((name) => diffpanelTarball(`products/diffpanel/${name}`)));
   const diffpanelCliManifest = JSON.parse(await readFile(join(diffpanelCliConsumer, "node_modules", "@diffpanel", "cli", "package.json"), "utf8"));
   assert(!JSON.stringify(diffpanelCliManifest).includes("workspace:"), "@diffpanel/cli's packed manifest must not name a workspace package");
   // `diffpanel serve` serves the review app the CLI build copies into dist/web.
@@ -282,7 +285,14 @@ try {
   assert(!existsSync(join(cliConsumer, "node_modules", "iterbar")), "@iterbar/cli must not pull in iterbar");
   const iterbarManifest = JSON.parse(await readFile(join(cliPackage, "package.json"), "utf8"));
   assert(!JSON.stringify(iterbarManifest).includes("workspace:"), "@iterbar/cli's packed manifest must not name a workspace package");
-  const iterbarCli = join(cliPackage, "dist", "cli.js");
+  const iterbarDist = join(cliPackage, "dist");
+  const iterbarFiles = await readdir(iterbarDist, { recursive: true, withFileTypes: true });
+  for (const file of iterbarFiles) {
+    if (!file.isFile() || !/\.(?:js|d\.ts)$/.test(file.name)) continue;
+    const output = await readFile(join(file.parentPath, file.name), "utf8");
+    assert.doesNotMatch(output, /@devfn\/|@devroll\/(?:dev|local-daemon)\b/, `Unexpected SDK reference in Iterbar CLI's ${file.name}`);
+  }
+  const iterbarCli = join(iterbarDist, "cli.js");
   assert.match(execFileSync(process.execPath, [iterbarCli, "--help"], { encoding: "utf8" }), /init/);
   const cliHome = join(temporaryRoot, "cli-home");
   await mkdir(cliHome, { recursive: true });
@@ -418,6 +428,10 @@ try {
   assert.equal(new Set(packedNames).size, packagePaths.length);
   const consumerPackage = await readFile(join(consumerDirectory, "package.json"), "utf8");
   assert.match(consumerPackage, /@diffpanel\/storage/);
+  await verifyDevrollConsumers({
+    existing: new Map(["devroll", "dev"].map((id) => [id, diffpanelTarball(`packages/${id}`)])),
+    browser: process.env.DEVROLL_PACKED_BROWSER === "1",
+  });
   process.stdout.write("Published-package external consumer verified.\n");
 } finally {
   await rm(temporaryRoot, { recursive: true, force: true });
