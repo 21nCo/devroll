@@ -247,6 +247,25 @@ describe("the two downloads of one pair", () => {
     expect(await html("pair=sheet-1")).toBe(FIRST);
   });
 
+  it("does not keep a build whose completion failed, and leaves no rejection unhandled", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const pairs = new DownloadPairs();
+      const built = {} as BuiltExport;
+      const build = vi.fn(async () => built);
+      const ask = (now: () => Date) => pairs.get("sheet-1", { reviewId: "synthetic-review", revision: 1 }, now, build);
+      expect(await ask(() => { throw new Error("Synthetic clock failure"); })).toBe(built);
+      // Node reports an unhandled rejection before the next turn of the event loop.
+      await new Promise((resolve) => { setImmediate(resolve); });
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(await ask(() => new Date(FIRST))).toBe(built);
+      expect(build).toHaveBeenCalledTimes(2);
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
   it("refuses a pair ID that is not 1 to 64 letters, digits or hyphens", async () => {
     for (const pair of ["", "a".repeat(65), "a_b", "a%2Fb", "%C3%A9", "a%0A"]) {
       expect(await refusal(`format=html&revision=1&pair=${pair}`)).toEqual({ status: 400, code: "invalid_request" });

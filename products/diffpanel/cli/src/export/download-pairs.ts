@@ -34,7 +34,8 @@ export class DownloadPairs {
     }
     const built = build();
     this.#building.set(key, built);
-    built.then(() => this.#finish(key, built, now().getTime()), () => this.#building.delete(key));
+    // Neither a failed build nor a failure while it is put away may keep the pair or go unhandled.
+    built.then(() => this.#finish(key, built, now().getTime())).catch(() => { this.#building.delete(key); });
     return built;
   }
 
