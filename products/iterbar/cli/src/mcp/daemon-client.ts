@@ -67,8 +67,10 @@ interface RequestOptions {
   readonly query?: Readonly<Record<string, string | undefined>>;
   readonly json?: unknown;
   readonly signal?: AbortSignal;
-  /** The features the request relies on: a daemon whose `daemon.json` does not list them all gets no request. */
-  readonly requires?: DaemonFeature | readonly DaemonFeature[];
+  /** A feature the request relies on: a daemon whose `daemon.json` does not list it gets no request. */
+  readonly requires?: DaemonFeature;
+  /** The daemon the request was made for, when its features decided what to send; read from `daemon.json` otherwise. */
+  readonly daemon?: DaemonInfo;
 }
 
 /** False only when no process has `pid`; a process owned by another user still counts as alive. */
@@ -144,10 +146,9 @@ export class DaemonClient {
     read: (response: Response) => Promise<T>,
     options: RequestOptions = {},
   ): Promise<T> {
-    const info = await this.info();
-    const missing = [options.requires ?? []].flat().find((feature) => !info.features?.includes(feature));
-    if (missing !== undefined) {
-      throw new IterbarToolError("daemon_outdated", `The running Iterbar daemon (pid ${info.pid}) is older than this MCP server and does not support ${missing}; nothing was sent. Ask the user to update Iterbar in the project and restart the dev server.`);
+    const info = options.daemon ?? await this.info();
+    if (options.requires !== undefined && !info.features?.includes(options.requires)) {
+      throw new IterbarToolError("daemon_outdated", `The running Iterbar daemon (pid ${info.pid}) is older than this MCP server and does not support ${options.requires}; nothing was sent. Ask the user to update Iterbar in the project and restart the dev server.`);
     }
     const { method } = daemonEndpoints[endpoint];
     let path: string;
@@ -307,14 +308,16 @@ export class DaemonClient {
    * (`keepDelivery`). One that cannot is not asked to, and the result says so in `deliveryNotKept`.
    */
   async setStatus(feedbackId: string, status: FeedbackStatus, expectedStatus?: FeedbackStatus): Promise<ChangedFeedback> {
-    const keepDelivery = (await this.info()).features?.includes("keepDelivery") ?? false;
+    const daemon = await this.info();
+    const keepDelivery = daemon.features?.includes("keepDelivery") ?? false;
     const feedback = await this.#json("setStatus", { feedbackId }, (json) => parseMessage(feedbackSchema, json, "feedback"), {
       json: {
         schemaVersion: SCHEMA_VERSION, status,
         ...(expectedStatus === undefined ? {} : { expectedStatus }), ...(keepDelivery ? { keepDelivery } : {}),
       },
-      // An older daemon would drop these fields and set the status all the same.
-      requires: [...(expectedStatus === undefined ? [] : ["expectedStatus" as const]), ...(keepDelivery ? ["keepDelivery" as const] : [])],
+      // An older daemon would drop expectedStatus and set the status unconditionally.
+      ...(expectedStatus === undefined ? {} : { requires: "expectedStatus" as const }),
+      daemon,
     });
     return keepDelivery ? feedback : { ...feedback, deliveryNotKept: true };
   }
@@ -332,10 +335,11 @@ export class DaemonClient {
   }
 
   /** Marks `events` as acknowledged, for all agents; otherwise as {@link markDelivered}. */
-  acknowledge(events: readonly EventRef[]): Promise<MarkedEvents> {
+  acknowledge(events: readonly EventRef[], signal?: AbortSignal): Promise<MarkedEvents> {
     return this.#markEvents(events, (batch) => this.#json("acknowledge", {}, (json) => parseMessage(acknowledgeResponseSchema, json, "acknowledge response").events, {
       json: { schemaVersion: SCHEMA_VERSION, events: batch },
       requires: "delivery",
+      ...(signal ? { signal } : {}),
     }));
   }
 

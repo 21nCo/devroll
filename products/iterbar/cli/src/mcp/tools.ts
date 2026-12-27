@@ -20,7 +20,7 @@ import {
 import { attachmentPath } from "@iterbar/core/node";
 import { z } from "zod";
 import { cursorProvenBy, decodeCursor, encodeCursor, observe, type FeedbackEvent } from "./cursor.js";
-import type { DaemonClient } from "./daemon-client.js";
+import { DAEMON_REQUEST_TIMEOUT_MS, type DaemonClient } from "./daemon-client.js";
 import { DeliveryMarks } from "./delivery.js";
 import { IterbarToolError } from "./errors.js";
 import { DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS, MIN_WAIT_REQUEST_MS, waitForFeedback } from "./wait.js";
@@ -482,8 +482,8 @@ export function registerTools(context: ToolContext): void {
         },
       }),
     });
-    // Bounded like the wait's own requests, so a slow mark cannot hold back what the wait found.
-    const markTime = AbortSignal.timeout(Math.max(deadline - Date.now(), MIN_WAIT_REQUEST_MS));
+    // Bounded like the wait's own requests, so slow marks cannot hold back what the wait found.
+    const markTime = AbortSignal.timeout(Math.min(Math.max(deadline - Date.now(), MIN_WAIT_REQUEST_MS), DAEMON_REQUEST_TIMEOUT_MS));
     const delivery = await marks.record(result.items, ended, markTime);
     return success({
       outcome: result.outcome,

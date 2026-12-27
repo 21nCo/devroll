@@ -23,7 +23,7 @@ function markFailure(error: unknown, consequence: string): MarkFailure {
 
 /** Reported next to a status change that an older daemon made without keeping the thread's earlier delivery state. */
 const UNREAD_REPLIES_NOT_KEPT: MarkFailure = {
-  code: "daemon_outdated",
+  code: "unread_replies_not_kept",
   message: "Your change was stored, so do not repeat it. The running Iterbar daemon is older than this MCP server and does not keep "
     + "unread user replies: they may now count as handled, so read the thread for any you have not seen. The thread was not acknowledged. "
     + "Ask the user to update Iterbar in the project and restart the dev server.",
@@ -31,17 +31,21 @@ const UNREAD_REPLIES_NOT_KEPT: MarkFailure = {
 
 const toRef = ({ feedbackId, key }: EventRef): EventRef => ({ feedbackId, key });
 
+/** Names an event across threads: a user reply's key alone only does within its own. */
+const eventId = ({ feedbackId, key }: EventRef): string => `${feedbackId} ${key}`;
+
 /**
  * The delivery and acknowledgement marks of one agent's MCP connection.
  *
  * It remembers which events this connection returned to the agent, because the stored marks only name the last agent to
- * receive an event: they do not tell whether this agent read a user reply before it answered the thread.
+ * receive an event: they do not tell whether this agent read a user reply before it answered the thread. Only
+ * reads count: a user reply that first comes back in the result of a reply or status change stays pending until a read.
  */
 export class DeliveryMarks {
   readonly #client: DaemonClient;
   /** The name delivery is recorded under; known once the MCP client has said who it is. */
   readonly #agent: () => string | null;
-  /** Keys of the events this connection returned to the agent. */
+  /** {@link eventId} of the events this connection returned to the agent. */
   readonly #shown = new Set<string>();
 
   constructor(client: DaemonClient, agent: () => string | null) {
@@ -51,7 +55,7 @@ export class DeliveryMarks {
 
   /** Remembers that the agent was shown every event of `items`, without recording a delivery. */
   show(items: readonly Feedback[]): void {
-    for (const { key } of items.flatMap((item) => feedbackEvents(item))) this.#shown.add(key);
+    for (const event of items.flatMap((item) => feedbackEvents(item))) this.#shown.add(eventId(event));
   }
 
   /**
@@ -104,10 +108,11 @@ export class DeliveryMarks {
     const shown = new Set(this.#shown);
     const { deliveryNotKept, ...feedback } = await change();
     if (deliveryNotKept) return { feedback, unreadRepliesNotKept: UNREAD_REPLIES_NOT_KEPT };
-    const addressed = feedbackEvents(feedback).filter(({ key, kind }) => kind === "created" || shown.has(key)).map(toRef);
+    const addressed = feedbackEvents(feedback).filter((event) => event.kind === "created" || shown.has(eventId(event))).map(toRef);
     const delivery = feedbackDelivery(feedback);
     try {
-      for (const marked of await this.#client.acknowledge(addressed)) delivery[marked.key] = marked.delivery;
+      // One limit for all its requests, so that a slow daemon cannot hold back the answer to a change that was stored.
+      for (const marked of await this.#client.acknowledge(addressed, AbortSignal.timeout(DAEMON_REQUEST_TIMEOUT_MS))) delivery[marked.key] = marked.delivery;
       return { feedback: { ...feedback, delivery } };
     } catch (error) {
       return {

@@ -1,5 +1,7 @@
 import * as fs from "node:fs/promises";
+import { once } from "node:events";
 import { readFile, writeFile } from "node:fs/promises";
+import { createServer, type AddressInfo } from "node:net";
 import {
   DAEMON_FEATURES, feedbackEventKey, MAX_DELIVERY_EVENTS, pendingEventKeys, replyEventKey, type EventRef, type Feedback, type FeedbackDraft, type FeedbackStatus,
 } from "@iterbar/core";
@@ -7,7 +9,7 @@ import { feedbackDirectoryPath, feedbackRecordPath, iterbarPaths } from "@iterba
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RunningDaemon } from "../daemon/index.js";
 import { commentDraft } from "../store/test-support/helpers.js";
-import { DaemonClient } from "./daemon-client.js";
+import { DAEMON_REQUEST_TIMEOUT_MS, DaemonClient } from "./daemon-client.js";
 import { DeliveryMarks } from "./delivery.js";
 import { useMcpProject } from "./test-support/agent.js";
 import { ok, plainStatus, sendFeedback, userReply } from "./test-support/calls.js";
@@ -248,6 +250,21 @@ describe("acknowledgement on reply and set_status", { timeout: 30_000 }, () => {
     expect(pendingEventKeys(await stored(id))).toEqual([key]);
   });
 
+  it("keeps an unread user reply pending whose id the agent has only read in another thread", async () => {
+    const daemon = await agentA.startDaemon();
+    const [read, other] = [await sendComment(daemon), await sendComment(daemon)];
+    const key = await followUp(daemon, read.id);
+    // The same reply in both threads, as after a thread's folder was copied by hand.
+    const { replies } = await stored(read.id);
+    const file = feedbackRecordPath(agentA.root, other.id);
+    const record = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
+    await writeFile(file, JSON.stringify({ ...record, replies, updatedAt: replies[0]!.createdAt }));
+    const client = await agentA.connectAgent();
+    await ok(client, "get_feedback", { feedbackId: read.id });
+    await ok(client, "set_status", { feedbackId: other.id, status: "done" });
+    expect(pendingEventKeys(await stored(other.id))).toEqual([key]);
+  });
+
   it.each([["agent A", "agent-a"], ["nobody", null]] as const)(
     "keeps a user reply pending that only agent B received after agent C took over a thread received by %s", async (_, receiver) => {
       const daemon = await agentA.startDaemon();
@@ -431,6 +448,23 @@ describe("a status change keeps the earlier delivery state", { timeout: 30_000 }
     expect(pendingEventKeys(await stored(id))).toEqual([feedbackEventKey(id), key]);
   });
 
+  it.each([[true, false], [false, true]])("sends the change only to the daemon it was made for, when daemon.json is replaced meanwhile (keepDelivery before: %s, after: %s)", async (before, after) => {
+    const { id, key } = await legacyThread("open");
+    const client = new DaemonClient({ projectRoot: agentA.root });
+    const info = await client.info();
+    const listing = (keeps: boolean) => ({ ...info, features: DAEMON_FEATURES.filter((feature) => keeps || feature !== "keepDelivery") });
+    // The daemon the change was made for has stopped: nothing listens at its address any more.
+    const stopped = createServer().listen(0, "127.0.0.1");
+    await once(stopped, "listening");
+    const { port } = stopped.address() as AddressInfo;
+    await new Promise((resolve) => stopped.close(resolve));
+    vi.spyOn(client, "info").mockResolvedValue(listing(after)).mockResolvedValueOnce({ ...listing(before), port });
+    await expect(client.setStatus(id, "done")).rejects.toMatchObject({ code: "daemon_unavailable" });
+    vi.mocked(client.info).mockRestore();
+    expect(await stored(id)).toMatchObject({ status: "open" });
+    expect(pendingEventKeys(await stored(id))).toContain(key);
+  });
+
   it.each([["without", false], ["with", true]])(
     "only changes the status of a thread %s a delivery record on a daemon without keepDelivery, and says that unread replies are not kept", async (_, recorded) => {
       const { daemon, id, key } = await legacyThread("open");
@@ -444,7 +478,7 @@ describe("a status change keeps the earlier delivery state", { timeout: 30_000 }
       const requests = watchRequests();
       const { feedback, ...rest } = await ok<{ feedback: Feedback }>(client, "set_status", { feedbackId: id, status: "done", expectedStatus: "open" });
       expect(rest).toEqual({
-        unreadRepliesNotKept: { code: "daemon_outdated", message: expect.stringContaining("does not keep unread user replies") as string },
+        unreadRepliesNotKept: { code: "unread_replies_not_kept", message: expect.stringContaining("does not keep unread user replies") as string },
       });
       expect(requests).toEqual([[`POST /feedback/${id}/status`, { status: "done", expectedStatus: "open" }]]);
       expect(feedback).toEqual(await stored(id));
@@ -476,6 +510,19 @@ describe("marks that cannot be stored", { timeout: 30_000 }, () => {
     const events = [{ feedbackId: id, key: feedbackEventKey(id) }];
     await expect(direct.markDelivered(events, "agent-a")).rejects.toEqual(outdated);
     await expect(direct.acknowledge(events)).rejects.toEqual(outdated);
+  });
+
+  it("gives all requests of one acknowledgement a single time limit", async () => {
+    const item = feedbackItem("feedback-a", 1_000);
+    const limit = AbortSignal.abort(new Error("out of time"));
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(limit);
+    const acknowledge = vi.fn((_: unknown, signal: AbortSignal) => Promise.reject(signal.reason as Error));
+    const marks = new DeliveryMarks({ acknowledge } as unknown as DaemonClient, () => null);
+    expect(await marks.acknowledge(() => Promise.resolve(item))).toMatchObject({
+      feedback: item, acknowledgementNotRecorded: { message: expect.stringContaining("out of time") as string },
+    });
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(DAEMON_REQUEST_TIMEOUT_MS);
+    expect(acknowledge).toHaveBeenCalledExactlyOnceWith([{ feedbackId: item.id, key: feedbackEventKey(item.id) }], limit);
   });
 
   it("reports an unexpected failure with the result it belongs to", async () => {
