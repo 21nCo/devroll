@@ -62,7 +62,7 @@ function invoke(bin: string) {
   return spawnSync(process.execPath, [path.join(frontDoor, "bin", bin + ".mjs"), ...argv], {
     cwd: workspace,
     env: {
-      ...process.env, NODE_OPTIONS: undefined, DEVROLL_LAUNCHER_VERSION: undefined, DEVROLL_LAUNCHER_CWD: undefined,
+      ...process.env, NODE_OPTIONS: undefined, NODE_PATH: undefined, DEVROLL_LAUNCHER_VERSION: undefined, DEVROLL_LAUNCHER_CWD: undefined,
       INIT_CWD: caller, npm_command: "exec", npm_lifecycle_event: "npx", npm_lifecycle_script: bin,
       npm_package_json: path.join(workspace, "package.json"), npm_execpath: npm,
     },

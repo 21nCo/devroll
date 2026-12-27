@@ -341,7 +341,7 @@ for (const [name, options, terminal, removal = { timedOut: true, exitCode: null 
     });
     await assertNoProof(fixture, fixture.store, terminal, { cleanup: { container: "unconfirmed" } });
     const name = assertCleanupAttempts(fixture, 3);
-    assert.deepEqual(warnings.mock.calls.map(({ arguments: args }) => args), [[`ReviewFn could not remove isolated gate container ${name}.`]]);
+    assert.deepEqual(warnings.mock.calls.map(({ arguments: args }) => args), [[`Devroll could not remove isolated gate container ${name}.`]]);
   });
 }
 

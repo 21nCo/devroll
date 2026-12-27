@@ -21,7 +21,7 @@ describe("supervisor record of its own end", () => {
       createController: (onStarted) => (controller = create(onStarted)),
       pollMs: 20, backoffBaseMs: 10, abortReason: () => signalReason,
     });
-    await waitFor(async () => controller!.children.length === 1 && (await readSupervisorRecord(stateDir))?.state === "watching");
+    await waitFor(async () => controller?.children.length === 1 && (await readSupervisorRecord(stateDir))?.state === "watching");
     const first = controller!.children[0]!;
     await stopChild(first);
     const logPath = path.join(stateDir, "caddy.log");
@@ -77,7 +77,7 @@ describe("supervisor record of its own end", () => {
     if (pid !== undefined && record?.pid === pid) {
       cleanups.push(async () => {
         const originalIsRunning = () => matchesProcessIdentity(pid, record.birthSignature, record.startedAt);
-        if (!await originalIsRunning()) return;
+        if (!record.birthSignature || !await originalIsRunning()) return;
         try { process.kill(pid, "SIGKILL"); }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
         await waitFor(async () => !await originalIsRunning());
@@ -95,6 +95,7 @@ describe("supervisor record of its own end", () => {
   it.each([false, true])("preserves launcher metadata when the startup lock times out = %s", async (timesOut) => {
     const stateDir = await stateDirectory();
     const launcher = { pid: process.ppid, command: "test-launcher" };
+    const birthSignature = await processBirthSignature(process.pid);
     const startedAt = new Date().toISOString();
     await runProxySupervisor(stateDir, {
       createController: () => ({
@@ -102,7 +103,7 @@ describe("supervisor record of its own end", () => {
         async whileRoutingLocked<T>(action: () => Promise<T>) {
           if (!await readSupervisorRecord(stateDir)) {
             await writeFile(path.join(stateDir, "proxy-supervisor.json"), JSON.stringify({
-              pid: process.pid, startedAt, state: "watching", updatedAt: startedAt, launcher, events: [],
+              pid: process.pid, birthSignature, startedAt, state: "watching", updatedAt: startedAt, launcher, events: [],
             }));
             if (timesOut) throw new PortRegistryError("DEVFN_REGISTRY_LOCK_TIMEOUT", "test lock timeout");
           }
