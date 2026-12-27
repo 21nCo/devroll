@@ -4,7 +4,7 @@ import { claudeCode } from "../src/claude-code.js";
 import { codex } from "../src/codex.js";
 import lineAgentDefault, { lineAgent } from "../src/example-adapter.js";
 import { agentAdapterProblems, defineAgentAdapter, isAgentKind, isSafeAgentMark, KNOWN_AGENT_KINDS, type AgentAdapter, type AgentDescription, type AgentKind } from "../src/index.js";
-import { thrown } from "./helpers.js";
+import { fakeCli, startSession, thrown } from "./helpers.js";
 
 const description: AgentDescription = lineAgent.description!;
 const parts = { kind: "my-agent", capabilities: lineAgent.capabilities, description, start: lineAgent.start, probe: lineAgent.probe };
@@ -96,4 +96,14 @@ describe("a mark", () => {
     expect(isSafeAgentMark({ viewBox: "0 0 24 24", path: "M0 0".repeat(10_000) })).toBe(false);
     expect(isSafeAgentMark(undefined)).toBe(false);
   });
+});
+
+it("the example adapter refuses an ambiguous approval id", async () => {
+  const ask = { raw: { type: "ask", id: "test-request", tool: "test-tool", input: {} } };
+  const cli = fakeCli("line-agent", { turns: [[ask, ask, { notice: "ready" }, { hang: {} }]] });
+  const { session, reader } = startSession(lineAgent, cli);
+  await session.send({ text: "test request" });
+  const { approvalId } = await reader.until("approval.requested");
+  await reader.until("notice");
+  await expect(session.respond(approvalId, { behavior: "allow" })).rejects.toMatchObject({ code: "HARNESSFN_UNKNOWN_APPROVAL" });
 });

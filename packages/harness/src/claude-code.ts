@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
 import { defineAgentAdapter } from "./adapter.js";
+import { Approvals, unknownApproval } from "./approvals.js";
 import { buildAgentEnvironment } from "./environment.js";
 import { HarnessError, errorMessage } from "./errors.js";
 import { CLAUDE_MARK } from "./marks.js";
 import { probeCli } from "./probe.js";
 import { DEFAULT_STOP_TIMEOUT_MS, describeExit, spawnAgentProcess, type AgentProcess, type ProcessExit } from "./process.js";
-import { assertNoBypassArgs, checkAttachmentPath, checkStartOptions } from "./safety.js";
+import { assertNoBypassArgs, checkAttachmentPath, checkResumeToken, checkStartOptions } from "./safety.js";
 import { SessionCore } from "./session-core.js";
 import type { AgentAdapter, AgentCapabilities, AgentDescription, AgentSession, AgentUsage, AgentUserMessage, ApprovalDecision } from "./types.js";
 import { asNumber, asRecord, asString, clip, contentText, parseJsonLine, summarizeToolInput, type JsonRecord } from "./values.js";
@@ -66,7 +67,7 @@ function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterO
   const core = new SessionCore();
   const live = new Set<AgentProcess>();
   /** Pending permission prompts: request id to the tool input the CLI asked about. */
-  const approvals = new Map<string, unknown>();
+  const approvals = new Approvals();
   const startedTools = new Set<string>();
   /** Streamed text blocks waiting for their whole message, by the API message they belong to. */
   const streamed = new Map<string, string[]>();
@@ -92,7 +93,7 @@ function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterO
       "--permission-prompt-tool", "stdio",
     );
     if (checked.model) list.push("--model", checked.model);
-    if (sessionId) list.push("--resume", sessionId);
+    if (sessionId) list.push("--resume", checkResumeToken(sessionId));
     assertNoBypassArgs(list);
     // Free text, joined to its flag so it can never be read as an option of its own.
     if (options.appendSystemPrompt) list.push(`--append-system-prompt=${options.appendSystemPrompt}`);
@@ -177,9 +178,9 @@ function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterO
   const onControlRequest = (child: AgentProcess, message: JsonRecord) => {
     const requestId = asString(message.request_id);
     const request = asRecord(message.request);
-    if (!requestId || !request) return;
+    if (!requestId || !approvals.register(requestId) || !request) return;
     const turnId = core.turnId;
-    if (request.subtype !== "can_use_tool" || !turnId) {
+    if (request.subtype !== "can_use_tool" || !turnId || cancelRequested) {
       // Answer anything else at once, so the CLI is never left waiting for a host that will not reply.
       const response = request.subtype === "can_use_tool"
         ? { subtype: "success", request_id: requestId, response: { behavior: "deny", message: "No turn is running." } }
@@ -187,10 +188,12 @@ function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterO
       void send(child, { type: "control_response", response }).catch(() => { /* the child is going away */ });
       return;
     }
-    const toolName = asString(request.tool_name) ?? "tool";
+    const toolName = asString(request.tool_name);
+    if (!toolName?.trim() || !asRecord(request.input) ||
+        (message.session_id !== undefined && message.session_id !== sessionId)) return;
     const toolCallId = asString(request.tool_use_id);
     if (toolCallId) startTool(turnId, toolCallId, toolName, request.input);
-    approvals.set(requestId, request.input);
+    approvals.open(requestId, turnId, request.input);
     // The summary is what the tool would do (its command or path), never the description the model wrote for it.
     core.emit({ type: "approval.requested", turnId, approvalId: requestId, toolName, summary: summarizeToolInput(request.input) || clip(asString(request.description) ?? ""), input: request.input });
   };
@@ -255,7 +258,7 @@ function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterO
     if (!turnId) return;
     if (message.type === "control_cancel_request") {
       const requestId = asString(message.request_id);
-      if (requestId && approvals.delete(requestId)) core.emit({ type: "approval.resolved", turnId, approvalId: requestId, behavior: "deny" });
+      if (requestId && approvals.cancel(requestId)) core.emit({ type: "approval.resolved", turnId, approvalId: requestId, behavior: "deny" });
     } else if (message.type === "result") {
       onResult(message);
     } else if (message.type === "rate_limit_event") {
@@ -329,6 +332,7 @@ function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterO
     closed: core.closed,
     async send(message) {
       const turnId = core.beginTurn();
+      approvals.clear();
       cancelRequested = false;
       lastCall = null;
       try {
@@ -346,21 +350,20 @@ function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterO
     async respond(approvalId: string, decision: ApprovalDecision) {
       const child = current;
       const turnId = core.turnId;
-      if (!child || !turnId || !approvals.has(approvalId)) throw new HarnessError("HARNESSFN_UNKNOWN_APPROVAL", "No permission request with that id is waiting.");
-      if (decision?.behavior !== "allow" && decision?.behavior !== "deny") throw new HarnessError("HARNESSFN_INVALID_OPTION", "A decision is \"allow\" or \"deny\".");
-      const input = approvals.get(approvalId);
-      approvals.delete(approvalId);
-      const response = decision.behavior === "allow"
+      if (!child || !turnId || cancelRequested || core.closing) throw unknownApproval();
+      const { answer, input } = approvals.take(approvalId, turnId, decision);
+      const response = answer.behavior === "allow"
         ? { behavior: "allow", updatedInput: input }
-        : { behavior: "deny", message: decision.message || "The user denied this action." };
+        : { behavior: "deny", message: answer.message || "The user denied this action." };
       await send(child, { type: "control_response", response: { subtype: "success", request_id: approvalId, response } });
-      core.emit({ type: "approval.resolved", turnId, approvalId, behavior: decision.behavior });
+      core.emit({ type: "approval.resolved", turnId, approvalId, behavior: answer.behavior });
     },
     async cancelTurn() {
       const child = current;
       if (!core.turnId || !child) return;
       if (!cancelRequested) {
         cancelRequested = true;
+        approvals.clear();
         const interrupted = await send(child, { type: "control_request", request_id: randomUUID(), request: { subtype: "interrupt" } }).then(() => true, () => false);
         if (core.turnId && current === child) graceTimer = setTimeout(() => { void forceCancel(child); }, interrupted ? config.interruptGraceMs : 0);
       }

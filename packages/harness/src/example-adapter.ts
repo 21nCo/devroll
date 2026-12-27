@@ -15,13 +15,15 @@
  *               { type: "approve", id, allow }
  *               { type: "stop" }
  *
- * `@harnessfn/core/testing` has a stand-in for it: `createFakeAgentCli({ kind: "line-agent" })`.
+ * `@devroll/harness/testing` has a stand-in for it: `createFakeAgentCli({ kind: "line-agent" })`.
  */
+import { Approvals, unknownApproval } from "./approvals.js";
 import {
   asNumber, asRecord, asString, assertNoBypassArgs, buildAgentEnvironment, checkAttachmentPath, checkStartOptions, clip, DEFAULT_STOP_TIMEOUT_MS,
   defineAgentAdapter, describeExit, errorMessage, HarnessError, parseJsonLine, probeCli, SessionCore, spawnAgentProcess, summarizeToolInput,
   type AgentAdapter, type AgentCapabilities, type AgentDescription, type AgentProcess, type AgentSession, type AgentUsage, type JsonRecord,
 } from "./kit.js";
+import { checkResumeToken } from "./safety.js";
 
 const HOME_VARIABLE = "LINEAGENT_HOME";
 const VERSION_FLOOR = "1.2.0";
@@ -65,7 +67,7 @@ function start(options: StartOptions): AgentSession {
   const env = buildAgentEnvironment({ homeVariable: HOME_VARIABLE, home: checked.home, envAllowlist: checked.envAllowlist });
   const core = new SessionCore();
   /** Requests waiting for the host's answer, by the id the CLI gave them. */
-  const approvals = new Set<string>();
+  const approvals = new Approvals();
   let child: AgentProcess | null = null;
   let resume = checked.resumeToken;
   let stopRequested = false;
@@ -74,7 +76,7 @@ function start(options: StartOptions): AgentSession {
     const list = ["run", "--json"];
     if (checked.permission === "read-only") list.push("--read-only");
     if (checked.model) list.push("--model", checked.model);
-    if (resume) list.push("--resume", resume);
+    if (resume) list.push("--resume", checkResumeToken(resume));
     if (options.mcpServers && Object.keys(options.mcpServers).length > 0) list.push("--mcp", JSON.stringify(options.mcpServers));
     assertNoBypassArgs(list);
     // Free text is joined to its flag, so it can never be read as an option of its own.
@@ -111,7 +113,8 @@ function start(options: StartOptions): AgentSession {
         core.emit({ type: "tool.completed", turnId, toolCallId: id, ok: message.ok === true, summary: clip(asString(message.output) ?? "") });
         break;
       case "ask":
-        approvals.add(id);
+        if (stopRequested || typeof message.id !== "string" || !approvals.register(id)) return;
+        approvals.open(id, turnId, message.input);
         core.emit({ type: "approval.requested", turnId, approvalId: id, toolName: asString(message.tool) ?? "tool", summary: summarizeToolInput(message.input), input: message.input });
         break;
       case "compacted":
@@ -135,7 +138,7 @@ function start(options: StartOptions): AgentSession {
 
   const spawn = (): AgentProcess => {
     const started: AgentProcess = spawnAgentProcess({
-      command: checked.executable, args: args(), cwd: checked.cwd, env, label: "Line Agent", stopTimeoutMs: DEFAULT_STOP_TIMEOUT_MS, onLine,
+      command: checked.executable, args: args(), cwd: checked.cwd, env, label: "Line Agent", stopTimeoutMs: DEFAULT_STOP_TIMEOUT_MS, onLine: (line) => { if (child === started) onLine(line); },
     });
     child = started;
     void started.exited.then((exit) => {
@@ -167,6 +170,7 @@ function start(options: StartOptions): AgentSession {
       if (typeof message?.text !== "string") throw new HarnessError("HARNESSFN_INVALID_OPTION", "A message needs text.");
       const images = (message.attachments ?? []).map((attachment) => checkAttachmentPath(attachment.path));
       const turnId = core.beginTurn();
+      approvals.clear();
       stopRequested = false;
       try {
         // After a forced stop there is no process: the next one resumes the conversation by its token.
@@ -182,16 +186,16 @@ function start(options: StartOptions): AgentSession {
     async respond(approvalId, decision) {
       const target = child;
       const turnId = core.turnId;
-      if (!target || !turnId || !approvals.has(approvalId)) throw new HarnessError("HARNESSFN_UNKNOWN_APPROVAL", "No permission request with that id is waiting.");
-      if (decision?.behavior !== "allow" && decision?.behavior !== "deny") throw new HarnessError("HARNESSFN_INVALID_OPTION", "A decision is \"allow\" or \"deny\".");
-      approvals.delete(approvalId);
-      await write(target, { type: "approve", id: approvalId, allow: decision.behavior === "allow" });
-      core.emit({ type: "approval.resolved", turnId, approvalId, behavior: decision.behavior });
+      if (!target || !turnId || stopRequested || core.closing) throw unknownApproval();
+      const { answer } = approvals.take(approvalId, turnId, decision);
+      await write(target, { type: "approve", id: approvalId, allow: answer.behavior === "allow" });
+      core.emit({ type: "approval.resolved", turnId, approvalId, behavior: answer.behavior });
     },
     async cancelTurn() {
       const target = child;
       if (!core.turnId || !target) return;
       stopRequested = true;
+      approvals.clear();
       await write(target, { type: "stop" }).catch(() => { /* the process is going away */ });
       const grace = setTimeout(() => {
         if (child !== target || !core.turnId) return;

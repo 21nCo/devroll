@@ -121,3 +121,14 @@ describe("Codex adapter", () => {
     expect(cli.invocations().map((invocation) => invocation.argv)).toEqual([["--version"], ["login", "status"]]);
   });
 });
+
+it.each([["--yolo", "HARNESSFN_BYPASS_REFUSED"], ["--last", "HARNESSFN_INVALID_OPTION"]])(
+  "never resumes with an option reported as a thread id (%s)", async (thread_id, code) => {
+    const cli = fakeCli("codex", { turns: [[{ raw: { type: "thread.started", thread_id } }]] });
+    const { session, reader } = startSession(codex, cli);
+    await session.send({ text: "first" });
+    await reader.until("turn.completed");
+    await expect(session.send({ text: "second" })).rejects.toMatchObject({ code });
+    expect(cli.invocations()).toHaveLength(1);
+  },
+);

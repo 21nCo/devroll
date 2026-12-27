@@ -2,14 +2,16 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 
-import { ProcessError, stopProcessGroup } from "@devroll/dev/processes";
+import { processBirthSignature, stopProcessGroup } from "@devroll/dev/processes";
 
+import { spawnEnvironment } from "./environment.js";
+import { assertNoBypassArgs, assertSupportedPlatform } from "./safety.js";
 import { clip } from "./values.js";
 
 export interface ProcessExit {
   readonly code: number | null;
   readonly signal: NodeJS.Signals | null;
-  /** Set when the program could not be started at all. */
+  /** Set on launch failure or when ownership and cleanup could not be confirmed. */
   readonly error: Error | null;
 }
 
@@ -48,21 +50,20 @@ const MAX_LINE_CHARS = 64 * 1024 * 1024;
  * be stopped together, and reads its standard output line by line.
  */
 export function spawnAgentProcess(input: SpawnAgentProcessInput): AgentProcess {
-  const child = spawn(input.command, [...input.args], { cwd: input.cwd, env: { ...input.env }, detached: true, stdio: ["pipe", "pipe", "pipe"] });
-  const leaderUnreaped = () => child.pid !== undefined && child.exitCode === null && child.signalCode === null;
-
-  let stopping: Promise<void> | null = null;
-  const stop = (): Promise<void> => stopping ??= (async () => {
-    const pid = child.pid;
+  assertSupportedPlatform();
+  const args = [...input.args];
+  // Joined free text is one value even when the prompt quotes an option.
+  assertNoBypassArgs(args.filter(arg => !arg.startsWith("--append-system-prompt=") && !arg.startsWith("--instructions=")));
+  const child = spawn(input.command, args, { cwd: input.cwd, env: spawnEnvironment(input.env), detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  const pid = child.pid;
+  const leaderUnreaped = () => pid !== undefined && child.pid === pid && child.exitCode === null && child.signalCode === null;
+  // A signature read after reaping might already describe somebody else's process.
+  const birth = pid === undefined ? undefined : processBirthSignature(pid).then(value => leaderUnreaped() ? value : undefined);
+  let cleanup: Promise<void> | undefined;
+  const stopGroup = () => cleanup ??= (async () => {
     if (pid === undefined) return;
-    try {
-      await stopProcessGroup({ pid }, input.label, input.stopTimeoutMs, { ownGroup: { leaderUnreaped } });
-    } catch (error) {
-      // A group ID is not reused while a member remains. A live process under this ID that is not our
-      // unreaped child therefore belongs to someone else, and our group is gone.
-      if (error instanceof ProcessError && error.code === "DEVFN_PROCESS_IDENTITY_UNVERIFIED" && !leaderUnreaped()) return;
-      throw error;
-    }
+    const birthSignature = await birth;
+    await stopProcessGroup({ pid, birthSignature }, input.label, input.stopTimeoutMs, { ownGroup: { leaderUnreaped } });
   })();
 
   const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
@@ -90,16 +91,29 @@ export function spawnAgentProcess(input: SpawnAgentProcessInput): AgentProcess {
     child.once("spawn", () => { resolve(true); });
     child.once("error", () => { resolve(false); });
   });
-  const exited = new Promise<ProcessExit>((resolve) => {
+  const closed = new Promise<ProcessExit>((resolve) => {
     child.once("error", (error) => { if (child.pid === undefined) resolve({ code: null, signal: null, error }); });
     // Whatever the leader started must not outlive it, and its open pipes would hold "close" back.
-    child.once("exit", () => { void stop().catch(() => { /* reported to whoever calls stop() */ }); });
+    child.once("exit", () => {
+      void stopGroup().catch(() => {
+        // An unverified survivor may hold both pipes forever. Report failed cleanup, never a clean exit.
+        child.stdout.destroy();
+        child.stderr.destroy();
+      });
+    });
     child.once("close", (code, signal) => {
       deliver(pending + decoders.stdout.end());
       pending = "";
       resolve({ code, signal, error: null });
     });
   });
+
+  const exited = closed.then(async (exit): Promise<ProcessExit> => {
+    try { await stopGroup(); return exit; }
+    catch (error) { return { ...exit, error: error instanceof Error ? error : new Error(String(error)) }; }
+  });
+  let stopping: Promise<void> | undefined;
+  const stop = () => stopping ??= stopGroup().then(async () => { await closed; });
 
   const write = (text: string, end: boolean): Promise<void> => new Promise((resolve, reject) => {
     if (!child.stdin.writable) { reject(new Error(`${input.label} is not accepting input.`)); return; }
@@ -131,19 +145,27 @@ export async function runCommand(input: { readonly command: string; readonly arg
   const lines: string[] = [];
   const child = spawnAgentProcess({ command: input.command, args: input.args, cwd: tmpdir(), env: input.env, label: input.command, stopTimeoutMs: 500, onLine: (line) => { lines.push(line); } });
   let timedOut = false;
-  const halt = () => { void child.stop().catch(() => { /* the exit below still reports what happened */ }); };
+  // A refused stop can leave a running process, so its exit cannot be the only way to settle the probe.
+  let stopFailed!: (error: unknown) => void;
+  const failure = new Promise<never>((_, reject) => { stopFailed = reject; });
+  const halt = () => { void child.stop().catch(stopFailed); };
   const timer = setTimeout(() => { timedOut = true; halt(); }, input.timeoutMs);
   input.signal?.addEventListener("abort", halt, { once: true });
   if (input.signal?.aborted) halt();
-  await child.endInput().catch(() => { /* a program that never reads input is fine */ });
-  const exit = await child.exited;
-  clearTimeout(timer);
-  input.signal?.removeEventListener("abort", halt);
-  return { exit, stdout: lines.join("\n"), stderr: child.stderrTail(), timedOut };
+  try {
+    void child.endInput().catch(() => { /* a program that never reads input is fine */ });
+    const exit = await Promise.race([child.exited, failure]);
+    await child.stop();
+    return { exit, stdout: lines.join("\n"), stderr: child.stderrTail(), timedOut };
+  } finally {
+    clearTimeout(timer);
+    input.signal?.removeEventListener("abort", halt);
+  }
 }
 
 /** Why a process ended, for a `session.ended` or `turn.completed` error. */
 export function describeExit(label: string, exit: ProcessExit, stderr: string): string {
+  if (exit.error && (exit.code !== null || exit.signal !== null)) return exit.error.message;
   if (exit.error) return `Could not start ${label}: ${exit.error.message}`;
   const how = exit.signal ? `was stopped by ${exit.signal}` : `exited with code ${exit.code ?? "unknown"}`;
   const detail = clip(stderr, 500);

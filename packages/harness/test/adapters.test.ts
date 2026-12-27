@@ -12,7 +12,7 @@ const ADAPTERS = [
   { name: "codex", adapter: codex, kind: "codex", homeVariable: "CODEX_HOME", oldVersion: "codex-cli 0.99.0" },
 ] as const;
 
-const PARENT_ONLY = { ANTHROPIC_API_KEY: "example-api-key", OPENAI_API_KEY: "example-api-key", CLAUDECODE: "1", CLAUDE_CONFIG_DIR: "/parent/claude", CODEX_HOME: "/parent/codex", HARNESSFN_TEST_EXTRA: "extra", LC_HARNESSFN_TEST: "C" };
+const PARENT_ONLY = { NODE_V8_COVERAGE: "test-coverage", ANTHROPIC_API_KEY: "example-api-key", OPENAI_API_KEY: "example-api-key", CLAUDECODE: "1", CLAUDE_CONFIG_DIR: "/parent/claude", CODEX_HOME: "/parent/codex", HARNESSFN_TEST_EXTRA: "extra", LC_HARNESSFN_TEST: "C" };
 const saved = new Map<string, string | undefined>();
 
 function setParentEnvironment(): void {
@@ -56,6 +56,7 @@ describe.each(ADAPTERS)("$name adapter", ({ adapter, kind, homeVariable, oldVers
 
   it.each<[string, Partial<CreateAgentSessionOptions>]>([
     ["a bypass flag as the model", { model: "--dangerously-skip-permissions" }],
+    ["the sandbox bypass alias in MCP arguments", { mcpServers: { test: { command: "test-cli", args: ["--yolo"] } } }],
     ["a bypass mode as the model", { model: "bypassPermissions" }],
     ["a bypass flag as the resume token", { resumeToken: "--dangerously-bypass-approvals-and-sandbox" }],
     ["a bypass mode as the permission", { permission: "bypassPermissions" as never }],
@@ -74,6 +75,7 @@ describe.each(ADAPTERS)("$name adapter", ({ adapter, kind, homeVariable, oldVers
     ["a relative working directory", { cwd: "project" }],
     ["a relative home", { home: "homes/agent" }],
     ["an unknown permission", { permission: "full" as never }],
+    ["a string that would allow each letter separately", { envAllowlist: "EXTRA" as never }],
     ["an allow list entry that is not a variable name", { envAllowlist: ["A=B"] }],
   ])("rejects %s", (_title, options) => {
     const cli = fakeCli(kind);

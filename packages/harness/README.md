@@ -1,22 +1,26 @@
-# @harnessfn/core
+# @devroll/harness
 
-Runs a local coding-agent CLI (Claude Code or Codex) as a streaming session: you send messages, and read one stream of normalised events (text, tool calls, permission requests, usage) whichever CLI is underneath. It uses the CLI the person already has installed and signed in; it holds no API keys and calls no model API itself.
+Devroll Harness runs a locally installed Claude Code or Codex CLI. Send a message and read one stream of text, tool calls, permission requests and usage events. The CLI uses its existing sign-in.
 
-`harnessfn` is a working name and may change before the first release.
+Use Harness on a trusted machine with a **single owner**. Harness provides **no sandbox and no tenant isolation**. A separate CLI home selects settings and credentials. It does not restrict filesystem, network or account access.
+
+## Switching from `@harnessfn/core`
+
+Replace the dependency with `@devroll/harness` and change the package prefix in imports. Keep the same named exports and subpaths. For example, `@harnessfn/core/codex` becomes `@devroll/harness/codex`. The root, `/claude-code`, `/codex`, `/kit`, `/protocol`, `/owned`, `/example` and `/testing` all remain available. The example still exports `lineAgent` by name and as the default. Hosts that resolve files directly should update their installed package path and keep `dist/example-adapter.js`. Existing `HARNESSFN_*` error codes are unchanged.
 
 ## Install
 
 ```sh
-npm install @harnessfn/core
+npm install @devroll/harness
 ```
 
-Node 22 or later, on macOS or Linux. The agent CLI is not installed for you: `claude` 2.1.314 or later, or `codex` 0.180.0 or later, must be on `PATH` (or pass `executable`).
+Streaming sessions and probes require Node.js 22.13.0 or later on macOS or Linux. Install and sign in to Claude Code (session floor 2.1.314) or Codex (session floor 0.180.0) separately. Put `claude` or `codex` on `PATH` or pass `executable`. TypeScript consumers need Node type declarations (`@types/node`).
 
 ## Usage
 
 ```ts
-import { createAgentSession, probeAgent } from "@harnessfn/core";
-import { claudeCode } from "@harnessfn/core/claude-code";
+import { createAgentSession, probeAgent } from "@devroll/harness";
+import { claudeCode } from "@devroll/harness/claude-code";
 
 const probe = await probeAgent({ adapter: claudeCode });
 if (!probe.installed || !probe.meetsVersionFloor || probe.signedIn === false) throw new Error(probe.error ?? "Claude Code is not ready.");
@@ -38,7 +42,9 @@ for await (const event of session.events) {
 }
 ```
 
-A session takes one turn at a time: `send` rejects while a turn is running. `cancelTurn()` stops the running turn and keeps the session; `close()` stops everything the session started and resolves once it is gone. `events` has one consumer and ends after `session.ended`.
+A session takes one turn at a time. `send` rejects while a turn is running. `cancelTurn()` stops the turn and keeps the session. Await `close()` to stop the process group and drain its output. Handle a rejection if cleanup cannot be verified. `events` has one consumer and ends after `session.ended`.
+
+For Codex, import `{ codex }` from `@devroll/harness/codex` and use `adapter: codex` in both calls. Read `message.completed` for whole messages. Codex has no host approval channel.
 
 To continue a conversation later, keep the `resumeToken` from `session.started` and pass it as `resumeToken` to a new session.
 
@@ -70,7 +76,7 @@ Claude Code reports both: each assistant message in its stream carries the usage
 
 ## Adapters
 
-| | `@harnessfn/core/claude-code` | `@harnessfn/core/codex` |
+| | `@devroll/harness/claude-code` | `@devroll/harness/codex` |
 | --- | --- | --- |
 | Process | One long-lived `claude -p` process with streaming JSON in both directions | One `codex exec --json` process per turn, then `codex exec resume` |
 | Text | Streams in deltas | Whole messages only |
@@ -91,36 +97,43 @@ Every adapter also describes itself in `adapter.description`: the name to show, 
 
 ## Choosing an execution API
 
-| Host | Imports from `@harnessfn/core` | Who owns the process and the event stream? |
+| Host | Imports from `@devroll/harness` | Who owns the process and the event stream? |
 | --- | --- | --- |
 | Interactive chat with multiple turns | Package root and `/claude-code` or `/codex` | The session adapter starts and stops the CLI. The host consumes session events and responds to approval requests. |
 | Custom session adapter | Root, `/kit`, `/example` and `/testing` | The adapter controls its process. Test it with the conformance suite and a fake CLI. |
 | Host with its own supervisor and journal | `/protocol` | The host launches, frames output, records ownership and reconciles exit. The protocol only transforms data. |
 | Single turn with a host-provided process owner | `/owned` and `/protocol` | The host supplies a gated process and proves cleanup. The runner bounds the event queue and reports completion separately. |
+| A bounded command with explicit arguments and environment | `/kit` | `runProcessGroup` handles stdin, output accounting, cancellation and cleanup. The host sets policy and isolation. |
 
-Existing session callers can keep their imports and permission presets. A one-shot launch requires its own version check and explicit resume proof.
+## Bounded commands
+
+Import `runProcessGroup` and the `CommandRunner`, `CommandRunnerOptions` and `CommandResult` types from `@devroll/harness/kit`. This entry loads process support from `@devroll/dev/processes`. Pass an executable, a literal argument array and options with an explicit `cwd`, `env`, `timeoutMs` and `maxOutputBytes`. Supply only the environment the command should receive. The streaming allow-list does not apply here.
+
+The limit covers stdout and stderr together. The runner drops the entire chunk that would cross the limit and reports `timedOut`. The two streams decode UTF-8 separately. `onOutput` gets the raw length of each retained chunk. `stdoutBytes` and `stderrBytes` count retained bytes before decoding. Aborting reports `canceled`, and a pre-aborted signal starts nothing.
+
+On POSIX a private group leader keeps the group identifiable while the command runs with the original pipes. Interruption gives the command one second after SIGTERM. Command exit triggers immediate cleanup of the group, even if a descendant holds a pipe open. On Windows the runner stops only the direct child. Spawn errors and unconfirmed cleanup reject the promise. Devroll Review supplies its own permissions, credential handling, container isolation and result validation.
 
 ## One-shot CLI protocol
 
-Hosts that supervise their own processes can opt into `@harnessfn/core/protocol`. It performs no I/O and leaves streaming sessions unchanged. Pass the executable’s raw `--version` output to `buildCliLaunch`. The one-shot ranges start at Codex 0.162.1 and Claude Code 2.1.296 and end before the next major. Use `cliEnvironment` for both the isolated login probe and launch. Require `parseLogin` to report `ownLogin` for an alternate home. Bind resume proof to the original session event, account, directory and permission.
+Hosts that supervise their own processes can opt into `@devroll/harness/protocol`. It performs no I/O and leaves streaming sessions unchanged. Pass the executable’s raw `--version` output to `buildCliLaunch`. The one-shot ranges start at Codex 0.162.1 and Claude Code 2.1.296 and end before the next major. Both ranges exclude prereleases. Use `cliEnvironment` for both the isolated login probe and launch. Require `parseLogin` to report `ownLogin` for an alternate home. Bind resume proof to the original session event, account, directory and permission.
 
 Run the returned arguments without a shell. Prompts in argv are visible in process listings. Codex also supports stdin. The host enforces OS argument limits, owns teardown and protects native records. Feed stdout bytes to `createCliParser`, stop on parser failure and call `finish` with the actual exit. Completion requires a successful terminal record and clean exit. Hosts using `normalizeRecord` directly must cap each line at 1 MiB before decoding and enforce completion themselves.
 
 ## Owned one-shot turns
 
-Import `startOwnedTurn` and `createCliQueue` from `@harnessfn/core/owned` to opt into bounded, single-reader events and strict one-shot completion. Supply a `ProcessOwner` that prepares a gated process, cleans up failed preparation and stops the whole tree. Persist its opaque proof and recheck permission in `persistAndCheck`. The owner must check cancellation at release, deliver stdin only after authorization and finish output before resolving `exited`. Windows requires an explicit owner that creates suspended processes and assigns them to a Job before release.
+Import `startOwnedTurn` and `createCliQueue` from `@devroll/harness/owned` to opt into bounded, single-reader events and strict one-shot completion. Supply a `ProcessOwner` that prepares a gated process, cleans up failed preparation and stops the whole tree. Persist its opaque proof and recheck permission in `persistAndCheck`. The owner must check cancellation at release, deliver stdin only after authorization and finish output before resolving `exited`. Windows requires an explicit owner that creates suspended processes and assigns them to a Job before release.
 
 Leaving the event stream cancels the turn. Overflow preserves the accepted prefix. Always await the separate `result`, even without a reader. Keep exit details private. On `owner-unknown`, retain the proof and reserve the slot until the host reconciles ownership. Existing session factories are unchanged.
 
 ## Writing an adapter
 
-`AgentKind` is an open string, so another CLI needs only an adapter: an object with a `kind`, `capabilities`, a `description`, `probe` and `start`. Nothing in this package has to change. `@harnessfn/core/kit` exports what the two built-in adapters are made of, and `src/example-adapter.ts` (`@harnessfn/core/example`) is a complete adapter for a made-up CLI in about 200 lines.
+`AgentKind` is an open string, so another CLI needs only an adapter: an object with a `kind`, `capabilities`, a `description`, `probe` and `start`. Nothing in this package has to change. `@devroll/harness/kit` exports what the two built-in adapters are made of, and `src/example-adapter.ts` (`@devroll/harness/example`) is a complete adapter for a made-up CLI in about 200 lines.
 
 ```ts
 import {
   assertNoBypassArgs, buildAgentEnvironment, checkStartOptions, DEFAULT_STOP_TIMEOUT_MS, defineAgentAdapter, describeExit,
   parseJsonLine, probeCli, SessionCore, spawnAgentProcess,
-} from "@harnessfn/core/kit";
+} from "@devroll/harness/kit";
 
 const HOME_VARIABLE = "MYAGENT_HOME";
 const CAPABILITIES = { approvals: false, streamingText: true, sessionMcpServers: true, presetChangeable: false };
@@ -196,7 +209,7 @@ Optional, when the CLI has the signal: `context.compacted`, `notice`, and `conte
 `runAdapterConformance` runs an adapter through that contract against a scripted stand-in of its CLI and reports each check; `assertAdapterConformance` throws with the failures named. It starts no real CLI.
 
 ```ts
-import { assertAdapterConformance, createFakeAgentCli } from "@harnessfn/core/testing";
+import { assertAdapterConformance, createFakeAgentCli } from "@devroll/harness/testing";
 import myAgent from "./my-agent.js";
 
 await assertAdapterConformance(myAgent, {
@@ -209,16 +222,14 @@ await assertAdapterConformance(myAgent, {
 
 ## Safety model
 
-- **No bypass, ever.** The adapters never pass a flag or mode that switches off permission checks or the sandbox, and `createAgentSession` throws `HARNESSFN_BYPASS_REFUSED` if an option would introduce one (for example as the model name, the resume token or an MCP server's arguments). There is no option that turns this off.
-- **The environment is an allow list.** The CLI gets `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TERM`, `TMPDIR`, `TZ`, the proxy variables, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and its home variable. Nothing else from the calling process reaches it: no API keys, and none of the variables that mark an enclosing agent session. Add names with `envAllowlist`.
-- **Processes do not outlive the session.** Each CLI process leads its own process group. `close()`, cancelling a Codex turn and an aborted `signal` send SIGTERM to the whole group, then SIGKILL, and wait until the group is gone. When a CLI process exits by itself, whatever it left running in its group is stopped too.
-- **Options are checked before anything starts.** `cwd`, `home` and attachment paths must be absolute; the model and resume token must be plain names that cannot be read as flags. Free text reaches the CLI on standard input, or joined to its own flag.
-
-This package does not sandbox the agent itself: what the agent may do inside `cwd` is decided by the CLI's permission mode or sandbox, and by the person's own CLI settings in the chosen home.
+- The streaming adapters use literal arguments and piped input. They reject known permission bypass flags with `HARNESSFN_BYPASS_REFUSED`. Use absolute paths for the working directory, home and attachments.
+- Claude Code accepts one allow or deny decision per live request. Inspect the full input before allowing it. An allow response returns the original input. Withdrawn, ambiguous, reused and expired request IDs cannot be answered.
+- The streaming environment includes `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TERM`, `TMPDIR`, `TZ`, upper- and lowercase HTTP, HTTPS and NO proxy variables, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and the selected CLI home. Review every name you add with `envAllowlist`. The one-shot protocol has separate, stricter rules.
+- Each streaming CLI leads its own process group. Stops allow two seconds after SIGTERM by default. An unverified process or group is left untouched and cleanup failure is reported. Probes use a 15-second timeout per command.
 
 ## Limits
 
-- macOS and Linux only. Starting a session or a probe on Windows throws `HARNESSFN_UNSUPPORTED_PLATFORM`.
+- Sessions and probes are local to one owner. The CLI and the selected home determine what the agent can do. Starting a session or a probe on Windows throws `HARNESSFN_UNSUPPORTED_PLATFORM`.
 - The permission preset is fixed for the life of a session. A Codex thread keeps the sandbox it was started with, so a `resumeToken` continues under the sandbox of the session that produced it, whatever `permission` says.
 - Codex has no host approvals and no text deltas; check `session.capabilities` before offering either.
 - Output of Claude Code sub-agents is not forwarded; the parent's tool result reports it.
@@ -227,12 +238,12 @@ This package does not sandbox the agent itself: what the agent may do inside `cw
 
 ## Testing
 
-`@harnessfn/core/testing` has a stand-in for both CLIs (and for the example adapter's), so code built on sessions can be tested with no network, sign-in or model:
+`@devroll/harness/testing` has a stand-in for both CLIs (and for the example adapter's), so code built on sessions can be tested with no network, sign-in or model:
 
 ```ts
-import { createAgentSession } from "@harnessfn/core";
-import { codex } from "@harnessfn/core/codex";
-import { createFakeAgentCli } from "@harnessfn/core/testing";
+import { createAgentSession } from "@devroll/harness";
+import { codex } from "@devroll/harness/codex";
+import { createFakeAgentCli } from "@devroll/harness/testing";
 
 const cli = createFakeAgentCli({ kind: "codex", script: { turns: [[{ tool: { name: "shell", input: { command: "ls" }, result: "notes.txt" } }, { text: "One file." }]] } });
 const session = createAgentSession({ adapter: codex, cwd: cli.directory, permission: "read-only", executable: cli.executable });

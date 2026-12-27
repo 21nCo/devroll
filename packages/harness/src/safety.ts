@@ -8,6 +8,7 @@ const BYPASS_TOKENS = [
   "--dangerously-skip-permissions",
   "--allow-dangerously-skip-permissions",
   "--dangerously-bypass-approvals-and-sandbox",
+  "--yolo",
   "--dangerously-bypass-hook-trust",
   "--approve-for-me",
   "bypassPermissions",
@@ -54,6 +55,11 @@ function absoluteDirectory(label: string, value: unknown): string {
   return path.resolve(value);
 }
 
+/** IDs reported by the running CLI also become arguments on a later resume. */
+export function checkResumeToken(token: string): string {
+  return plainValue("resumeToken", token)!;
+}
+
 export function checkHome(home: string | null | undefined): string | null {
   return home === null || home === undefined ? null : absoluteDirectory("home", home);
 }
@@ -66,6 +72,7 @@ export function checkExecutable(executable: string | undefined, fallback: string
 }
 
 export function checkEnvAllowlist(names: readonly string[] | undefined): readonly string[] {
+  if (names !== undefined && !Array.isArray(names)) throw new HarnessError("HARNESSFN_INVALID_OPTION", "envAllowlist must be an array of variable names.");
   for (const name of names ?? []) {
     if (typeof name !== "string" || !ENV_NAME.test(name)) throw new HarnessError("HARNESSFN_INVALID_OPTION", "envAllowlist entries must be environment variable names.");
   }

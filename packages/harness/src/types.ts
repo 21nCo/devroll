@@ -1,4 +1,4 @@
-/** Public contract of @harnessfn/core. Frozen: change only with every consumer. */
+/** Public contract of @devroll/harness. Frozen: change only with every consumer. */
 
 /** The adapters this package ships. */
 export type KnownAgentKind = "claude-code" | "codex";
@@ -190,7 +190,7 @@ export interface AgentHomeMcp {
 }
 
 /**
- * Implemented by `@harnessfn/core/claude-code` and `@harnessfn/core/codex`, and by any adapter written with
+ * Implemented by `@devroll/harness/claude-code` and `@devroll/harness/codex`, and by any adapter written with
  * `defineAgentAdapter`.
  */
 export interface AgentAdapter {

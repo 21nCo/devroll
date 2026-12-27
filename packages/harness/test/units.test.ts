@@ -78,3 +78,8 @@ describe("versions", () => {
     expect(meetsVersionFloor(version, floor)).toBe(expected);
   });
 });
+
+it("reads only own allowed names and reserves the selected home even when allowlisted", () => {
+  const source = Object.assign(Object.create({ PATH: "test-path", EXTRA: "test-extra" }), { CODEX_HOME: "/other", LC_ALL: "C" });
+  expect(buildAgentEnvironment({ source, homeVariable: "CODEX_HOME", home: null, envAllowlist: ["CODEX_HOME", "EXTRA"] })).toEqual({ LC_ALL: "C" });
+});

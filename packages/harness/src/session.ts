@@ -3,7 +3,7 @@ import type { AgentAdapter, AgentProbe, AgentSession, CreateAgentSessionOptions 
 
 function checkAdapter(adapter: AgentAdapter | undefined): AgentAdapter {
   if (!adapter || typeof adapter.start !== "function" || typeof adapter.probe !== "function") {
-    throw new HarnessError("HARNESSFN_INVALID_OPTION", "adapter must be an agent adapter, such as claudeCode from @harnessfn/core/claude-code.");
+    throw new HarnessError("HARNESSFN_INVALID_OPTION", "adapter must be an agent adapter, such as claudeCode from @devroll/harness/claude-code.");
   }
   return adapter;
 }

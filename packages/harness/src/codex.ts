@@ -4,7 +4,7 @@ import { HarnessError, errorMessage } from "./errors.js";
 import { OPENAI_MARK } from "./marks.js";
 import { probeCli } from "./probe.js";
 import { DEFAULT_STOP_TIMEOUT_MS, describeExit, spawnAgentProcess, type AgentProcess, type ProcessExit } from "./process.js";
-import { assertNoBypassArgs, checkAttachmentPath, checkStartOptions } from "./safety.js";
+import { assertNoBypassArgs, checkAttachmentPath, checkResumeToken, checkStartOptions } from "./safety.js";
 import { SessionCore } from "./session-core.js";
 import type { AgentAdapter, AgentCapabilities, AgentDescription, AgentHomeMcp, AgentSession, AgentUsage, AgentUserMessage } from "./types.js";
 import { asNumber, asRecord, asString, clip, parseJsonLine, type JsonRecord } from "./values.js";
@@ -147,7 +147,9 @@ function startSession(options: StartOptions, config: Required<CodexAdapterOption
     if (current !== child) return;
     current = null;
     if (core.closing) return;
-    if (cancelRequested) {
+    if (exit.error) {
+      core.end("crashed", describeExit("Codex", exit, child.stderrTail()));
+    } else if (cancelRequested) {
       core.endTurn("cancelled", null, null);
     } else if (outcome) {
       releaseMessage(outcome.status === "completed");
@@ -166,7 +168,7 @@ function startSession(options: StartOptions, config: Required<CodexAdapterOption
     const model = checked.model ? ["-m", checked.model] : [];
     const list = threadId
       // A resumed thread keeps the sandbox it was started with; `resume` takes neither --sandbox nor -C.
-      ? ["exec", "resume", ...images, "--json", "--skip-git-repo-check", ...model, threadId, "-"]
+      ? ["exec", "resume", ...images, "--json", "--skip-git-repo-check", ...model, checkResumeToken(threadId), "-"]
       : ["exec", ...images, "--json", "--sandbox", checked.permission === "edit" ? "workspace-write" : "read-only", "--skip-git-repo-check", "-C", checked.cwd, ...model, "-"];
     assertNoBypassArgs(list);
     return list;

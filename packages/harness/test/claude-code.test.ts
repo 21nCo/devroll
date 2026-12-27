@@ -250,3 +250,78 @@ describe("Claude Code adapter", () => {
     expect(cli.invocations().map((invocation) => invocation.argv)).toEqual([["--version"], ["auth", "status"]]);
   });
 });
+
+describe("permission request ownership", () => {
+  const ask = (command: string) => ({ raw: {
+    type: "control_request", request_id: "test-request",
+    request: { subtype: "can_use_tool", tool_name: "Bash", input: { command } },
+  } });
+  const marker = { raw: { type: "rate_limit_event", rate_limit_info: { status: "test-marker" } } };
+  const unknown = { code: "HARNESSFN_UNKNOWN_APPROVAL" };
+
+  it("preserves the original input, rejects malformed decisions and claims the request before writing", async () => {
+    const cli = fakeCli("claude-code", { turns: [[{ tool: { name: "Bash", input: { command: "pwd" }, approval: true } }]] });
+    const { session, reader } = startSession(claudeCode, cli);
+    await session.send({ text: "test request" });
+    const { approvalId, input } = await reader.until("approval.requested");
+    (input as { command: string }).command = "changed";
+    for (const value of [{ behavior: "deny", message: 1 }, { behavior: "allow", updatedInput: {} }, Object.create({ behavior: "allow" })]) {
+      await expect(session.respond(approvalId, value)).rejects.toMatchObject({ code: "HARNESSFN_INVALID_OPTION" });
+    }
+    const first = session.respond(approvalId, { behavior: "allow" });
+    await expect(session.respond(approvalId, { behavior: "deny" })).rejects.toMatchObject(unknown);
+    await first;
+    await reader.until("turn.completed");
+    expect(cli.inputs().slice(1)).toEqual([{ type: "control_response", response: {
+      subtype: "success", request_id: approvalId, response: { behavior: "allow", updatedInput: { command: "pwd" } },
+    } }]);
+  });
+
+  it("invalidates conflicting live requests instead of replacing the action behind an id", async () => {
+    const cli = fakeCli("claude-code", { turns: [[ask("first"), ask("second"), marker, { hang: {} }]] });
+    const { session, reader } = startSession(claudeCode, cli);
+    await session.send({ text: "test request" });
+    const { approvalId } = await reader.until("approval.requested");
+    await reader.until("notice");
+    await expect(session.respond(approvalId, { behavior: "allow" })).rejects.toMatchObject(unknown);
+    expect(reader.of("approval.requested")).toHaveLength(1);
+    expect(cli.inputs()).toHaveLength(1);
+  });
+
+  it("does not revive a withdrawn request when another turn reuses the id", async () => {
+    const cli = fakeCli("claude-code", { turns: [
+      [ask("first"), { raw: { type: "control_cancel_request", request_id: "test-request" } }],
+      [ask("second"), marker, { hang: {} }],
+    ] });
+    const { session, reader } = startSession(claudeCode, cli);
+    await session.send({ text: "first" });
+    const { approvalId } = await reader.until("approval.requested");
+    await reader.until("turn.completed");
+    await session.send({ text: "second" });
+    await reader.until("notice");
+    await expect(session.respond(approvalId, { behavior: "allow" })).rejects.toMatchObject(unknown);
+    expect(reader.of("approval.resolved")).toMatchObject([{ behavior: "deny", approvalId }]);
+  });
+
+  it("retires the request as soon as cancellation starts", async () => {
+    const cli = fakeCli("claude-code", { turns: [[ask("test"), { hang: {} }]] });
+    const { session, reader } = startSession(claudeCode, cli);
+    await session.send({ text: "test request" });
+    const { approvalId } = await reader.until("approval.requested");
+    const cancelled = session.cancelTurn();
+    await expect(session.respond(approvalId, { behavior: "allow" })).rejects.toMatchObject(unknown);
+    await cancelled;
+  });
+});
+
+it("keeps requests with a different session or missing tool input out of the approval queue", async () => {
+  const request = { subtype: "can_use_tool", tool_name: "Bash" };
+  const cli = fakeCli("claude-code", { turns: [[
+    { raw: { type: "control_request", request_id: "test-other", session_id: "test-other-session", request: { ...request, input: {} } } },
+    { raw: { type: "control_request", request_id: "test-missing-input", request } },
+  ]] });
+  const { session, reader } = startSession(claudeCode, cli);
+  await session.send({ text: "test request" });
+  await reader.until("turn.completed");
+  expect(reader.of("approval.requested")).toEqual([]);
+});
