@@ -151,8 +151,7 @@ export async function writeExport(
       await writeFile(path, "", { flag: "wx", mode: 0o600 });
       made.add(path);
     }
-    for (const { data, temporary } of entries) await fs.writeFile(temporary, data);
-    const written = await identity(aside);
+    for (const { data, temporary } of entries) await fs.writeFile(temporary, data, { mode: 0o600 });
     await withTargetLock(target, built.files.html, html!.temporary, async () => {
       const replaces = await copyIfPresent(html!.path, earlier);
       const pageFailure = await moveIntoPlace(html!, fs);
@@ -167,7 +166,7 @@ export async function writeExport(
         // A drive can move the page and still report a failure. It is only known not to be moved when it is still there.
         const moved = await fs.rename(html!.path, aside).then(() => true, async () => !await identity(html!.path));
         const file = await identity(aside);
-        if (file && file === written && await contentAt(aside, html!.data) === "same") {
+        if (await contentAt(aside, html!.data) === "same") {
           made.add(aside);
           undone = replaces && await putBack(earlier, html!.path);
         } else if (file || moved) {

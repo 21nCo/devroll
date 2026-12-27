@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +30,9 @@ const drive = vi.hoisted(() => ({
   randomParts: [] as string[],
   /** The next look at a temporary page finds no folder, as when the drive is gone for a moment. */
   goneForNextLook: false,
+  /** Every look at a file finds another file number, as a FAT drive can give after a rename. */
+  changesFileNumbers: false,
+  fileNumber: 0n,
 }));
 
 afterEach(() => {
@@ -43,6 +46,7 @@ afterEach(() => {
   drive.putsBack = true;
   drive.randomParts = [];
   drive.goneForNextLook = false;
+  drive.changesFileNumbers = false;
 });
 
 vi.mock("node:crypto", async (original) => {
@@ -74,7 +78,9 @@ vi.mock("node:fs/promises", async (original) => {
     }) as typeof fs.access,
     stat: (async (path: string, options: object) => {
       lookAt(path);
-      return fs.stat(path, options);
+      const found = await fs.stat(path, options);
+      if (drive.changesFileNumbers) Object.assign(found, { ino: drive.fileNumber += 1n });
+      return found;
     }) as typeof fs.stat,
     link: (async (from, to) => {
       if (!drive.hardLinks) throw noHardLinks();
@@ -704,6 +710,31 @@ describe("a second file that cannot be put in place", () => {
     // At its path, or under the name that the error gives.
     const found = [{ path: join(directory, "a.html"), text: await page().catch(() => "") }, ...(await copies()).filter(({ path }) => message.includes(path))];
     expect(found.map(({ text }) => text)).toContain("other");
+  });
+
+  it.each([true, false])("undoes the page on a drive that gives a file another number after a rename (over an earlier export: %s)", async (earlier) => {
+    if (earlier) await writeExport(built("old"), directory);
+    drive.changesFileNumbers = true;
+    expect(await failedExport()).toBe("disk full");
+    expect(await names()).toEqual(earlier ? ["a.html", "a.json"] : []);
+    if (earlier) expect(await pair()).toEqual(["old", "old"]);
+  });
+
+  it.runIf(process.platform !== "win32")("keeps both files private when the folder is replaced before they are written", async () => {
+    const folder = join(directory, "exports");
+    let replaced = false;
+    await writeExport(built("new"), folder, {
+      writeFile: (async (...args: Parameters<typeof writeFile>) => {
+        if (!replaced) {
+          replaced = true;
+          await rename(folder, join(directory, "unplugged"));
+          await mkdir(folder);
+        }
+        await writeFile(...args);
+      }) as typeof writeFile,
+      rename,
+    });
+    for (const name of ["a.html", "a.json"]) expect((await stat(join(folder, name))).mode & 0o777).toBe(0o600);
   });
 
   it.each([
