@@ -126,6 +126,8 @@ export interface PanelHarnessConstructorOptions {
   /** The configured executable, for the adapter the run configuration names; the adapter's default otherwise. */
   executable?: string;
   environment?: NodeJS.ProcessEnv;
+  /** The repository under review. An absolute executable inside its checkout is refused. */
+  repositoryRoot?: string;
 }
 
 export interface ResolvedPanelHarnesses {
@@ -146,7 +148,7 @@ function moduleNotFound(error: unknown, packageName: string): boolean {
  * for an adapter the table does not name, and `REVIEWFN_HARNESS_LOAD_FAILED` for a package that does not provide a
  * usable adapter. Verifier slots are not run by this release, so their adapters are not loaded.
  */
-export async function resolvePanelHarnesses(policy: PanelPolicy, config: ReviewFnConfig, importModule: HarnessModuleImporter = async specifier => panelHarnessModules.get(specifier)!(), environment: NodeJS.ProcessEnv = process.env): Promise<ResolvedPanelHarnesses> {
+export async function resolvePanelHarnesses(policy: PanelPolicy, config: ReviewFnConfig, importModule: HarnessModuleImporter = async specifier => panelHarnessModules.get(specifier)!(), environment: NodeJS.ProcessEnv = process.env, repositoryRoot?: string): Promise<ResolvedPanelHarnesses> {
   const bySlot = new Map<string, string[]>();
   for (const slot of policy.slots) if (slot.stage !== "verifier") bySlot.set(slot.harness.adapter, [...(bySlot.get(slot.harness.adapter) ?? []), slot.id]);
   const harnesses: PanelHarnessAdapter[] = [];
@@ -162,7 +164,7 @@ export async function resolvePanelHarnesses(policy: PanelPolicy, config: ReviewF
     }
     const constructor = (loaded as Record<string, unknown> | undefined)?.[entry.exportName];
     if (typeof constructor !== "function") throw new ReviewFnError("REVIEWFN_HARNESS_LOAD_FAILED", `${entry.packageName} does not export the adapter class ${entry.exportName}.`, { adapter, packageName: entry.packageName });
-    const options: PanelHarnessConstructorOptions = { environment, ...(adapter === config.harness.adapter && config.harness.executable ? { executable: config.harness.executable } : {}) };
+    const options: PanelHarnessConstructorOptions = { environment, ...(repositoryRoot === undefined ? {} : { repositoryRoot }), ...(adapter === config.harness.adapter && config.harness.executable ? { executable: config.harness.executable } : {}) };
     const harness = new (constructor as new (options: PanelHarnessConstructorOptions) => PanelHarnessAdapter)(options);
     if (harness?.capabilities?.id !== adapter) throw new ReviewFnError("REVIEWFN_HARNESS_LOAD_FAILED", `${entry.packageName} provides harness ${String(harness?.capabilities?.id)}, not ${adapter}.`, { adapter, packageName: entry.packageName });
     // Read now: adapters such as Codex overwrite capabilities.version with the executable's version during preflight.
@@ -330,7 +332,7 @@ export async function runPanelCommand(flags: Flags, dependencies: PanelCommandDe
       if (invocation.gate && (panelPolicy.gates?.length || panelPolicy.slots.some(slot => slot.stage === "verifier"))) {
         throw new ReviewFnError("REVIEWFN_PREFLIGHT_FAILED", "Gated panel reviews cannot run configured gates or verifier slots in this release.");
       }
-      const { harnesses, contractVersions } = await resolvePanelHarnesses(panelPolicy, config, dependencies.importHarnessModule, environment);
+      const { harnesses, contractVersions } = await resolvePanelHarnesses(panelPolicy, config, dependencies.importHarnessModule, environment, invocation.root);
       const locations = { artifactsDirectory: path.resolve(root, working, "artifacts"), outputDirectory: path.resolve(root, optional(flags, "output") ?? `${working}/output`) };
       const reportStore = dependencies.reportCopiesStore?.(locations) ?? new FileArtifactStore(locations.artifactsDirectory, locations.outputDirectory, PANEL_REPORT_COPY_NAMES);
       await reportStore.checkReportCopiesLock(signal);

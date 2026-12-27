@@ -182,6 +182,8 @@ export interface CliHarnessOptions {
   executable?: string;
   runner?: CommandRunner;
   environment?: NodeJS.ProcessEnv;
+  /** The repository under review. An absolute executable inside its checkout is refused. */
+  repositoryRoot?: string;
 }
 
 /**
@@ -208,6 +210,7 @@ export class CliHarnessAdapter implements PanelHarnessAdapter {
   private readonly runner: CommandRunner;
   private readonly executable: string | undefined;
   private readonly environment: NodeJS.ProcessEnv;
+  private readonly repositoryRoot: string | undefined;
   /**
    * Versions observed by a probe, by the exact invocation that reported them: the executable's path and file identity,
    * the version arguments and the probe's environment. A pin is satisfied only by an observation of the invocation that
@@ -219,6 +222,7 @@ export class CliHarnessAdapter implements PanelHarnessAdapter {
     this.runner = options.runner ?? runProcessGroup;
     this.executable = options.executable;
     this.environment = hostEnvironment(options.environment);
+    this.repositoryRoot = options.repositoryRoot;
   }
 
   public async preflight(config: ReviewFnConfig, signal?: AbortSignal): Promise<PreflightResult> {
@@ -435,14 +439,14 @@ export class CliHarnessAdapter implements PanelHarnessAdapter {
   /**
    * The canonical executable: an absolute path as configured, or a bare name found on the adapter's PATH in a trusted
    * directory. A relative path is refused, because it would resolve inside the repository under review. Either form is
-   * resolved through every link and refused when it lands in the working directory or the review workspace, in a
+   * resolved through every link and refused when it lands in the repository under review (see `assertOutsideReview`), in a
    * directory with a world-writable or Git-repository ancestor (the rule bare names follow), or is a world-writable file,
    * so no repository and no other user can supply the CLI that runs with the credentials.
    */
   private async resolveExecutable(config: ReviewFnConfig, workspace?: string): Promise<string> {
     const configured = harnessExecutable(config.harness.executable ?? this.executable ?? "");
     const executable = await realpath(path.isAbsolute(configured) ? configured : await resolveTrustedExecutable(configured, this.environment.PATH ?? ""));
-    await assertOutsideReview(executable, workspace);
+    await assertOutsideReview(executable, { repositoryRoot: this.repositoryRoot, workspace });
     if (!await isTrustedLocation(path.dirname(executable))) throw new Error(`harness.executable resolves to ${executable}, in a directory with a world-writable or Git-repository ancestor, which may not supply the CLI.`);
     const file = await stat(executable);
     const windows = process.platform === "win32";

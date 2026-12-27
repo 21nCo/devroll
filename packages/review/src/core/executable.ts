@@ -8,31 +8,44 @@ export function harnessExecutable(configured: string): string {
   return configured;
 }
 
+/** Where the code under review lies: the repository the review was started for, and the run's own copy of it. */
+export interface ReviewLocations { repositoryRoot?: string; workspace?: string }
+
 /**
- * The harness program for a review. An absolute path is refused when it leads into the checkout that holds the working
- * directory or the review workspace, because another commit could then replace the program that runs with the credentials.
+ * The harness program for a review. An absolute path is refused when it leads into the repository under review, its
+ * workspace copy or the checkout that holds the working directory, because another commit could then replace the program
+ * that runs with the credentials.
  */
-export async function reviewHarnessExecutable(configured: string, workspace?: string): Promise<string> {
+export async function reviewHarnessExecutable(configured: string, locations: ReviewLocations): Promise<string> {
   const executable = harnessExecutable(configured);
   const canonical = path.isAbsolute(executable) ? await realpath(executable).catch(() => undefined) : undefined;
-  if (canonical !== undefined) await assertOutsideReview(canonical, workspace);
+  if (canonical !== undefined) await assertOutsideReview(canonical, locations);
   return executable;
 }
 
 /** Refuse a canonical program path inside the repository under review. */
-export async function assertOutsideReview(executable: string, workspace?: string): Promise<void> {
-  for (const directory of [process.cwd(), ...(workspace === undefined ? [] : [workspace])]) {
-    const root = await enclosingCheckout(await realpath(directory));
+export async function assertOutsideReview(executable: string, { repositoryRoot, workspace }: ReviewLocations): Promise<void> {
+  const roots: string[] = [];
+  for (const directory of [repositoryRoot, workspace]) {
+    if (directory === undefined) continue;
+    const canonical = await realpath(directory);
+    roots.push(await enclosingCheckout(canonical) ?? canonical);
+  }
+  // The working directory counts only as part of a checkout: a review can be started from / or a home folder, which hold
+  // the installed programs.
+  const current = await enclosingCheckout(await realpath(process.cwd()));
+  if (current !== undefined) roots.push(current);
+  for (const root of roots) {
     if (executable === root || executable.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`)) {
       throw new Error(`harness.executable resolves to ${executable}, inside the repository under review, which may not supply the CLI.`);
     }
   }
 }
 
-async function enclosingCheckout(directory: string): Promise<string> {
+async function enclosingCheckout(directory: string): Promise<string | undefined> {
   for (let current = directory; ; current = path.dirname(current)) {
     if (await lstat(path.join(current, ".git")).catch(() => undefined)) return current;
-    if (path.dirname(current) === current) return directory;
+    if (path.dirname(current) === current) return undefined;
   }
 }
 

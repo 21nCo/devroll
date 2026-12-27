@@ -1164,6 +1164,10 @@ describe("CliHarnessAdapter preflight and configuration", () => {
       expect(output.terminal).toBe("failed");
       expect(output.error).toMatch(/world-writable or Git-repository ancestor/);
     }
+    const config = configuration(profile());
+    const inside = await new CliHarnessAdapter({ environment: environment(), runner, repositoryRoot: repository })
+      .preflight({ ...config, harness: { ...config.harness, executable: path.join(repository, "tools", "agent") } });
+    expect(inside.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ message: expect.stringMatching(/inside the repository under review/) })]));
     expect(spawned).toEqual([]);
   }, 30_000);
 

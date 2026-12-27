@@ -60,7 +60,7 @@ async function runSingle(root: string, command: "review" | "preflight", flags: F
     const coordinator = new ReviewCoordinator({
       sourceControl, environment,
       contexts: contextAdapters(config),
-      harness: new CodexHarnessAdapter({ executable: config.harness.executable, environment }),
+      harness: new CodexHarnessAdapter({ executable: config.harness.executable, environment, repositoryRoot: root }),
       execution: new LocalIsolatedExecutionAdapter(artifacts),
       artifacts,
       publishers: [],

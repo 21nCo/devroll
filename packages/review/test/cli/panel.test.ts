@@ -11,6 +11,7 @@ import { FakeExecutionAdapter, FakePanelHarness, abortableDelay, slotOutput, typ
 
 import { added, trusted } from "../core/fixtures/rev37-gates.mjs";
 import { initializePanelPolicy, PANEL_POLICY_TEMPLATE } from "../../src/cli/config.js";
+import { runReviewCli } from "../../src/cli/main.js";
 import { createReviewSnapshot, PANEL_EXIT_CODES, PANEL_HARNESS_PACKAGES, parseArguments, publication, renderStoredReport, resolvePanelHarnesses, runPanelCommand, savePanelRun, type PanelCommandDependencies, type PanelOutputLocations } from "../../src/cli/panel.js";
 
 const environment = { PATH: process.env.PATH, HOME: process.env.HOME };
@@ -560,6 +561,32 @@ describe("harness resolution through installed packages", () => {
     const module = { CodexHarnessAdapter: function CodexHarnessAdapter() { return new FakePanelHarness({ id: "codex", version: "7", overwriteVersionOnPreflight: true, reportedVersion: "codex-cli 9" }); } };
     const resolved = await resolvePanelHarnesses(panel([slot("one", 1)]), { ...config, harness: { adapter: "cli", version: "1" } }, async () => module);
     expect(resolved.contractVersions).toEqual({ codex: "7" });
+  });
+});
+
+describe("a harness program inside the repository under review", () => {
+  it.each(["codex", "claude-code"])("is refused by the %s adapter a panel builds", async (adapter) => {
+    await repository(panel([slot("one", 1)]));
+    const executable = path.join(root, "agent");
+    await writeFile(executable, "");
+    const placed = { ...config, harness: { adapter, version: "1", executable } };
+    const { harnesses } = await resolvePanelHarnesses(panel([slot("one", 1, "model-one", adapter)]), placed, undefined, environment, root);
+    const { diagnostics } = await harnesses[0].preflight(placed);
+    expect(diagnostics.map(item => item.message).join("\n")).toContain("inside the repository under review");
+  });
+
+  it.skipIf(process.platform === "win32").each(["preflight", "panel"])("does not run for a %s started outside that repository", async (command) => {
+    await repository(panel([slot("one", 1)]));
+    const executable = path.join(root, "agent");
+    const marker = path.join(root, "started");
+    await writeFile(executable, `#!/bin/sh\n: > '${marker}'\necho 'codex-cli 1.0.0'\n`, { mode: 0o755 });
+    await writeFile(path.join(root, ".devroll/review", "config.json"), JSON.stringify({ ...config, harness: { ...config.harness, executable } }));
+    const output: string[] = [];
+    const write = (text: string) => { output.push(text); };
+    await runReviewCli([command, "--root", root, "--base", base, "--head", head, "--json"], { env: environment, stdout: write, stderr: write });
+    const report = await readFile(path.join(root, ".devroll/review/output/panel-report.json"), "utf8").catch(() => "");
+    expect(output.join("") + report).toContain("inside the repository under review");
+    await expect(readFile(marker)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });
 

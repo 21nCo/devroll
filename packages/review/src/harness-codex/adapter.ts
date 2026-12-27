@@ -18,6 +18,8 @@ export interface CodexHarnessOptions {
   executable?: string;
   runner?: CommandRunner;
   environment?: NodeJS.ProcessEnv;
+  /** The repository under review. An absolute executable inside its checkout is refused. */
+  repositoryRoot?: string;
 }
 
 export class CodexHarnessAdapter implements HarnessAdapter {
@@ -36,12 +38,14 @@ export class CodexHarnessAdapter implements HarnessAdapter {
   private readonly runner: CommandRunner;
   private readonly executable: string;
   private readonly environment: NodeJS.ProcessEnv;
+  private readonly repositoryRoot: string | undefined;
   private readonly searchPath: string | undefined;
 
   public constructor(options: CodexHarnessOptions = {}) {
     this.runner = options.runner ?? defaultRunner;
     this.executable = options.executable ?? "codex";
     this.environment = hostEnvironment(options.environment);
+    this.repositoryRoot = options.repositoryRoot;
     this.searchPath = absoluteSearchPath(this.environment.PATH);
   }
 
@@ -182,7 +186,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     }
   }
 
-  private async executableFor(config: ReviewFnConfig, workspace?: string): Promise<string> { return await reviewHarnessExecutable(config.harness.executable ?? this.executable, workspace); }
+  private async executableFor(config: ReviewFnConfig, workspace?: string): Promise<string> { return await reviewHarnessExecutable(config.harness.executable ?? this.executable, { repositoryRoot: this.repositoryRoot, workspace }); }
 }
 
 const providerSchemas = new WeakMap<object, unknown>();

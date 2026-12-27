@@ -83,6 +83,8 @@ export interface ClaudeCodeHarnessOptions {
   executable?: string;
   runner?: CommandRunner;
   environment?: NodeJS.ProcessEnv;
+  /** The repository under review. An absolute executable inside its checkout is refused. */
+  repositoryRoot?: string;
 }
 
 /**
@@ -106,6 +108,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
   private readonly runner: CommandRunner;
   private readonly executable: string;
   private readonly environment: NodeJS.ProcessEnv;
+  private readonly repositoryRoot: string | undefined;
   /** The version the last successful preflight observed, used when a stream does not report one. */
   private observedVersion: string | undefined;
 
@@ -113,6 +116,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     this.runner = options.runner ?? runProcessGroup;
     this.executable = options.executable ?? "claude";
     this.environment = hostEnvironment(options.environment);
+    this.repositoryRoot = options.repositoryRoot;
   }
 
   public async preflight(config: ReviewFnConfig, signal?: AbortSignal): Promise<PreflightResult> {
@@ -223,7 +227,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     return credential ? [credential] : [];
   }
 
-  private async executableFor(config: ReviewFnConfig, workspace?: string): Promise<string> { return await reviewHarnessExecutable(config.harness.executable ?? this.executable, workspace); }
+  private async executableFor(config: ReviewFnConfig, workspace?: string): Promise<string> { return await reviewHarnessExecutable(config.harness.executable ?? this.executable, { repositoryRoot: this.repositoryRoot, workspace }); }
 }
 
 /** The harness environment allowlist: PATH, HOME (fresh unless `home` is undefined), LANG, TMPDIR and the credential. */
