@@ -81,7 +81,8 @@ export interface ExportRequest {
 
 export interface BuiltExport {
   revision: number;
-  html: string;
+  /** The page. The first call reads and encodes its screenshots, which the JSON file does not need. */
+  html: () => Promise<string>;
   json: string;
   files: ExportFileNames;
 }
@@ -108,9 +109,20 @@ export async function buildExport(
   const input: ExportRenderInput = {
     request, decisions, exportedAt: now().toISOString(), revisioned: true, ...(reportId === undefined ? {} : { reportId }),
   };
-  if (openScreenshots && inlineScreenshots) input.screenshots = await inlineScreenshots(input, openScreenshots);
   const result = renderExport(input);
-  return { revision: request.revision, html: result.html, json: result.json, files: result.files };
+  const page = async () => {
+    if (!openScreenshots || !inlineScreenshots) return result.html;
+    let opened = false;
+    const screenshots = await inlineScreenshots(input, () => { opened = true; return openScreenshots(); });
+    // The library is opened only for a page that shows screenshots; any other page is already whole.
+    return opened ? renderExport({ ...input, screenshots }).html : result.html;
+  };
+  let html: Promise<string> | undefined;
+  return {
+    revision: request.revision, json: result.json, files: result.files,
+    // A failed read is not kept, so the next call tries again.
+    html: () => html ??= page().catch((error: unknown) => { html = undefined; throw error; }),
+  };
 }
 
 export interface ExportFileSystem {
@@ -131,7 +143,7 @@ export interface WrittenExport {
  * each file is still whole and valid.
  */
 export async function writeExport(
-  built: Pick<BuiltExport, "html" | "json" | "files">, directory: string, fs: ExportFileSystem = { writeFile, rename },
+  built: Pick<BuiltExport, "json" | "files"> & { html: string }, directory: string, fs: ExportFileSystem = { writeFile, rename },
 ): Promise<WrittenExport> {
   const target = resolve(directory);
   await mkdir(target, { recursive: true, mode: 0o700 });

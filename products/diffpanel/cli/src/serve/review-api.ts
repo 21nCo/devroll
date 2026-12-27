@@ -298,7 +298,7 @@ async function dispatch(
     const built = await buildExport(store, exports.renderer, {
       reviewId, reportId: url.searchParams.get("report") ?? undefined, revision: rawRevision === null ? undefined : searchInteger(rawRevision, "revision"),
     }, exports.now, exports.screenshots);
-    const data = Buffer.from(format === "html" ? built.html : built.json);
+    const data = Buffer.from(format === "html" ? await built.html() : built.json);
     response.writeHead(200, {
       ...headers,
       "cache-control": "no-store",
