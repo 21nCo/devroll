@@ -121,6 +121,43 @@ describe("table state across revisions", () => {
     expect(page.names()).toEqual(["pear", "apple"]);
   });
 
+  it("ends the sort when an inserted column shifts both columns with the same label", async () => {
+    const before: TableBlock = {
+      ...FRUIT,
+      columns: [{ label: "Value", sort: "text" }, { label: "Value", sort: "text" }],
+      rows: [{ cells: ["pear", "z"] }, { cells: ["apple", "a"] }],
+    };
+    const page = draw(before);
+    await page.sortByColumn(1);
+    expect(page.names()).toEqual(["apple", "pear"]);
+
+    await page.revise({
+      ...before,
+      columns: [{ label: "Source" }, ...before.columns],
+      rows: [{ cells: ["First", "pear", "z"] }, { cells: ["Second", "apple", "a"] }],
+    });
+    expect(page.sorted()).toBeNull();
+    expect(page.names()).toEqual(["First", "Second"]);
+    await page.revise(before);
+    expect(page.sorted()).toBeNull();
+    expect(page.names()).toEqual(["pear", "apple"]);
+  });
+
+  it("keeps the sort when another column with the same label gains the same sort type", async () => {
+    const before: TableBlock = {
+      ...FRUIT,
+      columns: [{ label: "Value", sort: "text" }, { label: "Value" }],
+      rows: [{ cells: ["pear", "z"] }, { cells: ["apple", "a"] }],
+    };
+    const page = draw(before);
+    await page.sortByColumn(0);
+    expect(page.names()).toEqual(["apple", "pear"]);
+
+    await page.revise({ ...before, columns: [{ label: "Value", sort: "text" }, { label: "Value", sort: "text" }] });
+    expect(page.sorted()).toBe("ascending");
+    expect(page.names()).toEqual(["apple", "pear"]);
+  });
+
   it("tells an id from a title, and one label from two", () => {
     expect(tableKey({ ...FRUIT, title: "Renamed" })).toBe(tableKey(FRUIT));
     expect(tableKey(UNNAMED)).not.toBe(tableKey(FRUIT));
