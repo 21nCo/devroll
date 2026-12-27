@@ -3,7 +3,10 @@ import { once } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
-import { processGroupLeaderArgs, startedProcessBirthSignature } from '@devroll/dev/processes';
+import {
+  forceProcessGroupMembers, matchesProcessIdentity, processGroupLeaderArgs, processIdentityStatus,
+  signalProcessGroup, snapshotProcessGroupMembers, startedProcessBirthSignature,
+} from '@devroll/dev/processes';
 
 import type {
   BrowserEngine,
@@ -22,7 +25,7 @@ import {
   type DevServerSinkEvent,
 } from './process-events.js';
 import { compileReadyPattern, detectReadiness } from './readiness.js';
-import { signalDevServer, snapshotDevServerGroup, staleDevServer, type DevServerProcess } from './process-ownership.js';
+import { staleDevServer } from './process-ownership.js';
 
 export interface StartSessionOptions {
   sessionId: string;
@@ -53,7 +56,7 @@ export interface ManagedSessionState {
   closed?: Promise<void>;
   outputFailure?: unknown;
   cleanupFailure?: unknown;
-  groupWitnesses?: DevServerProcess[];
+  groupWitnesses?: Awaited<ReturnType<typeof snapshotProcessGroupMembers>>;
   startupAbort: AbortController;
   startupDone: Promise<void>;
   manifest: RunManifest;
@@ -606,17 +609,38 @@ async function terminateChildProcessGroup(session: ManagedSessionState, timeoutM
   };
   const { pid, birthSignature } = session.manifest.devServer ?? {};
   const owner = pid !== undefined && birthSignature ? { pid, birthSignature } : undefined;
-  const signal = async (value: NodeJS.Signals) => {
+  const signal = async (force: boolean) => {
     if (process.platform === 'win32' || !owner) {
       // The live child handle cannot authorize a signal to the rest of a group.
-      return child.pid !== undefined && child.exitCode === null && child.signalCode === null && child.kill(value);
+      return child.pid !== undefined && child.exitCode === null && child.signalCode === null && child.kill(force ? 'SIGKILL' : 'SIGTERM');
     }
-    return signalDevServer(owner, value, session.groupWitnesses);
+    const identity = await processIdentityStatus(owner.pid, owner.birthSignature);
+    if (identity === 'running') {
+      await signalProcessGroup(owner.pid, force);
+      return true;
+    }
+    const witnesses = session.groupWitnesses;
+    if (identity !== 'exited' || !witnesses?.length) return false;
+    const current = new Map((await snapshotProcessGroupMembers(owner.pid)).map(member => [member.pid, member.birthSignature]));
+    const verified = witnesses.filter(member => current.get(member.pid) === member.birthSignature);
+    if (force) {
+      await forceProcessGroupMembers(verified);
+      return verified.length > 0;
+    }
+    for (const member of verified) {
+      if (!await matchesProcessIdentity(member.pid, member.birthSignature)) continue;
+      try { process.kill(member.pid, 'SIGTERM'); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+    }
+    return verified.length > 0;
   };
-  if (owner && !session.groupWitnesses) session.groupWitnesses = await snapshotDevServerGroup(owner);
-  await signal('SIGTERM');
+  if (owner && !session.groupWitnesses) {
+    const witnesses = await snapshotProcessGroupMembers(owner.pid).catch(() => []);
+    session.groupWitnesses = await matchesProcessIdentity(owner.pid, owner.birthSignature) ? witnesses : [];
+  }
+  await signal(false);
   if (await waitForClose()) return;
-  const signalled = await signal('SIGKILL');
+  const signalled = await signal(true);
   if (await waitForClose()) return;
   if (lastProbeError) throw lastProbeError;
   if (!signalled && child.pid !== undefined) throw staleDevServer(child.pid, 'the owned process group could not be verified');

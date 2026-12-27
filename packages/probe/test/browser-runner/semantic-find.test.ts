@@ -1,18 +1,21 @@
 import { createFixtureRepository } from '../repository.js';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 import type { DeterministicSettings } from '../../src/contracts/config.js';
 import { isProbefnError } from '../../src/contracts/errors.js';
-import { SessionManager } from '../../src/core/index.js';
-import { DevServerManager } from '../../src/dev-server/index.js';
-import { ArtifactStore } from '../../src/storage/index.js';
 
 import { performPageAction } from '../../src/browser-runner/actions.js';
-import { BrowserRunner } from '../../src/browser-runner/browser-runner.js';
 import { resolveSemanticTarget } from '../../src/browser-runner/semantic-find.js';
+
+import {
+  completeRecordedBrowserFixture,
+  createRecordedBrowserFixture,
+  startRecordedBrowserFixture,
+  useEphemeralBrowserFixture,
+} from '../browser-fixture.js';
 
 const projectRoot = await createFixtureRepository();
 
@@ -27,8 +30,6 @@ const deterministic: DeterministicSettings = {
   networkIdleMs: 500,
 };
 
-const tempDirectories: string[] = [];
-
 beforeAll(async () => {
   await rm(path.resolve(projectRoot, '.artifacts', 'runs', 'run_ambiguous'), {
     recursive: true,
@@ -40,21 +41,11 @@ beforeAll(async () => {
   });
 });
 
-afterEach(async () => {
-  await Promise.all(
-    tempDirectories.splice(0).map((directory) =>
-      rm(path.resolve(projectRoot, '.artifacts-tests', path.basename(directory)), {
-        recursive: true,
-        force: true,
-      }),
-    ),
-  );
-});
+const createEphemeralContext = useEphemeralBrowserFixture(projectRoot, 'probefn-semantic-', deterministic);
 
 describe.sequential('semantic navigation', () => {
   it('resolves and acts on a unique semantic query without vision assistance', async () => {
     const context = await createEphemeralContext({
-      port: '0',
       sessionId: 'sess_semantic_unique',
       runId: 'run_semantic_unique',
       command: `${process.execPath} test/fixtures/vite-healthy/server.mjs --port 0`,
@@ -100,74 +91,14 @@ describe.sequential('semantic navigation', () => {
   });
 
   it('returns ambiguity details for multiple structurally valid semantic matches and persists sess_ambiguous', async () => {
-    const artifactStore = new ArtifactStore({
-      repoRoot: projectRoot,
-    });
-    const devServerManager = new DevServerManager({
-      repoRoot: projectRoot,
-      artifactStore,
-    });
-    const browserRunner = new BrowserRunner({
-      repoRoot: projectRoot,
-      artifactStore,
-    });
-    const sessionManager = new SessionManager({
-      repoRoot: projectRoot,
-      artifactStore,
-    });
-
-    const startedServer = await devServerManager.startSession({
+    const fixture = createRecordedBrowserFixture(projectRoot);
+    const { startedBrowser } = await startRecordedBrowserFixture(fixture, {
       sessionId: 'sess_ambiguous',
       runId: 'run_ambiguous',
-      mode: 'debug',
-      browser: 'chromium',
       deterministic,
-      devServer: {
-        mode: 'spawn',
-        name: 'web',
-        command: `${process.execPath} test/fixtures/vite-ambiguous/server.mjs --port 0`,
-        cwd: '.',
-        url: 'http://127.0.0.1:0',
-        readyPattern: 'Local:\\s+(https?:\\/\\/[^\\s]+)',
-        timeoutMs: 5000,
-        envAllowlist: [],
-      },
-    });
-
-    await sessionManager.initialize({
-      sessionId: 'sess_ambiguous',
-      runId: 'run_ambiguous',
-      mode: 'debug',
-      browser: 'chromium',
-      deterministic,
-      artifactRoot: startedServer.artifactRoot,
-      startedAt: startedServer.startedAt,
-      manifestPath: startedServer.manifestPath,
-      resolvedUrl: startedServer.resolvedUrl,
-      artifacts: {
-        ...(startedServer.stdoutSinkPath ? { devServerStdoutSinkPath: startedServer.stdoutSinkPath } : {}),
-        ...(startedServer.stderrSinkPath ? { devServerStderrSinkPath: startedServer.stderrSinkPath } : {}),
-      },
-    });
-
-    const startedBrowser = await browserRunner.startSession({
-      sessionId: 'sess_ambiguous',
-      runId: 'run_ambiguous',
-      browser: 'chromium',
-      deterministic,
-      initialUrl: startedServer.resolvedUrl,
-      trace: {
-        enabled: false,
-      },
-    });
-
-    await sessionManager.markRunning('sess_ambiguous', {
-      artifacts: {
-        consoleSinkPath: startedBrowser.sinkPaths.consoleSinkPath,
-        pageErrorSinkPath: startedBrowser.sinkPaths.pageErrorSinkPath,
-        networkSinkPath: startedBrowser.sinkPaths.networkSinkPath,
-      },
-    });
+      command: `${process.execPath} test/fixtures/vite-ambiguous/server.mjs --port 0`,
+      url: 'http://127.0.0.1:0',
+    }, 'debug');
 
     try {
       await resolveSemanticTarget(startedBrowser.page, 'Primary CTA');
@@ -184,19 +115,12 @@ describe.sequential('semantic navigation', () => {
         },
       });
     } finally {
-      const closedBrowser = await browserRunner.stopSession('sess_ambiguous');
-      await sessionManager.markCompleted('sess_ambiguous', {
-        artifacts: {
-          tracePath: closedBrowser.tracePath,
-        },
-      });
-      await devServerManager.stopSession('sess_ambiguous');
+      await completeRecordedBrowserFixture(fixture, 'sess_ambiguous');
     }
   });
 
   it('returns target-not-found for unmatched semantic queries', async () => {
     const context = await createEphemeralContext({
-      port: '0',
       sessionId: 'sess_semantic_missing',
       runId: 'run_semantic_missing',
       command: `${process.execPath} test/fixtures/vite-ambiguous/server.mjs --port 0`,
@@ -218,66 +142,3 @@ describe.sequential('semantic navigation', () => {
     }
   });
 });
-
-async function createEphemeralContext(input: {
-  port: string;
-  sessionId: string;
-  runId: string;
-  command: string;
-  url: string;
-}) {
-  const directory = await mkdtemp(path.join(projectRoot, 'probefn-semantic-'));
-  tempDirectories.push(directory);
-  const artifactStore = new ArtifactStore({
-    repoRoot: projectRoot,
-    artifactRoot: `.artifacts-tests/${path.basename(directory)}`,
-  });
-  const devServerManager = new DevServerManager({
-    repoRoot: projectRoot,
-    artifactStore,
-  });
-  const browserRunner = new BrowserRunner({
-    repoRoot: projectRoot,
-    artifactStore,
-  });
-
-  const startedServer = await devServerManager.startSession({
-    sessionId: input.sessionId,
-    runId: input.runId,
-    mode: 'debug',
-    browser: 'chromium',
-    deterministic,
-    devServer: {
-      mode: 'spawn',
-      name: 'web',
-      command: input.command,
-      cwd: '.',
-      url: input.url,
-      readyPattern: 'Local:\\s+(https?:\\/\\/[^\\s]+)',
-      timeoutMs: 5000,
-      envAllowlist: [],
-    },
-  });
-
-  const startedBrowser = await browserRunner.startSession({
-    sessionId: input.sessionId,
-    runId: input.runId,
-    browser: 'chromium',
-    deterministic,
-    initialUrl: startedServer.resolvedUrl,
-    trace: {
-      enabled: false,
-    },
-  }).catch(async error => {
-    await devServerManager.stopSession(input.sessionId);
-    throw error;
-  });
-
-  return {
-    artifactStore,
-    browserRunner,
-    devServerManager,
-    startedBrowser,
-    startedServer,
-  };
-}

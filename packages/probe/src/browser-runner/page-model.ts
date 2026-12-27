@@ -3,6 +3,7 @@ import type { Locator, Page } from 'playwright';
 import { recordCheckpointMetadataRedactions, sensitiveCheckpointFormSelector } from '../core/index.js';
 
 import { localCheckpointFrame } from './checkpoint-accessibility.js';
+import { readPageWithFormValues } from './flow-page-read.js';
 
 export interface PageElementBounds {
   x: number;
@@ -54,6 +55,11 @@ export async function extractPageModel(page: Page, excludeGenericContainers = fa
     viewport: page.viewportSize() ?? { width: 0, height: 0 },
     elements: assignElementIds(elements),
   };
+}
+
+export async function readFlowPageElements(page: Page) {
+  const { elements, formValues } = await capturePageRows(page, false, false, true, true);
+  return { elements: assignElementIds(elements), formValues };
 }
 
 export async function snapshotLocatorElement(locator: Locator): Promise<PageModelElement> {
@@ -142,7 +148,7 @@ interface PageRowArguments {
   excludeGenericContainers: boolean;
 }
 
-async function capturePageRows(page: Page, includeStyles: boolean, redactFormValues: boolean, excludeGenericContainers = false) {
+async function capturePageRows(page: Page, includeStyles: boolean, redactFormValues: boolean, excludeGenericContainers = false, sampleFormValues = false) {
   const marker = redactFormValues ? randomUUID() : '';
   // Serialized into the page, so it can only use its arguments and browser globals.
   const readPageRows = (_target: unknown, { includeStyles, sensitiveSelector, marker, excludeGenericContainers }: PageRowArguments) => {
@@ -395,6 +401,10 @@ async function capturePageRows(page: Page, includeStyles: boolean, redactFormVal
     };
   };
   const args = { includeStyles, sensitiveSelector: redactFormValues ? sensitiveCheckpointFormSelector : '', marker, excludeGenericContainers };
+  if (sampleFormValues) {
+    const { value, formValues } = await readPageWithFormValues(page, ':root', readPageRows, args);
+    return { ...value, formValues, redactionCount: 0, marker };
+  }
   // A page can replace the DOM methods of its own world, but not those of the isolated one.
   const captured = redactFormValues
     ? (await localCheckpointFrame(page).selectors.callOnSelector({ selector: ':root', strict: true }, readPageRows, args))?.result

@@ -1,8 +1,7 @@
-import {
-  createProbefnError,
-} from '../../contracts/index.js';
+import { createProbefnError } from '../../contracts/index.js';
 import { runFlow } from '../../mcp-server/index.js';
 
+import { requireFlag } from '../command-helpers.js';
 import type { CliCommandContext, CliCommandResult } from '../index.js';
 
 export async function runFlowCommand(
@@ -28,31 +27,4 @@ export async function runFlowCommand(
     envelope,
     human: file,
   };
-}
-
-function getFlagValue(args: string[], flag: string): string | undefined {
-  const index = args.indexOf(flag);
-  if (index < 0) {
-    return undefined;
-  }
-
-  const value = args[index + 1];
-  if (!value || value.startsWith('--')) {
-    return undefined;
-  }
-
-  return value;
-}
-
-function requireFlag(args: string[], flag: string, message: string): string {
-  const value = getFlagValue(args, flag);
-  if (!value) {
-    throw createProbefnError({
-      code: 'E_CONFIG_INVALID',
-      message,
-      retryable: false,
-    });
-  }
-
-  return value;
 }

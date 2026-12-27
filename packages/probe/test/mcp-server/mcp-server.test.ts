@@ -1,5 +1,4 @@
 import { createFixtureRepository, fixtureSourceRoot } from '../repository.js';
-import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -9,6 +8,8 @@ import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import { createRunManifest, createSuccessEnvelope, type DeterministicSettings, type JsonObject, type JsonValue } from '../../src/contracts/index.js';
 import { createCheckpoint, SessionManager } from '../../src/core/index.js';
 import { ArtifactStore } from '../../src/storage/index.js';
+
+import { resetReportRun, writeEvents } from '../run-fixtures.js';
 
 const projectRoot = await createFixtureRepository();
 
@@ -46,8 +47,8 @@ describe.sequential('mcp server', () => {
   let client: McpTestClient | null = null;
 
   beforeAll(async () => {
-    await removeRun('run_console_error', 'sess_console_error');
-    await removeRun('run_console_error_flow', 'sess_console_error_flow');
+    await resetReportRun(projectRoot, 'run_console_error', 'sess_console_error');
+    await resetReportRun(projectRoot, 'run_console_error_flow', 'sess_console_error_flow');
     await seedConsoleErrorSession();
     client = await McpTestClient.start();
     await client.initialize();
@@ -55,8 +56,8 @@ describe.sequential('mcp server', () => {
 
   afterAll(async () => {
     await client?.close();
-    await removeRun('run_console_error', 'sess_console_error');
-    await removeRun('run_console_error_flow', 'sess_console_error_flow');
+    await resetReportRun(projectRoot, 'run_console_error', 'sess_console_error');
+    await resetReportRun(projectRoot, 'run_console_error_flow', 'sess_console_error_flow');
   });
 
   it('advertises the instructions represented by the generated manifest', () => {
@@ -560,33 +561,6 @@ async function seedConsoleErrorSession(): Promise<void> {
       tracePath: runPaths.tracePath,
     },
   });
-}
-
-async function writeEvents(
-  artifactStore: ArtifactStore,
-  relativePath: string,
-  events: Record<string, unknown>[],
-): Promise<void> {
-  await artifactStore.writeArtifact(
-    relativePath,
-    events.length > 0
-      ? `${events.map((event) => JSON.stringify(event)).join('\n')}\n`
-      : '',
-  );
-}
-
-async function removeRun(runId: string, sessionId: string): Promise<void> {
-  await Promise.all([
-    rm(path.resolve(projectRoot, '.artifacts', 'runs', runId), {
-      recursive: true,
-      force: true,
-    }),
-    rm(path.resolve(projectRoot, '.artifacts', 'session-state', `${sessionId}.json`), {
-      recursive: true,
-      force: true,
-    }),
-  ]);
-  await mkdir(path.resolve(projectRoot, '.artifacts', 'session-state'), { recursive: true });
 }
 
 interface JsonRpcResponse {

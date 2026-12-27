@@ -6,14 +6,20 @@ import { tmpdir } from 'node:os';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { PNG } from 'pngjs';
 
-import { BrowserRunner, captureLayoutMetadata, captureStylesMetadata } from '../../src/browser-runner/index.js';
 import type { DeterministicSettings } from '../../src/contracts/config.js';
 import { isProbefnError } from '../../src/contracts/errors.js';
-import { CapturedCheckpointAccessibility, captureEventDeltaBaseline, createCheckpoint, diffEventDeltaSummary, recordCheckpointMetadataRedactions, SessionManager } from '../../src/core/index.js';
-import { DevServerManager } from '../../src/dev-server/index.js';
+import { CapturedCheckpointAccessibility, captureEventDeltaBaseline, createCheckpoint, recordCheckpointMetadataRedactions } from '../../src/core/index.js';
 import { ArtifactStore } from '../../src/storage/index.js';
 
 import { compareBaseline, recordBaseline } from '../../src/visual-baselines/index.js';
+
+import {
+  completeRecordedBrowserFixture,
+  createRecordedBrowserFixture,
+  startRecordedBrowserFixture,
+} from '../browser-fixture.js';
+import { captureFixtureCheckpoint } from '../checkpoint-fixture.js';
+import { removeRun } from '../run-fixtures.js';
 
 const projectRoot = await createFixtureRepository();
 
@@ -36,9 +42,9 @@ const mobileDeterministic: DeterministicSettings = {
 beforeAll(async () => {
   await Promise.all([
     rm(path.resolve(projectRoot, '.artifacts', 'baselines'), { recursive: true, force: true }),
-    removeRun('run_baseline_healthy', 'sess_baseline_healthy'),
-    removeRun('run_mobile_reference', 'sess_mobile_reference'),
-    removeRun('run_regression', 'sess_regression'),
+    removeRun(projectRoot, 'run_baseline_healthy', 'sess_baseline_healthy'),
+    removeRun(projectRoot, 'run_mobile_reference', 'sess_mobile_reference'),
+    removeRun(projectRoot, 'run_regression', 'sess_regression'),
   ]);
 
   await seedRun({
@@ -276,125 +282,21 @@ async function seedRun(input: {
   deterministic: DeterministicSettings;
   checkpointName: string;
 }): Promise<{ artifactRoot: string }> {
-  const artifactStore = new ArtifactStore({
-    repoRoot: projectRoot,
-  });
-  const devServerManager = new DevServerManager({
-    repoRoot: projectRoot,
-    artifactStore,
-  });
-  const browserRunner = new BrowserRunner({
-    repoRoot: projectRoot,
-    artifactStore,
-  });
-  const sessionManager = new SessionManager({
-    repoRoot: projectRoot,
-    artifactStore,
-  });
-
-  const startedServer = await devServerManager.startSession({
-    sessionId: input.sessionId,
-    runId: input.runId,
-    mode: 'visual-regression',
-    browser: 'chromium',
-    deterministic: input.deterministic,
-    devServer: {
-      mode: 'spawn',
-      name: 'web',
-      command: input.command,
-      cwd: '.',
-      url: input.url,
-      readyPattern: 'Local:\\s+(https?:\\/\\/[^\\s]+)',
-      timeoutMs: 5000,
-      envAllowlist: [],
-    },
-  });
-
-  await sessionManager.initialize({
-    sessionId: input.sessionId,
-    runId: input.runId,
-    mode: 'visual-regression',
-    browser: 'chromium',
-    deterministic: input.deterministic,
-    artifactRoot: startedServer.artifactRoot,
-    startedAt: startedServer.startedAt,
-    manifestPath: startedServer.manifestPath,
-    resolvedUrl: startedServer.resolvedUrl,
-    artifacts: {
-      ...(startedServer.stdoutSinkPath ? { devServerStdoutSinkPath: startedServer.stdoutSinkPath } : {}),
-      ...(startedServer.stderrSinkPath ? { devServerStderrSinkPath: startedServer.stderrSinkPath } : {}),
-    },
-  });
-
-  const startedBrowser = await browserRunner.startSession({
-    sessionId: input.sessionId,
-    runId: input.runId,
-    browser: 'chromium',
-    deterministic: input.deterministic,
-    initialUrl: startedServer.resolvedUrl,
-    trace: {
-      enabled: false,
-    },
-  });
-
-  await sessionManager.markRunning(input.sessionId, {
-    artifacts: {
-      consoleSinkPath: startedBrowser.sinkPaths.consoleSinkPath,
-      pageErrorSinkPath: startedBrowser.sinkPaths.pageErrorSinkPath,
-      networkSinkPath: startedBrowser.sinkPaths.networkSinkPath,
-    },
-  });
+  const fixture = createRecordedBrowserFixture(projectRoot);
+  const { startedServer, startedBrowser } = await startRecordedBrowserFixture(fixture, input, 'visual-regression');
 
   const before = await captureEventDeltaBaseline(projectRoot, startedBrowser.sinkPaths);
-  await createCheckpoint({
+  await captureFixtureCheckpoint({
     repoRoot: projectRoot,
-    artifactStore,
+    artifactStore: fixture.artifactStore,
     sessionId: input.sessionId,
     runId: input.runId,
-    browser: 'chromium',
     name: input.checkpointName,
-    includeStyles: true,
-    includeTrace: false,
-    tracePath: null,
-    delta: diffEventDeltaSummary(
-      before,
-      await captureEventDeltaBaseline(projectRoot, startedBrowser.sinkPaths),
-    ),
-    source: {
-      url: () => startedBrowser.page.url(),
-      viewportSize: () => startedBrowser.page.viewportSize() ?? { width: 0, height: 0 },
-      screenshot: async () => startedBrowser.page.screenshot({ fullPage: true }),
-      domSnapshot: async () => ({ html: await startedBrowser.page.content() }),
-      accessibilitySnapshot: async () => ({
-        snapshot: await startedBrowser.page.locator('body').ariaSnapshot(),
-      }),
-      layoutSnapshot: async () => captureLayoutMetadata(startedBrowser.page),
-      stylesSnapshot: async () => captureStylesMetadata(startedBrowser.page),
-    },
-  });
+  }, startedBrowser, before);
 
-  const closedBrowser = await browserRunner.stopSession(input.sessionId);
-  await sessionManager.markCompleted(input.sessionId, {
-    artifacts: {
-      tracePath: closedBrowser.tracePath,
-    },
-  });
-  await devServerManager.stopSession(input.sessionId);
+  await completeRecordedBrowserFixture(fixture, input.sessionId);
 
   return {
     artifactRoot: startedServer.artifactRoot,
   };
-}
-
-async function removeRun(runId: string, sessionId: string): Promise<void> {
-  await Promise.all([
-    rm(path.resolve(projectRoot, '.artifacts', 'runs', runId), {
-      recursive: true,
-      force: true,
-    }),
-    rm(path.resolve(projectRoot, '.artifacts', 'session-state', `${sessionId}.json`), {
-      recursive: true,
-      force: true,
-    }),
-  ]);
 }

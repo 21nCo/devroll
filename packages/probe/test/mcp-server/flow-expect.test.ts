@@ -7,6 +7,15 @@ import { parseBrowserFlow } from '../../src/contracts/flow-expect-schema.js';
 import type { FlowAssertion, FlowExpectStep } from '../../src/contracts/flow-expect.js';
 import { captureFlowEventPositions, evaluateFlowCheck, formatFailedFlowAssertion } from '../../src/mcp-server/flow-expect.js';
 
+function samplePage(value: string | null = null, formValues: string[] = []): Page {
+  return {
+    mainFrame: () => ({ _connection: { toImpl: () => ({ selectors: {
+      _parseSelector: () => ({ world: 'utility' }),
+      callOnSelector: async () => ({ result: { value, formValues } }),
+    } }) } }),
+  } as unknown as Page;
+}
+
 const ts = '2026-12-27T00:00:00.000Z';
 const network = {
   ts, startedAt: ts, source: 'browser', type: 'network-request', url: 'https://test.local/api/orders',
@@ -24,7 +33,7 @@ it('uses a flushed flow window across rollover and bounds event references', asy
     const flowStart = await captureFlowEventPositions(repoRoot, sinks, signal);
     const step = { command: 'expect.network', urlMatches: '/orders$', method: 'POST', status: 201, min: 25 } as const;
     const result = await evaluateFlowCheck(step, 1, {
-      repoRoot, signal, sinks, flowStart, page: {} as Page,
+      repoRoot, signal, sinks, flowStart, page: samplePage(),
       flushEvents: () => writeFile(path.join(repoRoot, 'network-0002.ndjson'), events(
         Array.from({ length: 25 }, () => ({ ...network, status: 201 })),
       )),
@@ -49,7 +58,7 @@ it.each([
     const repoRoot = await realpath(root);
     const sinks = { network: 'network.ndjson' };
     const result = await evaluateFlowCheck({ command: 'expect.network', urlContains: '/api/orders', status: '2xx', min }, 0, {
-      repoRoot, page: {} as Page, signal: new AbortController().signal, sinks, flowStart: {},
+      repoRoot, page: samplePage(), signal: new AbortController().signal, sinks, flowStart: {},
       flushEvents: () => writeFile(path.join(repoRoot, sinks.network), rows.map(row => JSON.stringify(row) + '\n').join('')),
     });
     expect(result).toMatchObject({ actual, passed });
@@ -65,7 +74,7 @@ it('compares the full value and bounds only the redacted stored text', async () 
   const actual = `Bearer ${credential} ${'x'.repeat(210)} suffix`;
   const step = parseBrowserFlow({ version: 1, steps: [{ command: 'expect.text', selector, contains: 'suffix' }] }).steps[0] as FlowExpectStep;
   const result = await evaluateFlowCheck(step, 0, {
-    page: { locator: () => ({ first: () => ({ evaluateAll: async () => actual }) }) } as unknown as Page,
+    page: samplePage(actual),
     signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
   });
   expect(result.passed).toBe(true);
@@ -74,14 +83,57 @@ it('compares the full value and bounds only the redacted stored text', async () 
   expect(result.actual).toHaveLength(200);
 });
 
+it('suppresses page evidence and string expectations when the controls cannot be sampled', async () => {
+  const value = ['test', 'unreadable'].join('-');
+  const result = await evaluateFlowCheck({ command: 'expect.text', selector: 'main', equals: value }, 0, {
+    page: { mainFrame: () => { throw new Error(value); } } as unknown as Page,
+    signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+  });
+  expect(result).toMatchObject({ actual: null, expected: { equals: '[REDACTED]' }, passed: false, diagnostic: 'observation-failed' });
+  expect(formatFailedFlowAssertion(result, result.diagnostic)).not.toContain(value);
+});
+
+it.each([
+  ['a network check', { command: 'expect.network', urlContains: '/api/orders' }],
+  ['an address check', { command: 'expect.url', contains: '/orders' }],
+  ['a count check', { command: 'expect.count', selector: 'li', equals: 2 }],
+] as const)('keeps the result of %s and hides its text while the page navigates', async (_name, step) => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'devroll-flow-sample-')));
+  try {
+    const page = {
+      mainFrame: () => { throw new Error('Execution context was destroyed.'); },
+      url: () => 'https://test.local/orders',
+      locator: () => ({ count: async () => 2 }),
+    } as unknown as Page;
+    const result = await evaluateFlowCheck(step as FlowExpectStep, 0, {
+      page, signal: new AbortController().signal, repoRoot: root, sinks: { network: 'network.ndjson' }, flowStart: {},
+      flushEvents: () => writeFile(path.join(root, 'network.ndjson'), JSON.stringify({ ...network, status: 201 }) + '\n'),
+    });
+    expect(result.passed).toBe(true);
+    expect(result.diagnostic).toBeUndefined();
+    expect(JSON.stringify([result.expected, result.actual])).not.toContain('orders');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('suppresses an excerpt containing a short control value after comparing it', async () => {
+  const value = ['p', '1', 'n'].join('');
+  const result = await evaluateFlowCheck({ command: 'expect.text', selector: 'main', contains: value }, 0, {
+    page: samplePage(`Test code: ${value}`, [value]),
+    signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+  });
+  expect(result).toMatchObject({ actual: '[REDACTED]', expected: { contains: '[REDACTED]' }, passed: true });
+});
+
 it('preserves cancellation when an in-flight selector observation rejects', async () => {
   const controller = new AbortController();
   const canceled = new Error('Test flow canceled.');
   await expect(evaluateFlowCheck({ command: 'expect.count', selector: 'input{', equals: 1 }, 0, {
-    page: { locator: () => ({ count: async () => {
+    page: Object.assign(samplePage(), { locator: () => ({ count: async () => {
       controller.abort(canceled);
       throw new Error('Test browser retired the selector.');
-    } }) } as unknown as Page,
+    } }) }),
     signal: controller.signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
   })).rejects.toBe(canceled);
 });

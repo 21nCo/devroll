@@ -3,7 +3,6 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
 import type { Browser, BrowserContext, Page } from 'playwright';
-import { chromium, firefox, webkit } from 'playwright';
 
 import type { BrowserEngine, DeterministicSettings } from '../contracts/config.js';
 import { createProbefnError, isProbefnError } from '../contracts/errors.js';
@@ -90,7 +89,12 @@ export class BrowserRunner {
   public async startSession(options: LaunchBrowserSessionOptions): Promise<StartedBrowserSession> {
     assertArtifactIdentifier(options.sessionId, 'Session id');
     assertArtifactIdentifier(options.runId, 'Run id');
-    const browserType = resolveBrowserType(options.browser);
+    const engine = options.browser;
+    if (engine !== 'chromium' && engine !== 'firefox' && engine !== 'webkit') {
+      throw createProbefnError({
+        code: 'E_CONFIG_INVALID', message: `Invalid browser engine "${engine}".`, retryable: false,
+      });
+    }
     if (this.sessions.has(options.sessionId)) {
       throw createProbefnError({ code: 'E_SESSION_ALREADY_RUNNING', message: `Session ${options.sessionId} already has an active browser.`, retryable: false });
     }
@@ -100,7 +104,8 @@ export class BrowserRunner {
     this.sessions.set(options.sessionId, session);
     const checkCancelled = () => { if (session.cancelled) throw new Error('Browser startup was cancelled'); };
     try {
-      const browser = await browserType.launch({
+      const playwright = await import('playwright');
+      const browser = await playwright[engine].launch({
         headless: true,
       });
       session.browser = browser;
@@ -328,21 +333,4 @@ export class BrowserRunner {
     return { tracePath, errors };
   }
 
-}
-
-function resolveBrowserType(engine: BrowserEngine) {
-  switch (engine) {
-    case 'chromium':
-      return chromium;
-    case 'firefox':
-      return firefox;
-    case 'webkit':
-      return webkit;
-    default:
-      throw createProbefnError({
-        code: 'E_CONFIG_INVALID',
-        message: `Invalid browser engine "${engine}".`,
-        retryable: false,
-      });
-  }
 }

@@ -28,13 +28,15 @@ interface CaptureContext {
   elements: Element[];
   injected: {
     ariaSnapshotJSON(root: Element, options: { mode: CaptureArguments['mode'] }): { json: AriaNode[] };
+    eval(expression: string): unknown;
   };
 }
 
 interface PlaywrightFrame {
   selectors: {
+    _parseSelector(selector: string, strict: boolean): { world: 'main' | 'utility' };
     callOnSelector<Result, Arguments>(
-      target: { selector: string; strict: boolean },
+      target: { selector: string; strict: boolean; callWithoutMatches?: boolean },
       evaluate: (context: CaptureContext, args: Arguments) => Result,
       args: Arguments,
     ): Promise<{ frame: PlaywrightFrame; result: Result } | undefined>;

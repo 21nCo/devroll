@@ -9,6 +9,43 @@ import { expect, it } from "vitest";
 
 const bin = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
 
+it("initializes unified MCP and lists Probe tools without loading Playwright", async () => {
+  const child = spawn(process.execPath, [bin, "mcp", "--stdio"], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, NODE_DEBUG: "esm,module", NODE_OPTIONS: undefined },
+  });
+  const exited = once(child, "close");
+  void exited.catch(() => {});
+  const watchdog = setTimeout(() => child.kill("SIGTERM"), 8_000);
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", text => { stderr += text; });
+  const send = (message: object) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+  const receive = async () => {
+    const line = await lines.next();
+    expect(line.done, stderr).toBe(false);
+    return JSON.parse(line.value!);
+  };
+  try {
+    send({ id: 1, method: "initialize", params: {
+      protocolVersion: "2024-11-05", clientInfo: { name: "test-client", version: "1.0.0" }, capabilities: {},
+    } });
+    expect(await receive()).toMatchObject({ id: 1, result: { serverInfo: { name: "devroll" } } });
+    send({ method: "notifications/initialized" });
+    send({ id: 2, method: "tools/list" });
+    expect(await receive()).toMatchObject({ id: 2, result: {
+      tools: expect.arrayContaining([expect.objectContaining({ name: "devroll_probe_run_flow" })]),
+    } });
+    child.stdin.end();
+    expect(await exited, stderr).toEqual([0, null]);
+    expect(stderr.replaceAll("\\", "/")).not.toMatch(/\/(?:playwright|playwright-core)(?:[@/]|$)/im);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    await exited.catch(() => {});
+    clearTimeout(watchdog);
+  }
+}, 10_000);
+
 it("keeps configuration output off stdio, checks links before evaluation, and finalizes the session on EOF", async () => {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "devroll-mcp-probe-")));
   const cwd = path.join(root, "workspace");

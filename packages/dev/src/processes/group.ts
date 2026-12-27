@@ -86,7 +86,7 @@ type GroupMember = { pid: number; birthSignature: string };
  * Capture membership and birth in the same observation. Callers only use
  * this snapshot if the leader still has its original identity afterwards.
  */
-async function snapshotProcessGroupMembers(group: number): Promise<GroupMember[]> {
+export async function snapshotProcessGroupMembers(group: number): Promise<GroupMember[]> {
   if (process.platform !== "darwin" && process.platform !== "linux") return [];
   const darwin = process.platform === "darwin";
   const listing = execFileAsync("/bin/ps", ["-Aww", "-o", darwin ? "pid=,pgid=,stat=,lstart=" : "pid=,pgid=,stat="], {
@@ -154,7 +154,7 @@ export async function stopDisconnectedGroup(birthSignature: string): Promise<voi
 }
 
 /** Signal a verified group leader and its group (its process tree on Windows). */
-async function signalProcessGroup(pid: number, force: boolean): Promise<void> {
+export async function signalProcessGroup(pid: number, force: boolean): Promise<void> {
   if (process.platform !== "win32") {
     try { process.kill(-pid, force ? "SIGKILL" : "SIGTERM"); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }

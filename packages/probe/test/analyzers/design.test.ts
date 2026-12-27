@@ -7,12 +7,9 @@ import { fileURLToPath } from 'node:url';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { BrowserRunner, captureLayoutMetadata, captureStylesMetadata } from '../../src/browser-runner/index.js';
 import { isProbefnError } from '../../src/contracts/errors.js';
 import type { DeterministicSettings } from '../../src/contracts/config.js';
-import { captureEventDeltaBaseline, createCheckpoint, diffEventDeltaSummary, SessionManager } from '../../src/core/index.js';
-import { DevServerManager } from '../../src/dev-server/index.js';
-import { ArtifactStore } from '../../src/storage/index.js';
+import { captureEventDeltaBaseline } from '../../src/core/index.js';
 
 import {
   DESIGN_SEVERITY_POLICY,
@@ -21,6 +18,14 @@ import {
   type DesignAuditBundle,
   type DesignTokenMap,
 } from '../../src/analyzers/index.js';
+
+import {
+  completeRecordedBrowserFixture,
+  createRecordedBrowserFixture,
+  startRecordedBrowserFixture,
+} from '../browser-fixture.js';
+import { captureFixtureCheckpoint } from '../checkpoint-fixture.js';
+import { removeRun } from '../run-fixtures.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -77,11 +82,11 @@ beforeAll(() => {
   setup = (async () => {
   await cp(fixtureSource, path.join(projectRoot, 'test/fixtures'), { recursive: true });
   await Promise.all([
-    removeSeed('run_design_healthy', 'sess_design_healthy'),
-    removeSeed('run_overflow', 'sess_overflow'),
-    removeSeed('run_hmr', 'sess_hmr'),
-    removeSeed('run_token_drift', 'sess_token_drift'),
-    removeSeed('run_no_tokens', 'sess_no_tokens'),
+    removeRun(projectRoot, 'run_design_healthy', 'sess_design_healthy'),
+    removeRun(projectRoot, 'run_overflow', 'sess_overflow'),
+    removeRun(projectRoot, 'run_hmr', 'sess_hmr'),
+    removeRun(projectRoot, 'run_token_drift', 'sess_token_drift'),
+    removeRun(projectRoot, 'run_no_tokens', 'sess_no_tokens'),
   ]);
 
   seededRuns.healthy = await seedFixtureRun({
@@ -330,21 +335,8 @@ async function seedFixtureRun(input: SeedFixtureRunInput): Promise<SeededRun> {
   const port = address.port;
   await new Promise<void>((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
   input = { ...input, command: input.command.replace(/--port \d+/, `--port ${port}`), url: `http://127.0.0.1:${port}` };
-  const artifactStore = new ArtifactStore({
-    repoRoot: projectRoot,
-  });
-  const devServerManager = new DevServerManager({
-    repoRoot: projectRoot,
-    artifactStore,
-  });
-  const browserRunner = new BrowserRunner({
-    repoRoot: projectRoot,
-    artifactStore,
-  });
-  const sessionManager = new SessionManager({
-    repoRoot: projectRoot,
-    artifactStore,
-  });
+  const fixture = createRecordedBrowserFixture(projectRoot);
+  const { devServerManager, browserRunner } = fixture;
 
   const stopDevServer = async () => {
     try { await devServerManager.stopSession(input.sessionId); }
@@ -358,110 +350,34 @@ async function seedFixtureRun(input: SeedFixtureRunInput): Promise<SeededRun> {
   };
 
   try {
-  const startedServer = await devServerManager.startSession({
-    sessionId: input.sessionId,
-    runId: input.runId,
-    mode: 'design-review',
-    browser: 'chromium',
-    deterministic: input.deterministic,
-    devServer: {
-      mode: 'spawn',
-      name: 'web',
-      command: input.command,
-      cwd: '.',
-      url: input.url,
-      readyPattern: 'Local:\\s+(https?:\\/\\/[^\\s]+)',
-      timeoutMs: 5000,
-      envAllowlist: [],
-    },
-  });
+    const { startedServer, startedBrowser } = await startRecordedBrowserFixture(fixture, input, 'design-review');
 
-  await sessionManager.initialize({
-    sessionId: input.sessionId,
-    runId: input.runId,
-    mode: 'design-review',
-    browser: 'chromium',
-    deterministic: input.deterministic,
-    artifactRoot: startedServer.artifactRoot,
-    startedAt: startedServer.startedAt,
-    manifestPath: startedServer.manifestPath,
-    resolvedUrl: startedServer.resolvedUrl,
-    artifacts: {
-      ...(startedServer.stdoutSinkPath ? { devServerStdoutSinkPath: startedServer.stdoutSinkPath } : {}),
-      ...(startedServer.stderrSinkPath ? { devServerStderrSinkPath: startedServer.stderrSinkPath } : {}),
-    },
-  });
+    if (input.waitMs) {
+      await delay(input.waitMs);
+    }
 
-  const startedBrowser = await browserRunner.startSession({
-    sessionId: input.sessionId,
-    runId: input.runId,
-    browser: 'chromium',
-    deterministic: input.deterministic,
-    initialUrl: startedServer.resolvedUrl,
-    trace: {
-      enabled: false,
-    },
-  });
+    const before = await captureEventDeltaBaseline(projectRoot, startedBrowser.sinkPaths);
+    const runManifest = await readJson<Record<string, unknown>>(
+      path.resolve(projectRoot, startedServer.manifestPath),
+    );
 
-  await sessionManager.markRunning(input.sessionId, {
-    artifacts: {
-      consoleSinkPath: startedBrowser.sinkPaths.consoleSinkPath,
-      pageErrorSinkPath: startedBrowser.sinkPaths.pageErrorSinkPath,
-      networkSinkPath: startedBrowser.sinkPaths.networkSinkPath,
-    },
-  });
+    const checkpoint = await captureFixtureCheckpoint({
+      repoRoot: projectRoot,
+      artifactStore: fixture.artifactStore,
+      sessionId: input.sessionId,
+      runId: input.runId,
+      name: input.checkpointName,
+      unstable: runManifest.unstable === true,
+    }, startedBrowser, before);
 
-  if (input.waitMs) {
-    await delay(input.waitMs);
-  }
+    await completeRecordedBrowserFixture(fixture, input.sessionId);
 
-  const before = await captureEventDeltaBaseline(projectRoot, startedBrowser.sinkPaths);
-  const runManifest = await readJson<Record<string, unknown>>(
-    path.resolve(projectRoot, startedServer.manifestPath),
-  );
-
-  const checkpoint = await createCheckpoint({
-    repoRoot: projectRoot,
-    artifactStore,
-    sessionId: input.sessionId,
-    runId: input.runId,
-    browser: 'chromium',
-    name: input.checkpointName,
-    includeStyles: true,
-    includeTrace: false,
-    unstable: runManifest.unstable === true,
-    tracePath: null,
-    delta: diffEventDeltaSummary(
-      before,
-      await captureEventDeltaBaseline(projectRoot, startedBrowser.sinkPaths),
-    ),
-    source: {
-      url: () => startedBrowser.page.url(),
-      viewportSize: () => startedBrowser.page.viewportSize() ?? { width: 0, height: 0 },
-      screenshot: async () => startedBrowser.page.screenshot({ fullPage: true }),
-      domSnapshot: async () => ({ html: await startedBrowser.page.content() }),
-      accessibilitySnapshot: async () => ({
-        snapshot: await startedBrowser.page.locator('body').ariaSnapshot(),
-      }),
-      layoutSnapshot: async () => captureLayoutMetadata(startedBrowser.page),
-      stylesSnapshot: async () => captureStylesMetadata(startedBrowser.page),
-    },
-  });
-
-  const closedBrowser = await browserRunner.stopSession(input.sessionId);
-  await sessionManager.markCompleted(input.sessionId, {
-    artifacts: {
-      tracePath: closedBrowser.tracePath,
-    },
-  });
-  await devServerManager.stopSession(input.sessionId);
-
-  return {
-    sessionId: input.sessionId,
-    runId: input.runId,
-    artifactRoot: startedServer.artifactRoot,
-    checkpointId: checkpoint.checkpointId,
-  };
+    return {
+      sessionId: input.sessionId,
+      runId: input.runId,
+      artifactRoot: startedServer.artifactRoot,
+      checkpointId: checkpoint.checkpointId,
+    };
   } finally {
     await cleanup();
   }
@@ -473,19 +389,6 @@ async function readBundle(run: SeededRun) {
     artifactRoot: run.artifactRoot,
     checkpointId: run.checkpointId,
   });
-}
-
-async function removeSeed(runId: string, sessionId: string): Promise<void> {
-  await Promise.all([
-    rm(path.resolve(projectRoot, '.artifacts', 'runs', runId), {
-      recursive: true,
-      force: true,
-    }),
-    rm(path.resolve(projectRoot, '.artifacts', 'session-state', `${sessionId}.json`), {
-      recursive: true,
-      force: true,
-    }),
-  ]);
 }
 
 function createSyntheticBundle(): DesignAuditBundle {

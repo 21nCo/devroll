@@ -197,3 +197,62 @@ it('returns the assertion failure envelope through the existing MCP flow tool', 
     await f.close();
   }
 });
+
+it('checks raw text and masks form copies in MCP replies, assertion events, and reports', async () => {
+  const password = ['test', 'live', 'password'].join('-');
+  const defaultPassword = ['test', 'initial', 'password'].join('-');
+  const textarea = ['test', 'private', 'notes'].join('-');
+  const shadowValue = ['test', 'shadow', 'secret'].join('-');
+  const frameValue = ['test', 'frame', 'secret'].join('-');
+  const prefix = 'x'.repeat(190);
+  const f = await fixture(`<!doctype html><html><body>
+    <input id="password" type="password" value="${defaultPassword}">
+    <main><textarea name="private-secret">${textarea}</textarea></main>
+    <p id="copies" data-copy="${password}">${password} ${defaultPassword} ${shadowValue} ${frameValue}</p>
+    <button aria-label="Continue order">${password}</button>
+    <p id="long">${prefix}${password}</p><div id="shadow"></div>
+    <iframe srcdoc='<input type="password" value="${frameValue}">'></iframe>
+    <script>
+      document.querySelector('#password').value = ${JSON.stringify(password)};
+      document.querySelector('#shadow').attachShadow({ mode: 'open' }).innerHTML =
+        '<input type="password" value="${shadowValue}">';
+      history.replaceState(null, '', '#${password}');
+    </script>
+  </body></html>`);
+  try {
+    await f.steps([
+      { command: 'expect.text', selector: '#copies', contains: password },
+      { command: 'expect.text', selector: 'main', equals: textarea },
+      { command: 'expect.text', query: 'button continue order', equals: password },
+      { command: 'expect.url', contains: password },
+      { command: 'expect.count', selector: `[data-copy="${password}"]`, equals: 1 },
+      { command: 'expect.text', selector: '#long', equals: 'Test missing text', timeoutMs: 250 },
+      { command: 'report.export', format: 'json' },
+    ]);
+    const result = await f.runtime.callTool('probefn_run_flow', { sessionId: 'flow', file: 'flow.json' });
+    expect(result.structuredContent).toMatchObject({ ok: false, error: {
+      code: 'E_ASSERTION_FAILED',
+      message: expect.stringContaining(`${prefix}[REDACTED]`),
+      details: { assertions: [
+        { passed: true, actual: '[REDACTED] [REDACTED] [REDACTED] [REDACTED]', expected: { contains: '[REDACTED]' } },
+        { passed: true, actual: '[REDACTED]', expected: { equals: '[REDACTED]' } },
+        { passed: true, actual: '[REDACTED]', expected: { equals: '[REDACTED]' } },
+        { passed: true, actual: expect.stringContaining('#[REDACTED]'), expected: { contains: '[REDACTED]' } },
+        { passed: true, actual: 1, expected: { selector: '[data-copy="[REDACTED]"]' } },
+        { passed: false, actual: `${prefix}[REDACTED]` },
+      ] },
+    } });
+    const output = [
+      result.content[0]!.text,
+      await readFile(path.join(f.root, '.artifacts/runs/flow/events/assertions.ndjson'), 'utf8'),
+      JSON.stringify((await f.json('.artifacts/runs/flow/report.json')).assertions),
+    ];
+    for (const evidence of output) {
+      expect(evidence).toContain('[REDACTED]');
+      for (const value of [password, defaultPassword, textarea, shadowValue, frameValue]) expect(evidence).not.toContain(value);
+      expect(evidence).not.toContain(`${prefix}${password.slice(0, 10)}`);
+    }
+  } finally {
+    await f.close();
+  }
+});

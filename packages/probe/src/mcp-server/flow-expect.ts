@@ -1,8 +1,10 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Page } from 'playwright';
-import { findSemanticCandidates } from '../browser-runner/index.js';
+import { readPageWithFormValues } from '../browser-runner/flow-page-read.js';
+import { readSemanticFlowCheck } from '../browser-runner/semantic-find.js';
 import { createProbefnError } from '../contracts/errors.js';
 import type { JsonObject } from '../contracts/envelopes.js';
+import { createCheckpointValueRedactor } from '../core/checkpoint-redaction.js';
 import {
   FLOW_ASSERTION_EVENT_LIMIT,
   FLOW_ASSERTION_TEXT_LIMIT,
@@ -24,6 +26,7 @@ export type FlowEventPositions = Partial<Record<CheckEventSink, EventPosition>>;
 
 const EVENT_RECORD_LIMIT = 1024 * 1024;
 const RETRY_INTERVAL_MS = 50;
+const SAMPLE_LIMIT_MS = 2000;
 
 function readFlowEvents(repoRoot: string, sink: string, start?: EventPosition) {
   return iterateEventSinkFamily(repoRoot, sink, {
@@ -61,6 +64,7 @@ function assertCompleteEvent(event: { nextPosition?: EventPosition; payload: Rec
 
 type CheckDiagnostic = 'partial-capture' | 'observation-failed';
 type Observation = Pick<FlowAssertion, 'actual' | 'passed' | 'evidence'> & { diagnostic?: CheckDiagnostic };
+type BoundedObservation = Observation & Pick<FlowAssertion, 'expected'>;
 type EventCheck = Extract<FlowExpectStep, { command: 'expect.network' | 'expect.noConsoleErrors' }>;
 type PageCheck = Exclude<FlowExpectStep, EventCheck>;
 
@@ -77,36 +81,49 @@ interface FlowCheckOptions {
 export async function evaluateFlowCheck(step: FlowExpectStep, stepIndex: number, options: FlowCheckOptions): Promise<FlowAssertion & { diagnostic?: CheckDiagnostic }> {
   const { signal } = options;
   signal.throwIfAborted();
-  const expected = expectedValue(step);
-  let observed: Observation;
+  let observed: BoundedObservation | undefined;
   if (step.command === 'expect.network' || step.command === 'expect.noConsoleErrors') {
     await options.flushEvents();
     signal.throwIfAborted();
-    observed = await checkEvents(step, options);
+    const events = await checkEvents(step, options);
+    if (step.command === 'expect.noConsoleErrors') observed = { ...events, expected: expectedValue(step) };
+    else observed = boundObservation(step, events, await Promise.race([
+      readFormValues(options.page), delay(SAMPLE_LIMIT_MS, undefined, { signal, ref: false }),
+    ]));
   } else {
     try {
       observed = await retryPageCheck(step, options.page, signal);
     } catch {
       signal.throwIfAborted();
-      observed = { actual: null, passed: false, evidence: {}, diagnostic: 'observation-failed' };
     }
   }
   signal.throwIfAborted();
-  // Compare the original values, then redact before truncating for display or storage.
   return {
     stepIndex,
     command: step.command,
-    expected: Object.fromEntries(Object.entries(expected).map(([key, value]) => [
-      key, typeof value === 'string' ? boundedText(value) : value,
-    ])),
-    ...observed,
-    actual: typeof observed.actual === 'string' ? boundedText(observed.actual) : observed.actual,
+    ...(observed ?? boundObservation(step, { actual: null, passed: false, evidence: {}, diagnostic: 'observation-failed' })),
   };
 }
 
-function boundedText(value: string): string {
-  if (isAuthProfileArtifactPath(value)) return '[REDACTED]';
-  return redactSensitiveData(value).value.slice(0, FLOW_ASSERTION_TEXT_LIMIT);
+function boundObservation(step: FlowExpectStep, observation: Observation, formValues?: string[]): BoundedObservation {
+  const redact = formValues && createCheckpointValueRedactor(new Set(formValues), [], { literalMarkers: true });
+  // The checkpoint matches short values as whole fields. Suppress flow excerpts that contain a copy of one.
+  const short = formValues?.map(normalizeWhitespace).filter(value => value.length > 0 && value.length < 8);
+  const bound = (value: string) => {
+    if (!redact || isAuthProfileArtifactPath(value)) return '[REDACTED]';
+    if (short?.length) {
+      const normalized = normalizeWhitespace(value);
+      if (short.some(sample => normalized.includes(sample))) return '[REDACTED]';
+    }
+    return redactSensitiveData(redact(value).value).value.slice(0, FLOW_ASSERTION_TEXT_LIMIT);
+  };
+  return {
+    ...observation,
+    expected: Object.fromEntries(Object.entries(expectedValue(step)).map(([key, value]) => [
+      key, typeof value === 'string' ? bound(value) : value,
+    ])),
+    actual: typeof observation.actual === 'string' ? bound(observation.actual) : observation.actual,
+  };
 }
 
 function expectedValue(step: FlowExpectStep): JsonObject {
@@ -211,10 +228,10 @@ function statusMatches(expected: EventCheckStatus, actual: number | undefined): 
 
 type EventCheckStatus = Extract<EventCheck, { command: 'expect.network' }>['status'];
 
-async function retryPageCheck(step: PageCheck, page: Page, signal: AbortSignal): Promise<Observation> {
+async function retryPageCheck(step: PageCheck, page: Page, signal: AbortSignal): Promise<BoundedObservation | undefined> {
   const timeout = AbortSignal.timeout(step.timeoutMs ?? 5000);
   const stop = AbortSignal.any([signal, timeout]);
-  let latest: Observation = { actual: null, passed: false, evidence: {} };
+  let latest: BoundedObservation | undefined;
   let finish!: () => void;
   const expired = new Promise<void>(resolve => { finish = resolve; });
   stop.addEventListener('abort', finish, { once: true });
@@ -226,7 +243,7 @@ async function retryPageCheck(step: PageCheck, page: Page, signal: AbortSignal):
       signal.throwIfAborted();
       if (!result || stop.aborted) break;
       latest = result;
-      if (latest.passed) return latest;
+      if (latest.passed || latest.diagnostic) return latest;
       await delay(RETRY_INTERVAL_MS, undefined, { signal: stop }).catch(error => {
         if (!stop.aborted) throw error;
       });
@@ -238,31 +255,54 @@ async function retryPageCheck(step: PageCheck, page: Page, signal: AbortSignal):
   }
 }
 
-async function observePage(step: PageCheck, page: Page, urlPattern?: RegExp): Promise<Observation> {
-  const observed = (actual: Observation['actual'], passed: boolean): Observation => ({ actual, passed, evidence: {} });
+/** Undefined when the page cannot be read, for example while it navigates: the check keeps its result and hides its text. */
+async function readFormValues(page: Page, selector = ':root'): Promise<string[] | undefined> {
+  return (await readPageWithFormValues(page, selector, () => null, undefined).catch(() => undefined))?.formValues;
+}
+
+async function observePage(step: PageCheck, page: Page, urlPattern?: RegExp): Promise<BoundedObservation> {
+  const observed = (formValues: string[] | undefined, actual: Observation['actual'], passed: boolean) =>
+    boundObservation(step, { actual, passed, evidence: {} }, formValues);
   if (step.command === 'expect.url') {
-    const url = page.url();
-    return observed(url, urlPattern ? urlPattern.test(url) : matchesText(url, step));
+    const { value: url, formValues } = await readPageWithFormValues(page, ':root', () => document.URL, undefined)
+      .catch(() => ({ value: page.url(), formValues: undefined }));
+    return observed(formValues, url, urlPattern ? urlPattern.test(url) : matchesText(url, step));
   }
-  if (step.command === 'expect.count') {
-    const count = await page.locator(step.selector).count();
-    return observed(count || null, count === step.equals);
+  if (step.command === 'expect.text' && step.selector !== undefined) {
+    const { value, formValues } = await readPageWithFormValues(page, step.selector, elements => elements[0]?.textContent ?? null, undefined);
+    return observeText(step, value, formValues);
   }
-  const locator = step.selector !== undefined ? page.locator(step.selector) : undefined;
-  const candidates = locator ? [] : await findSemanticCandidates(page, step.query!, 'check');
-
+  if (step.command === 'expect.count' || step.selector !== undefined) {
+    let actual: number | null;
+    let passed: boolean;
+    try {
+      const locator = page.locator(step.selector!);
+      if (step.command === 'expect.count') {
+        const count = await locator.count();
+        actual = count || null;
+        passed = count === step.equals;
+      } else {
+        const visible = await locator.filter({ visible: true }).count();
+        actual = visible || (await locator.count() ? 0 : null);
+        passed = step.command === 'expect.visible' ? visible > 0 : visible === 0;
+      }
+    } catch {
+      return boundObservation(step, { actual: null, passed: false, evidence: {}, diagnostic: 'observation-failed' }, await readFormValues(page));
+    }
+    return observed(await readFormValues(page, step.selector), actual, passed);
+  }
+  const { candidates, formValues } = await readSemanticFlowCheck(page, step.query!);
   if (step.command === 'expect.text') {
-    const text = locator ? await locator.first().evaluateAll(elements => elements[0]?.textContent ?? null)
-      : candidates[0]?.element.text ?? null;
-    if (text === null) return observed(null, false);
-    const normalized = normalizeWhitespace(text);
-    const expectation = step.equals !== undefined ? { equals: normalizeWhitespace(step.equals) } : { contains: normalizeWhitespace(step.contains!) };
-    return observed(normalized, matchesText(normalized, expectation));
+    return observeText(step, candidates[0]?.element.text ?? null, formValues);
   }
+  const visible = candidates.filter(({ element }) => element.visible).length;
+  return observed(formValues, visible || (candidates.length ? 0 : null), step.command === 'expect.visible' ? visible > 0 : visible === 0);
+}
 
-  const visible = locator ? await locator.filter({ visible: true }).count() : candidates.filter(({ element }) => element.visible).length;
-  const actual = visible || ((locator ? await locator.count() : candidates.length) ? 0 : null);
-  return observed(actual, step.command === 'expect.visible' ? visible > 0 : visible === 0);
+function observeText(step: Extract<PageCheck, { command: 'expect.text' }>, text: string | null, formValues: string[]) {
+  const actual = text === null ? null : normalizeWhitespace(text);
+  const expectation = step.equals !== undefined ? { equals: normalizeWhitespace(step.equals) } : { contains: normalizeWhitespace(step.contains!) };
+  return boundObservation(step, { actual, passed: actual !== null && matchesText(actual, expectation), evidence: {} }, formValues);
 }
 
 function normalizeWhitespace(value: string): string {

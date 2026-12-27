@@ -338,37 +338,8 @@ async function main(): Promise<void> {
   }
 
   if (args[0] === 'baseline' && args[1] === 'record') {
-    const sessionId = getFlagValue(args, '--session');
-    const checkpointId = getFlagValue(args, '--checkpoint');
-    const baselineKey = getFlagValue(args, '--key');
-    const configPath = getFlagValue(args, '--config');
-    const json = args.includes('--json');
-
-    if (!sessionId) {
-      throw new Error('Missing required --session flag.');
-    }
-
-    if (!checkpointId) {
-      throw new Error('Missing required --checkpoint flag.');
-    }
-
-    if (!baselineKey) {
-      throw new Error('Missing required --key flag.');
-    }
-
-    const baselineRoot =
-      configPath
-        ? (await loadConfig(configPath, { cwd: repoRoot })).baselineRoot
-        : DEFAULT_BASELINE_ROOT;
-
-    const artifactStore = new ArtifactStore({
-      repoRoot,
-    });
-    const sessionManager = new SessionManager({
-      repoRoot,
-      artifactStore,
-    });
-    const sessionState = await sessionManager.read(sessionId);
+    const { sessionState, checkpointId, baselineKey, baselineRoot, json } =
+      await loadBaselineCommandOptions(args, repoRoot);
 
     const result = await recordBaseline({
       repoRoot,
@@ -394,37 +365,8 @@ async function main(): Promise<void> {
   }
 
   if (args[0] === 'baseline' && args[1] === 'compare') {
-    const sessionId = getFlagValue(args, '--session');
-    const checkpointId = getFlagValue(args, '--checkpoint');
-    const baselineKey = getFlagValue(args, '--key');
-    const configPath = getFlagValue(args, '--config');
-    const json = args.includes('--json');
-
-    if (!sessionId) {
-      throw new Error('Missing required --session flag.');
-    }
-
-    if (!checkpointId) {
-      throw new Error('Missing required --checkpoint flag.');
-    }
-
-    if (!baselineKey) {
-      throw new Error('Missing required --key flag.');
-    }
-
-    const baselineRoot =
-      configPath
-        ? (await loadConfig(configPath, { cwd: repoRoot })).baselineRoot
-        : DEFAULT_BASELINE_ROOT;
-
-    const artifactStore = new ArtifactStore({
-      repoRoot,
-    });
-    const sessionManager = new SessionManager({
-      repoRoot,
-      artifactStore,
-    });
-    const sessionState = await sessionManager.read(sessionId);
+    const { sessionState, checkpointId, baselineKey, baselineRoot, json } =
+      await loadBaselineCommandOptions(args, repoRoot);
 
     const result = await compareBaseline({
       repoRoot,
@@ -508,6 +450,42 @@ async function main(): Promise<void> {
   }
 
   process.exit(0);
+}
+
+async function loadBaselineCommandOptions(args: string[], repoRoot: string) {
+  const sessionId = getFlagValue(args, '--session');
+  const checkpointId = getFlagValue(args, '--checkpoint');
+  const baselineKey = getFlagValue(args, '--key');
+  const configPath = getFlagValue(args, '--config');
+  const json = args.includes('--json');
+
+  if (!sessionId) {
+    throw new Error('Missing required --session flag.');
+  }
+
+  if (!checkpointId) {
+    throw new Error('Missing required --checkpoint flag.');
+  }
+
+  if (!baselineKey) {
+    throw new Error('Missing required --key flag.');
+  }
+
+  const baselineRoot =
+    configPath
+      ? (await loadConfig(configPath, { cwd: repoRoot })).baselineRoot
+      : DEFAULT_BASELINE_ROOT;
+
+  const artifactStore = new ArtifactStore({
+    repoRoot,
+  });
+  const sessionManager = new SessionManager({
+    repoRoot,
+    artifactStore,
+  });
+  const sessionState = await sessionManager.read(sessionId);
+
+  return { sessionState, checkpointId, baselineKey, baselineRoot, json };
 }
 
 async function readJson<T>(

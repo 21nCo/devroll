@@ -6,15 +6,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createRunManifest } from '../../src/contracts/manifests.js';
 import { ProbefnRuntime, stopSession } from '../../src/mcp-server/index.js';
 
-const { processIdentityStatus, processGroupStatus, matchesProcessIdentity } = vi.hoisted(() => ({
-  processIdentityStatus: vi.fn(),
+const { processGroupStatus, stopProcessGroup } = vi.hoisted(() => ({
   processGroupStatus: vi.fn(),
-  matchesProcessIdentity: vi.fn(),
+  stopProcessGroup: vi.fn(),
 }));
 
-vi.mock('@devroll/dev/processes', () => ({
-  processIdentityStatus, processGroupStatus, matchesProcessIdentity,
-  processBirthSignature: async () => undefined,
+vi.mock('@devroll/dev/processes', async importOriginal => ({
+  ...await importOriginal<typeof import('@devroll/dev/processes')>(),
+  processGroupStatus, stopProcessGroup,
 }));
 
 const pid = 12345;
@@ -67,11 +66,23 @@ async function persistedSession(birthSignature?: string) {
   };
 }
 
-it('does not signal or finalize a session whose recorded PID was reused', async () => {
+it('finalizes a session whose recorded PID was reused without sending a signal', async () => {
   const fixture = await persistedSession(signature);
   processGroupStatus.mockResolvedValue('identity-mismatch');
 
-  await expect(stopSession(fixture.runtime, 'session')).rejects.toThrow(/stale.*12345/i);
+  await expect(stopSession(fixture.runtime, 'session')).resolves.toMatchObject({ ok: true, data: { status: 'completed' } });
+  expect(stopProcessGroup).not.toHaveBeenCalled();
+  expect(fixture.signals).not.toHaveBeenCalled();
+  expect(await fixture.state()).toMatchObject({ status: 'completed', endedAt: expect.any(String) });
+  expect(await fixture.manifest()).toMatchObject({ status: 'completed', endedAt: expect.any(String) });
+});
+
+it('refuses an unverified identity and leaves the records open', async () => {
+  const fixture = await persistedSession(signature);
+  processGroupStatus.mockResolvedValue('unverified');
+
+  await expect(stopSession(fixture.runtime, 'session')).rejects.toThrow(/stale.*12345.*could not be verified/i);
+  expect(stopProcessGroup).not.toHaveBeenCalled();
   expect(fixture.signals).not.toHaveBeenCalled();
   expect(await fixture.state()).toMatchObject({ status: 'running' });
   expect(await fixture.manifest()).not.toHaveProperty('endedAt');
@@ -97,31 +108,20 @@ it('finalizes a confirmed-gone process without sending a signal', async () => {
 
 it('stops a matching process and waits for disappearance before finalizing', async () => {
   const fixture = await persistedSession(signature);
-  let signalled = false;
   let confirmExit!: () => void;
   const confirmed = new Promise<void>(resolve => { confirmExit = resolve; });
-  processGroupStatus.mockImplementation(async () => {
-    if (!signalled) return 'running';
-    await confirmed;
-    return 'exited';
-  });
-  matchesProcessIdentity.mockResolvedValue(true);
-  fixture.signals.mockImplementation(signal => {
-    if (signal === 'SIGTERM') signalled = true;
-    return true;
-  });
+  processGroupStatus.mockResolvedValue('running');
+  stopProcessGroup.mockReturnValue(confirmed);
 
   const stopped = expect(stopSession(fixture.runtime, 'session')).resolves.toMatchObject({ ok: true, data: { status: 'completed' } });
   try {
-    await vi.waitFor(() => expect(signalled).toBe(true), { timeout: 5_000 });
+    await vi.waitFor(() => expect(stopProcessGroup).toHaveBeenCalledExactlyOnceWith({ pid, birthSignature: signature }, 'Dev server', 1000));
     expect(await fixture.manifest()).not.toHaveProperty('endedAt');
     expect(await fixture.state()).toMatchObject({ status: 'running' });
   } finally {
     confirmExit();
     await stopped;
   }
-  expect(matchesProcessIdentity).toHaveBeenCalledWith(pid, signature);
-  expect(fixture.signals.mock.calls).toEqual([['SIGTERM']]);
   expect(await fixture.state()).toMatchObject({ status: 'completed', endedAt: expect.any(String) });
 });
 

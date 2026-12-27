@@ -1,5 +1,5 @@
 import { createFixtureRepository } from '../repository.js';
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -8,6 +8,8 @@ import { createRunManifest, type DeterministicSettings } from '../../src/contrac
 import { createCheckpoint, ReportService, SessionManager } from '../../src/core/index.js';
 import { ArtifactStore } from '../../src/storage/index.js';
 import { buildReportJson } from '../../src/session-reporter/report-json.js';
+
+import { resetReportRun, writeEvents } from '../run-fixtures.js';
 
 const projectRoot = await createFixtureRepository();
 
@@ -24,10 +26,10 @@ const deterministic: DeterministicSettings = {
 
 beforeAll(async () => {
   await Promise.all([
-    removeRun('run_console_error', 'sess_console_error'),
-    removeRun('run_unknown_failure', 'sess_unknown_failure'),
-    removeRun('run_trace', 'sess_trace'),
-    removeRun('run_trace_missing', 'sess_trace_missing'),
+    resetReportRun(projectRoot, 'run_console_error', 'sess_console_error'),
+    resetReportRun(projectRoot, 'run_unknown_failure', 'sess_unknown_failure'),
+    resetReportRun(projectRoot, 'run_trace', 'sess_trace'),
+    resetReportRun(projectRoot, 'run_trace_missing', 'sess_trace_missing'),
   ]);
 
   await seedSession({
@@ -460,34 +462,4 @@ async function seedSession(input: {
           : null,
     },
   });
-}
-
-async function writeEvents(
-  artifactStore: ArtifactStore,
-  relativePath: string,
-  events: Record<string, unknown>[],
-): Promise<void> {
-  if (events.length === 0) {
-    await artifactStore.writeArtifact(relativePath, '');
-    return;
-  }
-
-  await artifactStore.writeArtifact(
-    relativePath,
-    `${events.map((event) => JSON.stringify(event)).join('\n')}\n`,
-  );
-}
-
-async function removeRun(runId: string, sessionId: string): Promise<void> {
-  await Promise.all([
-    rm(path.resolve(projectRoot, '.artifacts', 'runs', runId), {
-      recursive: true,
-      force: true,
-    }),
-    rm(path.resolve(projectRoot, '.artifacts', 'session-state', `${sessionId}.json`), {
-      recursive: true,
-      force: true,
-    }),
-  ]);
-  await mkdir(path.resolve(projectRoot, '.artifacts', 'session-state'), { recursive: true });
 }

@@ -2,7 +2,7 @@ import type { Locator, Page } from 'playwright';
 
 import { createProbefnError } from '../contracts/errors.js';
 
-import { extractPageModel, type PageModelElement } from './page-model.js';
+import { extractPageModel, readFlowPageElements, type PageModelElement } from './page-model.js';
 
 const INTERACTABLE_ROLES = new Set([
   'button',
@@ -53,10 +53,18 @@ export async function findSemanticCandidates(
   query: string,
   mode: 'action' | 'check' = 'action',
 ): Promise<SemanticCandidate[]> {
-  const queryDescriptor = parseSemanticQuery(query);
   const pageModel = await extractPageModel(page, mode === 'check');
+  return matchSemanticCandidates(pageModel.elements, query, mode);
+}
 
-  const candidates = pageModel.elements
+export async function readSemanticFlowCheck(page: Page, query: string) {
+  const { elements, formValues } = await readFlowPageElements(page);
+  return { candidates: matchSemanticCandidates(elements, query, 'check'), formValues };
+}
+
+function matchSemanticCandidates(elements: PageModelElement[], query: string, mode: 'action' | 'check') {
+  const queryDescriptor = parseSemanticQuery(query);
+  const candidates = elements
     .filter(element => mode === 'check' || isInteractableElement(element))
     .map((element) => scoreSemanticCandidate(element, queryDescriptor))
     .filter((candidate): candidate is SemanticCandidate => candidate !== null);

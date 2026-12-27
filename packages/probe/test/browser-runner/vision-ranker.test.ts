@@ -1,19 +1,22 @@
 import { createFixtureRepository } from '../repository.js';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 import type { DeterministicSettings } from '../../src/contracts/config.js';
 import { isProbefnError } from '../../src/contracts/errors.js';
-import { SessionManager } from '../../src/core/index.js';
-import { DevServerManager } from '../../src/dev-server/index.js';
-import { ArtifactStore } from '../../src/storage/index.js';
 
 import { performPageAction } from '../../src/browser-runner/actions.js';
-import { BrowserRunner } from '../../src/browser-runner/browser-runner.js';
 import { findSemanticCandidates } from '../../src/browser-runner/semantic-find.js';
 import { rankVisionCandidates } from '../../src/browser-runner/vision-ranker.js';
+
+import {
+  completeRecordedBrowserFixture,
+  createRecordedBrowserFixture,
+  startRecordedBrowserFixture,
+  useEphemeralBrowserFixture,
+} from '../browser-fixture.js';
 
 const projectRoot = await createFixtureRepository();
 
@@ -28,8 +31,6 @@ const deterministic: DeterministicSettings = {
   networkIdleMs: 500,
 };
 
-const tempDirectories: string[] = [];
-
 beforeAll(async () => {
   await rm(path.resolve(projectRoot, '.artifacts', 'runs', 'run_overlay'), {
     recursive: true,
@@ -41,87 +42,18 @@ beforeAll(async () => {
   });
 });
 
-afterEach(async () => {
-  await Promise.all(
-    tempDirectories.splice(0).map((directory) =>
-      rm(path.resolve(projectRoot, '.artifacts-tests', path.basename(directory)), {
-        recursive: true,
-        force: true,
-      }),
-    ),
-  );
-});
+const createEphemeralContext = useEphemeralBrowserFixture(projectRoot, 'probefn-vision-', deterministic);
 
 describe.sequential('vision-assisted ranking', () => {
   it('ranks the central checkout target first and rejects it after DOM confirmation on sess_overlay', async () => {
-    const artifactStore = new ArtifactStore({
-      repoRoot: projectRoot,
-    });
-    const devServerManager = new DevServerManager({
-      repoRoot: projectRoot,
-      artifactStore,
-    });
-    const browserRunner = new BrowserRunner({
-      repoRoot: projectRoot,
-      artifactStore,
-    });
-    const sessionManager = new SessionManager({
-      repoRoot: projectRoot,
-      artifactStore,
-    });
-
-    const startedServer = await devServerManager.startSession({
+    const fixture = createRecordedBrowserFixture(projectRoot);
+    const { startedBrowser } = await startRecordedBrowserFixture(fixture, {
       sessionId: 'sess_overlay',
       runId: 'run_overlay',
-      mode: 'debug',
-      browser: 'chromium',
       deterministic,
-      devServer: {
-        mode: 'spawn',
-        name: 'web',
-        command: `${process.execPath} test/fixtures/vite-overlay/server.mjs --port 0`,
-        cwd: '.',
-        url: 'http://127.0.0.1:0',
-        readyPattern: 'Local:\\s+(https?:\\/\\/[^\\s]+)',
-        timeoutMs: 5000,
-        envAllowlist: [],
-      },
-    });
-
-    await sessionManager.initialize({
-      sessionId: 'sess_overlay',
-      runId: 'run_overlay',
-      mode: 'debug',
-      browser: 'chromium',
-      deterministic,
-      artifactRoot: startedServer.artifactRoot,
-      startedAt: startedServer.startedAt,
-      manifestPath: startedServer.manifestPath,
-      resolvedUrl: startedServer.resolvedUrl,
-      artifacts: {
-        ...(startedServer.stdoutSinkPath ? { devServerStdoutSinkPath: startedServer.stdoutSinkPath } : {}),
-        ...(startedServer.stderrSinkPath ? { devServerStderrSinkPath: startedServer.stderrSinkPath } : {}),
-      },
-    });
-
-    const startedBrowser = await browserRunner.startSession({
-      sessionId: 'sess_overlay',
-      runId: 'run_overlay',
-      browser: 'chromium',
-      deterministic,
-      initialUrl: startedServer.resolvedUrl,
-      trace: {
-        enabled: false,
-      },
-    });
-
-    await sessionManager.markRunning('sess_overlay', {
-      artifacts: {
-        consoleSinkPath: startedBrowser.sinkPaths.consoleSinkPath,
-        pageErrorSinkPath: startedBrowser.sinkPaths.pageErrorSinkPath,
-        networkSinkPath: startedBrowser.sinkPaths.networkSinkPath,
-      },
-    });
+      command: `${process.execPath} test/fixtures/vite-overlay/server.mjs --port 0`,
+      url: 'http://127.0.0.1:0',
+    }, 'debug');
 
     const semanticCandidates = await findSemanticCandidates(
       startedBrowser.page,
@@ -163,19 +95,12 @@ describe.sequential('vision-assisted ranking', () => {
         },
       });
     } finally {
-      const closedBrowser = await browserRunner.stopSession('sess_overlay');
-      await sessionManager.markCompleted('sess_overlay', {
-        artifacts: {
-          tracePath: closedBrowser.tracePath,
-        },
-      });
-      await devServerManager.stopSession('sess_overlay');
+      await completeRecordedBrowserFixture(fixture, 'sess_overlay');
     }
   });
 
   it('rejects query actions that would need vision assistance without DOM confirmation', async () => {
     const context = await createEphemeralContext({
-      port: '0',
       sessionId: 'sess_overlay_nodom',
       runId: 'run_overlay_nodom',
       command: `${process.execPath} test/fixtures/vite-overlay/server.mjs --port 0`,
@@ -208,66 +133,3 @@ describe.sequential('vision-assisted ranking', () => {
     }
   });
 });
-
-async function createEphemeralContext(input: {
-  port: string;
-  sessionId: string;
-  runId: string;
-  command: string;
-  url: string;
-}) {
-  const directory = await mkdtemp(path.join(projectRoot, 'probefn-vision-'));
-  tempDirectories.push(directory);
-  const artifactStore = new ArtifactStore({
-    repoRoot: projectRoot,
-    artifactRoot: `.artifacts-tests/${path.basename(directory)}`,
-  });
-  const devServerManager = new DevServerManager({
-    repoRoot: projectRoot,
-    artifactStore,
-  });
-  const browserRunner = new BrowserRunner({
-    repoRoot: projectRoot,
-    artifactStore,
-  });
-
-  const startedServer = await devServerManager.startSession({
-    sessionId: input.sessionId,
-    runId: input.runId,
-    mode: 'debug',
-    browser: 'chromium',
-    deterministic,
-    devServer: {
-      mode: 'spawn',
-      name: 'web',
-      command: input.command,
-      cwd: '.',
-      url: input.url,
-      readyPattern: 'Local:\\s+(https?:\\/\\/[^\\s]+)',
-      timeoutMs: 5000,
-      envAllowlist: [],
-    },
-  });
-
-  const startedBrowser = await browserRunner.startSession({
-    sessionId: input.sessionId,
-    runId: input.runId,
-    browser: 'chromium',
-    deterministic,
-    initialUrl: startedServer.resolvedUrl,
-    trace: {
-      enabled: false,
-    },
-  }).catch(async error => {
-    await devServerManager.stopSession(input.sessionId);
-    throw error;
-  });
-
-  return {
-    artifactStore,
-    browserRunner,
-    devServerManager,
-    startedBrowser,
-    startedServer,
-  };
-}
