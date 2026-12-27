@@ -43,6 +43,26 @@ function fixture(revision = 1, summary = "Roll out in the {id} region."): Review
   };
 }
 
+const devrollVerdict = {
+  schema: "devroll.verdict/1",
+  repository: "octo/widget",
+  head: "ab".repeat(20),
+  runId: "test-run",
+  createdAt: "2026-06-01T08:00:00Z",
+  kind: "single",
+  coverage: "complete",
+  verdict: "changes_requested",
+  findings: [{ severity: "high", title: "Missing rollback", path: "src/start.ts", line: 42 }],
+  omitted: 0,
+};
+
+function withGitBasis(request = fixture()): ReviewRequest {
+  (request.items[0] as ReviewDecisionItem).basis = [{
+    kind: "git", repo: "Octo/Widget", ref: "main", commit: devrollVerdict.head,
+  }];
+  return request;
+}
+
 type Body = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 describe("Diffpanel MCP tools", () => {
@@ -181,6 +201,101 @@ describe("Diffpanel MCP tools", () => {
     expect(next).toMatchObject({ revision: 2, carriedOverItemIds: ["west"], clearedItemIds: ["east"] });
   });
 
+  it("stores an informational verdict with a stable ID and carries decisions over when the verdict changes", async () => {
+    const request = withGitBasis();
+    await ok("publish_review", { request, devrollVerdict });
+    expect(request.items.map(({ id }) => id)).toEqual(["east", "west"]);
+    expect(await ok("get_decisions", { reviewId })).toMatchObject({
+      decisions: { open: ["east", "west"], decisions: [] },
+      reports: [{ itemId: "devroll-review", decisionAsked: [] }],
+    });
+    await owner("decide", { itemId: "east", actionId: "now" });
+
+    const next = withGitBasis(fixture(2));
+    const ready = { ...devrollVerdict, verdict: "ready", runId: "test-rerun", findings: [] };
+    expect(await ok("publish_review", { request: next, devrollVerdict: ready })).toMatchObject({
+      revision: 2, carriedOverItemIds: ["east"], clearedItemIds: [],
+    });
+    const response = await fetch(`${daemon.url}/api/reviews/${reviewId}`, {
+      headers: { authorization: `Bearer ${daemon.info.token}` },
+    });
+    expect(response.status).toBe(200);
+    const stored = await response.json() as { request: ReviewRequest };
+    expect(stored.request.items).toHaveLength(3);
+    expect(stored.request.items[2]).toMatchObject({
+      id: "devroll-review",
+      type: "report",
+      report: { run: { status: "success" }, glance: { value: "Ready", tone: "ok" } },
+    });
+    expect(stored.request.items[2]).not.toHaveProperty("actions");
+    expect(await ok("get_decisions", { reviewId })).toMatchObject({
+      decisions: { open: ["west"], decisions: [{ itemId: "east", actionId: "now" }] },
+      reports: [{ itemId: "devroll-review" }],
+    });
+  });
+
+  it("validates the original request before the verdict and refuses invalid projections before publication", async () => {
+    const invalid = { ...withGitBasis(), items: [{ id: "broken" }] };
+    const unsupported = { ...devrollVerdict, schema: "devroll.verdict/2" };
+    const originalError = await errorOf("publish_review", { request: invalid, devrollVerdict: unsupported });
+    expect(originalError).toMatchObject({ code: "invalid_request" });
+    expect(originalError.issues).toContainEqual(expect.objectContaining({ path: "$.items[0].title" }));
+
+    const projectionError = await errorOf("publish_review", { request: withGitBasis(), devrollVerdict: unsupported });
+    expect(projectionError).toMatchObject({
+      code: "invalid_request",
+      issues: [expect.objectContaining({ path: "$.devrollVerdict.schema" })],
+    });
+    for (const mismatch of [{ repository: "octo/other" }, { head: "cd".repeat(20) }]) {
+      expect(await errorOf("publish_review", { request: withGitBasis(), devrollVerdict: { ...devrollVerdict, ...mismatch } }))
+        .toMatchObject({ code: "invalid_request" });
+    }
+    expect(await ok("list_reviews")).toEqual({ reviews: [] });
+  });
+
+  it("applies the duplicate ID, item and UTF-8 byte limits after adding the report", async () => {
+    const duplicate = withGitBasis();
+    duplicate.groups.push({ id: "devroll-review", title: "Existing ID" });
+    expect(await errorOf("publish_review", { request: duplicate, devrollVerdict })).toMatchObject({
+      code: "invalid_request",
+      issues: [{ path: "$.items[2].id", rule: "Duplicate id in this review" }],
+    });
+
+    const many = withGitBasis();
+    const first = many.items[0]!;
+    many.items = Array.from({ length: 200 }, (_, index) => ({ ...first, id: `item-${index}` }));
+    expect(await errorOf("publish_review", { request: many, devrollVerdict })).toMatchObject({
+      code: "invalid_request",
+      issues: [{ path: "$.items", rule: "Request exceeds 200 items" }],
+    });
+
+    const large = withGitBasis();
+    const spareBytes = 2_000_000 - Buffer.byteLength(JSON.stringify(large));
+    large.title += "é".repeat(Math.floor(spareBytes / 2));
+    expect(await errorOf("publish_review", { request: large, devrollVerdict })).toMatchObject({
+      code: "invalid_request",
+      issues: [{ path: "$", rule: "Request exceeds 2 MB of UTF-8 JSON" }],
+    });
+    expect(await ok("list_reviews")).toEqual({ reviews: [] });
+  });
+
+  it("preserves bundle validation when the appended report has no parent", async () => {
+    const request = withGitBasis();
+    request.items.push({
+      id: "main-report",
+      type: "report",
+      title: "Rollout report",
+      summary: "Rollout decisions and evidence.",
+      report: { source: "Test operator", blocks: [] },
+    });
+    request.bundle = { title: "Rollout bundle", main: "main-report" };
+    expect(await errorOf("publish_review", { request, devrollVerdict })).toMatchObject({
+      code: "invalid_request",
+      issues: [{ path: "$.items[3].report", rule: "Report is not reachable from bundle.main: it needs a parent" }],
+    });
+    expect(await ok("list_reviews")).toEqual({ reviews: [] });
+  });
+
   it("reports progress on a decided item and fails with decision_changed after the owner changes it", async () => {
     await publish();
     await owner("decide", { itemId: "east", actionId: "now" });
@@ -255,9 +370,11 @@ describe("Diffpanel MCP tools", () => {
     }
   });
 
-  it("advertises the request as an object", async () => {
+  it("advertises the request and optional verdict as objects", async () => {
     const { tools } = await client.listTools();
-    expect(tools.find((tool) => tool.name === "publish_review")?.inputSchema.properties?.request).toMatchObject({ type: "object" });
+    expect(tools.find((tool) => tool.name === "publish_review")?.inputSchema).toMatchObject({
+      properties: { request: { type: "object" }, devrollVerdict: { type: "object" } },
+    });
   });
 
   it("replies in an item's thread", async () => {
@@ -435,7 +552,8 @@ describe("Diffpanel MCP tools", () => {
       const missingB = `sha256:${"2".repeat(64)}`;
 
       const single = await errorOf("publish_review", {
-        request: requestWithShots([{ id: "one", before: missingA, after: null }]),
+        request: withGitBasis(requestWithShots([{ id: "one", before: missingA, after: null }])),
+        devrollVerdict,
       });
       expect(single).toMatchObject({
         code: "asset_missing",
