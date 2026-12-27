@@ -24,6 +24,8 @@ const drive = vi.hoisted(() => ({
   afterReading: undefined as { page: string; run: () => Promise<void> } | undefined,
   /** Temporary files of a page or a JSON file cannot be removed. */
   removes: true,
+  /** Nothing can be put back at the path of a page. Without hard links a part of it is written there first. */
+  putsBack: true,
 }));
 
 afterEach(() => {
@@ -34,6 +36,7 @@ afterEach(() => {
   drive.unreadable = undefined;
   drive.afterReading = undefined;
   drive.removes = true;
+  drive.putsBack = true;
 });
 
 const noHardLinks = () => Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
@@ -46,8 +49,14 @@ vi.mock("node:fs/promises", async (original) => {
     ...fs,
     link: (async (from, to) => {
       if (!drive.hardLinks) throw noHardLinks();
+      if (!drive.putsBack && drive.endsWith(to, "/a.html")) throw Object.assign(new Error("no answer from the drive"), { code: "EIO" });
       await fs.link(from, to);
     }) as typeof fs.link,
+    writeFile: (async (path: string, data: string, options: object) => {
+      if (drive.putsBack || !drive.endsWith(path, "/a.html")) return fs.writeFile(path, data, options);
+      await fs.writeFile(path, "o", options);
+      throw Object.assign(new Error("no space for the rest"), { code: "ENOSPC" });
+    }) as typeof fs.writeFile,
     readFile: (async (path: string, ...rest: []) => {
       if (drive.unreadable && drive.endsWith(path, drive.unreadable)) throw Object.assign(new Error("no answer from the drive"), { code: "EIO" });
       const content = await fs.readFile(path, ...rest);
@@ -578,6 +587,20 @@ describe("a second file that cannot be put in place", () => {
       expect(await failedExport()).toBe("disk full");
       expect(await page()).toBe("newer");
       expect(await names()).toEqual(["a.html"]);
+    });
+
+    it("keeps and names the copy of the earlier page when it cannot be put back after the page was moved aside", async () => {
+      await writeExport(built("old"), directory);
+      drive.putsBack = false;
+      const message = await failedExport();
+      expect(await names()).toEqual([expect.stringMatching(/^\.a\.html\..*\.tmp$/), ...(hardLinks ? [] : ["a.html"]), "a.json"]);
+      const [kept] = await copies();
+      expect(kept!.text).toBe("old");
+      expect(message).toBe(`disk full. The earlier page is kept as ${kept!.path}.`);
+      // The next export repairs it.
+      drive.putsBack = true;
+      await writeExport(built("next"), directory);
+      expect(await pair()).toEqual(["next", "next"]);
     });
 
     it("puts a page that is not its own back where it was", async () => {
