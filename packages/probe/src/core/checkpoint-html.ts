@@ -71,26 +71,28 @@ interface CharacterReference extends RedactionRange {
   decoded: string;
 }
 
+// Overrides internal methods of the tokenizer, so package.json pins the exact parse5 version.
 class CheckpointTokenizer extends Tokenizer {
   readonly attributeOffsets = new WeakMap<Token.Attribute, number>();
   readonly references: CharacterReference[] = [];
   readonly cdataDelimiters: RedactionRange[] = [];
+  private referenceStart = 0;
+  private decodingReference = false;
 
+  /** The unfinished token, with the attribute value read so far. */
   get pendingToken(): Token.Token | null {
+    this._flushRun('');
     return this.currentToken;
   }
 
-  // Keep duplicates and their offsets. The stock tokenizer scans the growing
-  // attribute array on each new name and discards duplicate values.
-  protected override _leaveAttrName() {
-    (this.currentToken as Token.TagToken).attrs.push(this.currentAttr);
-    if (this.currentLocation) this.attributeOffsets.set(this.currentAttr, this.currentLocation.startOffset);
+  protected override _createAttr(firstCharacter: string) {
+    super._createAttr(firstCharacter);
+    this.attributeOffsets.set(this.currentAttr, this.preprocessor.offset);
   }
 
-  // Character tokens are read through their source offsets only. Appending
-  // each code point to the token's text would only build garbage strings.
-  protected override _appendCharToCurrentCharacterToken(type: Token.CharacterToken['type'], character: string) {
-    if (this.currentCharacterToken?.type !== type) super._appendCharToCurrentCharacterToken(type, character);
+  // Keep duplicate attributes. The stock tokenizer discards their values.
+  protected override _leaveAttrName() {
+    (this.currentToken as Token.TagToken).attrs.push(this.currentAttr);
   }
 
   protected override _stateMarkupDeclarationOpen(codePoint: number) {
@@ -109,16 +111,30 @@ class CheckpointTokenizer extends Tokenizer {
     }
   }
 
-  protected override _flushCodePointConsumedAsCharacterReference(codePoint: number) {
-    const start = this.entityStartPos + this.preprocessor.droppedBufferSize;
-    const end = this.preprocessor.offset + 1;
-    const decoded = String.fromCodePoint(codePoint);
-    const previous = this.references.at(-1);
-    if (previous?.start === start) {
-      previous.decoded += decoded;
-      previous.end = end;
-    } else this.references.push({ start, end, decoded });
-    super._flushCodePointConsumedAsCharacterReference(codePoint);
+  // Source offsets stay valid when the tokenizer drops input it has read; buffer positions do not.
+  protected override _startCharacterReference() {
+    this.referenceStart = this.preprocessor.offset;
+    super._startCharacterReference();
+  }
+
+  protected override _stateCharacterReference() {
+    this.decodingReference = true;
+    super._stateCharacterReference();
+    this.decodingReference = false;
+  }
+
+  // While a reference is decoded, this receives each of its one or two code points.
+  protected override _extendRunWith(text: string, codePointOffset: number) {
+    if (this.decodingReference) {
+      const start = this.referenceStart;
+      const end = this.preprocessor.offset + 1;
+      const previous = this.references.at(-1);
+      if (previous?.start === start) {
+        previous.decoded += text;
+        previous.end = end;
+      } else this.references.push({ start, end, decoded: text });
+    }
+    super._extendRunWith(text, codePointOffset);
   }
 }
 

@@ -272,7 +272,7 @@ it('still reports the failed check when its page cannot be saved safely', async 
 });
 
 it('redacts the actual page text in the failure and persisted assertion', async () => {
-  const result = await flow([{ command: 'expect.text', selector: '#secret', equals: 'safe', timeoutMs: 250 }]);
+  const result = await flow([openCart, { command: 'expect.text', selector: '#secret', equals: 'safe', timeoutMs: 250 }]);
   expect(result).toMatchObject({ code: 1, stdout: '' });
   expect(result.stderr).not.toContain('test-token');
   expect(result.stderr).toContain('Bearer [REDACTED]');

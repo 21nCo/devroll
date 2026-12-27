@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CheckpointManifest } from '../../src/contracts/index.js';
 import { ArtifactStore, snapshotTextRedactions, type SnapshotCredentialSpan } from '../../src/storage/index.js';
 
+import { scanCheckpointHtml } from '../checkpoint-redaction.js';
 import { expectCheckpointFilesAbsent, expectCpuTimeBelow, readCheckpointJson } from '../checkpoints.js';
 import { createCheckpointValueRedactor } from '../../src/core/checkpoint-redaction.js';
 import {
@@ -486,5 +487,34 @@ describe('checkpoint redaction', () => {
     })).rejects.toMatchObject({ code: 'E_CHECKPOINT_CAPTURE_FAILED' });
     expect(write).not.toHaveBeenCalled();
     await expectCheckpointFilesAbsent(root, store.getCheckpointPaths('run_example', 'form'));
+  });
+
+  // These rely on how the HTML tokenizer reports what it reads. Check them again when parse5 changes.
+  it.each<[string, string, string]>([
+    ['numeric', 'test-&#115;ecret', 'test-secret'],
+    ['hexadecimal', 'test-&#x73;ecret', 'test-secret'],
+    ['named', 'test&amp;secret', 'test&secret'],
+    ['two code point', 'test-&NotEqualTilde;-secret', 'test-\u2242\u0338-secret'],
+    ['astral', 'test-&#x1F600;-secret', 'test-\u{1F600}-secret'],
+  ])('decodes a %s character reference and masks the right text after it', (_, encoded, value) => {
+    // The second case follows enough text for the tokenizer to drop input it has read.
+    for (const before of ['', 'Public &amp; text '.repeat(8_000)]) {
+      const { result, redact } = scanCheckpointHtml(
+        `<p>${before}${encoded} Bearer ${bearer}</p><input type=password value="${encoded}"><p>Public</p>`,
+      );
+      expect(result.value).toBe(`<p>${before}${encoded} Bearer [REDACTED]</p><input type=password value="[REDACTED]"><p>Public</p>`);
+      expect(redact(value).value).toBe('[REDACTED]');
+    }
+  });
+
+  it('remembers the value of a password field that its text element cuts off', () => {
+    const { result, redact } = scanCheckpointHtml(`<title><input type=password value="${password}`);
+    expect(result.value).toBe('<title><input[REDACTED]');
+    expect(redact(password).value).toBe('[REDACTED]');
+  });
+
+  it('accepts a page with two low surrogates in a row', () => {
+    const html = '<p>\uDC00\uDC00</p>';
+    expect(scanCheckpointHtml(html).result).toEqual({ value: html, redactionCount: 0 });
   });
 });
