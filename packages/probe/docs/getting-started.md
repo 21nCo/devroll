@@ -61,7 +61,7 @@ devroll probe report export --session "$SESSION" --format markdown
 devroll probe session stop --session "$SESSION"
 ```
 
-On failure the checkpoint ID is `chk_failure-step-<n>`, with a numeric suffix if needed to avoid replacing earlier evidence. Reports include an Assertions section. Success JSON puts check records in `data.assertions`. Failed checks include `stepIndex`, `command`, `expected`, `actual`, `passed`, and `evidence` for each check performed. `error.details` also includes `checkpointId` and a nullable `reportPath`.
+On failure the checkpoint ID is `chk_failure-step-<n>`, with a numeric suffix if needed to avoid replacing earlier evidence. If the page cannot be saved safely, the check is still reported, the message says that no checkpoint was saved, and `checkpointId` is null. Reports include an Assertions section. Success JSON puts check records in `data.assertions`. Failed checks include `stepIndex`, `command`, `expected`, `actual`, `passed`, and `evidence` for each check performed. `error.details` also includes `checkpointId` and a nullable `reportPath`.
 
 ## Other evidence
 

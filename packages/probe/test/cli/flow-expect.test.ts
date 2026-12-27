@@ -16,6 +16,10 @@ const runRoot = `.artifacts/runs/${runId}`;
 const app = createServer((request, response) => {
   if (request.url === '/api/orders' && request.method === 'POST') {
     response.writeHead(201, { 'content-type': 'application/json' }).end('{}');
+  } else if (request.url === '/unmaskable') {
+    // Nested labels around a sensitive control make the checkpoint refuse the page.
+    response.writeHead(200, { 'content-type': 'text/html' })
+      .end('<h1>Payment declined</h1><label>Card <label>PIN <input type="password" value="test-password"></label></label>');
   } else {
     response.writeHead(200, { 'content-type': 'text/html' }).end(html);
   }
@@ -245,6 +249,26 @@ it('preserves a same-named checkpoint, saves the failed check, and exports both 
     },
   ]);
   expect(JSON.parse(exportRun.stdout).data.assertions).toEqual(report.assertions);
+});
+
+it('still reports the failed check when its page cannot be saved safely', async () => {
+  const result = await flow([
+    openCart, { command: 'checkpoint.create', name: 'before-unmaskable' },
+    { command: 'page.open', url: '/unmaskable' },
+    { command: 'expect.text', selector: 'h1', equals: 'Order confirmed', timeoutMs: 250 },
+  ]);
+  expect(result).toMatchObject({ code: 1, stdout: '' });
+  const { error } = JSON.parse(result.stderr);
+  expect(error).toMatchObject({
+    code: 'E_ASSERTION_FAILED',
+    message: 'Step 4 (expect.text) failed: expected h1 to equal "Order confirmed", got "Payment declined".'
+      + ' No checkpoint was saved: Required checkpoint artifacts could not be captured.',
+    details: { checkpointId: null, assertions: [{ stepIndex: 3, passed: false }] },
+  });
+  expect(error.details.assertions[0].evidence).not.toHaveProperty('checkpointId');
+  expect(result.stderr).not.toContain('test-password');
+  const persisted = await readFile(path.join(repoRoot, runRoot, 'events/assertions.ndjson'), 'utf8');
+  expect(JSON.parse(persisted.trimEnd().split('\n').at(-1)!)).toMatchObject({ stepIndex: 3, passed: false });
 });
 
 it('redacts the actual page text in the failure and persisted assertion', async () => {

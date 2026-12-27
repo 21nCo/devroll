@@ -1895,11 +1895,19 @@ async function runBrowserFlow(
           if (!assertion.passed) {
             const name = await unusedFailureCheckpointName(scope.artifactStore, repoRoot, initial.runId, stepIndex + 1);
             signal.throwIfAborted();
-            const checkpoint = expectSuccess(await createCheckpointFromSession(runtime, { sessionId: input.sessionId, name }))
-              .data as { checkpointId: string };
-            lastCheckpointId = checkpoint.checkpointId;
-            assertion.evidence.checkpointId = lastCheckpointId;
             failureMessage = formatFailedFlowAssertion(assertion, diagnostic);
+            try {
+              const checkpoint = expectSuccess(await createCheckpointFromSession(runtime, { sessionId: input.sessionId, name }))
+                .data as { checkpointId: string };
+              lastCheckpointId = checkpoint.checkpointId;
+              assertion.evidence.checkpointId = lastCheckpointId;
+            } catch (error) {
+              signal.throwIfAborted();
+              if (!isProbefnError(error) || error.code !== 'E_CHECKPOINT_CAPTURE_FAILED') throw error;
+              // A page that cannot be masked safely has no checkpoint. The failed check is still the result.
+              lastCheckpointId = null;
+              failureMessage += ` No checkpoint was saved: ${error.message}`;
+            }
           }
           await scope.sessionManager.recordFlowAssertion(initial, assertion);
           assertions.push(assertion);
