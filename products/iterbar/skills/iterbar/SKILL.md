@@ -181,7 +181,8 @@ or the previous wait). It returns when a user sends new feedback or replies in a
 Before you stop, call `list_feedback` without filters and with your latest cursor once more to see if a user replied
 after your last read. Before you stop, `list_unacknowledged_feedback`
 must return an empty `items` list. Check it when an unfiltered listing or a wait reports a positive
-`unacknowledged` count, even on a timeout. The count is of event keys across all threads. Read and handle the
+`unacknowledged` count, or when a wait returns `null` because it could not read the count. The count is of event keys across all
+threads, including on timeout. Read and handle the
 pending events it lists, even if your cursor is past them. If you have handled a thread and it needs no reply or
 status change, use `acknowledge_feedback` with its `feedbackId`. It acknowledges the original feedback and the user
 replies this connection already showed you. Repeat the check, then tell the user you are stopping.

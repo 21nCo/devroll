@@ -30,7 +30,7 @@ export interface WaitOptions {
   readonly timeoutMs: number;
   /** Aborts the wait (the tool call was cancelled or the server is closing). */
   readonly signal: AbortSignal;
-  /** Called every `heartbeatMs` until the wait ends, with the milliseconds waited so far. */
+  /** Called every `heartbeatMs` until the wait and its optional response work finish. */
   readonly onHeartbeat?: (elapsedMs: number) => void;
   readonly heartbeatMs?: number;
 }
@@ -140,17 +140,23 @@ function delay(ms: number, signal: AbortSignal, register?: (wake: () => void) =>
  * cursor of the last complete one, so nothing the cut-short listing would have found is lost; extra listings that
  * compact a cursor stop at the deadline instead (see {@link checkFrom}).
  */
-export async function waitForFeedback(client: DaemonClient, options: WaitOptions): Promise<WaitResult> {
+export function waitForFeedback(client: DaemonClient, options: WaitOptions): Promise<WaitResult>;
+export function waitForFeedback<T>(
+  client: DaemonClient, options: WaitOptions, finish: (result: WaitResult) => Promise<T>,
+): Promise<T>;
+export async function waitForFeedback<T>(
+  client: DaemonClient, options: WaitOptions, finish?: (result: WaitResult) => Promise<T>,
+): Promise<WaitResult | T> {
   const wait = new FeedbackWait(client, options);
   const heartbeat = startHeartbeat(options, wait.started);
   try {
-    return await wait.run();
-  } catch (error) {
-    if (wait.expired.aborted && !options.signal.aborted && !(error instanceof IterbarToolError)) return wait.timedOut();
-    throw waitFailure(error, options.signal, wait.cursor);
+    const result = await wait.run().catch((error: unknown) => {
+      if (wait.expired.aborted && !options.signal.aborted && !(error instanceof IterbarToolError)) return wait.timedOut();
+      throw waitFailure(error, options.signal, wait.cursor);
+    }).finally(() => wait.wakeups.close());
+    return finish ? await finish(result) : result;
   } finally {
     clearInterval(heartbeat);
-    wait.wakeups.close();
   }
 }
 

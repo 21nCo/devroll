@@ -66,7 +66,7 @@ the cursor and recording delivery leave those keys pending. Filtered listings om
 
 A listing without a cursor counts everything sent before it as seen, so at the start of a session check every item it
 returns, whatever its status, resolved and done ones included, using the replies each item carries. Call
-`list_unacknowledged_feedback` at startup and after a poll reports pending keys. Its `pendingKeys` tell you which
+`list_unacknowledged_feedback` at startup and after a poll reports pending keys or an unknown count (`null`). Its `pendingKeys` tell you which
 events still need handling, including when the cursor returns an event again or an acknowledged thread is still
 open. Resume your own unfinished `working` items separately. Among pending events, handle new feedback and answer any
 user reply that no later agent reply answers, judged by what the replies say, not by
@@ -289,21 +289,22 @@ working, even when your own reply now comes after it.
 The event wait ends at its timeout however much else changes meanwhile: every event request it makes, including both
 baseline listings and the extra listings after a burst, is cut short at the timeout. The returned cursor stays at the
 last listing that finished, so nothing a cut-short listing would have found counts as seen: a later call returns it.
-A `timeoutSeconds` of 0 checks once. After waiting for events, the tool gives the backlog count and delivery marks
-up to one extra second if the deadline has passed. If counting fails, retry from the cursor you passed, since the
-wait has returned no events.
+A `timeoutSeconds` of 0 checks once. After waiting for events, the tool reads the project-wide count with
+the normal daemon request timeout (30 seconds). If the count fails, the wait still returns its items, events
+and cursor. Continue with that cursor and call `list_unacknowledged_feedback` to check for pending work.
 
 Result: `{ outcome, items, events, cursor, unacknowledged }`:
 
 - `outcome`: `feedback` or `timeout`;
 - `items`: the items with something new, oldest first (empty on timeout);
 - `events`: `[{ feedbackId, kind: "created" | "user_reply", at, replyId? }]`;
-- `unacknowledged`: the number of pending event keys across all threads, including on timeout;
+- `unacknowledged`: the number of pending event keys across all threads, including on timeout, or `null` if
+  the count could not be read. In that case `unacknowledgedUnavailable` explains what to do next;
 - `cursor`: pass it to the next wait. It is missing only when a wait without a cursor timed out or failed before its
   baseline listings finished, so nothing was handed to you. Then call `list_feedback` without filters, which shows
   every item, including anything sent meanwhile, and continue with its cursor.
 
-A client that sends a progress token receives a progress notification every 15 seconds while the wait lasts,
+A client that sends a progress token receives a progress notification every 15 seconds until the response is ready,
 so clients that reset their request timeout on progress keep waiting. If the daemon stops during the wait, the call
 fails with `daemon_unavailable`. Once `iterbar dev` runs again, wait again with the `cursor` in the failure, or with
 the one you passed when the failure has none; if neither exists, start with `list_feedback` without filters.

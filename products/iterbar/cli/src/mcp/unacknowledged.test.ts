@@ -1,4 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { DAEMON_FEATURES, feedbackEventKey, replyEventKey, type Feedback } from "@iterbar/core";
 import { iterbarPaths } from "@iterbar/core/node";
 import { describe, expect, it, vi } from "vitest";
@@ -6,6 +8,7 @@ import type { RunningDaemon } from "../daemon/index.js";
 import { commentDraft } from "../store/test-support/helpers.js";
 import { DaemonClient } from "./daemon-client.js";
 import { daemonUnavailable } from "./errors.js";
+import { createIterbarMcpServer } from "./server.js";
 import { useMcpProject } from "./test-support/agent.js";
 import { ok, plainStatus, sendFeedback, userReply } from "./test-support/calls.js";
 
@@ -86,13 +89,17 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
     expect(await ok(agent, "list_unacknowledged_feedback")).toEqual({ items: [] });
   });
 
-  it.each(["delivery", "keepDelivery"] as const)("refuses both tools without daemon feature %s and leaves the thread as it was", async (feature) => {
+  it.each([
+    { version: "without delivery", features: DAEMON_FEATURES.filter((feature) => feature !== "delivery") },
+    // The published @iterbar/cli 0.7.0 daemon advertises delivery but does not preserve it on status changes.
+    { version: "0.7.0", features: ["expectedStatus", "controls", "announcement", "delivery"] },
+  ])("refuses both tools on a $version daemon and leaves the thread as it was", async ({ features }) => {
     const daemon = await project.startDaemon();
     const feedback = await comment(daemon);
     const agent = await project.connectAgent();
     const { daemonFile } = iterbarPaths(project.root);
     const info = JSON.parse(await readFile(daemonFile, "utf8")) as Record<string, unknown>;
-    await writeFile(daemonFile, JSON.stringify({ ...info, features: DAEMON_FEATURES.filter((name) => name !== feature) }));
+    await writeFile(daemonFile, JSON.stringify({ ...info, features }));
     const stored = new DaemonClient({ projectRoot: project.root });
     const before = await stored.getFeedback(feedback.id);
 
@@ -137,27 +144,67 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
     }
   });
 
-  it("keeps the input cursor when a wait finds events but cannot count the backlog", async () => {
+  it.each(["feedback", "timeout"] as const)("returns a completed %s wait even when the backlog count fails", async (outcome) => {
     const daemon = await project.startDaemon();
     await comment(daemon);
     const agent = await project.connectAgent();
     const first = await ok<{ cursor: string }>(agent, "list_feedback");
-    const later = await comment(daemon);
+    const later = outcome === "feedback" ? await comment(daemon) : undefined;
     const listFeedback = DaemonClient.prototype.listFeedback;
     const listings = vi.spyOn(DaemonClient.prototype, "listFeedback").mockImplementation(function (this: DaemonClient, query, signal) {
       if (!query?.since) return Promise.reject(daemonUnavailable("Could not list the backlog."));
       return listFeedback.call(this, query, signal);
     });
+    let cursor: string;
     try {
-      const result = await agent.callTool({ name: "wait_for_feedback", arguments: { cursor: first.cursor, timeoutSeconds: 1 } });
+      const result = await ok<{ cursor: string }>(agent, "wait_for_feedback", { cursor: first.cursor, timeoutSeconds: 0 });
       expect(result).toMatchObject({
-        isError: true, structuredContent: { error: { code: "daemon_unavailable" }, cursor: first.cursor },
+        outcome,
+        items: later ? [{ id: later.id }] : [],
+        events: later ? [{ feedbackId: later.id, kind: "created" }] : [],
+        cursor: expect.any(String) as string,
+        unacknowledged: null,
+        unacknowledgedUnavailable: expect.stringContaining("list_unacknowledged_feedback") as string,
       });
+      cursor = result.cursor;
     } finally {
       listings.mockRestore();
     }
-    expect(await ok(agent, "wait_for_feedback", { cursor: first.cursor, timeoutSeconds: 1 })).toMatchObject({
-      outcome: "feedback", events: [{ feedbackId: later.id, kind: "created" }], unacknowledged: 2,
+    expect(await ok(agent, "wait_for_feedback", { cursor, timeoutSeconds: 0 })).toMatchObject({
+      outcome: "timeout", items: [], events: [], unacknowledged: later ? 2 : 1,
     });
+  });
+
+  it("sends progress while reading the backlog after the event wait has timed out", async () => {
+    const daemon = await project.startDaemon();
+    await comment(daemon);
+    const mcp = createIterbarMcpServer({ projectRoot: project.root, heartbeatMs: 25, onError: (error) => project.unexpected.push(error) });
+    project.onClose(() => mcp.close());
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await mcp.server.connect(serverTransport);
+    const agent = new Client({ name: "test-progress-agent", version: "1.0.0" });
+    project.onClose(() => agent.close());
+    await agent.connect(clientTransport);
+    const { cursor } = await ok<{ cursor: string }>(agent, "list_feedback");
+
+    const listFeedback = DaemonClient.prototype.listFeedback;
+    let allowCount: (() => void) | undefined;
+    const listings = vi.spyOn(DaemonClient.prototype, "listFeedback").mockImplementation(async function (this: DaemonClient, query, signal) {
+      if (!query?.since) {
+        await new Promise<void>((resolve) => { allowCount = resolve; });
+      }
+      return listFeedback.call(this, query, signal);
+    });
+    try {
+      const result = await agent.callTool({ name: "wait_for_feedback", arguments: { cursor, timeoutSeconds: 0 } }, undefined, {
+        timeout: 2_000,
+        resetTimeoutOnProgress: true,
+        onprogress: () => allowCount?.(),
+      });
+      expect(result.structuredContent).toMatchObject({ outcome: "timeout", items: [], events: [], unacknowledged: 1 });
+    } finally {
+      allowCount?.();
+      listings.mockRestore();
+    }
   });
 });

@@ -23,7 +23,7 @@ import { z } from "zod";
 import { cursorProvenBy, decodeCursor, encodeCursor, observe, type FeedbackEvent } from "./cursor.js";
 import { DAEMON_REQUEST_TIMEOUT_MS, DELIVERY_STATE_FEATURES, type DaemonClient } from "./daemon-client.js";
 import { DeliveryMarks } from "./delivery.js";
-import { daemonUnavailable, IterbarToolError } from "./errors.js";
+import { IterbarToolError } from "./errors.js";
 import { DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS, MIN_WAIT_REQUEST_MS, waitForFeedback } from "./wait.js";
 import { reconcileSlot } from "./winner-picks.js";
 
@@ -123,7 +123,7 @@ export const HANDLED_EVENT_RULE =
 export const SESSION_RULE =
   "A listing without a cursor counts everything sent before it as seen, so at the start of a session check every " +
   "item it returns, whatever its status, resolved and done ones included, using the replies each item carries. " +
-  "Call list_unacknowledged_feedback at startup and after a poll reports pending keys. Use its pendingKeys to " +
+  "Call list_unacknowledged_feedback at startup and after a poll reports pending keys or an unknown count (null). Use its pendingKeys to " +
   "decide what still needs handling, even if an event was returned by a cursor poll or the thread is still open. " +
   "Resume your own unfinished working items separately. Among pending events, handle new feedback and answer " +
   "any user reply that no later agent reply answers, judged by what the " +
@@ -505,60 +505,61 @@ export function registerTools(context: ToolContext): void {
       "wait_for_feedback call so nothing in between is missed, and continue with the cursor it returns; without one, " +
       "only what arrives after the call counts. " +
       "Your own replies and status changes never end the wait. Every result includes unacknowledged, the number " +
-      "of pending event keys across all threads. " + SESSION_RULE + " " + HANDLED_EVENT_RULE,
+      "of pending event keys across all threads, or null if the count could not be read. " + SESSION_RULE + " " + HANDLED_EVENT_RULE,
     inputSchema: {
       cursor: cursorInput.describe("The cursor from the previous list_feedback or wait_for_feedback result."),
       timeoutSeconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).default(DEFAULT_WAIT_SECONDS)
         .describe(`How long to wait, in seconds (default ${DEFAULT_WAIT_SECONDS}, at most ${MAX_WAIT_SECONDS}).`),
     },
     annotations: RECORDS_DELIVERY,
-  }, (input, extra) => run(context, async () => {
-    const cursor = input.cursor === undefined ? undefined : decodeCursor(input.cursor);
-    const progressToken = extra._meta?.progressToken;
-    const deadline = Date.now() + input.timeoutSeconds * 1000;
+  }, (input, extra) => {
     const ended = AbortSignal.any([extra.signal, context.closing]);
-    const result = await waitForFeedback(client, {
-      ...(cursor ? { cursor } : {}),
-      timeoutMs: input.timeoutSeconds * 1000,
-      signal: ended,
-      heartbeatMs: context.heartbeatMs,
-      // Progress keeps clients that reset their request timeout on progress waiting for the whole timeout.
-      ...(progressToken === undefined ? {} : {
-        onHeartbeat: (elapsedMs: number) => {
-          void extra.sendNotification({
-            method: "notifications/progress",
-            params: {
-              progressToken,
-              // Seconds waited; strictly increasing, as progress must be.
-              progress: elapsedMs / 1000,
-              total: input.timeoutSeconds,
-              message: "Waiting for feedback",
-            },
-          }).catch(() => undefined);
-        },
-      }),
-    });
-    // Use one budget for the count and delivery marks. A cursor listing can omit older threads, so the count
-    // needs a full listing, which leaves the cursor and delivery unchanged.
-    const finishTime = AbortSignal.timeout(Math.min(Math.max(deadline - Date.now(), MIN_WAIT_REQUEST_MS), DAEMON_REQUEST_TIMEOUT_MS));
-    const listed = await client.listFeedback({}, AbortSignal.any([ended, finishTime])).catch((error: unknown) => {
-      if (ended.aborted) throw new IterbarToolError("internal", "The wait was cancelled");
-      const failure = finishTime.aborted
-        ? daemonUnavailable("The Iterbar daemon did not return the acknowledgement count in time.", { cause: error })
-        : error;
-      // None of the wait's events have been returned. Retry from the input cursor, never from the advanced one.
-      if (!(failure instanceof IterbarToolError) || input.cursor === undefined) throw failure;
-      throw new IterbarToolError(failure.code, failure.message, { cause: failure, details: { cursor: input.cursor } });
-    });
-    const delivery = await marks.record(result.items, ended, finishTime);
-    return success({
-      outcome: result.outcome,
-      items: result.items,
-      events: describeEvents(result.events),
-      unacknowledged: countUnacknowledged(listed),
-      // Missing only when a wait without a cursor timed out before its baseline listings: nothing was handed over.
-      ...(result.cursor ? { cursor: encodeCursor(result.cursor) } : {}),
-      ...delivery,
-    });
-  }));
+    return run(context, async () => {
+      const cursor = input.cursor === undefined ? undefined : decodeCursor(input.cursor);
+      const progressToken = extra._meta?.progressToken;
+      const deadline = Date.now() + input.timeoutSeconds * 1000;
+      return waitForFeedback(client, {
+        ...(cursor ? { cursor } : {}),
+        timeoutMs: input.timeoutSeconds * 1000,
+        signal: ended,
+        heartbeatMs: context.heartbeatMs,
+        // Progress keeps clients that reset their request timeout on progress waiting for the whole timeout.
+        ...(progressToken === undefined ? {} : {
+          onHeartbeat: (elapsedMs: number) => {
+            void extra.sendNotification({
+              method: "notifications/progress",
+              params: {
+                progressToken,
+                // Seconds elapsed, including time spent finishing the response.
+                progress: elapsedMs / 1000,
+                message: "Waiting for feedback",
+              },
+            }).catch(() => undefined);
+          },
+        }),
+      }, async (result) => {
+        // The cursor listing can omit older threads. Count from a full listing with the normal daemon request budget,
+        // while delivery marks keep their shorter finishing budget. Neither read nor write determines the next cursor.
+        const finishTime = AbortSignal.timeout(Math.min(Math.max(deadline - Date.now(), MIN_WAIT_REQUEST_MS), DAEMON_REQUEST_TIMEOUT_MS));
+        const [backlog, delivery] = await Promise.all([
+          client.listFeedback({}, ended).then((items) => ({ unacknowledged: countUnacknowledged(items) }))
+            .catch(() => ({
+              unacknowledged: null,
+              unacknowledgedUnavailable: "The full feedback listing could not be read. Call list_unacknowledged_feedback to check pending work.",
+            })),
+          marks.record(result.items, ended, finishTime),
+        ]);
+        ended.throwIfAborted();
+        return success({
+          outcome: result.outcome,
+          items: result.items,
+          events: describeEvents(result.events),
+          ...backlog,
+          // Missing only when a wait without a cursor timed out before its baseline listings: nothing was handed over.
+          ...(result.cursor ? { cursor: encodeCursor(result.cursor) } : {}),
+          ...delivery,
+        });
+      });
+    }, ended);
+  });
 }
