@@ -31,7 +31,7 @@ steps:
 Steps: `app.click`, `app.type`, `app.press`, `app.read`, `app.wait`, `app.screenshot`, `app.tree`, `app.quit`,
 `report.export`. Elements are matched by `AXIdentifier` only. Typed text is never written to the event log.
 
-On macOS 14 or newer, Probe first checks the installed architecture-specific `macos-helper/<arch>/probefn-macos-helper`. It falls back to `helperPath` or `PROBEFN_MACOS_HELPER`. A failing step ends the run as
+On macOS 14 or newer, Probe uses `helperPath` or `PROBEFN_MACOS_HELPER` when one is set. Otherwise it uses the installed `macos-helper/<arch>/probefn-macos-helper` for the machine's architecture. A failing step ends the run as
 `failed`, still writes the report, and throws a `ProbefnError` whose `details` carry `runId`, `failedStep` and
 `reportPath`. Helper `element_not_found` maps to `E_ACTION_TARGET_NOT_FOUND`, `timeout` to `E_ACTION_SETTLE_TIMEOUT`,
 `permission_denied` to `E_MACOS_PERMISSION_DENIED` and other helper errors to `E_MACOS_ACTION_FAILED`. A helper that

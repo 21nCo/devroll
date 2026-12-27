@@ -33,6 +33,9 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Build audited native dependencies
         run: pnpm -r rebuild esbuild better-sqlite3
+      # The browser-backed tests of Devroll Probe launch the Chromium of the Playwright version it depends on.
+      - name: Install Chromium for the Probe tests
+        run: pnpm --filter @devroll/probe exec playwright install --with-deps chromium
       - name: Verify cold CLI launch with npm 11.19.1
         env:
           FRONT_DOOR_TEST_REAL_NPM: "1"

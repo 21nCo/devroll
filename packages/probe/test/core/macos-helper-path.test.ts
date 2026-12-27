@@ -32,37 +32,23 @@ describe('resolveMacosHelperPath', () => {
     expect(seen).toEqual([path.join(installed, 'macos-helper', 'arm64', 'probefn-macos-helper')]);
   });
 
-  it('uses the packaged binary before an override or the environment', () => {
+  it('lets an override win over the environment, and either over the packaged binary', () => {
     const packaged = path.join(root, 'macos-helper', 'arm64', 'probefn-macos-helper');
-    const fileExists = vi.fn((file: string) => file === packaged);
     vi.stubEnv('PROBEFN_MACOS_HELPER', '/test/env-helper');
     try {
-      const options = { packageRoot: root, arch: 'arm64', platform: 'darwin', fileExists };
-      expect(resolveMacosHelperPath({ ...options, override: '/test/custom-helper' })).toBe(packaged);
-      expect(resolveMacosHelperPath(options)).toBe(packaged);
-      expect(fileExists.mock.calls).toEqual([[packaged], [packaged]]);
+      const options = { packageRoot: root, arch: 'arm64', platform: 'darwin', fileExists: present };
+      expect(resolveMacosHelperPath({ ...options, override: '/test/custom-helper' })).toBe(path.resolve('/test/custom-helper'));
+      expect(resolveMacosHelperPath(options)).toBe(path.resolve('/test/env-helper'));
+      expect(resolveMacosHelperPath({ ...options, override: '' })).toBe(packaged);
     } finally {
       vi.unstubAllEnvs();
     }
   });
 
-  it('tries an explicit fallback before the environment when the packaged helper is missing', () => {
+  it('refuses a missing override although a packaged binary is present', () => {
     const packaged = path.join(root, 'macos-helper', 'arm64', 'probefn-macos-helper');
-    const override = path.resolve('test-custom-helper');
-    const environment = path.resolve('test-env-helper');
-    const fileExists = vi.fn((file: string) => file === override || file === environment);
-    vi.stubEnv('PROBEFN_MACOS_HELPER', 'test-env-helper');
-    try {
-      const options = { packageRoot: root, arch: 'arm64', platform: 'darwin', fileExists };
-      expect(resolveMacosHelperPath({ ...options, override: 'test-custom-helper' })).toBe(override);
-      expect(resolveMacosHelperPath(options)).toBe(environment);
-      expect(() => resolveMacosHelperPath({ ...options, override: '' })).toThrow(/missing/);
-      expect(fileExists.mock.calls).toEqual([[packaged], [override], [packaged], [environment], [packaged]]);
-      expect(() => resolveMacosHelperPath({ ...options, override: 'test-missing-helper' }))
-        .toThrow(/PROBEFN_MACOS_HELPER points at .*test-missing-helper, which does not exist/);
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    expect(() => resolveMacosHelperPath({ packageRoot: root, arch: 'arm64', platform: 'darwin', override: '/test/mistyped-helper', fileExists: file => file === packaged }))
+      .toThrow(/PROBEFN_MACOS_HELPER points at .*mistyped-helper, which does not exist/);
   });
 
   it('keeps the override available on other platforms', () => {

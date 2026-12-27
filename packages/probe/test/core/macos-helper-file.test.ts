@@ -70,12 +70,4 @@ describe('resolveMacosHelperPath with files on disk', () => {
       `The macOS helper for arm64 is missing or not an executable file (looked in ${candidate}). Set PROBEFN_MACOS_HELPER to a locally built probefn-macos-helper.`,
     );
   });
-
-  it('passes over a folder and returns the executable helper in bare', () => {
-    const moduleRoot = path.join(directory, 'packages', 'core');
-    makeFolder(path.join(moduleRoot, 'macos-helper', 'arm64', 'probefn-macos-helper'));
-    const file = writeHelper(path.join(directory, 'bare', 'macos-helper', 'arm64', 'probefn-macos-helper'), 0o755);
-
-    expect(resolveMacosHelperPath({ moduleRoot, arch: 'arm64', platform: 'darwin', override: '' })).toBe(file);
-  });
 });

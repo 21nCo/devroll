@@ -1,6 +1,6 @@
 # probefn-macos-helper
 
-A macOS 14+ command-line helper that drives a native app through the Accessibility API (`AXUIElement`) and `CGEvent`, over the line-delimited JSON protocol in [PROTOCOL.md](./PROTOCOL.md). The `@devroll/probe` SDK looks for the executable at `macos-helper/<arch>/probefn-macos-helper` in its package directory. If the packaged executable is unavailable, the resolver accepts an explicit fallback path or `PROBEFN_MACOS_HELPER`.
+A macOS 14+ command-line helper that drives a native app through the Accessibility API (`AXUIElement`) and `CGEvent`, over the line-delimited JSON protocol in [PROTOCOL.md](./PROTOCOL.md). The `@devroll/probe` SDK looks for the executable at `macos-helper/<arch>/probefn-macos-helper` in its package directory. An explicit path or `PROBEFN_MACOS_HELPER` overrides that, so a locally built helper can be used.
 
 ## Layout
 

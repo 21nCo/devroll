@@ -16,7 +16,7 @@ export interface ResolveMacosHelperOptions {
   moduleRoot?: string;
   arch?: string;
   platform?: string;
-  /** Fallback executable when no packaged helper is usable. Takes precedence over `PROBEFN_MACOS_HELPER`. */
+  /** Overrides the lookup, as `PROBEFN_MACOS_HELPER` does, and takes precedence over it. */
   override?: string;
   /** Decides alone whether a helper file is usable, without reading the disk; only a test sets it. */
   fileExists?: (file: string) => boolean;
@@ -39,19 +39,13 @@ function isExecutableFile(file: string): boolean {
 }
 
 /**
- * Picks an executable helper for this macOS architecture from the package root. If none is usable, a path in
- * `override` or `PROBEFN_MACOS_HELPER` can supply a locally built helper. Throws `E_CONFIG_INVALID` if
- * neither lookup yields an executable file.
+ * Picks the packaged helper binary for this machine's architecture. A path in `override` (or `PROBEFN_MACOS_HELPER`)
+ * wins, so a locally built helper can be used. Throws `E_CONFIG_INVALID` when the override does not exist or is not
+ * an executable file, on another platform, for an architecture the package does not ship, or when the packaged binary
+ * is not an executable file.
  */
 export function resolveMacosHelperPath(options: ResolveMacosHelperOptions = {}): string {
   const isUsable = options.fileExists ?? isExecutableFile;
-  const platform = options.platform ?? process.platform;
-  const arch = options.arch ?? process.arch;
-  const shipped = (SHIPPED_ARCHITECTURES as readonly string[]).includes(arch);
-  const root = options.packageRoot ?? options.moduleRoot ?? defaultPackageRoot();
-  const packaged = path.join(root, 'macos-helper', arch, HELPER_NAME);
-  if (platform === 'darwin' && shipped && isUsable(packaged)) return packaged;
-
   const override = options.override ?? process.env.PROBEFN_MACOS_HELPER;
   if (override) {
     const file = path.resolve(override);
@@ -61,11 +55,16 @@ export function resolveMacosHelperPath(options: ResolveMacosHelperOptions = {}):
     }
     return file;
   }
+  const platform = options.platform ?? process.platform;
   if (platform !== 'darwin') {
     throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `The macOS helper runs only on macOS (this is ${platform}).`, retryable: false });
   }
-  if (!shipped) {
+  const arch = options.arch ?? process.arch;
+  if (!(SHIPPED_ARCHITECTURES as readonly string[]).includes(arch)) {
     throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `No macOS helper is packaged for architecture '${arch}' (expected ${SHIPPED_ARCHITECTURES.join(' or ')}).`, retryable: false });
   }
+  const root = options.packageRoot ?? options.moduleRoot ?? defaultPackageRoot();
+  const packaged = path.join(root, 'macos-helper', arch, HELPER_NAME);
+  if (isUsable(packaged)) return packaged;
   throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `The macOS helper for ${arch} is missing or not an executable file (looked in ${packaged}). Set PROBEFN_MACOS_HELPER to a locally built probefn-macos-helper.`, retryable: false });
 }
