@@ -38,6 +38,18 @@ export async function run(argv: readonly string[], context?: Partial<CommandCont
     }
 
     if (command === "mcp") {
+      if (args[0] === "trust") {
+        const files = args.slice(1);
+        if (files.length === 1 && files[0] === "--help") {
+          io.stdout.write(commandHelp.mcpTrust);
+          return 0;
+        }
+        if (files.length === 0 || files.some(file => file.startsWith("-"))) {
+          return error("DEVROLL_INVALID_ARGUMENTS", commandHelp.mcpTrust.trimEnd());
+        }
+        return await (await import("./mcp-trust.js")).recordMcpTrust(files, io);
+      }
+
       if (args.length === 1 && args[0] === "--help") {
         io.stdout.write(commandHelp.mcp);
         return 0;

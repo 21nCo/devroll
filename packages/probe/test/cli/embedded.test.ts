@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -67,4 +67,24 @@ it('uses the caller folder and streams for compatibility MCP', async () => {
   expect([...roots]).toEqual([repoRoot]);
   expect(JSON.parse(stdout.text())).toEqual(response);
   expect(stderr.text()).toContain('devroll probe mcp stdio ready: probefn_session_start');
+});
+
+it('starts a plain CLI session from a config without a trust record', async () => {
+  const stdout = capture();
+  const stderr = capture();
+  const evaluated = path.join(repoRoot, 'evaluated');
+  const options = {
+    repoRoot, env: { XDG_STATE_HOME: path.join(repoRoot, 'state') },
+    io: { stdout: stdout.stream, stderr: stderr.stream },
+  };
+  await writeFile(path.join(repoRoot, 'probe.cjs'),
+    `require("node:fs").writeFileSync(${JSON.stringify(evaluated)}, "loaded"); module.exports = {};`);
+  const status = await executeCli(['session', 'start', '--config', 'probe.cjs', '--url', 'data:text/html,test', '--json'], options);
+  expect(status, stderr.text()).toBe(0);
+  const { data } = JSON.parse(stdout.text());
+  try {
+    expect(await readFile(evaluated, 'utf8')).toBe('loaded');
+  } finally {
+    await executeCli(['session', 'stop', '--session', data.sessionId], options);
+  }
 });

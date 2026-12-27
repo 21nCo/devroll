@@ -37,7 +37,7 @@ beforeAll(async () => {
     devServers: { web: { mode: 'attach', name: 'web', url } },
     deterministicDefaults: { networkIdleMs: 25 },
   })}`);
-  await startSessionFromConfig(new ProbefnRuntime(repoRoot), { configPath: 'config.mjs', sessionId, runId });
+  await startSessionFromConfig(new ProbefnRuntime(repoRoot, undefined, { configuration: 'command-line' }), { configPath: 'config.mjs', sessionId, runId });
 });
 
 afterAll(async () => {

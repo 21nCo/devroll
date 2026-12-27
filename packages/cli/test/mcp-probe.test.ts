@@ -1,11 +1,14 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { configDigest, defaultStateDir, trustProject } from "@devroll/dev/config";
 import { expect, it } from "vitest";
+import { loadIsolatedProbeConfig } from "../src/tools/probe-config-loader.js";
 
 const bin = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
 
@@ -72,9 +75,9 @@ it("keeps configuration output off stdio, checks links before evaluation, and fi
   await writeFile(path.join(outside, "linked-session.json"), "{}");
   await symlink(outside, path.join(cwd, ".artifacts", "session-state"), "junction");
 
+  const env = { ...process.env, XDG_STATE_HOME: path.join(root, "state") };
   const child = spawn(process.execPath, [bin, "mcp", "--stdio"], {
-    cwd, stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, XDG_STATE_HOME: path.join(root, "state") },
+    cwd, stdio: ["pipe", "pipe", "pipe"], env,
   });
   const exited = once(child, "close");
   void exited.catch(() => {});
@@ -82,7 +85,7 @@ it("keeps configuration output off stdio, checks links before evaluation, and fi
   child.stderr.setEncoding("utf8").on("data", text => { stderr += text; });
   const lines = createInterface({ input: child.stdout });
   const reader = lines[Symbol.asyncIterator]();
-  const watchdog = setTimeout(() => { child.kill("SIGTERM"); }, 12_000);
+  const watchdog = setTimeout(() => { child.kill("SIGTERM"); }, 17_000);
   let id = 0;
   function send(message: object) {
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
@@ -110,6 +113,19 @@ it("keeps configuration output off stdio, checks links before evaluation, and fi
         isError: true, structuredContent: { error: { code: "E_CONFIG_INVALID", message: expect.stringContaining("workspace") } },
       });
     }
+    const untrusted = {
+      isError: true, structuredContent: { error: {
+        code: "E_CONFIG_UNTRUSTED",
+        message: `Agent tools cannot use local.cjs until you trust it: project configuration can run code on this computer. Review the file, then run in ${cwd}: devroll mcp trust local.cjs`,
+      } },
+    };
+    expect(await call("session_start", { configPath: "local.cjs" })).toMatchObject(untrusted);
+    await expect(readFile(loads)).rejects.toMatchObject({ code: "ENOENT" });
+    const recorded = await promisify(execFile)(process.execPath, [bin, "mcp", "trust", "invalid-root.cjs", "local.cjs"], {
+      cwd, env, timeout: 5_000,
+    });
+    expect(recorded.stdout).toBe(`Trusted invalid-root.cjs for agent tools in ${cwd}.\nTrusted local.cjs for agent tools in ${cwd}.\nTrust ends when a file changes.\n`);
+
     expect(await call("session_start", { configPath: "local.cjs", extraField: true })).toMatchObject({
       isError: true, structuredContent: { error: { code: "E_MCP_INVALID_ARGS" } },
     });
@@ -140,6 +156,9 @@ it("keeps configuration output off stdio, checks links before evaluation, and fi
       isError: false, structuredContent: { ok: true, data: { sessionId: "test-session", runId: "test-run", artifactRoot: "probe-output/runs/test-run" } },
     });
     expect(await readFile(loads, "utf8")).toBe("loaded\nloaded\n");
+    await writeFile(path.join(cwd, "local.cjs"), noisyConfig + 'module.exports = { artifactRoot: "edited" };');
+    expect(await call("session_start", { configPath: "local.cjs" })).toMatchObject(untrusted);
+    expect(await readFile(loads, "utf8")).toBe("loaded\nloaded\n");
     expect(await call("session_list", { artifactRoot: "probe-output" })).toMatchObject({
       isError: false, structuredContent: { ok: true, data: { sessions: [{ sessionId: "test-session", status: "running" }] } },
     });
@@ -156,4 +175,22 @@ it("keeps configuration output off stdio, checks links before evaluation, and fi
     lines.close();
     await rm(root, { recursive: true, force: true });
   }
-}, 15_000);
+}, 20_000);
+
+it("refuses when config changes between its approved digest and the loader import", async () => {
+  const cwd = await realpath(await mkdtemp(path.join(tmpdir(), "devroll-probe-loader-")));
+  try {
+    const env = { ...process.env, XDG_STATE_HOME: path.join(cwd, "state") };
+    const config = path.join(cwd, "probe.config.cjs");
+    const effect = path.join(cwd, "evaluated");
+    await writeFile(config, "module.exports = {};");
+    const digest = await configDigest(config);
+    await trustProject(cwd, config, defaultStateDir(env), digest);
+    await writeFile(config, `require("node:fs").writeFileSync(${JSON.stringify(effect)}, "loaded"); module.exports = {};`);
+    await expect(loadIsolatedProbeConfig(cwd, config, digest, env, AbortSignal.timeout(5_000)))
+      .rejects.toMatchObject({ code: "E_CONFIG_UNTRUSTED" });
+    await expect(readFile(effect)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

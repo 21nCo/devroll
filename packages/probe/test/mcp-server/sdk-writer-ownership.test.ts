@@ -1,3 +1,4 @@
+import { trustConfig } from './trusted-fixture.js';
 import { createServer } from 'node:http';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
@@ -15,7 +16,9 @@ it.each(['stop', 'SIGKILL'] as const)('fences an independent raw writer until na
   await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(app.address() as { port: number }).port}`;
   await writeFile(path.join(root, 'config.mjs'), `export default ${JSON.stringify({ devServers: { app: { mode: 'attach', name: 'app', url } } })}`);
-  const transport = new StdioClientTransport({ command: process.execPath, args: [path.resolve('dist/mcp-server/index.js'), 'serve', '--stdio'], cwd: root, stderr: 'pipe' });
+  const env = await trustConfig(root);
+  const transport = new StdioClientTransport({ command: process.execPath, args: [path.resolve('dist/mcp-server/index.js'), 'serve', '--stdio'], cwd: root, stderr: 'pipe',
+    env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)) });
   let diagnostics = ''; transport.stderr?.on('data', chunk => { diagnostics += String(chunk); });
   const client = new Client({ name: 'native-sdk-fencing', version: '1' });
   const storage = path.resolve('dist/storage/index.js');

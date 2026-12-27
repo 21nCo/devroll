@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import path from "node:path";
+import { defaultStateDir, untrustedConfiguration } from "@devroll/dev/config";
+import type { ReviewCliOptions } from "@devroll/review/cli";
 import { defineTool } from "@devroll/tools";
 import { z } from "zod";
 import type { MountedTools } from "../contracts.js";
@@ -28,10 +32,9 @@ function revisionOptions(input: z.output<typeof preflightInput>): string[] {
 
 async function verifyReviewPaths(cwd: string, command: string, panel: boolean): Promise<void> {
   for (const directory of [".devroll/review", ".reviewfn"]) {
-    const filenames = ["config.json", "policy.json", "panel.json"];
-    if (command === "report") filenames.push(panel ? "output/panel-report.json" : "output/report.json");
-    for (const file of filenames) {
-      await workspacePath(cwd, `${directory}/${file}`, "Review file", { kind: "file", allowMissing: true });
+    if (command === "report") {
+      const report = panel ? "panel-report.json" : "report.json";
+      await workspacePath(cwd, `${directory}/output/${report}`, "Review file", { kind: "file", allowMissing: true });
     }
     if (command === "review" || command === "panel") {
       await workspacePath(cwd, `${directory}/output/artifacts`, "Review output", { kind: "directory", allowMissing: true });
@@ -63,7 +66,22 @@ export async function mountTools(context: ExecutorContext): Promise<MountedTools
           return jsonResult({ error: "REVIEWFN_CONFIG_INVALID", message: error.message }, true);
         }
         const { runReviewCli } = await import("@devroll/review/cli");
-        return executeJson(runReviewCli, name === "review" ? argv : [name, ...argv], cwd, env, extra.signal);
+        let checked: Promise<void> | undefined;
+        const checkConfiguration: NonNullable<ReviewCliOptions["checkConfiguration"]> = (_file, files) => checked ??= (async () => {
+          const message = await untrustedConfiguration(cwd, files.map(file => ({
+            path: file.canonicalPath ?? path.resolve(cwd, file.path),
+            digest: createHash("sha256").update(file.bytes).digest("hex"),
+            commit: file.commit,
+          })), defaultStateDir(env));
+          if (message) {
+            const { ReviewFnError } = await import("@devroll/review/core");
+            throw new ReviewFnError("REVIEWFN_CONFIG_UNTRUSTED", message);
+          }
+        })();
+        return executeJson(
+          (args, options) => runReviewCli(args, name === "report" ? options : { ...options, checkConfiguration }),
+          name === "review" ? argv : [name, ...argv], cwd, env, extra.signal,
+        );
       },
     });
   }

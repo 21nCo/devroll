@@ -6,6 +6,7 @@ import { serveMcpServer, type ServeMcpServerOptions } from './server.js';
 export const MCP_SERVER_PACKAGE_NAME = '@devroll/probe/mcp-server';
 
 export * from './server.js';
+export { loadIsolatedProbeConfig } from './config-loader.js';
 
 export async function runMcpCli(
   args: string[] = process.argv.slice(2),

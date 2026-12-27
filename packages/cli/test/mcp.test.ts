@@ -1,8 +1,9 @@
-import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
+import { defaultStateDir, trustProject } from "@devroll/dev/config";
 import type { ProbefnRuntime } from "@devroll/probe/mcp-server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { serveMcp } from "../src/mcp.js";
@@ -267,6 +268,23 @@ describe("unified MCP over stdio", () => {
     expect(await call("devroll_probe_session_list", { artifactRoot: "../" })).toMatchObject({
       isError: true, structuredContent: { error: { code: "E_CONFIG_INVALID" } },
     });
+  });
+
+  it("does not reuse another workspace's trust for the same canonical Probe config", async () => {
+    const parent = cwd;
+    cwd = path.join(parent, "nested");
+    await mkdir(cwd);
+    const config = path.join(cwd, "test config.cjs");
+    const effect = path.join(cwd, "evaluated");
+    await writeFile(config, `require("node:fs").writeFileSync(${JSON.stringify(effect)}, "loaded"); module.exports = {};`);
+    await trustProject(parent, config, defaultStateDir({ XDG_STATE_HOME: path.join(folder, "state") }));
+    await start();
+    expect(await call("devroll_probe_session_start", { configPath: "test config.cjs" })).toMatchObject({
+      isError: true, structuredContent: { error: {
+        code: "E_CONFIG_UNTRUSTED", message: `Agent tools cannot use test config.cjs until you trust it: project configuration can run code on this computer. Review the file, then run in ${cwd}: devroll mcp trust 'test config.cjs'`,
+      } },
+    });
+    await expect(readFile(effect)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("delivers request cancellation to Probe's registry-invalid callback", async () => {

@@ -1,3 +1,4 @@
+import { trustConfig } from './trusted-fixture.js';
 import { createServer } from 'node:http';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
@@ -16,11 +17,11 @@ async function fixture(html = form, maxArtifactBytes = 2 * 1024 * 1024) {
   const app = createServer((_req, res) => { res.setHeader('Content-Type', 'text/html'); res.end(html); });
   await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(app.address() as { port: number }).port}`;
-  const runtime = new ProbefnRuntime(root);
   await writeFile(path.join(root, 'config.mjs'), `export default ${JSON.stringify({
     projectName: 'flow', storageCaps: { maxArtifactBytes },
     devServers: { web: { mode: 'attach', name: 'web', url } }, deterministicDefaults: { networkIdleMs: 10 },
   })}`);
+  const runtime = new ProbefnRuntime(root, undefined, { env: await trustConfig(root) });
   await startSessionFromConfig(runtime, { configPath: 'config.mjs', sessionId: 'flow', runId: 'flow' });
   return {
     root, url, runtime,

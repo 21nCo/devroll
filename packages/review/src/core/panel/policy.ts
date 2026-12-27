@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 
 import { stableStringify } from "../canonical.js";
 import { isCommitId } from "../change.js";
 import { ReviewFnError } from "../errors.js";
-import { LEGACY_REVIEW_DIRECTORY, REVIEW_DIRECTORY, readReviewTreeFile, resolveReviewCommit, resolveReviewDirectory, reviewTreePath, type ReviewDirectory } from "../review-directory.js";
+import { LEGACY_REVIEW_DIRECTORY, REVIEW_DIRECTORY, readReviewTreeFile, resolveReviewCommit, reviewGit, resolveReviewDirectory, reviewTreePath, type ReviewDirectory } from "../review-directory.js";
 import { safeRead } from "../safe-files.js";
 import { gateWeakenings } from "./gate-policy.js";
 import { PANEL_DEFAULT_MAX_CONCURRENT_SLOTS, type PanelPolicy, type PanelSlot } from "./types.js";
@@ -125,12 +127,51 @@ export interface LoadedPanelPolicy {
   source: "base" | "base+repository" | "working-tree";
 }
 
+export interface ReviewConfigurationFile {
+  path: string;
+  text: string;
+  bytes: Buffer;
+  commit?: string;
+  canonicalPath?: string;
+}
+
+export type ReviewConfigurationCheck = (
+  file: ReviewConfigurationFile,
+  files: readonly ReviewConfigurationFile[],
+) => void | Promise<void>;
+
+export async function readReviewConfiguration(root: string, relative: string, maxBytes: number, commit?: string, signal?: AbortSignal): Promise<ReviewConfigurationFile | undefined> {
+  if (commit !== undefined) {
+    const text = await readReviewTreeFile(root, commit, relative, maxBytes, signal);
+    if (text === undefined) return undefined;
+    const bytes = Buffer.from(text);
+    if (text.includes("\uFFFD")) {
+      const blob = (await reviewGit(root, ["rev-parse", "--verify", "--end-of-options", `${commit}:${relative}`], signal)).trim();
+      const hash = createHash(blob.length === 64 ? "sha256" : "sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+      if (hash !== blob) throw new ReviewFnError("REVIEWFN_CONFIG_INVALID", `The review file ${relative} at ${commit} is not UTF-8.`);
+    }
+    return { path: relative, text, bytes, commit };
+  }
+  const workspace = await realpath(root);
+  const canonicalPath = await realpath(path.resolve(workspace, relative));
+  const contained = path.relative(workspace, canonicalPath);
+  if (contained === ".." || contained.startsWith(`..${path.sep}`) || path.isAbsolute(contained)) {
+    throw new ReviewFnError("REVIEWFN_CONFIG_INVALID", "Review file must stay inside the MCP workspace.");
+  }
+  const bytes = await safeRead(canonicalPath, maxBytes);
+  return { path: relative, text: bytes.toString("utf8"), bytes, canonicalPath };
+}
+
 /**
  * Load the panel policy. With `trustedFromBase` the base revision's copy is required, and a head copy that differs is
  * applied with `applyRepositoryPanelPolicy`, so a pull request cannot weaken the panel reviewing it. Otherwise the
  * working tree copy is used, as a local 0.1 run uses its working tree policy.
  */
 export async function loadPanelPolicy(options: PanelPolicyLoadOptions): Promise<LoadedPanelPolicy> {
+  return (await preparePanelPolicy(options)).parse();
+}
+
+export async function preparePanelPolicy(options: PanelPolicyLoadOptions, capture = false): Promise<{ files: ReviewConfigurationFile[]; parse(): Promise<LoadedPanelPolicy> }> {
   const { root, signal } = options;
   const explicit = options.path === undefined ? undefined : reviewTreePath(options.path);
   const pathIn = (directory: ReviewDirectory) => {
@@ -142,26 +183,44 @@ export async function loadPanelPolicy(options: PanelPolicyLoadOptions): Promise<
     const directory = options.directories?.working ?? await resolveReviewDirectory(root, undefined, signal);
     options.onDirectory?.(directory);
     const relative = pathIn(directory);
-    const bytes = await safeRead(path.resolve(root, relative), MAX_POLICY_BYTES);
-    return { policy: parsePanelPolicy(parseJson(bytes.toString("utf8"), relative)), source: "working-tree" };
+    const file = capture ? await readReviewConfiguration(root, relative, MAX_POLICY_BYTES) : undefined;
+    return { files: file ? [file] : [], async parse() {
+      const text = file?.text ?? (await safeRead(path.resolve(root, relative), MAX_POLICY_BYTES)).toString("utf8");
+      return { policy: parsePanelPolicy(parseJson(text, relative)), source: "working-tree" };
+    } };
   }
   const base = isCommitId(options.base) ? options.base : await resolveReviewCommit(root, options.base, signal);
   const head = options.head === options.base ? base : isCommitId(options.head) ? options.head : await resolveReviewCommit(root, options.head, signal);
   const baseDirectory = options.directories?.base ?? await resolveReviewDirectory(root, base, signal);
   options.onDirectory?.(baseDirectory);
   const basePath = pathIn(baseDirectory);
-  const trustedInput = await readPanelPolicyAtRevision(root, base, basePath, signal);
-  if (trustedInput === undefined) throw new ReviewFnError("REVIEWFN_CONFIG_INVALID", `The trusted base revision has no panel policy at ${basePath}.`);
-  const trusted = parsePanelPolicy(trustedInput);
-  const headDirectory = options.directories?.head ?? (base === head ? baseDirectory : await resolveReviewDirectory(root, head, signal));
-  options.onDirectory?.(headDirectory);
-  const headPath = basePath.startsWith(`${baseDirectory}/`)
-    ? `${headDirectory}/${basePath.slice(baseDirectory.length + 1)}`
-    : basePath;
-  const repositoryInput = await readPanelPolicyAtRevision(root, head, headPath, signal);
-  if (repositoryInput === undefined) return { policy: trusted, source: "base" };
-  // Canonical equality is meaningful only after the repository copy passes the closed policy schema.
-  const repository = parsePanelPolicy(repositoryInput);
-  if (stableStringify(repository) === stableStringify(trusted)) return { policy: trusted, source: "base" };
-  return { policy: applyValidatedRepositoryPanelPolicy(trusted, repository), source: "base+repository" };
+  const headPolicyPath = async () => {
+    const headDirectory = options.directories?.head ?? (base === head ? baseDirectory : await resolveReviewDirectory(root, head, signal));
+    options.onDirectory?.(headDirectory);
+    return basePath.startsWith(`${baseDirectory}/`)
+      ? `${headDirectory}/${basePath.slice(baseDirectory.length + 1)}` : basePath;
+  };
+  const missingBase = () => new ReviewFnError("REVIEWFN_CONFIG_INVALID", `The trusted base revision has no panel policy at ${basePath}.`);
+  const effective = (trusted: PanelPolicy, repositoryInput: unknown | undefined): LoadedPanelPolicy => {
+    if (repositoryInput === undefined) return { policy: trusted, source: "base" };
+    // Canonical equality is meaningful only after the repository copy passes the closed policy schema.
+    const repository = parsePanelPolicy(repositoryInput);
+    if (stableStringify(repository) === stableStringify(trusted)) return { policy: trusted, source: "base" };
+    return { policy: applyValidatedRepositoryPanelPolicy(trusted, repository), source: "base+repository" };
+  };
+  if (!capture) {
+    return { files: [], async parse() {
+      const input = await readPanelPolicyAtRevision(root, base, basePath, signal);
+      if (input === undefined) throw missingBase();
+      const trusted = parsePanelPolicy(input);
+      return effective(trusted, await readPanelPolicyAtRevision(root, head, await headPolicyPath(), signal));
+    } };
+  }
+  const baseFile = await readReviewConfiguration(root, basePath, MAX_POLICY_BYTES, base, signal);
+  if (!baseFile) throw missingBase();
+  const headFile = head === base ? undefined : await readReviewConfiguration(root, await headPolicyPath(), MAX_POLICY_BYTES, head, signal);
+  return { files: headFile ? [baseFile, headFile] : [baseFile], async parse() {
+    return effective(parsePanelPolicy(parseJson(baseFile.text, `${base}:${basePath}`)),
+      headFile && parseJson(headFile.text, `${head}:${headFile.path}`));
+  } };
 }

@@ -1,3 +1,4 @@
+import { trustConfig } from '../mcp-server/trusted-fixture.js';
 import { createServer } from 'node:http';
 import { ProbefnRuntime, startSessionFromConfig, createCheckpointFromSession, stopSession, openPage } from '../../src/mcp-server/index.js';
 import { mkdtemp, rm, stat, writeFile, readFile } from 'node:fs/promises';
@@ -58,9 +59,9 @@ it('keeps the public runtime owner after video cleanup failure and allows an exp
   const app = createServer((_req, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<body>Video ownership</body>'); });
   await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
   const address = app.address(); if (!address || typeof address === 'string') throw new Error('Missing fixture address');
-  const runtime = new ProbefnRuntime(root);
   const other = new ProbefnRuntime(root);
   await writeFile(path.join(root, 'config.mjs'), `export default ${JSON.stringify({ projectName: 'cleanup', devServers: { web: { mode: 'attach', name: 'web', url: `http://127.0.0.1:${address.port}` } }, deterministicDefaults: { networkIdleMs: 10 } })}`);
+  const runtime = new ProbefnRuntime(root, undefined, { env: await trustConfig(root) });
   try {
     await startSessionFromConfig(runtime, { configPath: 'config.mjs', sessionId: 'cleanup', runId: 'cleanup' });
     fault.enabled = true;
@@ -187,8 +188,9 @@ it('persists the public runtime trace receipt after scratch cleanup retries', as
   const app = createServer((_req, res) => res.end('<body>Trace ownership</body>'));
   await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
   const address = app.address(); if (!address || typeof address === 'string') throw new Error('Missing fixture address');
-  const runtime = new ProbefnRuntime(root), owner = { closed: false };
+  const owner = { closed: false };
   await writeFile(path.join(root, 'config.mjs'), `export default ${JSON.stringify({ devServers: { web: { mode: 'attach', name: 'web', url: `http://127.0.0.1:${address.port}` } }, deterministicDefaults: { networkIdleMs: 10 } })}`);
+  const runtime = new ProbefnRuntime(root, undefined, { env: await trustConfig(root) });
   try {
     await runtime.withTransport(owner, async () => {
       await startSessionFromConfig(runtime, { configPath: 'config.mjs', sessionId: 'cleanup', runId: 'cleanup' });

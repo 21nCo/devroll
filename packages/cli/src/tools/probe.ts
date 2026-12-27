@@ -1,3 +1,4 @@
+import { defaultStateDir, readWorkspaceConfiguration, untrustedConfiguration } from "@devroll/dev/config";
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -114,7 +115,7 @@ export async function mountTools(context: ExecutorContext): Promise<MountedTools
       return session;
     }
   }
-  const runtime = new WorkspaceProbeRuntime(cwd);
+  const runtime = new WorkspaceProbeRuntime(cwd, undefined, { env });
   const owner: RuntimeTransportContext = { closed: false };
   function withOwner(execute: () => Promise<McpToolResponse>): Promise<ToolResult> {
     // Probe's named envelope interfaces also satisfy MCP's structured JSON object shape.
@@ -149,8 +150,10 @@ export async function mountTools(context: ExecutorContext): Promise<MountedTools
               ? { ...args, url: await verifyFileUrl(cwd, data.url) }
               : args;
             if (typeof data.configPath === "string") {
-              const filename = await workspacePath(cwd, data.configPath, "configPath", { kind: "file" });
-              const config = await loadIsolatedProbeConfig(cwd, filename, env, signal);
+              const { path: filename, digest } = await readWorkspaceConfiguration(cwd, data.configPath, "configPath");
+              const message = await untrustedConfiguration(cwd, [{ path: filename, digest }], defaultStateDir(env));
+              if (message) throw createProbefnError({ code: "E_CONFIG_UNTRUSTED", message });
+              const config = await loadIsolatedProbeConfig(cwd, filename, digest, env, signal);
               await validateConfigPaths(cwd, config);
               signal.throwIfAborted();
               return checkedConfig.run({ filename: data.configPath, config }, () => runtime.callTool(tool.name, verified, signal));

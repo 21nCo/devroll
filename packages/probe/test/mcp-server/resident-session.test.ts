@@ -1,3 +1,4 @@
+import { trustConfig } from './trusted-fixture.js';
 import { createServer } from 'node:http';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -16,7 +17,7 @@ it('keeps a transport-owned live page across separate MCP calls and fences anoth
   await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(app.address() as { port: number }).port}`;
   await writeFile(path.join(root, 'config.mjs'), `export default ${JSON.stringify({ devServers: { app: { mode: 'attach', name: 'app', url } }, deterministicDefaults: { networkIdleMs: 10 } })}`);
-  const runtime = new ProbefnRuntime(root);
+  const runtime = new ProbefnRuntime(root, undefined, { env: await trustConfig(root) });
   const server = new ProbefnMcpServer(runtime);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const serving = server.serveTransport(serverTransport);
@@ -57,7 +58,7 @@ it('isolates connection ownership and closes only the departing client browser',
   await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(app.address() as { port: number }).port}`;
   await writeFile(path.join(root, 'config.mjs'), `export default ${JSON.stringify({ devServers: { app: { mode: 'attach', name: 'app', url } }, deterministicDefaults: { networkIdleMs: 10 } })}`);
-  const runtime = new ProbefnRuntime(root);
+  const runtime = new ProbefnRuntime(root, undefined, { env: await trustConfig(root) });
   const server = new ProbefnMcpServer(runtime);
   const clients: Client[] = [];
   const servings: Promise<void>[] = [];
@@ -108,7 +109,7 @@ it('cancels a real stalled navigation and joins browser cleanup on transport clo
   await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(app.address() as { port: number }).port}`;
   await writeFile(path.join(root, 'config.mjs'), `export default ${JSON.stringify({ devServers: { app: { mode: 'attach', name: 'app', url } }, deterministicDefaults: { networkIdleMs: 10 } })}`);
-  const runtime = new ProbefnRuntime(root);
+  const runtime = new ProbefnRuntime(root, undefined, { env: await trustConfig(root) });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const serving = new ProbefnMcpServer(runtime).serveTransport(serverTransport);
   const client = new Client({ name: 'cancel-acceptance', version: '1' });
@@ -142,7 +143,8 @@ it('reports pending cleanup without releasing authority while browser close is h
   await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(app.address() as { port: number }).port}`;
   await writeFile(path.join(root, 'config.mjs'), `export default ${JSON.stringify({ devServers: { app: { mode: 'attach', name: 'app', url } }, deterministicDefaults: { networkIdleMs: 10 } })}`);
-  const runtime = new ProbefnRuntime(root, undefined, { cleanupTimeoutMs: 100 });
+  const env = await trustConfig(root);
+  const runtime = new ProbefnRuntime(root, undefined, { cleanupTimeoutMs: 100, env });
   const owner = { closed: false };
   let release!: () => void;
   const hold = new Promise<void>(resolve => { release = resolve; });
@@ -202,7 +204,7 @@ it('cleans the dev-server owner after session-state initialization fails', async
   await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(app.address() as { port: number }).port}`;
   await writeFile(path.join(root, 'config.mjs'), `export default ${JSON.stringify({ devServers: { app: { mode: 'attach', name: 'app', url } } })}`);
-  const runtime = new ProbefnRuntime(root);
+  const runtime = new ProbefnRuntime(root, undefined, { env: await trustConfig(root) });
   const transport = { closed: false };
   const failure = vi.spyOn(SessionManager.prototype, 'initialize').mockRejectedValueOnce(new Error('state storage failed'));
   try {

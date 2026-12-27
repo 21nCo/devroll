@@ -35,7 +35,9 @@ Artifact-only export writes a full report and returns its path, trace reference,
 
 ## MCP and SDK
 
-Start `devroll mcp` from a trusted project to use `devroll_probe_*` tools. The compatibility command `devroll probe mcp serve --stdio` retains the old `probefn_*` tools. Use a resident MCP session when a configured server must stay owned across calls. For a sequence of independent CLI commands, use a server that you run separately and the default artifact store.
+Start `devroll mcp` from your project to use `devroll_probe_*` tools. The compatibility command `devroll probe mcp serve --stdio` retains the old `probefn_*` tools. Both servers require recorded trust for Probe configuration, including over TCP. Review the config, then run `devroll mcp trust devroll.probe.config.ts` in the server's starting directory. Record trust again after edits. Flow files and plain Probe commands need no trust record.
+
+Use a resident MCP session when a configured server must stay owned across calls. For a sequence of independent CLI commands, use a server that you run separately and the default artifact store.
 
 Install `@devroll/probe` to use the SDK. Import `defineConfig` from `@devroll/probe/contracts`, persisted readers from `@devroll/probe/core`, and the runtime from `@devroll/probe/mcp-server`. Browser binaries are installed explicitly.
 

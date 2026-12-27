@@ -123,25 +123,32 @@ async function withTrustLock<T>(stateDir: string, action: () => Promise<T>): Pro
 export async function readTrustedManifest(root: string, configPath: string, stateDir = defaultStateDir()): Promise<{ bytes: Buffer; digest: string }> {
   const bytes = await readFile(configPath);
   const digest = createHash("sha256").update(bytes).digest("hex");
-  const state = await readTrust(path.join(stateDir, "trust.json"));
-  if (!state.records.some((record) => record.root === root && record.configPath === configPath && record.digest === digest)) {
+  if (!await isProjectDigestTrusted(root, configPath, digest, stateDir)) {
     throw new Error(`DevFn manifest is not trusted: ${configPath}`);
   }
   return { bytes, digest };
 }
 
 export async function isProjectTrusted(root: string, configPath: string, stateDir = defaultStateDir()): Promise<boolean> {
-  const digest = await configDigest(configPath);
-  const state = await readTrust(path.join(stateDir, "trust.json"));
-  return state.records.some((record) => record.root === root && record.configPath === configPath && record.digest === digest);
+  return isProjectDigestTrusted(root, configPath, await configDigest(configPath), stateDir);
 }
 
-export async function trustProject(root: string, configPath: string, stateDir = defaultStateDir()): Promise<void> {
+export async function isProjectDigestTrusted(root: string, configPath: string, digest: string, stateDir = defaultStateDir()): Promise<boolean> {
+  const [trusted] = await matchProjectDigests(root, [{ path: configPath, digest }], stateDir);
+  return trusted;
+}
+
+export async function matchProjectDigests(root: string, files: readonly { path: string; digest: string }[], stateDir: string): Promise<boolean[]> {
+  const state = await readTrust(path.join(stateDir, "trust.json"));
+  return files.map(file => state.records.some(record => record?.root === root && record.configPath === file.path && record.digest === file.digest));
+}
+
+export async function trustProject(root: string, configPath: string, stateDir = defaultStateDir(), checkedDigest?: string): Promise<void> {
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   await withTrustLock(stateDir, async () => {
     const filePath = path.join(stateDir, "trust.json");
     const state = await readTrust(filePath);
-    const digest = await configDigest(configPath);
+    const digest = checkedDigest ?? await configDigest(configPath);
     const next: TrustState = {
       version: 1,
       records: [

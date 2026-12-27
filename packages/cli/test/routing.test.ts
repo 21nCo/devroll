@@ -111,7 +111,7 @@ describe("Devroll routing", () => {
     const { context } = output();
     expect(await run(["probe", ...args], context)).toBe(2);
     expect(executeCli).toHaveBeenCalledExactlyOnceWith(args, {
-      repoRoot: cwd, io: { stdout: context.stdout, stderr: context.stderr }, signal,
+      repoRoot: cwd, env, io: { stdout: context.stdout, stderr: context.stderr }, signal,
     });
   });
 
@@ -201,7 +201,7 @@ Usage: devroll <command> [options]
   probe    Run browser flows and inspect captured evidence
   review   Review a change locally or gate it in CI
   list     List Devroll products
-  mcp      Serve Devroll tools over stdio
+  mcp      Serve Devroll tools over stdio or record configuration trust
 
 Run devroll <command> --help for options.
 `;
@@ -217,7 +217,8 @@ Run devroll <command> --help for options.
     { args: ["--version", "--json"], expected: '{"ok":true,"version":"0.1.0"}\n' },
     { args: ["list"], expected: "Diffpanel  preview  diffpanel\nIterbar    preview  iterbar\n" },
     { args: ["list", "--help"], expected: "Usage: devroll list [--json]\n" },
-    { args: ["mcp", "--help"], expected: "Usage: devroll mcp [--stdio]\n" },
+    { args: ["mcp", "--help"], expected: "Usage: devroll mcp [--stdio]\n       devroll mcp trust FILE...\n" },
+    { args: ["mcp", "trust", "--help"], expected: "Usage: devroll mcp trust FILE...\n" },
     { args: ["version", "--help"], expected: "Usage: devroll version [--json]\n" },
   ])("prints shell output for $args", async ({ args, expected }) => {
     const { context, stdout, stderr } = output();

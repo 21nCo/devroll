@@ -2,6 +2,7 @@ import { createErrorEnvelope, type ErrorEnvelope, type JsonObject } from './enve
 
 export const ERROR_CODES = [
   'E_CONFIG_INVALID',
+  'E_CONFIG_UNTRUSTED',
   'E_ASSERTION_FAILED',
   'E_SESSION_NOT_FOUND',
   'E_SESSION_START_CANCELLED',

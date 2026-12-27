@@ -1,3 +1,4 @@
+import { trustConfig } from './trusted-fixture.js';
 import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,7 +12,7 @@ it.each([false, true])('finalizes rejected event capture as failed, even if prev
   await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
   const address = app.address(); if (!address || typeof address === 'string') throw new Error('Missing HTTP listener');
   await writeFile(path.join(root, 'config.mjs'), `export default ${JSON.stringify({ devServers: { app: { mode: 'attach', name: 'app', url: `http://127.0.0.1:${address.port}` } } })}`);
-  const runtime = new ProbefnRuntime(root);
+  const runtime = new ProbefnRuntime(root, undefined, { env: await trustConfig(root) });
   const owner = { closed: false };
   try {
     await runtime.withTransport(owner, async () => {

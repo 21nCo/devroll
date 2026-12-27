@@ -1,10 +1,11 @@
+import { configEnvironment, trustConfig } from './trusted-fixture.js';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { connect } from 'node:net';
 import type { EventEmitter } from 'node:events';
 import path from 'node:path';
 import os from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createProbefnError, validateConfig } from '../../src/contracts/index.js';
+import { createProbefnError } from '../../src/contracts/index.js';
 import { SessionManager } from '../../src/core/index.js';
 import { ArtifactStore } from '../../src/storage/index.js';
 import { DevServerManager } from '../../src/dev-server/index.js';
@@ -35,7 +36,7 @@ async function spawnFixture() {
       url: 'http://127.0.0.1:0', readyPattern: 'Local:\\s+(https?:\\/\\/[^\\s]+)', timeoutMs: 10_000, envAllowlist: [] } },
     deterministicDefaults: { networkIdleMs: 10 },
   })}`);
-  const runtime = new ProbefnRuntime(root);
+  const runtime = new ProbefnRuntime(root, undefined, { env: await trustConfig(root) });
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   return { root, runtime };
 }
@@ -47,8 +48,9 @@ async function reachable(url: string): Promise<boolean> {
 it('loads the configured session once per MCP request through the runtime', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'probe-request-config-'));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
-  const runtime = new ProbefnRuntime(root);
-  const load = vi.spyOn(runtime, 'loadConfiguration').mockResolvedValue(validateConfig({ artifactRoot: 'test-artifacts' }));
+  await writeFile(path.join(root, 'test-config.cjs'), 'module.exports = { artifactRoot: "test-artifacts" };');
+  const runtime = new ProbefnRuntime(root, undefined, { env: await trustConfig(root, 'test-config.cjs') });
+  const load = vi.spyOn(runtime, 'loadConfiguration');
   const owner = { closed: false };
   try {
     for (const sessionId of ['test-first', 'test-second']) {
@@ -261,7 +263,7 @@ it('retries stopping a dev server whose start failed before any session state wa
   const url = (JSON.parse(await readFile(manifestPath, 'utf8')) as { devServer?: { resolvedUrl?: string } }).devServer?.resolvedUrl;
   if (url) expect(await reachable(url)).toBe(true);
   // Still owned: another runtime cannot take the session.
-  await expect(startSessionFromConfig(new ProbefnRuntime(root), { configPath: 'config.mjs', sessionId: 'stateless', runId: 'stateless' })).rejects.toMatchObject({ code: 'E_SESSION_ALREADY_RUNNING' });
+  await expect(startSessionFromConfig(new ProbefnRuntime(root, undefined, { env: configEnvironment(root) }), { configPath: 'config.mjs', sessionId: 'stateless', runId: 'stateless' })).rejects.toMatchObject({ code: 'E_SESSION_ALREADY_RUNNING' });
 
   expect((await stopSession(runtime, 'stateless')).ok).toBe(true);
   if (url) expect(await reachable(url)).toBe(false);
@@ -289,7 +291,7 @@ async function cappedFixture(fillBeforeReady: boolean) {
     devServers: { web: { mode: 'spawn', name: 'web', command: `${process.execPath} server.mjs`, cwd: '.',
       url: 'http://127.0.0.1:0', readyPattern: 'Local:\\s+(https?:\\/\\/[^\\s]+)', timeoutMs: 10_000, envAllowlist: [] } },
   })}`);
-  return { root, runtime: new ProbefnRuntime(root) };
+  return { root, runtime: new ProbefnRuntime(root, undefined, { env: await trustConfig(root) }) };
 }
 
 async function readStatus(root: string, relative: string): Promise<{ status: string; endedAt?: string }> {
@@ -329,7 +331,7 @@ it('stops a session whose dev-server output filled the run cap and records that 
   // so the refusal comes from the used-up cap and does not depend on how fast the server fills it. It prints nothing
   // after that, so a reset quota could not be refused by later output.
   await writeFile(path.join(root, 'server.mjs'), cappedServerSource(5, false));
-  await expect(startSessionFromConfig(new ProbefnRuntime(root), { configPath: 'config.mjs', sessionId: 'full', runId: 'full' }))
+  await expect(startSessionFromConfig(new ProbefnRuntime(root, undefined, { env: configEnvironment(root) }), { configPath: 'config.mjs', sessionId: 'full', runId: 'full' }))
     .rejects.toMatchObject({ code: 'E_STORAGE_CAP_EXCEEDED' });
 });
 
@@ -351,6 +353,7 @@ it('keeps derived and explicit run ids within the shared identifier limit', asyn
   const config = await readFile(path.join(root, 'config.mjs'), 'utf8');
   await writeFile(path.join(root, 'long.mjs'), config.replace('"projectName":"lifecycle"', `"projectName":"${'very-long-project-name-'.repeat(9)}"`));
 
+  await trustConfig(root, 'long.mjs');
   const started = await startSessionFromConfig(runtime, { configPath: 'long.mjs' });
   expect(started.ok).toBe(true);
   const { sessionId, runId } = (started as unknown as { data: { sessionId: string; runId: string } }).data;

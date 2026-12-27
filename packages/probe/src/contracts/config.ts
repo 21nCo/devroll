@@ -120,6 +120,7 @@ export type ProbefnConfig = z.infer<typeof probefnConfigSchema>;
 
 export interface LoadConfigOptions {
   cwd?: string;
+  source?: string;
 }
 
 export function defineConfig(config: ProbefnConfig): ProbefnConfig {
@@ -143,7 +144,7 @@ export async function loadConfig(
   const cwd = options.cwd ?? process.cwd();
   const absoluteConfigPath = path.resolve(cwd, configPath);
 
-  if (!existsSync(absoluteConfigPath)) {
+  if (options.source === undefined && !existsSync(absoluteConfigPath)) {
     throw createProbefnError({
       code: 'E_CONFIG_INVALID',
       message: `Config file ${configPath} does not exist.`,
@@ -156,12 +157,19 @@ export async function loadConfig(
 
   const jiti = createJiti(import.meta.url, {
     moduleCache: false,
+    ...(options.source === undefined ? {} : { fsCache: false }),
   });
 
   let loadedModule: unknown;
 
   try {
-    loadedModule = await jiti.import(absoluteConfigPath);
+    if (options.source === undefined) {
+      loadedModule = await jiti.import(absoluteConfigPath);
+    } else if (path.extname(absoluteConfigPath) === '.json') {
+      loadedModule = { default: JSON.parse(options.source) as unknown };
+    } else {
+      loadedModule = await jiti.evalModule(options.source, { filename: absoluteConfigPath, forceTranspile: true, async: true });
+    }
   } catch (error) {
     throw createProbefnError({
       code: 'E_CONFIG_INVALID',

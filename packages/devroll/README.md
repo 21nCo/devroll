@@ -183,7 +183,7 @@ The Action installs `@devroll/cli` outside the checkout with install scripts dis
 
 ## MCP setup
 
-Run registration from the trusted project you intend to use. Set the client's server working directory to that project or launch the client from it.
+Run registration from the project you intend to use. Set the client's server working directory to that project or launch the client from it.
 
 ```sh
 claude mcp add devroll -- npx -y devroll mcp
@@ -192,7 +192,11 @@ codex mcp add devroll -- npx -y devroll mcp
 
 `devroll mcp` serves tools over stdio. Clients can discover the catalog, development, Probe, and Review tools with `tools/list`. For example, call `devroll_ps` with `{}` or `devroll_probe_run_flow` with `{"sessionId":"sess_example","file":"flows/checkout.yaml"}`.
 
-The server binds to its starting directory. Explicit tool paths must resolve inside that workspace. Dev manifests require prior trust, and Probe config files execute local project code. Use MCP with trusted workspaces. Granting trust, installing browsers, setting up HTTPS, opening public tunnels, and publishing reviews are CLI operations.
+The server binds to its starting directory. Explicit tool paths must resolve inside that workspace. Agent tools require recorded trust for Dev manifests and for the exact Probe and Review configuration they use.
+
+Review the files, then run `devroll mcp trust FILE...` from the server's starting directory. Edits require trust again. Trust covers the file you name, not the files it imports, so read those too. Review runs that use configuration from a base commit check the contents at that commit. The Probe-only MCP server uses the same record over stdio and TCP. Plain `devroll probe` and `devroll review` commands need no trust record. Flow files and saved reports need no trust.
+
+Only the CLI can record trust, install browsers, set up HTTPS, open public tunnels, and publish reviews.
 
 ## Configuration and state
 

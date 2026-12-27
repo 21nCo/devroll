@@ -6,6 +6,7 @@ export const group: CommandGroup = {
     const { executeCli } = await import("@devroll/probe/cli");
     return executeCli([...argv], {
       repoRoot: context.cwd,
+      env: context.env,
       io: { stdout: context.stdout, stderr: context.stderr },
       signal: context.signal,
     });

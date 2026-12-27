@@ -74,6 +74,7 @@ export async function executeCli(
   args: string[] = process.argv.slice(2),
   options: {
     repoRoot?: string;
+    env?: NodeJS.ProcessEnv;
     io?: CliIo;
     signal?: AbortSignal;
   } = {},
@@ -83,7 +84,6 @@ export async function executeCli(
     stdout: process.stdout,
     stderr: process.stderr,
   };
-  const runtime = new ProbefnRuntime(repoRoot);
   const json = args.includes('--json');
 
   try {
@@ -97,16 +97,16 @@ export async function executeCli(
     }
 
     if (args[0] === 'mcp') {
-      await runMcpCli(args.slice(1), { repoRoot, io, ...(options.signal ? { signal: options.signal } : {}) });
+      await runMcpCli(args.slice(1), { repoRoot, io, env: options.env ?? process.env, ...(options.signal ? { signal: options.signal } : {}) });
       return 0;
     }
 
     const context: CliCommandContext = {
       repoRoot,
-      runtime,
+      runtime: new ProbefnRuntime(repoRoot, undefined, { configuration: 'command-line' }),
     };
 
-    const result = await runtime.withRequestSignal(options.signal, () => dispatchCommand(args, context));
+    const result = await context.runtime.withRequestSignal(options.signal, () => dispatchCommand(args, context));
 
     if (json) {
       const target = result.envelope.ok ? io.stdout : io.stderr;

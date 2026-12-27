@@ -8,8 +8,9 @@ import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, readFile, realpath } from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { createReadStream, realpathSync } from 'node:fs';
 import { z, type ZodType } from 'zod';
+import { defaultStateDir, readWorkspaceConfiguration, untrustedConfiguration } from '@devroll/dev/config';
 import YAML from 'yaml';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
@@ -84,6 +85,7 @@ import {
   type FlowEventPositions,
 } from './flow-expect.js';
 import { isMissingPath } from '../storage/contained-read.js';
+import { loadIsolatedProbeConfig } from './config-loader.js';
 
 const SERVER_VERSION = '0.0.0';
 const MCP_SERVER_INFO = {
@@ -97,6 +99,7 @@ export interface ServeMcpServerOptions {
   repoRoot: string;
   transport: 'stdio' | 'tcp';
   tcpPort?: number;
+  env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   io?: { stdout: NodeJS.WritableStream; stderr: NodeJS.WritableStream };
 }
@@ -182,10 +185,16 @@ interface RuntimeSessionOwner {
   };
 }
 
-export interface ProbefnRuntimeOptions { cleanupTimeoutMs?: number }
+export interface ProbefnRuntimeOptions {
+  cleanupTimeoutMs?: number;
+  configuration?: 'command-line';
+  env?: NodeJS.ProcessEnv;
+}
 
 export class ProbefnRuntime {
   private readonly cleanupTimeoutMs: number;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly configurationRoot: string | undefined;
   private readonly transportCleanup = new Map<RuntimeTransportContext, Promise<void>>();
 
   public async awaitCleanup<T>(task: Promise<T>): Promise<T> {
@@ -504,6 +513,8 @@ export class ProbefnRuntime {
     if (!Number.isSafeInteger(cleanupTimeoutMs) || cleanupTimeoutMs < 1 || cleanupTimeoutMs > 300000) throw new TypeError('cleanupTimeoutMs must be an integer from 1 through 300000.');
     this.cleanupTimeoutMs = cleanupTimeoutMs;
     this.repoRoot = repoRoot;
+    this.env = { ...(options.env ?? process.env) };
+    this.configurationRoot = options.configuration === 'command-line' ? undefined : realpathSync(repoRoot);
     this.now = now;
   }
 
@@ -559,8 +570,15 @@ export class ProbefnRuntime {
     return this.repoRoot;
   }
 
-  public loadConfiguration(filename: string): Promise<ProbefnConfig> {
-    return loadConfig(filename, { cwd: this.getRepoRoot() });
+  public async loadConfiguration(filename: string): Promise<ProbefnConfig> {
+    const root = this.configurationRoot;
+    if (root === undefined) return loadConfig(filename, { cwd: this.repoRoot });
+    const { path: canonical, digest } = await readWorkspaceConfiguration(root, filename, 'configPath').catch(error => {
+      throw createProbefnError({ code: 'E_CONFIG_INVALID', message: error.message });
+    });
+    const message = await untrustedConfiguration(root, [{ path: canonical, digest }], defaultStateDir(this.env));
+    if (message) throw createProbefnError({ code: 'E_CONFIG_UNTRUSTED', message });
+    return loadIsolatedProbeConfig(root, canonical, digest, this.env, this.operationSignal());
   }
 
   public loadBrowserFlow(filename: string): Promise<BrowserFlow> {
@@ -840,7 +858,7 @@ export class ProbefnRuntime {
 }
 
 export async function serveMcpServer(options: ServeMcpServerOptions): Promise<void> {
-  const runtime = new ProbefnRuntime(options.repoRoot);
+  const runtime = new ProbefnRuntime(await realpath(options.repoRoot), undefined, { env: options.env ?? process.env });
   const server = new ProbefnMcpServer(runtime);
   const toolNames = server.listTools().map((tool) => tool.name);
   const stderr = options.io?.stderr ?? process.stderr;

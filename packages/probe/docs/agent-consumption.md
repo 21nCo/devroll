@@ -42,7 +42,9 @@ Start the server from the repository root:
 devroll mcp
 ```
 
-The compatibility server is `devroll probe mcp serve --stdio`. It serves the older `probefn_*` names.
+The compatibility server is `devroll probe mcp serve --stdio`. It serves the older `probefn_*` names. Both servers require trust for the exact Probe config inside the folder where the server started. This applies over stdio and TCP.
+
+Review the config, then run `devroll mcp trust devroll.probe.config.ts` from that folder. Record trust again after edits. Trust does not cover files the config imports, so read those too. Plain Probe commands, flow files, and tools that read saved evidence need no trust record.
 
 ## MCP tools
 

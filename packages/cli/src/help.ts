@@ -2,7 +2,8 @@ export const commandHelp = {
   help: "Usage: devroll help [--json]\n",
   version: "Usage: devroll version [--json]\n",
   list: "Usage: devroll list [--json]\n",
-  mcp: "Usage: devroll mcp [--stdio]\n",
+  mcp: "Usage: devroll mcp [--stdio]\n       devroll mcp trust FILE...\n",
+  mcpTrust: "Usage: devroll mcp trust FILE...\n",
 };
 
 export function help(version: string): string {
@@ -19,7 +20,7 @@ Usage: devroll <command> [options]
   probe    Run browser flows and inspect captured evidence
   review   Review a change locally or gate it in CI
   list     List Devroll products
-  mcp      Serve Devroll tools over stdio
+  mcp      Serve Devroll tools over stdio or record configuration trust
 
 Run devroll <command> --help for options.
 `;

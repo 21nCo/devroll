@@ -4,6 +4,7 @@ import path from "node:path";
 import { safeDirectory, DEFAULT_CONFIG, DEFAULT_POLICY, parsePanelPolicy, validateConfig, validatePolicy, type PanelPolicy, type ReviewFnConfig, type ReviewPolicy } from "../core/index.js";
 
 import { isCommitId } from "../core/change.js";
+import { readReviewConfiguration, type ReviewConfigurationFile } from "../core/panel/policy.js";
 import { LEGACY_REVIEW_DIRECTORY, REVIEW_DIRECTORY, readReviewTreeFile, resolveReviewCommit, resolveReviewDirectory, reviewPathExists } from "../core/review-directory.js";
 
 export async function loadConfig(file: string): Promise<ReviewFnConfig> {
@@ -28,6 +29,13 @@ export async function loadTrustedConfigFromBase(root: string, commit: string, re
 
 export async function loadTrustedPolicyFromBase(root: string, commit: string, relative?: string, signal?: AbortSignal): Promise<ReviewPolicy> {
   return validatePolicy(await trustedJson(root, commit, "policy.json", relative, signal));
+}
+
+export async function readRunConfigurationFile(root: string, file: string, commit?: string, signal?: AbortSignal): Promise<ReviewConfigurationFile> {
+  const relative = commit === undefined ? path.relative(root, path.resolve(root, file)).split(path.sep).join("/") : file;
+  const source = await readReviewConfiguration(root, relative, 5_000_000, commit, signal);
+  if (!source) throw new Error(`Trusted base configuration is missing ${file}.`);
+  return source;
 }
 
 async function refuseExisting(root: string, names: string[]): Promise<void> {

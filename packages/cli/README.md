@@ -9,4 +9,6 @@ npm install --global @devroll/cli
 devroll --help
 ```
 
+Run `devroll mcp` to serve the tools over stdio. From the server's starting directory, review project configuration and run `devroll mcp trust FILE...`. Trust applies to the exact contents. Record it again after edits.
+
 For setup, command examples, and the pull request Action, see the [Devroll README](https://www.npmjs.com/package/devroll). In CI, install the exact CLI version or use the pinned Action.

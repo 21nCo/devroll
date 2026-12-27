@@ -9,6 +9,7 @@ import {
   type ArtifactStore, type CodeAnchor, type ContextAdapter, type ExecutionAdapter, type PanelHarnessAdapter, type PanelPolicy, type PanelReport, type ReviewFnConfig, type ReviewPolicy, type ReviewReport,
 } from "../core/index.js";
 import { isCommitId } from "../core/change.js";
+import { preparePanelPolicy, type PanelPolicyLoadOptions, type ReviewConfigurationCheck } from "../core/panel/policy.js";
 import { GitSourceControlAdapter } from "../github/index.js";
 import { LEGACY_REVIEW_DIRECTORY, REVIEW_DIRECTORY, resolveReviewDirectory, reviewPathExists, reviewTreePath, type ReviewDirectory } from "../core/review-directory.js";
 import { decideGate, gateExit, type LiveReview } from "../gate.js";
@@ -19,7 +20,7 @@ import { createReviewSnapshot, freezeReview, removeSnapshot, resolveCommit, revi
 export { optional, parseArguments, required, type Arguments, type Flags } from "./arguments.js";
 export { createReviewSnapshot, resolveCommit, type ReviewSnapshot } from "./snapshot.js";
 
-import { loadConfig, loadPolicy, loadTrustedConfigFromBase, loadTrustedPolicyFromBase } from "./config.js";
+import { loadConfig, loadPolicy, loadTrustedConfigFromBase, loadTrustedPolicyFromBase, readRunConfigurationFile } from "./config.js";
 import { LocalIsolatedExecutionAdapter } from "./execution.js";
 
 export function trustedFromBase(flags: Flags, environment: NodeJS.ProcessEnv = process.env): boolean {
@@ -37,7 +38,7 @@ export function reviewDirectoryNotice(stderr: (text: string) => void): (director
 }
 
 /** Load both files from the directory selected for their tree. */
-export async function loadRunConfiguration(root: string, base: string, flags: Flags, environment: NodeJS.ProcessEnv = process.env, directory?: ReviewDirectory, signal?: AbortSignal): Promise<{ config: ReviewFnConfig; policy: ReviewPolicy }> {
+export async function loadRunConfiguration(root: string, base: string, flags: Flags, environment: NodeJS.ProcessEnv = process.env, directory?: ReviewDirectory, signal?: AbortSignal, checkConfiguration?: ReviewConfigurationCheck, panel?: PanelPolicyLoadOptions): Promise<{ config: ReviewFnConfig; policy: ReviewPolicy; panelPolicy?: PanelPolicy }> {
   const trusted = trustedFromBase(flags, environment);
   const commit = trusted && !isCommitId(base) ? await resolveCommit(root, base, signal) : base;
   const selected = directory ?? await resolveReviewDirectory(root, trusted ? commit : undefined, signal);
@@ -51,10 +52,25 @@ export async function loadRunConfiguration(root: string, base: string, flags: Fl
   };
   const configRelative = file("config");
   const policyRelative = file("policy");
-  const config = trusted ? await loadTrustedConfigFromBase(root, commit, configRelative, signal) : await loadConfig(path.resolve(root, configRelative));
-  const policy = trusted ? await loadTrustedPolicyFromBase(root, commit, policyRelative, signal) : await loadPolicy(path.resolve(root, policyRelative));
+  let config: ReviewFnConfig;
+  let policy: ReviewPolicy;
+  let panelPolicy: PanelPolicy | undefined;
+  if (checkConfiguration) {
+    const revision = trusted ? commit : undefined;
+    const configFile = await readRunConfigurationFile(root, configRelative, revision, signal);
+    const policyFile = await readRunConfigurationFile(root, policyRelative, revision, signal);
+    const snapshot = panel && await preparePanelPolicy(panel, true);
+    const files = [configFile, policyFile, ...(snapshot?.files ?? [])];
+    for (const file of files) await checkConfiguration(file, files);
+    config = validateConfig(JSON.parse(configFile.text));
+    policy = validatePolicy(JSON.parse(policyFile.text));
+    if (snapshot) panelPolicy = (await snapshot.parse()).policy;
+  } else {
+    config = trusted ? await loadTrustedConfigFromBase(root, commit, configRelative, signal) : await loadConfig(path.resolve(root, configRelative));
+    policy = trusted ? await loadTrustedPolicyFromBase(root, commit, policyRelative, signal) : await loadPolicy(path.resolve(root, policyRelative));
+  }
   if (config.output.mode !== policy.mode) throw new Error(`Configuration output mode ${config.output.mode} does not match trusted policy mode ${policy.mode}.`);
-  return { config: validateConfig(config), policy: validatePolicy(policy) };
+  return { config: validateConfig(config), policy: validatePolicy(policy), ...(panelPolicy ? { panelPolicy } : {}) };
 }
 
 /**
@@ -165,6 +181,7 @@ export interface PanelCommandDependencies {
   /** Aborting it cancels the run (exit 4). */
   signal?: AbortSignal;
   environment?: NodeJS.ProcessEnv;
+  checkConfiguration?: ReviewConfigurationCheck;
   stdout?: (text: string) => void;
   stderr?: (text: string) => void;
   /** Removes the run's private snapshot directory; a retried recursive `rm` by default. */
@@ -305,10 +322,11 @@ export async function runPanelCommand(flags: Flags, dependencies: PanelCommandDe
       const head = !trusted || frozen.head === frozen.base ? base : await resolveReviewDirectory(root, frozen.head, signal);
       notice(working);
       if (base) notice(base);
-      const { config, policy } = await loadRunConfiguration(root, frozen.base, flags, environment, base ?? working, signal);
+      const panel = { root, base: frozen.base, head: frozen.head, trustedFromBase: trusted,
+        path: optional(flags, "panel"), signal, directories: { working, base, head }, onDirectory: notice };
+      const { config, policy, panelPolicy: checkedPanel } = await loadRunConfiguration(root, frozen.base, flags, environment, base ?? working, signal, dependencies.checkConfiguration, panel);
       reportDays = effectiveRetention(config, policy).reportDays;
-      const { policy: panelPolicy } = await loadPanelPolicy({ root, base: frozen.base, head: frozen.head, trustedFromBase: trusted,
-        path: optional(flags, "panel"), signal, directories: { working, base, head }, onDirectory: notice });
+      const panelPolicy = checkedPanel ?? (await loadPanelPolicy(panel)).policy;
       if (invocation.gate && (panelPolicy.gates?.length || panelPolicy.slots.some(slot => slot.stage === "verifier"))) {
         throw new ReviewFnError("REVIEWFN_PREFLIGHT_FAILED", "Gated panel reviews cannot run configured gates or verifier slots in this release.");
       }

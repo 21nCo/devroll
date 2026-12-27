@@ -9,7 +9,7 @@ import { createAttemptId, safeRead, FileArtifactStore, ReviewCoordinator, Review
 import { resolveReviewDirectory } from "../core/review-directory.js";
 import { decideGate, gateExit, type LiveReview } from "../gate.js";
 import { githubRepositoryIdentity, GitHubAdvisoryPublisher, GitHubApi, GitSourceControlAdapter } from "../github/index.js";
-import { CodexHarnessAdapter } from "../harness-codex/index.js";
+import type { ReviewConfigurationCheck } from "../core/panel/policy.js";
 import { evaluate, type EvaluationCase, type EvaluationOutcome } from "../testing/index.js";
 
 import { initializeConfiguration, initializePanelPolicy } from "./config.js";
@@ -26,11 +26,12 @@ export interface ReviewCliOptions {
   stdout?: (text: string) => void;
   stderr?: (text: string) => void;
   signal?: AbortSignal;
+  checkConfiguration?: ReviewConfigurationCheck;
 }
 
 const json = (value: unknown) => `${JSON.stringify(value)}\n`;
 
-async function runSingle(root: string, command: "review" | "preflight", flags: Flags, environment: NodeJS.ProcessEnv, stdout: (text: string) => void, stderr: (text: string) => void, signal: AbortSignal): Promise<number> {
+async function runSingle(root: string, command: "review" | "preflight", flags: Flags, environment: NodeJS.ProcessEnv, stdout: (text: string) => void, stderr: (text: string) => void, signal: AbortSignal, checkConfiguration?: ReviewConfigurationCheck): Promise<number> {
   const base = required(flags, "base");
   const head = required(flags, "head");
   const pullRequest = parsePullRequest(optional(flags, "pull-request") ?? environment.GITHUB_EVENT_PULL_REQUEST_NUMBER);
@@ -48,13 +49,14 @@ async function runSingle(root: string, command: "review" | "preflight", flags: F
     const notice = reviewDirectoryNotice(stderr);
     if (command === "review" && !optional(flags, "output")) notice(working);
     notice(directory);
-    const { config, policy } = await loadRunConfiguration(root, frozen.base, flags, environment, directory, signal);
+    const { config, policy } = await loadRunConfiguration(root, frozen.base, flags, environment, directory, signal, checkConfiguration);
     checkCancellation();
 
     owned = await mkdtemp(path.join(tmpdir(), "reviewfn-run-"));
     const snapshot = await createReviewSnapshot(root, owned, frozen.base, frozen.head, frozen.targetBranch, environment, frozen);
     const artifacts = new FileArtifactStore(path.join(owned, "artifacts"));
     const sourceControl = new GitSourceControlAdapter({ targetBranch: frozen.targetBranch });
+    const { CodexHarnessAdapter } = await import("../harness-codex/index.js");
     const coordinator = new ReviewCoordinator({
       sourceControl, environment,
       contexts: contextAdapters(config),
@@ -185,9 +187,9 @@ async function run(argv: readonly string[], options: ReviewCliOptions): Promise<
   try {
     if (command === "panel") {
       flags.set("root", root);
-      return await runPanelCommand(flags, { environment, stdout, stderr, signal });
+      return await runPanelCommand(flags, { environment, stdout, stderr, signal, checkConfiguration: options.checkConfiguration });
     }
-    return await runSingle(root, command === "preflight" ? "preflight" : "review", flags, environment, stdout, stderr, signal);
+    return await runSingle(root, command === "preflight" ? "preflight" : "review", flags, environment, stdout, stderr, signal, options.checkConfiguration);
   } finally {
     if (!options.signal) {
       process.removeListener("SIGINT", abort);

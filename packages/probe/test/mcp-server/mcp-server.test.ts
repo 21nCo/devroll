@@ -1,3 +1,4 @@
+import { configEnvironment, trustConfig } from './trusted-fixture.js';
 import { createFixtureRepository, fixtureSourceRoot } from '../repository.js';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -50,6 +51,7 @@ describe.sequential('mcp server', () => {
     await resetReportRun(projectRoot, 'run_console_error', 'sess_console_error');
     await resetReportRun(projectRoot, 'run_console_error_flow', 'sess_console_error_flow');
     await seedConsoleErrorSession();
+    await trustConfig(projectRoot, 'test/fixtures/vite-console-error/devroll.probe.config.ts');
     client = await McpTestClient.start();
     await client.initialize();
   });
@@ -387,7 +389,7 @@ class McpTestClient {
       cwd: projectRoot,
       env: {
         ...Object.fromEntries(
-          Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+          Object.entries(configEnvironment(projectRoot)).filter((entry): entry is [string, string] => entry[1] !== undefined),
         ),
         PROBEFN_VITE_CONSOLE_ERROR_PORT: '4276',
       },
