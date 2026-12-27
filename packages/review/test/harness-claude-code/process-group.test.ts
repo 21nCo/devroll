@@ -14,7 +14,6 @@ async function waitFor(check: () => boolean | Promise<boolean>, ms: number): Pro
   return check();
 }
 
-// The default runner is the shared process-group runner from reviewfn-core; a fake `claude` script stands in for the CLI.
 describe.skipIf(process.platform === "win32")("ClaudeCodeHarnessAdapter process control", () => {
   let directory: string;
   beforeEach(async () => { directory = await mkdtemp(path.join(tmpdir(), "reviewfn-claude-group-")); });

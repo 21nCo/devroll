@@ -34,13 +34,13 @@ const owned: string[] = [];
 async function repository(panelPolicy: PanelPolicy): Promise<void> {
   root = await mkdtemp(path.join(tmpdir(), "reviewfn-cli-panel-")); owned.push(root);
   git(root, "init", "--quiet");
-  await mkdir(path.join(root, ".reviewfn"));
+  await mkdir(path.join(root, ".devroll/review"), { recursive: true });
   await mkdir(path.join(root, "src"));
   await writeFile(path.join(root, "README.md"), "fixture\n");
-  await writeFile(path.join(root, ".reviewfn", "config.json"), JSON.stringify(config));
-  await writeFile(path.join(root, ".reviewfn", "policy.json"), JSON.stringify(DEFAULT_POLICY));
-  await writeFile(path.join(root, ".reviewfn", "panel.json"), JSON.stringify(panelPolicy));
-  await writeFile(path.join(root, ".gitignore"), ".reviewfn/output/\n.reviewfn/artifacts/\n");
+  await writeFile(path.join(root, ".devroll/review", "config.json"), JSON.stringify(config));
+  await writeFile(path.join(root, ".devroll/review", "policy.json"), JSON.stringify(DEFAULT_POLICY));
+  await writeFile(path.join(root, ".devroll/review", "panel.json"), JSON.stringify(panelPolicy));
+  await writeFile(path.join(root, ".gitignore"), ".devroll/review/output/\n.devroll/review/artifacts/\n");
   await writeFile(path.join(root, "src", "value.ts"), "export const value = 0;\n");
   git(root, "add", "--all"); git(root, "commit", "--quiet", "-m", "base");
   base = git(root, "rev-parse", "HEAD");
@@ -64,8 +64,12 @@ async function invoke(argv: string[], harness: FakePanelHarness | undefined, ext
     // A constructor returning the shared fake, so tests can script and observe it.
     return { CodexHarnessAdapter: function CodexHarnessAdapter() { return harness; } };
   };
-  const code = await runPanelCommand(parseArguments(["panel", "--root", root, ...argv]).flags, { importHarnessModule, execution: () => new FakeExecutionAdapter(), environment, stdout: text => { stdout += text; }, stderr: text => { stderr += text; }, ...extra });
-  return { code, stdout, stderr, imported };
+  try {
+    const code = await runPanelCommand(parseArguments(["panel", "--root", root, ...argv]).flags, { importHarnessModule, execution: () => new FakeExecutionAdapter(), environment, stdout: text => { stdout += text; }, stderr: text => { stderr += text; }, ...extra });
+    return { code, stdout, stderr, imported };
+  } catch (error) {
+    return { code: 1, stdout, stderr: JSON.stringify({ message: (error as Error).message }), imported };
+  }
 }
 
 const codex = (behaviors: Record<string, SlotBehavior> = {}) => new FakePanelHarness({ id: "codex", behaviors });
@@ -84,7 +88,7 @@ class ScriptedStore extends FileArtifactStore {
 }
 
 async function stored(): Promise<{ report: PanelReport; markdown: string }> {
-  const output = path.join(root, ".reviewfn", "output");
+  const output = path.join(root, ".devroll/review", "output");
   return { report: JSON.parse(await readFile(path.join(output, "panel-report.json"), "utf8")), markdown: await readFile(path.join(output, "panel-report.md"), "utf8") };
 }
 
@@ -92,7 +96,7 @@ beforeEach(() => { owned.length = 0; });
 afterEach(async () => { await Promise.all(owned.map(directory => rm(directory, { recursive: true, force: true }))); });
 
 describe("reviewfn panel exit codes", () => {
-  it("exits 0 for a complete run, writes both reports and the evidence, and prints only the path and run ID with --json", async () => {
+  it("exits 0 for a complete run, writes both reports and the evidence, and prints one JSON result", async () => {
     await repository(panel([slot("one", 1)]));
     const harness = codex({ one: reporting("Wrong value") });
     const result = await invoke(["--base", base, "--head", head, "--json"], harness);
@@ -103,15 +107,15 @@ describe("reviewfn panel exit codes", () => {
     expect(report.change.headCommit).toBe(head);
     expect(report.findings.map(item => item.title)).toEqual(["Wrong value"]);
     expect(result.stdout.endsWith("\n") && result.stdout.trim().split("\n")).toHaveLength(1);
-    expect(JSON.parse(result.stdout)).toEqual({ report: path.join(root, ".reviewfn", "output", "panel-report.json"), runId: report.runId });
+    expect(JSON.parse(result.stdout)).toEqual({ report: path.join(root, ".devroll/review", "output", "panel-report.json"), runId: report.runId, verdict: report.verdict ?? null, coverage: report.coverage });
     expect(markdown).toContain("Wrong value");
     // The finding has no anchor of its own; the evidence it cites locates it, in the Markdown and the published summary.
     expect(report.findings[0].anchor).toBeUndefined();
     const location = `(code): value; \`src/value.ts:1\` at \`${head}\``;
     expect(markdown).toContain(location);
     expect(publication(report, parseArguments(["publish"]).flags).rendered).toContain(location);
-    // The evidence of the run is retained under .reviewfn/artifacts, including the stored panel report and slot output.
-    const artifacts = await readdir(path.join(root, ".reviewfn", "artifacts"));
+    // The evidence of the run is retained under .devroll/review/artifacts, including the stored panel report and slot output.
+    const artifacts = await readdir(path.join(root, ".devroll/review", "artifacts"));
     expect(artifacts.some(name => name.startsWith("panel-report-") && name.endsWith(".artifact"))).toBe(true);
     expect(artifacts.some(name => name.startsWith("panel-slot-output-") && name.endsWith(".artifact"))).toBe(true);
     // Only the fixed table's package for the slot's adapter is ever requested.
@@ -154,8 +158,8 @@ describe("reviewfn panel exit codes", () => {
   it("exits 1 and prints no report line when retention cleanup fails, while the report is saved", async () => {
     await repository(panel([slot("one", 1)]));
     // Metadata that cleanup cannot parse makes deleteExpired report an error without stopping the save.
-    await mkdir(path.join(root, ".reviewfn", "artifacts"), { recursive: true, mode: 0o700 });
-    await writeFile(path.join(root, ".reviewfn", "artifacts", "broken.json"), "not json");
+    await mkdir(path.join(root, ".devroll/review", "artifacts"), { recursive: true, mode: 0o700 });
+    await writeFile(path.join(root, ".devroll/review", "artifacts", "broken.json"), "not json");
     const result = await invoke(["--base", base, "--head", head, "--json"], codex());
     expect(result.code).toBe(PANEL_EXIT_CODES.error);
     expect(JSON.parse(result.stderr).error).toBe("REVIEWFN_RETENTION_CLEANUP_FAILED");
@@ -173,8 +177,8 @@ describe("reviewfn panel exit codes", () => {
   it("keeps panel-report.json and panel-report.md under report retention, so cleanup expires them", async () => {
     await repository(panel([slot("one", 1)]));
     expect((await invoke(["--base", base, "--head", head], codex())).code).toBe(PANEL_EXIT_CODES.complete);
-    const output = path.join(root, ".reviewfn", "output");
-    const store = new FileArtifactStore(path.join(root, ".reviewfn", "artifacts"), output, PANEL_REPORT_COPY_NAMES);
+    const output = path.join(root, ".devroll/review", "output");
+    const store = new FileArtifactStore(path.join(root, ".devroll/review", "artifacts"), output, PANEL_REPORT_COPY_NAMES);
     const reportDays = Math.min(config.retention.reportDays, DEFAULT_POLICY.retention.reportDays);
     expect((await store.deleteExpired(new Date(Date.now() + (reportDays - 1) * 86_400_000))).errors).toEqual([]);
     expect((await readdir(output)).sort()).toEqual([".panel-report-copies", "panel-report.json", "panel-report.md"]);
@@ -189,7 +193,7 @@ describe("reviewfn panel exit codes", () => {
     expect(result.code).toBe(PANEL_EXIT_CODES.preflight);
     expect(JSON.parse(result.stderr)).toMatchObject({ error: "REVIEWFN_HARNESS_NOT_INSTALLED", details: { adapter: "claude-code", packageName: "../harness-claude-code/index.js", slots: ["claude"] } });
     expect(harness.calls).toHaveLength(0);
-    await expect(readFile(path.join(root, ".reviewfn", "output", "panel-report.json"))).rejects.toThrow();
+    await expect(readFile(path.join(root, ".devroll/review", "output", "panel-report.json"))).rejects.toThrow();
   });
 
   it("lets two repositories alternate on one absolute --output, every run exiting 0 and keeping its own pair", async () => {
@@ -201,7 +205,7 @@ describe("reviewfn panel exit codes", () => {
       const result = await invoke(["--base", base, "--head", head, "--output", output, "--json"], codex());
       expect([result.code, result.stderr]).toEqual([PANEL_EXIT_CODES.complete, ""]);
       const saved = JSON.parse(await readFile(path.join(output, "panel-report.json"), "utf8")) as PanelReport;
-      expect(JSON.parse(result.stdout)).toEqual({ report: path.join(output, "panel-report.json"), runId: saved.runId });
+      expect(JSON.parse(result.stdout)).toEqual({ report: path.join(output, "panel-report.json"), runId: saved.runId, verdict: saved.verdict ?? null, coverage: saved.coverage });
       expect(await readFile(path.join(output, "panel-report.md"), "utf8")).toContain(saved.runId);
     }
     expect((await readdir(output)).sort()).toEqual([".panel-report-copies", "panel-report.json", "panel-report.md"]);
@@ -209,7 +213,7 @@ describe("reviewfn panel exit codes", () => {
 
   it("exits 3 before any harness runs, writing nothing, when the output directory's lock is still held", async () => {
     await repository(panel([slot("one", 1)]));
-    const output = path.join(root, ".reviewfn", "output");
+    const output = path.join(root, ".devroll/review", "output");
     await mkdir(output, { recursive: true });
     // A lock a killed run left behind: it is never reclaimed automatically.
     await writeFile(path.join(output, ".panel-report.lock"), JSON.stringify({ pid: 1, hostname: "crashed", acquiredAt: new Date().toISOString() }));
@@ -220,12 +224,12 @@ describe("reviewfn panel exit codes", () => {
     expect(harness.calls).toHaveLength(0);
     expect(result.stdout).toBe("");
     expect(await readdir(output)).toEqual([".panel-report.lock"]);
-    expect((await readdir(path.join(root, ".reviewfn"))).sort()).toEqual(["config.json", "output", "panel.json", "policy.json"]);
+    expect((await readdir(path.join(root, ".devroll/review"))).sort()).toEqual(["config.json", "output", "panel.json", "policy.json"]);
   });
 
   it("exits 4 promptly, before any harness runs and saving nothing, when canceled while waiting for a held output lock", async () => {
     await repository(panel([slot("one", 1)]));
-    const output = path.join(root, ".reviewfn", "output");
+    const output = path.join(root, ".devroll/review", "output");
     await mkdir(output, { recursive: true });
     await writeFile(path.join(output, ".panel-report.lock"), JSON.stringify({ pid: 1, hostname: "crashed", acquiredAt: new Date().toISOString() }));
     const controller = new AbortController();
@@ -242,18 +246,18 @@ describe("reviewfn panel exit codes", () => {
     expect(harness.calls).toHaveLength(0);
     expect(result.stdout).toBe("");
     expect(await readdir(output)).toEqual([".panel-report.lock"]);
-    expect((await readdir(path.join(root, ".reviewfn"))).sort()).toEqual(["config.json", "output", "panel.json", "policy.json"]);
+    expect((await readdir(path.join(root, ".devroll/review"))).sort()).toEqual(["config.json", "output", "panel.json", "policy.json"]);
   });
 
   it("exits 3 before any harness runs, writing nothing, when the output directory is the artifacts directory", async () => {
     await repository(panel([slot("one", 1)]));
     const harness = codex();
-    const result = await invoke(["--base", base, "--head", head, "--output", ".reviewfn/artifacts", "--json"], harness);
+    const result = await invoke(["--base", base, "--head", head, "--output", ".devroll/review/artifacts", "--json"], harness);
     expect(result.code).toBe(PANEL_EXIT_CODES.preflight);
-    expect(JSON.parse(result.stderr)).toMatchObject({ error: "REVIEWFN_ARTIFACT_UNSAFE", details: { directory: path.join(root, ".reviewfn", "artifacts") } });
+    expect(JSON.parse(result.stderr)).toMatchObject({ error: "REVIEWFN_ARTIFACT_UNSAFE", details: { directory: path.join(root, ".devroll/review", "artifacts") } });
     expect(harness.calls).toHaveLength(0);
     expect(result.stdout).toBe("");
-    expect((await readdir(path.join(root, ".reviewfn"))).sort()).toEqual(["config.json", "panel.json", "policy.json"]);
+    expect((await readdir(path.join(root, ".devroll/review"))).sort()).toEqual(["config.json", "panel.json", "policy.json"]);
   });
 
   it("exits 3 for an adapter outside the fixed table without loading any module for it", async () => {
@@ -341,7 +345,7 @@ describe("reviewfn panel exit codes", () => {
     const canceledSetup = await invoke(["--base", base, "--head", head], harness, { createSnapshot: abortedClone, signal: controller.signal });
     expect(canceledSetup.code).toBe(PANEL_EXIT_CODES.canceled);
     expect(harness.calls).toHaveLength(0);
-    await expect(readFile(path.join(root, ".reviewfn", "output", "panel-report.json"))).rejects.toThrow();
+    await expect(readFile(path.join(root, ".devroll/review", "output", "panel-report.json"))).rejects.toThrow();
   });
 
   it("exits 4, not 3, when the run is canceled while a harness preflight is running", async () => {
@@ -355,7 +359,7 @@ describe("reviewfn panel exit codes", () => {
     const result = await invoke(["--base", base, "--head", head], harness, { signal: controller.signal });
     expect(result.code).toBe(PANEL_EXIT_CODES.canceled);
     expect(JSON.parse(result.stderr).error).toBe("REVIEWFN_CANCELED");
-    await expect(readFile(path.join(root, ".reviewfn", "output", "panel-report.json"))).rejects.toThrow();
+    await expect(readFile(path.join(root, ".devroll/review", "output", "panel-report.json"))).rejects.toThrow();
   });
 
   it("saves and imports nothing and exits 4 when canceled after the run returned but before its report was saved", async () => {
@@ -365,7 +369,7 @@ describe("reviewfn panel exit codes", () => {
     const ownedArtifacts = await mkdtemp(path.join(tmpdir(), "reviewfn-cli-owned-")); owned.push(ownedArtifacts);
     // The run's private store holds its completed report artifact, as after coordinator.run returns.
     const { id } = await new FileArtifactStore(ownedArtifacts).put("panel-report", JSON.stringify({ ...report, runId: "late-run" }), 30);
-    const locations = { ownedArtifacts, artifactsDirectory: path.join(root, ".reviewfn", "artifacts"), outputDirectory: path.join(root, "late"), reportDays: 30 };
+    const locations = { ownedArtifacts, artifactsDirectory: path.join(root, ".devroll/review", "artifacts"), outputDirectory: path.join(root, "late"), reportDays: 30 };
     const controller = new AbortController();
     controller.abort();
     const late = await savePanelRun(report, true, locations, controller.signal);
@@ -379,7 +383,7 @@ describe("reviewfn panel exit codes", () => {
     expect(recorded.exitCode).toBe(PANEL_EXIT_CODES.canceled);
     expect(JSON.parse(await readFile(recorded.reportPath!, "utf8")).coverageReasons).toEqual([PANEL_CANCELED_REASON]);
     // Saving to another output directory leaves the first directory's copies under their own retention.
-    const output = path.join(root, ".reviewfn", "output");
+    const output = path.join(root, ".devroll/review", "output");
     const first = new FileArtifactStore(locations.artifactsDirectory, output, PANEL_REPORT_COPY_NAMES);
     expect((await first.deleteExpired(new Date(Date.now() + 400 * 86_400_000))).errors).toEqual([]);
     expect(await readdir(output)).toEqual([]);
@@ -392,7 +396,7 @@ describe("reviewfn panel exit codes", () => {
     const empty = await mkdtemp(path.join(tmpdir(), "reviewfn-cli-owned-")); owned.push(empty);
     // The output directory is a file, so writing the copies fails after the commit point.
     await writeFile(path.join(root, "blocked"), "");
-    const locations = { ownedArtifacts: empty, artifactsDirectory: path.join(root, ".reviewfn", "artifacts"), outputDirectory: path.join(root, "blocked"), reportDays: 30 };
+    const locations = { ownedArtifacts: empty, artifactsDirectory: path.join(root, ".devroll/review", "artifacts"), outputDirectory: path.join(root, "blocked"), reportDays: 30 };
     const canceledReport = { ...report, coverage: "incomplete" as const, coverageReasons: [PANEL_CANCELED_REASON] };
     expect(await savePanelRun(canceledReport, true, locations)).toMatchObject({ exitCode: PANEL_EXIT_CODES.canceled, error: expect.objectContaining({ code: "REVIEWFN_CANCELED" }) });
   });
@@ -414,7 +418,7 @@ describe("reviewfn panel exit codes", () => {
     for (const [name, hooks, exitCode, saved, imported] of cases) {
       const ownedArtifacts = await mkdtemp(path.join(tmpdir(), "reviewfn-cli-owned-")); owned.push(ownedArtifacts);
       const { id } = await new FileArtifactStore(ownedArtifacts).put("panel-report", JSON.stringify({ ...report, runId: name }), 30);
-      const locations = { ownedArtifacts, artifactsDirectory: path.join(root, ".reviewfn", "artifacts"), outputDirectory: path.join(root, name.replaceAll(" ", "-")), reportDays: 30 };
+      const locations = { ownedArtifacts, artifactsDirectory: path.join(root, ".devroll/review", "artifacts"), outputDirectory: path.join(root, name.replaceAll(" ", "-")), reportDays: 30 };
       const controller = new AbortController();
       const result = await savePanelRun(report, true, locations, controller.signal, new ScriptedStore(locations, hooks(controller)));
       expect([name, result.exitCode]).toEqual([name, exitCode]);
@@ -439,7 +443,7 @@ describe("reviewfn panel exit codes", () => {
     const invalid = await invoke(["--base", base, "--head", head, "--pull-request", "1x"], codex());
     expect(invalid.code).toBe(PANEL_EXIT_CODES.error);
     expect(JSON.parse(invalid.stderr).message).toMatch(/pull-request/);
-    for (const name of ["base", "head", "since", "issue", "pull-request", "panel", "output", "root", "config", "policy", "target-branch"]) {
+    for (const name of ["since", "issue", "pull-request", "panel", "output", "config", "policy", "target-branch"]) {
       // A bare value flag, last on the command line, or an empty inline value is rejected rather than ignored or
       // replaced by its default (`--output=` would otherwise write into the repository root).
       for (const flag of [`--${name}`, `--${name}=`]) {
@@ -448,8 +452,8 @@ describe("reviewfn panel exit codes", () => {
         expect(JSON.parse(bare.stderr).message).toBe(`--${name} requires a value.`);
       }
     }
-    expect((await readdir(root)).sort()).toEqual([".git", ".gitignore", ".reviewfn", "README.md", "src"]);
-    expect((await readdir(path.join(root, ".reviewfn"))).sort()).toEqual(["config.json", "panel.json", "policy.json"]);
+    expect((await readdir(root)).sort()).toEqual([".devroll", ".git", ".gitignore", "README.md", "src"]);
+    expect((await readdir(path.join(root, ".devroll/review"))).sort()).toEqual(["config.json", "panel.json", "policy.json"]);
     await writeFile(path.join(root, "not-a-directory"), "");
     const unwritable = await invoke(["--base", base, "--head", head, "--output", "not-a-directory"], codex());
     expect(unwritable.code).toBe(PANEL_EXIT_CODES.error);
@@ -482,7 +486,7 @@ describe("reviewfn panel exit codes", () => {
 
   it("reads the panel policy from the base revision in trusted mode, so the head cannot weaken it", async () => {
     await repository(panel([slot("one", 1), slot("two", 1)], { quorum: { stage1: 2, stage2: 0 } }));
-    await writeFile(path.join(root, ".reviewfn", "panel.json"), JSON.stringify(panel([slot("one", 1), slot("two", 1)])));
+    await writeFile(path.join(root, ".devroll/review", "panel.json"), JSON.stringify(panel([slot("one", 1), slot("two", 1)])));
     git(root, "commit", "--quiet", "-am", "weaken");
     const weakened = git(root, "rev-parse", "HEAD");
     const result = await invoke(["--base", base, "--head", weakened, "--trusted-config-from-base"], codex({ two: () => slotOutput({ terminal: "failed", inspectedPaths: [] }) }));
@@ -507,7 +511,7 @@ describe("reviewfn panel exit codes", () => {
       "extra field": [{ ...trusted[0], ["__proto__"]: {} }, ...trusted.slice(1)],
     }[change];
     const headPolicy = { ...basePolicy, gates };
-    await writeFile(path.join(root, ".reviewfn", "panel.json"), JSON.stringify(headPolicy));
+    await writeFile(path.join(root, ".devroll/review", "panel.json"), JSON.stringify(headPolicy));
     git(root, "commit", "--quiet", "-am", "change gate policy");
     const harness = codex({ one: input => slotOutput({ inspectedPaths: input.change.changedPaths }) });
     const execution = new FakeExecutionAdapter();
@@ -562,7 +566,7 @@ describe("reviewfn init --panel and report --panel", () => {
   it("writes a valid panel policy template once", async () => {
     root = await mkdtemp(path.join(tmpdir(), "reviewfn-cli-init-")); owned.push(root);
     const file = await initializePanelPolicy(root);
-    expect(file).toBe(path.join(root, ".reviewfn", "panel.json"));
+    expect(file).toBe(path.join(root, ".devroll/review", "panel.json"));
     const written = JSON.parse(await readFile(file, "utf8"));
     expect(parsePanelPolicy(written)).toEqual(PANEL_POLICY_TEMPLATE);
     expect(written.slots.every((item: PanelSlot) => Object.hasOwn(PANEL_HARNESS_PACKAGES, item.harness.adapter) && item.lens === "general")).toBe(true);
@@ -573,17 +577,17 @@ describe("reviewfn init --panel and report --panel", () => {
     root = await mkdtemp(path.join(tmpdir(), "reviewfn-cli-report-")); owned.push(root);
     await writeFile(path.join(root, "bad.json"), JSON.stringify({ kind: "reviewfn-panel", schemaVersion: 1 }));
     await expect(renderStoredReport(parseArguments(["report", "--panel", "--input", "bad.json"]).flags, root)).rejects.toMatchObject({ code: "REVIEWFN_REPORT_INVALID" });
-    await expect(renderStoredReport(parseArguments(["report", "--input", "bad.json"]).flags, root)).rejects.toThrow(/use reviewfn report --panel/);
+    await expect(renderStoredReport(parseArguments(["report", "--input", "bad.json"]).flags, root)).rejects.toThrow(/use devroll review report --panel/);
   });
 
   it("refuses a bare --input and a value given to --panel instead of rendering the default report", async () => {
     root = await mkdtemp(path.join(tmpdir(), "reviewfn-cli-report-flags-")); owned.push(root);
-    await mkdir(path.join(root, ".reviewfn", "output"), { recursive: true });
-    await writeFile(path.join(root, ".reviewfn", "output", "report.json"), "{}");
+    await mkdir(path.join(root, ".devroll/review", "output"), { recursive: true });
+    await writeFile(path.join(root, ".devroll/review", "output", "report.json"), "{}");
     await writeFile(path.join(root, "other.json"), "{}");
-    for (const argv of [["report", "--input"], ["report", "--panel", "--input"], ["report", "--input="], ["report", "--panel", "--input="]]) await expect(renderStoredReport(parseArguments(argv).flags, root)).rejects.toThrow("--input requires a value.");
-    await expect(renderStoredReport(parseArguments(["report", "--root="]).flags, root)).rejects.toThrow("--root requires a value.");
-    await expect(renderStoredReport(parseArguments(["report", "--panel", "other.json"]).flags, root)).rejects.toThrow("--panel takes no value; use --input other.json to choose the report.");
+    for (const argv of [["report", "--input"], ["report", "--panel", "--input"], ["report", "--input="], ["report", "--panel", "--input="]]) expect(() => parseArguments(argv)).toThrow("--input requires a value.");
+    expect(() => parseArguments(["report", "--root="])).toThrow("--root requires a value.");
+    expect(() => parseArguments(["report", "--panel", "other.json"])).toThrow("Unexpected argument other.json.");
   });
 });
 
@@ -592,7 +596,7 @@ describe("reviewfn panel code references", () => {
     const policy = panel([slot("one", 1), slot("two", 1)], { contextPairs: [{ when: "src/**", include: ["README.md"] }] });
     await repository(policy);
     // A local run reads the working-tree configuration, which now asks for code references.
-    await writeFile(path.join(root, ".reviewfn", "config.json"), JSON.stringify({ ...config, context: [{ adapter: "code-references" }] }));
+    await writeFile(path.join(root, ".devroll/review", "config.json"), JSON.stringify({ ...config, context: [{ adapter: "code-references" }] }));
     const harness = codex();
     const result = await invoke(["--base", base, "--head", head], harness);
     expect(result.stderr).toBe("");
@@ -604,6 +608,93 @@ describe("reviewfn panel code references", () => {
       expect(payload.codeReferences[0].symbols.map(symbol => symbol.name)).toEqual(["value"]);
       expect(payload.codeReferences[0].references[0].matches.map(match => match.path)).toEqual(["src/value.ts"]);
       expect(payload.codeReferences[0].pairedFiles.map(file => file.path)).toEqual(["README.md"]);
+    }
+  });
+});
+
+describe("live panel gate", () => {
+  it("passes a fully covered panel with verified requirements and both quorums", async () => {
+    await repository(panel([slot("one", 1), slot("two", 2)], { requirementsSlot: "one", quorum: { stage1: 1, stage2: 1 } }));
+    const categories = [...new Set([...DEFAULT_POLICY.requiredCategories, ...config.review.categories])];
+    const requirements = categories.map((category, index) => ({
+      id: `R${index + 1}`, statement: "Return the fixture value", sources: [{ sourceId: "repo:README.md", anchor: "L1" }],
+      category, scope: "fixture", classification: "mandatory" as const, dependencies: [], extraction: { harness: "fixture", promptDigest: "test-prompt" },
+    }));
+    const harness = codex({
+      one: () => slotOutput({
+        requirements,
+        assessments: requirements.map(({ id }) => ({ requirementId: id, status: "implemented", reasoning: "Fixture evidence", evidenceIds: ["E1"], gaps: [], confidence: 1 })),
+        evidence: [{ id: "E1", kind: "code", description: "Fixture implementation", code: { commit: head, path: "src/value.ts", startLine: 1 } }],
+      }),
+    });
+    const result = await invoke(["--gate", "--base", base, "--head", head, "--json"], harness);
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ verdict: "ready", coverage: "complete", gate: { passed: true, reason: "ready" } });
+  });
+
+  it("reports the same valid no-requirements result with advisory 0 and gated 5", async () => {
+    await repository(panel([slot("one", 1), slot("two", 2)], { quorum: { stage1: 1, stage2: 1 } }));
+    const argv = ["--base", base, "--head", head, "--json"];
+    const advisory = await invoke(argv, codex());
+    expect(advisory.code).toBe(0);
+    const gated = await invoke(["--gate", ...argv], codex());
+    expect(gated.code).toBe(5);
+    expect(JSON.parse(gated.stdout)).toMatchObject({ coverage: "complete", verdict: "needs_verification", gate: { passed: false, reason: "needs_verification" } });
+  });
+
+  it("keeps exit 2 for incomplete coverage and a missing quorum", async () => {
+    await repository(panel([slot("one", 1), slot("two", 2)], { quorum: { stage1: 1, stage2: 1 } }));
+    const argv = ["--base", base, "--head", head, "--json"];
+    for (const flag of [[], ["--gate"]]) {
+      const incomplete = await invoke([...flag, ...argv], codex({
+        one: () => slotOutput({ uninspected: [{ scope: "scope", reason: "fixture omission" }] }),
+      }));
+      expect(incomplete.code).toBe(2);
+      const unmet = await invoke([...flag, ...argv], codex({ two: () => slotOutput({ terminal: "failed" }) }));
+      expect(unmet.code).toBe(2);
+    }
+  });
+
+  it("refuses configured gate declarations and verifier slots before reviewer preflight", async () => {
+    const verifier = { ...slot("verify", 1), stage: "verifier" as const };
+    const gated = panel([slot("one", 1)], { gates: [{ id: "test-gate", argv: ["fixture"], format: "exit-code", category: "test", severity: "high", scope: "all" }] });
+    for (const policy of [gated, panel([slot("one", 1), verifier])]) {
+      await repository(policy);
+      const harness = codex();
+      const result = await invoke(["--gate", "--base", base, "--head", head], harness);
+      expect(result.code).toBe(3);
+      expect(harness.calls).toHaveLength(0);
+      expect(result.imported).toEqual([]);
+      expect(result.stdout).toBe("");
+    }
+  });
+
+  it("treats unconfirmed cleanup as operational failure even when other slots meet quorum", async () => {
+    await repository(panel([slot("one", 1), slot("other", 1), slot("two", 2)], { quorum: { stage1: 1, stage2: 1 } }));
+    const argv = ["--base", base, "--head", head, "--json"];
+    const harness = () => codex({ one: () => Object.assign(slotOutput({ terminal: "failed" }), { cleanup: { container: "unconfirmed", containerName: "test-container" } }) });
+    expect(await invoke(argv, harness())).toMatchObject({ code: 0, stderr: expect.stringContaining("could not confirm removal") });
+    expect(await invoke(["--gate", ...argv], harness())).toMatchObject({ code: 1, stdout: "" });
+  });
+
+  it("requires snapshot removal even when the gate would return a validated rejection", async () => {
+    await repository(panel([slot("one", 1), slot("two", 2)], { quorum: { stage1: 1, stage2: 1 } }));
+    const result = await invoke(["--gate", "--base", base, "--head", head, "--json"], codex(), {
+      removeSnapshot: async directory => {
+        await rm(directory, { recursive: true, force: true });
+        throw new Error("fixture cleanup failure");
+      },
+    });
+    expect(result).toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("REVIEWFN_SNAPSHOT_CLEANUP_FAILED") });
+  });
+
+  it("keeps exit 4 on both sides of the advisory and gated cancellation test", async () => {
+    await repository(panel([slot("one", 1), slot("two", 2)], { quorum: { stage1: 1, stage2: 1 } }));
+    for (const flags of [[], ["--gate"]]) {
+      const controller = new AbortController();
+      controller.abort();
+      expect(await invoke([...flags, "--base", base, "--head", head], codex(), { signal: controller.signal })).toMatchObject({ code: 4, stdout: "" });
     }
   });
 });

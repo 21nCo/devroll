@@ -1,65 +1,58 @@
-import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { devNull, tmpdir } from "node:os";
+import { mkdir, mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 
 import { ComposioLinearContextAdapter } from "../context-composio/index.js";
 import {
-  CODE_REFERENCES_ADAPTER_ID, CodeReferencesContextAdapter, codeReferencesOptions, effectiveRetention, FileArtifactStore, isPanelReport, isolatedGitEnvironment, loadPanelPolicy, PANEL_REPORT_COPY_NAMES, panelReportCanceled, panelStructureIssues, PanelCoordinator, RepositoryMarkdownContextAdapter, renderMarkdownReport, renderPanelMarkdownReport,
+  CODE_REFERENCES_ADAPTER_ID, CodeReferencesContextAdapter, codeReferencesOptions, effectiveRetention, FileArtifactStore, isPanelReport, harnessSecrets, loadPanelPolicy, sha256, verifyConfiguredTests, PANEL_REPORT_COPY_NAMES, panelReportCanceled, panelStructureIssues, PanelCoordinator, RepositoryMarkdownContextAdapter, renderMarkdownReport, renderPanelMarkdownReport,
   ReviewFnError, safeDirectory, safeRead, validateConfig, validatePolicy,
-  type ArtifactStore, type ContextAdapter, type ExecutionAdapter, type PanelHarnessAdapter, type PanelPolicy, type PanelReport, type ReviewFnConfig, type ReviewPolicy, type ReviewReport,
+  type ArtifactStore, type CodeAnchor, type ContextAdapter, type ExecutionAdapter, type PanelHarnessAdapter, type PanelPolicy, type PanelReport, type ReviewFnConfig, type ReviewPolicy, type ReviewReport,
 } from "../core/index.js";
-import { GitSourceControlAdapter, redactRepositoryRemote } from "../github/index.js";
+import { isCommitId } from "../core/change.js";
+import { GitSourceControlAdapter } from "../github/index.js";
+import { LEGACY_REVIEW_DIRECTORY, REVIEW_DIRECTORY, resolveReviewDirectory, reviewPathExists, reviewTreePath, type ReviewDirectory } from "../core/review-directory.js";
+import { decideGate, gateExit, type LiveReview } from "../gate.js";
+import { optional, parsePullRequest, required, type Flags } from "./arguments.js";
+import { collectVerifiedAnchors, commandResult } from "./result.js";
+import { createReviewSnapshot, freezeReview, removeSnapshot, resolveCommit, reviewStillCurrent, type FrozenReview } from "./snapshot.js";
+
+export { optional, parseArguments, required, type Arguments, type Flags } from "./arguments.js";
+export { createReviewSnapshot, resolveCommit, type ReviewSnapshot } from "./snapshot.js";
 
 import { loadConfig, loadPolicy, loadTrustedConfigFromBase, loadTrustedPolicyFromBase } from "./config.js";
 import { LocalIsolatedExecutionAdapter } from "./execution.js";
 
-const execFileAsync = promisify(execFile);
-
-export type Flags = Map<string, string | true>;
-export interface Arguments { command?: string; flags: Flags; positionals: string[] }
-
-export function parseArguments(argv: string[]): Arguments {
-  const [command, ...rest] = argv;
-  const flags: Flags = new Map();
-  const positionals: string[] = [];
-  for (let index = 0; index < rest.length; index += 1) {
-    const value = rest[index];
-    if (!value.startsWith("--")) { positionals.push(value); continue; }
-    const separator = value.indexOf("=");
-    const name = value.slice(2, separator < 0 ? undefined : separator);
-    const inline = separator < 0 ? undefined : value.slice(separator + 1);
-    if (inline !== undefined) flags.set(name, inline);
-    else if (rest[index + 1] && !rest[index + 1].startsWith("--")) flags.set(name, rest[++index]);
-    else flags.set(name, true);
-  }
-  return { command, flags, positionals };
-}
-
-export function required(flags: Flags, name: string): string {
-  const value = flags.get(name);
-  if (typeof value !== "string" || value.length === 0) throw new Error(`--${name} is required.`);
-  return value;
-}
-
-export function optional(flags: Flags, name: string): string | undefined {
-  const value = flags.get(name);
-  return typeof value === "string" ? value : undefined;
-}
-
-/** Whether configuration is trusted only from the base revision: in GitHub Actions, or when asked. */
 export function trustedFromBase(flags: Flags, environment: NodeJS.ProcessEnv = process.env): boolean {
-  return flags.has("trusted-config-from-base") || environment.GITHUB_ACTIONS === "true";
+  return flags.has("trusted-config-from-base") || environment.GITHUB_ACTIONS === "true"
+    || parsePullRequest(optional(flags, "pull-request") ?? environment.GITHUB_EVENT_PULL_REQUEST_NUMBER) !== undefined;
 }
 
-/** The run configuration and review policy, from the base revision when trusted, otherwise from the working tree. */
-export async function loadRunConfiguration(root: string, base: string, flags: Flags, environment: NodeJS.ProcessEnv = process.env): Promise<{ config: ReviewFnConfig; policy: ReviewPolicy }> {
+export function reviewDirectoryNotice(stderr: (text: string) => void): (directory: ReviewDirectory) => void {
+  let printed = false;
+  return directory => {
+    if (directory !== LEGACY_REVIEW_DIRECTORY || printed) return;
+    printed = true;
+    stderr("Devroll is using the legacy .reviewfn folder. Move its review files to .devroll/review.\n");
+  };
+}
+
+/** Load both files from the directory selected for their tree. */
+export async function loadRunConfiguration(root: string, base: string, flags: Flags, environment: NodeJS.ProcessEnv = process.env, directory?: ReviewDirectory, signal?: AbortSignal): Promise<{ config: ReviewFnConfig; policy: ReviewPolicy }> {
   const trusted = trustedFromBase(flags, environment);
-  const configRelative = optional(flags, "config") ?? ".reviewfn/config.json";
-  const policyRelative = optional(flags, "policy") ?? ".reviewfn/policy.json";
-  const config = trusted ? await loadTrustedConfigFromBase(root, base, configRelative) : await loadConfig(path.resolve(root, configRelative));
-  const policy = trusted ? await loadTrustedPolicyFromBase(root, base, policyRelative) : await loadPolicy(path.resolve(root, policyRelative));
+  const commit = trusted && !isCommitId(base) ? await resolveCommit(root, base, signal) : base;
+  const selected = directory ?? await resolveReviewDirectory(root, trusted ? commit : undefined, signal);
+  const file = (name: "config" | "policy") => {
+    const explicit = optional(flags, name);
+    if (explicit === undefined) return `${selected}/${name}.json`;
+    const relative = trusted ? reviewTreePath(explicit) : path.relative(root, path.resolve(root, explicit)).split(path.sep).join("/");
+    const other = selected === REVIEW_DIRECTORY ? LEGACY_REVIEW_DIRECTORY : REVIEW_DIRECTORY;
+    if (relative.startsWith(`${other}/`)) throw new Error(`--${name} conflicts with the resolved review directory ${selected}.`);
+    return trusted ? relative : explicit;
+  };
+  const configRelative = file("config");
+  const policyRelative = file("policy");
+  const config = trusted ? await loadTrustedConfigFromBase(root, commit, configRelative, signal) : await loadConfig(path.resolve(root, configRelative));
+  const policy = trusted ? await loadTrustedPolicyFromBase(root, commit, policyRelative, signal) : await loadPolicy(path.resolve(root, policyRelative));
   if (config.output.mode !== policy.mode) throw new Error(`Configuration output mode ${config.output.mode} does not match trusted policy mode ${policy.mode}.`);
   return { config: validateConfig(config), policy: validatePolicy(policy) };
 }
@@ -78,42 +71,7 @@ export function contextAdapters(config: ReviewFnConfig, panelPolicy?: PanelPolic
   return [...adapters.values()];
 }
 
-export interface ReviewSnapshot {
-  /** A private clone checked out at `head`, without hooks, attribute filters or the original remote's credentials. */
-  root: string;
-  base: string;
-  head: string;
-  /** The target branch name, from `--target-branch`, the symbolic base, or `GITHUB_BASE_REF`. */
-  targetBranch: string;
-}
-
-/** Resolve `ref` in `root` to a full commit ID. */
-export async function resolveCommit(root: string, ref: string): Promise<string> {
-  return (await execFileAsync("git", ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], { cwd: root })).stdout.trim();
-}
-
-/**
- * Clone `root` into `<owned>/checkout` at the immutable head, as the review commands read it: no hooks, no attribute
- * filters, and a redacted remote.
- */
-export async function createReviewSnapshot(root: string, owned: string, base: string, head: string, targetBranchFlag?: string, environment: NodeJS.ProcessEnv = process.env): Promise<ReviewSnapshot> {
-  const snapshot = path.join(owned, "checkout");
-  const snapshotEnvironment = isolatedGitEnvironment();
-  const immutableHead = await resolveCommit(root, head);
-  const immutableBase = await resolveCommit(root, base);
-  await execFileAsync("git", ["-c", `core.hooksPath=${devNull}`, "clone", "--template=", "--no-local", "--no-checkout", root, snapshot], { env: snapshotEnvironment, maxBuffer: 1_000_000 });
-  // info/attributes outranks every committed .gitattributes, including nested files.
-  await mkdir(path.join(snapshot, ".git", "info"), { recursive: true, mode: 0o700 });
-  await writeFile(path.join(snapshot, ".git", "info", "attributes"), "* -text -eol -working-tree-encoding -filter -ident\n", { mode: 0o600 });
-  await execFileAsync("git", ["-c", `core.hooksPath=${devNull}`, "-c", `core.attributesFile=${devNull}`, "-c", "core.autocrlf=false", "checkout", "--detach", immutableHead], { cwd: snapshot, env: snapshotEnvironment, maxBuffer: 1_000_000 });
-  const remote = (await execFileAsync("git", ["config", "--get", "remote.origin.url"], { cwd: root }).catch(() => ({ stdout: "local" }))).stdout.trim();
-  await execFileAsync("git", ["remote", "set-url", "origin", redactRepositoryRemote(remote)], { cwd: snapshot });
-  const symbolicBase = (await execFileAsync("git", ["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", base], { cwd: root })).stdout.trim();
-  const targetBranch = targetBranchFlag ?? (symbolicBase.startsWith("refs/") ? symbolicBase.replace(/^refs\/(heads|remotes)\//, "") : environment.GITHUB_BASE_REF ?? "unknown");
-  return { root: snapshot, base: immutableBase, head: immutableHead, targetBranch };
-}
-
-/** The closed set of `reviewfn panel` exit codes. The verdict never changes the exit code: panel output is advisory. */
+/** Exit codes shared by advisory and gated panel reviews. */
 export const PANEL_EXIT_CODES = Object.freeze({
   /** The run completed and its coverage is complete. */
   complete: 0,
@@ -125,6 +83,7 @@ export const PANEL_EXIT_CODES = Object.freeze({
   preflight: 3,
   /** The run was canceled. */
   canceled: 4,
+  rejected: 5,
 });
 
 /**
@@ -178,7 +137,7 @@ export async function resolvePanelHarnesses(policy: PanelPolicy, config: ReviewF
   const contractVersions: Record<string, string> = {};
   for (const [adapter, slots] of bySlot) {
     const entry = Object.hasOwn(PANEL_HARNESS_PACKAGES, adapter) ? PANEL_HARNESS_PACKAGES[adapter] : undefined;
-    if (!entry) throw new ReviewFnError("REVIEWFN_HARNESS_UNSUPPORTED", `Slot(s) ${slots.join(", ")} name harness adapter ${JSON.stringify(adapter)}, which ReviewFn does not support. Supported adapters: ${Object.keys(PANEL_HARNESS_PACKAGES).join(", ")}.`, { adapter, slots });
+    if (!entry) throw new ReviewFnError("REVIEWFN_HARNESS_UNSUPPORTED", `Slot(s) ${slots.join(", ")} name harness adapter ${JSON.stringify(adapter)}, which Devroll does not support. Supported adapters: ${Object.keys(PANEL_HARNESS_PACKAGES).join(", ")}.`, { adapter, slots });
     let loaded: unknown;
     try { loaded = await importModule(entry.packageName); }
     catch (error) {
@@ -229,11 +188,10 @@ interface PanelInvocation {
   issue?: string;
   pullRequest?: number;
   json: boolean;
-  outputDirectory: string;
-  artifactsDirectory: string;
+  gate: boolean;
 }
 
-/** Every `reviewfn panel` flag that takes a value; given bare or empty (`--output=`), it is an invalid argument (exit 1). */
+/** Every panel flag that takes a value; given bare or empty (`--output=`), it is an invalid argument (exit 1). */
 const PANEL_VALUE_FLAGS = ["base", "head", "since", "issue", "pull-request", "panel", "output", "root", "config", "policy", "target-branch"] as const;
 
 function requireValues(flags: Flags, names: readonly string[]): void {
@@ -243,13 +201,10 @@ function requireValues(flags: Flags, names: readonly string[]): void {
 function panelInvocation(flags: Flags, environment: NodeJS.ProcessEnv): PanelInvocation {
   requireValues(flags, PANEL_VALUE_FLAGS);
   const root = path.resolve(optional(flags, "root") ?? process.cwd());
-  const pullRequestText = optional(flags, "pull-request") ?? environment.GITHUB_EVENT_PULL_REQUEST_NUMBER;
-  const pullRequest = pullRequestText === undefined ? undefined : Number(pullRequestText);
-  if (pullRequestText !== undefined && (!/^[0-9]+$/.test(pullRequestText) || !Number.isSafeInteger(pullRequest) || pullRequest! <= 0)) throw new Error("--pull-request must be a positive integer.");
+  const pullRequest = parsePullRequest(optional(flags, "pull-request") ?? environment.GITHUB_EVENT_PULL_REQUEST_NUMBER);
   return {
-    root, base: required(flags, "base"), head: required(flags, "head"), since: optional(flags, "since"), issue: optional(flags, "issue"), pullRequest, json: flags.has("json"),
-    outputDirectory: path.resolve(root, optional(flags, "output") ?? ".reviewfn/output"),
-    artifactsDirectory: path.resolve(root, ".reviewfn/artifacts"),
+    root, base: required(flags, "base"), head: required(flags, "head"), since: optional(flags, "since"), issue: optional(flags, "issue"),
+    pullRequest, json: flags.has("json"), gate: flags.has("gate"),
   };
 }
 
@@ -310,11 +265,9 @@ export async function savePanelRun(report: PanelReport, quorumMet: boolean, loca
   }
 }
 
-function removeSnapshot(directory: string): Promise<void> { return rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
-
 /**
- * `reviewfn panel`: run the panel over base..head and write `panel-report.json` and `panel-report.md` to the output
- * directory, with the run's evidence under `.reviewfn/artifacts`. Returns an exit code from `PANEL_EXIT_CODES`. Any
+ * `devroll review panel`: run the panel over base..head and write `panel-report.json` and `panel-report.md` to the output
+ * directory, with the run's retained evidence. Returns an exit code from `PANEL_EXIT_CODES`. Any
  * failure while the signal is aborted, before the report copies are written, exits 4.
  */
 export async function runPanelCommand(flags: Flags, dependencies: PanelCommandDependencies = {}): Promise<number> {
@@ -329,26 +282,41 @@ export async function runPanelCommand(flags: Flags, dependencies: PanelCommandDe
   catch (error) { return fail(PANEL_EXIT_CODES.error, error); }
   let owned: string | undefined;
   // The saved report's stdout line, printed only after the private snapshot is removed and the exit code is final.
-  let output: string | undefined;
-  const reportCopiesStore = () => dependencies.reportCopiesStore?.(invocation) ?? new FileArtifactStore(invocation.artifactsDirectory, invocation.outputDirectory, PANEL_REPORT_COPY_NAMES);
+  let savedOutput: {
+    saved: SavedPanelRun; report: PanelReport; live?: LiveReview; secrets: string[];
+    frozen: FrozenReview; config: ReviewFnConfig; artifacts: FileArtifactStore; verifiedAnchors: CodeAnchor[];
+  } | undefined;
+  const notice = reviewDirectoryNotice(stderr);
   const code = await (async (): Promise<number> => { try {
+    let frozen: FrozenReview;
     let coordinator: PanelCoordinator;
     let request: Parameters<PanelCoordinator["run"]>[0];
     let reportDays: number;
-    let setup: { config: ReviewFnConfig; policy: ReviewPolicy; panelPolicy: PanelPolicy; harnesses: PanelHarnessAdapter[]; contractVersions: Record<string, string>; since?: string };
+    let setup: { config: ReviewFnConfig; policy: ReviewPolicy; panelPolicy: PanelPolicy; harnesses: PanelHarnessAdapter[]; contractVersions: Record<string, string>; reportStore: FileArtifactStore; locations: Pick<PanelOutputLocations, "artifactsDirectory" | "outputDirectory"> };
     // Preflight (exit 3): configuration, panel policy, harness resolution, refs that must name commits, and an output
     // directory whose lock is still held (such as one a killed run left behind).
     try {
       if (environment.GITHUB_TOKEN) throw new ReviewFnError("REVIEWFN_PREFLIGHT_FAILED", "Review execution must not receive GITHUB_TOKEN; use the separate publish command in a credentialed job.");
       const { root } = invocation;
-      const { config, policy } = await loadRunConfiguration(root, invocation.base, flags, environment);
+      frozen = await freezeReview(root, { ...invocation, targetBranch: optional(flags, "target-branch") }, environment, signal);
+      const trusted = trustedFromBase(flags, environment);
+      const working = await resolveReviewDirectory(root, undefined, signal);
+      const base = trusted ? await resolveReviewDirectory(root, frozen.base, signal) : undefined;
+      const head = !trusted || frozen.head === frozen.base ? base : await resolveReviewDirectory(root, frozen.head, signal);
+      notice(working);
+      if (base) notice(base);
+      const { config, policy } = await loadRunConfiguration(root, frozen.base, flags, environment, base ?? working, signal);
       reportDays = effectiveRetention(config, policy).reportDays;
-      const { policy: panelPolicy } = await loadPanelPolicy({ root, base: invocation.base, head: invocation.head, trustedFromBase: trustedFromBase(flags, environment), path: optional(flags, "panel"), signal });
+      const { policy: panelPolicy } = await loadPanelPolicy({ root, base: frozen.base, head: frozen.head, trustedFromBase: trusted,
+        path: optional(flags, "panel"), signal, directories: { working, base, head }, onDirectory: notice });
+      if (invocation.gate && (panelPolicy.gates?.length || panelPolicy.slots.some(slot => slot.stage === "verifier"))) {
+        throw new ReviewFnError("REVIEWFN_PREFLIGHT_FAILED", "Gated panel reviews cannot run configured gates or verifier slots in this release.");
+      }
       const { harnesses, contractVersions } = await resolvePanelHarnesses(panelPolicy, config, dependencies.importHarnessModule, environment);
-      for (const ref of [invocation.base, invocation.head]) await resolveCommit(root, ref);
-      const since = invocation.since === undefined ? undefined : await resolveCommit(root, invocation.since);
-      await reportCopiesStore().checkReportCopiesLock(signal);
-      setup = { config, policy, panelPolicy, harnesses, contractVersions, since };
+      const locations = { artifactsDirectory: path.resolve(root, working, "artifacts"), outputDirectory: path.resolve(root, optional(flags, "output") ?? `${working}/output`) };
+      const reportStore = dependencies.reportCopiesStore?.(locations) ?? new FileArtifactStore(locations.artifactsDirectory, locations.outputDirectory, PANEL_REPORT_COPY_NAMES);
+      await reportStore.checkReportCopiesLock(signal);
+      setup = { config, policy, panelPolicy, harnesses, contractVersions, locations, reportStore };
     } catch (error) {
       if (signal?.aborted) return canceled(error, "during preflight");
       return fail(PANEL_EXIT_CODES.preflight, error);
@@ -356,56 +324,62 @@ export async function runPanelCommand(flags: Flags, dependencies: PanelCommandDe
     // Setup I/O (exit 1): the private snapshot and the run's artifact store.
     let ownedStore: FileArtifactStore;
     let ownedArtifacts: string;
+    let sourceControl: GitSourceControlAdapter;
     try {
-      const { config, policy, panelPolicy, harnesses, contractVersions, since } = setup;
+      const { config, policy, panelPolicy, harnesses, contractVersions } = setup;
       owned = await mkdtemp(path.join(tmpdir(), "reviewfn-panel-cli-"));
       ownedArtifacts = path.join(owned, "artifacts");
       ownedStore = new FileArtifactStore(ownedArtifacts);
-      const snapshot = await (dependencies.createSnapshot ?? createReviewSnapshot)(invocation.root, owned, invocation.base, invocation.head, optional(flags, "target-branch"), environment);
+      const snapshot = await (dependencies.createSnapshot ?? createReviewSnapshot)(invocation.root, owned, frozen.base, frozen.head, frozen.targetBranch, environment, frozen);
       await mkdir(ownedArtifacts, { recursive: true, mode: 0o700 });
+      sourceControl = new GitSourceControlAdapter({ targetBranch: frozen.targetBranch });
       coordinator = new PanelCoordinator({
-        sourceControl: new GitSourceControlAdapter({ targetBranch: snapshot.targetBranch }),
+        sourceControl,
         contexts: contextAdapters(config, panelPolicy),
         harnesses,
         harnessContractVersions: contractVersions,
         execution: dependencies.execution?.(ownedStore) ?? new LocalIsolatedExecutionAdapter(ownedStore),
         artifacts: ownedStore,
         environment,
+        gate: invocation.gate,
+        onCleanupWarning: text => stderr(`${text}\n`),
       });
-      request = { root: snapshot.root, base: snapshot.base, head: snapshot.head, pullRequest: invocation.pullRequest, config, policy, issue: invocation.issue, panelPolicy, signal, ...(since === undefined ? {} : { since }) };
+      request = { root: snapshot.root, base: frozen.base, head: frozen.head, pullRequest: invocation.pullRequest, config, policy, issue: invocation.issue, panelPolicy, signal, since: frozen.since };
     } catch (error) {
       if (signal?.aborted) return canceled(error, "while the run was set up");
       return fail(PANEL_EXIT_CODES.error, error);
     }
     let report: PanelReport;
     let quorumMet: boolean;
+    let live: LiveReview | undefined;
     try {
       const result = await coordinator.run(request);
       report = result.report;
       quorumMet = result.quorum.every(item => item.met);
+      live = { kind: "panel", ...result, validation: result.live.originalValidation, expectedRepository: frozen.repository, expectedBase: frozen.base,
+        expectedHead: frozen.head, expectedSince: frozen.since, expectedPullRequest: invocation.pullRequest, canceled: panelReportCanceled(report) };
     } catch (error) {
       // Canceled while the report was stored: the superseding report records the cancellation; keep it as the output.
       const artifact = error instanceof ReviewFnError && error.code === "REVIEWFN_CANCELED" ? (error.details as { reportArtifact?: unknown } | undefined)?.reportArtifact : undefined;
       if (typeof artifact === "string") {
         report = await readArtifactJson(ownedStore, artifact) as PanelReport;
         quorumMet = false;
-      } else if (signal?.aborted) return canceled(error, "while the panel ran");
+      } else if (signal?.aborted || (error instanceof ReviewFnError && error.code === "REVIEWFN_CANCELED")) return canceled(error, "while the panel ran");
       else if (error instanceof ReviewFnError && error.code === "REVIEWFN_PREFLIGHT_FAILED") return fail(PANEL_EXIT_CODES.preflight, error);
       else return fail(PANEL_EXIT_CODES.error, error);
     }
-    const saved = await savePanelRun(report, quorumMet, { ownedArtifacts, artifactsDirectory: invocation.artifactsDirectory, outputDirectory: invocation.outputDirectory, reportDays }, signal, reportCopiesStore());
-    // Exit 1 prints nothing on stdout, even when the report was saved (a retention cleanup failure).
-    if (saved.reportPath !== undefined && saved.exitCode !== PANEL_EXIT_CODES.error) output = invocation.json ? `${JSON.stringify({ report: saved.reportPath, runId: report.runId })}\n` : `${saved.rendered}\n`;
+    const saved = await savePanelRun(report, quorumMet, { ownedArtifacts, ...setup.locations, reportDays }, signal, setup.reportStore);
+    if (saved.reportPath !== undefined && saved.exitCode !== PANEL_EXIT_CODES.error) {
+      const verifiedAnchors = invocation.json ? await collectVerifiedAnchors(live, sourceControl, request.root, signal) : [];
+      savedOutput = { saved, report, live, frozen, verifiedAnchors, config: setup.config, artifacts: setup.reportStore, secrets: harnessSecrets([setup.config.inference.credentialEnv,
+        ...setup.panelPolicy.slots.map(slot => slot.inference.credentialEnv)], environment) };
+    }
     return saved.error === undefined ? saved.exitCode : fail(saved.exitCode, saved.error);
   } catch (error) {
     // Only reading a stored canceled report reaches here; nothing was written to the output directory.
     if (signal?.aborted) return canceled(error, "while its report was read");
     return fail(PANEL_EXIT_CODES.error, error);
   } })();
-  // The private snapshot holds a copy of the repository. A run that cannot remove it always names it on stderr, prints
-  // no report on stdout, and exits 1 instead of 0 or 2; exits 1, 3 and 4 keep their code.
-  // stdout carries the report (Markdown or the `--json` line) only for exit 0, 2, or 4 with a saved report that records
-  // the cancellation, and only once the snapshot is removed.
   if (owned !== undefined) {
     try { await (dependencies.removeSnapshot ?? removeSnapshot)(owned); }
     catch (error) {
@@ -413,14 +387,37 @@ export async function runPanelCommand(flags: Flags, dependencies: PanelCommandDe
       return code === PANEL_EXIT_CODES.complete || code === PANEL_EXIT_CODES.incomplete ? leftover : code;
     }
   }
-  if (output !== undefined) stdout(output);
-  return code;
+  if (savedOutput === undefined) return code;
+  const { saved, report, live, secrets, frozen, config, artifacts, verifiedAnchors } = savedOutput;
+  let gate = !invocation.gate ? undefined : code === PANEL_EXIT_CODES.canceled
+    ? { passed: false, reason: "canceled" as const }
+    : live ? decideGate(live) : { passed: false, reason: "invalid" as const };
+  if (gate && live?.kind === "panel" && (gateExit(gate) === 0 || gateExit(gate) === 5)) {
+    try {
+      if (!await verifyConfiguredTests(config.execution.tests, report.gateReceipts, frozen.head, artifacts)) {
+        gate = { passed: false, reason: "incomplete" };
+      } else if (live.requirementsArtifact) {
+        const bytes = await artifacts.get(live.requirementsArtifact.artifactId);
+        if (!bytes || sha256(bytes) !== live.requirementsArtifact.digest) gate = { passed: false, reason: "invalid" };
+      }
+    } catch (error) { return fail(PANEL_EXIT_CODES.error, error); }
+  }
+  if (gate?.passed && !(await reviewStillCurrent(frozen))) {
+    return fail(PANEL_EXIT_CODES.error, new ReviewFnError("REVIEWFN_STALE_HEAD", "The review input changed before the gate finished."));
+  }
+  const exit = gate ? gateExit(gate) : code;
+  if (exit === PANEL_EXIT_CODES.error) {
+    const code = gate?.reason === "failed" && live?.live.cleanupConfirmed === false ? "REVIEWFN_HARNESS_FAILED" : "REVIEWFN_REPORT_INVALID";
+    return fail(exit, new ReviewFnError(code, `Devroll did not authorize this run: ${gate?.reason}.`));
+  }
+  stdout(invocation.json ? `${JSON.stringify(commandResult(saved.reportPath!, report, gate, live, secrets, verifiedAnchors))}\n` : `${saved.rendered}\n`);
+  return exit;
 }
 
 /**
  * Check a stored report for publication and render it. A 0.1 report must be completed and match `--profile`. A panel
  * report must be structurally valid and not canceled, and publishes only under the `panel` profile, so it maintains
- * one summary comment and one neutral `ReviewFn / panel` check.
+ * one summary comment and one neutral `Devroll review / panel` check.
  */
 export function publication(value: unknown, flags: Flags): { report: ReviewReport | PanelReport; rendered: string; profile: string } {
   if (isPanelReport(value)) {
@@ -437,22 +434,44 @@ export function publication(value: unknown, flags: Flags): { report: ReviewRepor
 }
 
 /**
- * `reviewfn report [--panel] [--input FILE]`: re-render a stored report as Markdown on stdout. With `--panel` the input
- * (`.reviewfn/output/panel-report.json` by default) must be a structurally valid panel report.
+ * Re-render a stored report. With `--panel`, require a structurally valid panel report.
  */
 export async function renderStoredReport(flags: Flags, root: string): Promise<string> {
+  return (await readStoredReport(flags, root)).rendered;
+}
+
+export async function readStoredReport(flags: Flags, root: string, notice: (directory: ReviewDirectory) => void = () => {}): Promise<{ report: ReviewReport | PanelReport; rendered: string }> {
   requireValues(flags, ["input", "root"]);
   const panelValue = flags.get("panel");
   if (typeof panelValue === "string") throw new Error(`--panel takes no value; use --input ${panelValue} to choose the report.`);
   const panel = flags.has("panel");
-  const input = path.resolve(root, optional(flags, "input") ?? (panel ? ".reviewfn/output/panel-report.json" : ".reviewfn/output/report.json"));
+  const explicit = optional(flags, "input");
+  let input: string;
+  if (explicit !== undefined) {
+    input = path.resolve(root, explicit);
+    if (path.relative(root, input).startsWith(`${LEGACY_REVIEW_DIRECTORY}${path.sep}`)) notice(LEGACY_REVIEW_DIRECTORY);
+  } else {
+    const selected = await resolveReviewDirectory(root);
+    const filename = panel ? "panel-report.json" : "report.json";
+    const preferred = path.resolve(root, selected, "output", filename);
+    const other = selected === REVIEW_DIRECTORY ? LEGACY_REVIEW_DIRECTORY : REVIEW_DIRECTORY;
+    if (await reviewPathExists(preferred)) {
+      input = preferred;
+      notice(selected);
+    } else {
+      const fallback = path.resolve(root, other, "output", filename);
+      const exists = await reviewPathExists(fallback);
+      input = exists ? fallback : preferred;
+      notice(exists ? other : selected);
+    }
+  }
   const value: unknown = JSON.parse((await safeRead(input)).toString("utf8"));
   const kind = typeof value === "object" && value !== null ? (value as { kind?: unknown }).kind : undefined;
   if (!panel) {
-    if (kind === "reviewfn-panel") throw new ReviewFnError("REVIEWFN_REPORT_INVALID", `${path.relative(root, input)} is a panel report; use reviewfn report --panel.`);
-    return renderMarkdownReport(value as ReviewReport);
+    if (kind === "reviewfn-panel") throw new ReviewFnError("REVIEWFN_REPORT_INVALID", `${path.relative(root, input)} is a panel report; use devroll review report --panel.`);
+    return { report: value as ReviewReport, rendered: renderMarkdownReport(value as ReviewReport) };
   }
   const issues = panelStructureIssues("panelReport", value);
   if (issues.length) throw new ReviewFnError("REVIEWFN_REPORT_INVALID", `${path.relative(root, input)} is not a valid panel report: ${issues.slice(0, 5).map(issue => `${issue.path || "/"} ${issue.message}`).join("; ")}`, { issues });
-  return renderPanelMarkdownReport(value as PanelReport);
+  return { report: value as PanelReport, rendered: renderPanelMarkdownReport(value as PanelReport) };
 }

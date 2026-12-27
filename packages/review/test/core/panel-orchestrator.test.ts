@@ -190,7 +190,7 @@ describe("panel policy loading", () => {
     const empty = await revision(undefined, "none");
     for (const relative of ["C:panel.json", "c:.reviewfn/panel.json", "C:\\panel.json", "\\\\server\\share\\panel.json", "/etc/panel.json", "\\panel.json"]) {
       for (const trustedFromBase of [true, false]) {
-        await expect(loadPanelPolicy({ root: repo, base: empty, head: empty, trustedFromBase, path: relative })).rejects.toMatchObject({ code: "REVIEWFN_CONFIG_INVALID", message: "The panel policy path must be repository-relative." });
+        await expect(loadPanelPolicy({ root: repo, base: empty, head: empty, trustedFromBase, path: relative })).rejects.toMatchObject({ code: "REVIEWFN_CONFIG_INVALID", message: expect.stringContaining("must be repository-relative") });
       }
     }
   });
@@ -211,7 +211,7 @@ describe("lens registry", () => {
     // A consumer assignment the type checker accepted would throw at run time: the type checker must reject it.
     const consumer = path.join(import.meta.dirname, `.lens-consumer-${process.pid}.ts`);
     await writeFile(consumer, [
-      `import { GENERAL_LENS, LensRegistry } from "../src/panel/lenses.js";`,
+      `import { GENERAL_LENS, LensRegistry } from "../../src/core/panel/lenses.js";`,
       `const registry = new LensRegistry([GENERAL_LENS]);`,
       `GENERAL_LENS.version = "2";`,
       `registry.get("general")!.instructions = "changed";`,

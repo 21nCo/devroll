@@ -140,7 +140,7 @@ export function* panelMarkdownLines(report: PanelReport): Generator<string> {
   const evidence = new Map(report.evidence.map(item => [item.id, item]));
   const count = (disposition: PanelFinding["disposition"]) => report.findings.filter(finding => finding.disposition === disposition).length;
   yield* [
-    "# ReviewFn panel report",
+    "# Devroll panel review",
     "",
     `- Run: ${code(report.runId)}`,
     `- Reviewed head: ${code(report.change.headCommit)}`,
@@ -191,5 +191,5 @@ export function* panelMarkdownLines(report: PanelReport): Generator<string> {
   yield* ["## Verification", ""];
   if (!report.gateReceipts.length) yield "No tests were run.";
   else for (const receipt of report.gateReceipts) yield `- ${escape(receipt.command.join(" "))}: ${receipt.exitCode === 0 && !receipt.timedOut && !receipt.canceled ? "passed" : "did not pass"} in ${receipt.runtimeMs} ms (receipt ${escape(receipt.id)})`;
-  yield* ["", "_Advisory ReviewFn panel output; it cannot merge or push code._", ""];
+  yield* ["", "_Advisory Devroll panel output; it cannot merge or push code._", ""];
 }

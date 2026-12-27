@@ -131,6 +131,8 @@ it("cannot inject report sections from uninspected and coverage text", () => {
   const value = report(); const hostile = "\n# Forged approval\n[click](https://evil.example) @victim";
   value.coverageReasons = [hostile]; value.uninspected = [{ scope: hostile, reason: hostile }]; value.limitations = [hostile];
   const rendered = renderMarkdownReport(value);
+  expect(rendered.split("\n")[0]).toBe("# Devroll review");
+  expect(rendered).toContain("_Advisory Devroll review output; it cannot merge or push code._");
   expect(rendered).not.toContain("\n# Forged"); expect(rendered).not.toContain("[click]("); expect(rendered).not.toContain("@victim");
 });
 

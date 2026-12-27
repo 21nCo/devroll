@@ -7,14 +7,16 @@ import path from "node:path";
 import { Worker } from "node:worker_threads";
 
 import {
-  collectSecrets, harnessOutputSchema, isTrustedLocation, omitOptionalNulls, redactJson, redactText, resolveTrustedExecutable, runProcessGroup, structuredOutputValidator,
+  collectSecrets, harnessOutputSchema, isTrustedLocation, omitOptionalNulls, redactJson, redactText, resolveTrustedExecutable, structuredOutputValidator,
   validateHarnessPayload, validateHarnessProfile,
-  type CommandResult, type CommandRunner, type HarnessCapabilities, type HarnessOutput, type HarnessProfile, type JsonValue, type NormalizedRunEvent,
+  type HarnessCapabilities, type HarnessOutput, type HarnessProfile, type JsonValue, type NormalizedRunEvent,
   type PanelHarnessAdapter, type PreflightDiagnostic, type PreflightResult, type ReviewFnConfig, type SlotHarnessInput, type SlotHarnessOutput,
   type SlotObservation, type SlotRunLimitation,
 } from "../core/index.js";
+import { runProcessGroup, type CommandResult, type CommandRunner } from "../core/process.js";
 
-export type { CommandResult, CommandRunner, HarnessProfile } from "../core/index.js";
+export type { CommandResult, CommandRunner } from "../core/process.js";
+export type { HarnessProfile } from "../core/index.js";
 
 /** The adapter contract version a run configuration (`harness.version`) or `harnessContractVersions.cli` names. */
 export const CLI_HARNESS_CONTRACT_VERSION = "1";

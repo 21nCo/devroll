@@ -1,4 +1,4 @@
-# ReviewFn panel report
+# Devroll panel review
 
 - Run: `ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff`
 - Reviewed head: `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`
@@ -97,4 +97,4 @@
 
 - npm test: passed in 1000 ms (receipt test-0)
 
-_Advisory ReviewFn panel output; it cannot merge or push code._
+_Advisory Devroll panel output; it cannot merge or push code._

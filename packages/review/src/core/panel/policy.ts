@@ -1,17 +1,16 @@
-import { devNull } from "node:os";
 import path from "node:path";
 
 import { stableStringify } from "../canonical.js";
+import { isCommitId } from "../change.js";
 import { ReviewFnError } from "../errors.js";
-import { resolveTrustedExecutable } from "../executable.js";
+import { LEGACY_REVIEW_DIRECTORY, REVIEW_DIRECTORY, readReviewTreeFile, resolveReviewCommit, resolveReviewDirectory, reviewTreePath, type ReviewDirectory } from "../review-directory.js";
 import { safeRead } from "../safe-files.js";
 import { gateWeakenings } from "./gate-policy.js";
-import { runGit } from "./git.js";
 import { PANEL_DEFAULT_MAX_CONCURRENT_SLOTS, type PanelPolicy, type PanelSlot } from "./types.js";
 import { validatePanelPolicy } from "./validate.js";
 
 /** Repository-relative location of the panel policy. */
-export const PANEL_POLICY_PATH = ".reviewfn/panel.json";
+export const PANEL_POLICY_PATH = `${REVIEW_DIRECTORY}/panel.json`;
 const MAX_POLICY_BYTES = 1024 * 1024;
 
 /** A valid panel policy, or `REVIEWFN_CONFIG_INVALID` naming the validation issues. */
@@ -92,12 +91,6 @@ function applyValidatedRepositoryPanelPolicy(trusted: PanelPolicy, repository: P
   return repository;
 }
 
-function repositoryRelative(relative: string): string {
-  // Absolute in either path form, or drive-qualified ("C:x" is relative to drive C's current directory, not the root).
-  if (!relative || path.posix.isAbsolute(relative) || path.win32.isAbsolute(relative) || /^[a-zA-Z]:/.test(relative) || relative.split(/[\\/]/).some(part => part === ".." || part === "")) throw new ReviewFnError("REVIEWFN_CONFIG_INVALID", "The panel policy path must be repository-relative.");
-  return relative.split("\\").join("/");
-}
-
 function parseJson(text: string, origin: string): unknown {
   try { return JSON.parse(text); }
   catch (error) { throw new ReviewFnError("REVIEWFN_CONFIG_INVALID", `The panel policy at ${origin} is not JSON: ${error instanceof Error ? error.message : String(error)}`); }
@@ -107,19 +100,11 @@ function parseJson(text: string, origin: string): unknown {
  * The panel policy JSON committed at `revision`, read from the object store without the working tree, filters or
  * text conversion. `undefined` when the revision has no file at that path.
  */
-export async function readPanelPolicyAtRevision(root: string, revision: string, relative = PANEL_POLICY_PATH, signal?: AbortSignal): Promise<unknown | undefined> {
-  const file = repositoryRelative(relative);
-  // One trusted absolute Git for the whole read, never a PATH lookup at spawn time.
-  const executable = await resolveTrustedExecutable("git");
-  const git = (args: string[]) => runGit(executable, ["-c", `core.hooksPath=${devNull}`, ...args], { cwd: root, signal, maxOutputBytes: MAX_POLICY_BYTES * 2 });
-  const commit = (await git(["rev-parse", "--verify", "--end-of-options", `${revision}^{commit}`])).trim();
-  const entry = await git(["ls-tree", "-z", "--full-tree", commit, "--", file]);
-  if (!entry) return undefined;
-  const match = /^(\d{6}) (\w+) ([0-9a-f]{40,64})\t/.exec(entry);
-  if (!match || match[2] !== "blob" || !["100644", "100755"].includes(match[1])) throw new ReviewFnError("REVIEWFN_CONFIG_INVALID", `The panel policy ${file} at ${commit} is not a regular file.`);
-  const size = Number((await git(["cat-file", "-s", match[3]])).trim());
-  if (!Number.isSafeInteger(size) || size > MAX_POLICY_BYTES) throw new ReviewFnError("REVIEWFN_CONFIG_INVALID", `The panel policy ${file} at ${commit} exceeds ${MAX_POLICY_BYTES} bytes.`);
-  return parseJson(await git(["cat-file", "blob", match[3]]), `${commit}:${file}`);
+export async function readPanelPolicyAtRevision(root: string, revision: string, relative?: string, signal?: AbortSignal): Promise<unknown | undefined> {
+  const commit = isCommitId(revision) ? revision : await resolveReviewCommit(root, revision, signal);
+  const file = relative ?? `${await resolveReviewDirectory(root, commit, signal)}/panel.json`;
+  const text = await readReviewTreeFile(root, commit, file, MAX_POLICY_BYTES, signal);
+  return text === undefined ? undefined : parseJson(text, `${commit}:${file}`);
 }
 
 export interface PanelPolicyLoadOptions {
@@ -129,6 +114,8 @@ export interface PanelPolicyLoadOptions {
   /** In CI, or with `--trusted-config-from-base`: the base revision's copy is trusted and the head copy may only tighten it. */
   trustedFromBase: boolean;
   path?: string;
+  directories?: { working: ReviewDirectory; base?: ReviewDirectory; head?: ReviewDirectory };
+  onDirectory?: (directory: ReviewDirectory) => void;
   signal?: AbortSignal;
 }
 
@@ -144,15 +131,34 @@ export interface LoadedPanelPolicy {
  * working tree copy is used, as a local 0.1 run uses its working tree policy.
  */
 export async function loadPanelPolicy(options: PanelPolicyLoadOptions): Promise<LoadedPanelPolicy> {
-  const relative = repositoryRelative(options.path ?? PANEL_POLICY_PATH);
+  const { root, signal } = options;
+  const explicit = options.path === undefined ? undefined : reviewTreePath(options.path);
+  const pathIn = (directory: ReviewDirectory) => {
+    const other = directory === REVIEW_DIRECTORY ? LEGACY_REVIEW_DIRECTORY : REVIEW_DIRECTORY;
+    if (explicit?.startsWith(`${other}/`)) throw new ReviewFnError("REVIEWFN_CONFIG_INVALID", `--panel conflicts with the resolved review directory ${directory}.`);
+    return explicit ?? `${directory}/panel.json`;
+  };
   if (!options.trustedFromBase) {
-    const bytes = await safeRead(path.resolve(options.root, relative), MAX_POLICY_BYTES);
+    const directory = options.directories?.working ?? await resolveReviewDirectory(root, undefined, signal);
+    options.onDirectory?.(directory);
+    const relative = pathIn(directory);
+    const bytes = await safeRead(path.resolve(root, relative), MAX_POLICY_BYTES);
     return { policy: parsePanelPolicy(parseJson(bytes.toString("utf8"), relative)), source: "working-tree" };
   }
-  const trustedInput = await readPanelPolicyAtRevision(options.root, options.base, relative, options.signal);
-  if (trustedInput === undefined) throw new ReviewFnError("REVIEWFN_CONFIG_INVALID", `The trusted base revision has no panel policy at ${relative}.`);
+  const base = isCommitId(options.base) ? options.base : await resolveReviewCommit(root, options.base, signal);
+  const head = options.head === options.base ? base : isCommitId(options.head) ? options.head : await resolveReviewCommit(root, options.head, signal);
+  const baseDirectory = options.directories?.base ?? await resolveReviewDirectory(root, base, signal);
+  options.onDirectory?.(baseDirectory);
+  const basePath = pathIn(baseDirectory);
+  const trustedInput = await readPanelPolicyAtRevision(root, base, basePath, signal);
+  if (trustedInput === undefined) throw new ReviewFnError("REVIEWFN_CONFIG_INVALID", `The trusted base revision has no panel policy at ${basePath}.`);
   const trusted = parsePanelPolicy(trustedInput);
-  const repositoryInput = await readPanelPolicyAtRevision(options.root, options.head, relative, options.signal);
+  const headDirectory = options.directories?.head ?? (base === head ? baseDirectory : await resolveReviewDirectory(root, head, signal));
+  options.onDirectory?.(headDirectory);
+  const headPath = basePath.startsWith(`${baseDirectory}/`)
+    ? `${headDirectory}/${basePath.slice(baseDirectory.length + 1)}`
+    : basePath;
+  const repositoryInput = await readPanelPolicyAtRevision(root, head, headPath, signal);
   if (repositoryInput === undefined) return { policy: trusted, source: "base" };
   // Canonical equality is meaningful only after the repository copy passes the closed policy schema.
   const repository = parsePanelPolicy(repositoryInput);

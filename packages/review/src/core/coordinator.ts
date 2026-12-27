@@ -1,4 +1,4 @@
-import { createAttemptId, digestJson } from "./canonical.js";
+import { createAttemptId, digestJson, sha256 } from "./canonical.js";
 import { CHANGE_HUNKS_ARTIFACT_KIND, binaryChangePaths, changeHunkPaths, isCommitId, serializeChangeHunks, sinceRangeError } from "./change.js";
 import { ReviewFnError } from "./errors.js";
 import { findingFingerprint } from "./identity.js";
@@ -28,7 +28,7 @@ import type {
   TestReceipt,
 } from "./types.js";
 import { validateHarnessPayload } from "./schema.js";
-import { anchorCommitChecker, deriveVerdict, inspectedPathChecker, preflightPublishers, sourceReferenceChecker, validateReport } from "./validator.js";
+import { anchorCommitChecker, deriveVerdict, inspectedPathChecker, preflightPublishers, sourceReferenceChecker, validateReport, type ValidationResult } from "./validator.js";
 import { unknownSources } from "./panel/requirements-artifact.js";
 
 export interface CoordinatorDependencies {
@@ -39,6 +39,9 @@ export interface CoordinatorDependencies {
   artifacts: ArtifactStore;
   publishers?: ReportPublisher[];
   now?: () => Date;
+  gate?: boolean;
+  environment?: NodeJS.ProcessEnv;
+  onCleanupWarning?: (message: string) => void;
 }
 
 /** The adapters the single-harness review and the panel share for capture, context, execution and artifacts. */
@@ -48,7 +51,55 @@ export interface ReviewRunResult {
   report: ReviewReport;
   rendered: string;
   publications: PublishResult[];
-  validation: { warnings: string[] };
+  validation: ValidationResult;
+  live: ReviewEvidence;
+}
+
+export interface ReviewEvidence {
+  /** The run ID produced from captured inputs before contacting any harness. */
+  runId: string;
+  configuredTestsVerified: boolean;
+  cleanupConfirmed: boolean;
+}
+
+const liveReviews = new WeakMap<ReviewEvidence, { report: ReviewReport; validation: ValidationResult; digest: string }>();
+
+export function isLiveReviewEvidence(live: ReviewEvidence, report: ReviewReport, validation: ValidationResult): boolean {
+  const original = liveReviews.get(live);
+  return original !== undefined && original.report === report && original.validation === validation
+    && original.digest === digestJson({ report, validation });
+}
+
+export function unconfirmedContainerCleanup(value: unknown): boolean {
+  return (value as { cleanup?: { container?: unknown } } | null | undefined)?.cleanup?.container === "unconfirmed";
+}
+
+export function testCleanupConfirmed(execution: ExecutionAdapter, tests: readonly TestReceipt[]): boolean {
+  return (execution as ExecutionAdapter & { cleanupConfirmed?: boolean }).cleanupConfirmed !== false
+    && !tests.some(receipt => receipt.limitations.includes("Isolated test container cleanup could not be confirmed."));
+}
+
+/** Verify every configured command against its live receipt and retained logs. */
+export async function verifyConfiguredTests(
+  commands: readonly string[][], receipts: readonly TestReceipt[], head: string, artifacts: Pick<ArtifactStore, "get">,
+): Promise<boolean> {
+  if (commands.length !== receipts.length) return false;
+  const byId = new Map(receipts.map(receipt => [receipt.id, receipt]));
+  if (byId.size !== receipts.length) return false;
+  for (const [index, command] of commands.entries()) {
+    const argv = JSON.stringify(command);
+    const receipt = byId.get(`test-${index}-${sha256(argv).slice(0, 12)}`);
+    if (!receipt || JSON.stringify(receipt.command) !== argv || receipt.cwd !== "." || receipt.commit !== head
+      || receipt.exitCode !== 0 || receipt.timedOut !== false || receipt.canceled !== false || receipt.signal !== null
+      || !Number.isFinite(Date.parse(receipt.startedAt)) || !Number.isFinite(Date.parse(receipt.finishedAt))
+      || !Number.isFinite(receipt.runtimeMs) || receipt.runtimeMs < 0
+      || !receipt.stdoutArtifact || receipt.stdoutArtifact !== `test-stdout-${receipt.stdoutDigest}`
+      || !receipt.stderrArtifact || receipt.stderrArtifact !== `test-stderr-${receipt.stderrDigest}`) return false;
+    const stdout = await artifacts.get(receipt.stdoutArtifact);
+    const stderr = await artifacts.get(receipt.stderrArtifact);
+    if (!stdout || !stderr || sha256(stdout) !== receipt.stdoutDigest || sha256(stderr) !== receipt.stderrDigest) return false;
+  }
+  return true;
 }
 
 /** Change detail captured once per run, with the parsed hunks the panel uses to scope its slots. */
@@ -284,7 +335,7 @@ export interface ReviewReportInput {
  * Build, validate and store a 0.1 review report from normalized harness output. A report that fails validation is
  * stored with incomplete coverage and its verdict re-derived, never discarded.
  */
-export async function assembleReviewReport(dependencies: SharedRunDependencies, input: ReviewReportInput): Promise<{ report: ReviewReport; reportArtifact: string; reportDigest: string; validation: { warnings: string[] } }> {
+export async function assembleReviewReport(dependencies: SharedRunDependencies, input: ReviewReportInput): Promise<{ report: ReviewReport; reportArtifact: string; reportDigest: string; validation: ValidationResult }> {
   const { request, prepared, output, secrets } = input;
   const redactReason = (reason: string) => redactText(reason, secrets);
   const stored: string[] = [];
@@ -355,7 +406,7 @@ export async function assembleReviewReport(dependencies: SharedRunDependencies, 
     report.verdict = deriveVerdict(report, request.policy);
   }
   const reportArtifact = await store("review-report", JSON.stringify(report, null, 2), retention.reportDays);
-  return { report, reportArtifact: reportArtifact.id, reportDigest: reportArtifact.digest, validation: { warnings: validation.warnings } };
+  return { report, reportArtifact: reportArtifact.id, reportDigest: reportArtifact.digest, validation };
 }
 
 export class ReviewCoordinator {
@@ -367,7 +418,15 @@ export class ReviewCoordinator {
     const refused = diagnostics.length > 0;
     diagnostics.push(...await preflightContexts(this.dependencies, request));
     // A harness that refuses this request is never preflighted, so its executable never runs.
-    if (!refused) diagnostics.push(...componentDiagnostics(harnessId, await this.dependencies.harness.preflight(request.config, request.signal), "Harness preflight refused execution."));
+    if (!refused) {
+      const result = await this.dependencies.harness.preflight(request.config, request.signal);
+      if (unconfirmedContainerCleanup(result)) {
+        const message = "Devroll could not confirm removal of a review preflight container.";
+        if (this.dependencies.gate) throw new ReviewFnError("REVIEWFN_HARNESS_FAILED", message);
+        this.dependencies.onCleanupWarning?.(message);
+      }
+      diagnostics.push(...componentDiagnostics(harnessId, result, "Harness preflight refused execution."));
+    }
     diagnostics.push(...await preflightExecution(this.dependencies, request));
     for (const message of await preflightPublishers(this.dependencies.publishers ?? [])) diagnostics.push({ code: "REVIEWFN_PUBLISHER_PREFLIGHT", level: "error", message });
     diagnostics.push(...preflightSince(this.dependencies, request));
@@ -387,13 +446,21 @@ export class ReviewCoordinator {
     const runId = reviewRunId(prepared, request, harness.capabilities.version);
     const attemptId = request.attemptId ?? createAttemptId();
     let output: HarnessOutput;
+    let harnessCleanupUnconfirmed = false;
     try {
       if (request.signal?.aborted) throw new Error("Review canceled before inference.");
       output = await harness.run({ runId, workspace: request.root, change, context, policy: request.policy, configuration: request.config, testReceipts: tests, prompt: prompt.prompt, signal: request.signal });
     } catch (error) {
+      if (error instanceof ReviewFnError && error.code === "REVIEWFN_CANCELED") throw error;
+      harnessCleanupUnconfirmed = unconfirmedContainerCleanup(error);
       output = { terminal: request.signal?.aborted ? "canceled" : "failed", requirements: [], assessments: [], evidence: [], findings: [], inspectedPaths: [], uninspected: [{ scope: "review", reason: error instanceof Error ? error.message : String(error) }], events: [], error: error instanceof Error ? error.message : String(error) };
     }
-    const secrets = harnessSecrets([request.config.inference.credentialEnv]);
+    harnessCleanupUnconfirmed ||= unconfirmedContainerCleanup(output);
+    if (harnessCleanupUnconfirmed) this.dependencies.onCleanupWarning?.("Devroll could not confirm removal of a review container.");
+    const cleanupConfirmed = !harnessCleanupUnconfirmed && testCleanupConfirmed(this.dependencies.execution, tests);
+    const configuredTestsVerified = this.dependencies.gate === true
+      && await verifyConfiguredTests(request.config.execution.tests, tests, change.headCommit, this.dependencies.artifacts);
+    const secrets = harnessSecrets([request.config.inference.credentialEnv], this.dependencies.environment);
     const canceledDuringInference = request.signal?.aborted;
     output = await normalizeReviewOutput(output, prepared, request, this.dependencies.sourceControl, { secrets, signal: request.signal });
     // Final report validation can call the same adapter again. Stop here when normalization was interrupted.
@@ -412,7 +479,9 @@ export class ReviewCoordinator {
         catch (error) { publications.push({ status: "failed", error: error instanceof Error ? error.message : String(error) }); }
       }
     }
-    return { report, rendered, publications, validation };
+    const live = Object.freeze({ runId, configuredTestsVerified, cleanupConfirmed });
+    liveReviews.set(live, { report, validation, digest: digestJson({ report, validation }) });
+    return { report, rendered, publications, validation, live };
   }
 }
 

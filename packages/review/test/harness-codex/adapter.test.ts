@@ -3,9 +3,12 @@ import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { writeFile, mkdtemp, symlink, rm } from "node:fs/promises";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, DEFAULT_POLICY, type HarnessInput } from "../../src/core/index.js";
-import { CodexHarnessAdapter, type CommandRunner } from "../../src/harness-codex/index.js";
+import { CodexHarnessAdapter, type CommandResult, type CommandRunner } from "../../src/harness-codex/index.js";
+
+const docker = vi.hoisted(() => vi.fn<CommandRunner>());
+vi.mock("../../src/core/process.js", () => ({ runProcessGroup: docker }));
 
 const baseInput: HarnessInput = {
   runId: "run", workspace: ".",
@@ -137,3 +140,108 @@ it.each([false, true])("bounds normalized event expansion on timeout=%s", async 
   expect(JSON.stringify(output.events.at(-1))).toMatch(/truncated/);
   if (!timedOut) expect(output.uninspected.some(item => item.scope === "harness-events")).toBe(true);
 }, 30_000);
+
+describe("Codex review container cleanup", () => {
+  const containerId = "c".repeat(64);
+  const imageId = `sha256:${"a".repeat(64)}`;
+  const input: HarnessInput = {
+    ...baseInput,
+    change: { ...baseInput.change, pullRequest: 7 },
+    configuration: { ...baseInput.configuration, inference: { ...baseInput.configuration.inference, auth: "action-proxy" } },
+  };
+  const ok: CommandResult = { code: 0, signal: null, stdout: "", stderr: "", timedOut: false, canceled: false };
+  const nonzero = { ...ok, code: 1 };
+  const adapter = (runner?: CommandRunner) => new CodexHarnessAdapter({ runner, environment: { OPENAI_BASE_URL: "https://proxy.example.test" } });
+
+  function fakeDocker({ listed = "owned", removed = "success", absentAfter = true, rejectedRun = false, cancel }: {
+    listed?: string;
+    removed?: string;
+    absentAfter?: boolean;
+    rejectedRun?: boolean;
+    cancel?: AbortController;
+  } = {}) {
+    let name = "";
+    docker.mockReset();
+    docker.mockImplementation(async (command, args, options) => {
+      expect(command).toBe("docker");
+      if (args[0] === "image") return { ...ok, stdout: `${imageId}\n` };
+      if (args[0] === "run") {
+        name = args[args.indexOf("--name") + 1];
+        expect(name).toMatch(/^reviewfn-harness-/);
+        if (rejectedRun) throw new Error("test runner interrupted");
+        if (cancel) {
+          cancel.abort();
+          return { ...ok, code: null, canceled: true };
+        }
+        if (args.includes("--version")) return { ...ok, stdout: "codex-cli 0.154.0\n" };
+        expect(args).toContain(imageId);
+        const output = args[args.indexOf("--output-last-message") + 1];
+        await writeFile(output, JSON.stringify({ requirements: [], assessments: [], evidence: [], findings: [], inspectedPaths: [], uninspected: [] }));
+        return ok;
+      }
+      expect(options.signal).toBeUndefined();
+      expect(options.stdin).toBeUndefined();
+      if (args[0] === "rm") {
+        expect(args).toEqual(["rm", "--force", containerId]);
+        if (removed === "rejected") throw new Error("test removal rejected");
+        return removed === "success" ? ok : nonzero;
+      }
+      expect(args.slice(0, 4)).toEqual(["container", "ls", "--all", "--no-trunc"]);
+      const filter = args[args.indexOf("--filter") + 1];
+      if (filter === `id=${containerId}`) return absentAfter ? ok : { ...ok, stdout: `${containerId}\n` };
+      expect(filter).toBe(`name=${name}`);
+      if (listed === "unavailable") return nonzero;
+      if (listed === "absent") return ok;
+      return { ...ok, stdout: `${containerId}\t${listed === "owned" ? name : `${name}-different`}\n` };
+    });
+    return () => name;
+  }
+
+  it("keeps container execution when explicitly given the default runner and confirms automatic removal", async () => {
+    fakeDocker({ listed: "absent" });
+    expect(await adapter(docker).run(input)).toMatchObject({ terminal: "completed" });
+    expect(docker.mock.calls.map(([, args]) => args[0])).toEqual(["image", "run", "container"]);
+  });
+
+  it("forces removal by the verified full container ID", async () => {
+    fakeDocker();
+    expect((await adapter().run(input)).cleanup).toBeUndefined();
+    expect(docker.mock.calls.map(([, args]) => args[0])).toEqual(["image", "run", "container", "rm"]);
+  });
+
+  it.each(["rejected", "nonzero"])("accepts independently verified absence after a %s removal", async removed => {
+    fakeDocker({ removed });
+    expect((await adapter().run(input)).cleanup).toBeUndefined();
+    expect(docker.mock.calls.map(([, args]) => args[0])).toEqual(["image", "run", "container", "rm", "container"]);
+  });
+
+  it("preserves completed inference but reports unconfirmed removal to the caller", async () => {
+    const name = fakeDocker({ removed: "nonzero", absentAfter: false });
+    expect(await adapter().run(input)).toMatchObject({ terminal: "completed", cleanup: { container: "unconfirmed", containerName: name() } });
+  });
+
+  it.each(["foreign", "unavailable"])("reports a %s lookup without force-removing a container", async listed => {
+    const name = fakeDocker({ listed });
+    expect(await adapter().run(input)).toMatchObject({ terminal: "completed", cleanup: { container: "unconfirmed", containerName: name() } });
+    expect(docker.mock.calls.map(([, args]) => args[0])).toEqual(["image", "run", "container"]);
+  });
+
+  it("treats an empty list after interrupted creation as unconfirmed", async () => {
+    const name = fakeDocker({ listed: "absent", rejectedRun: true });
+    expect(await adapter().run(input)).toMatchObject({ terminal: "failed", cleanup: { container: "unconfirmed", containerName: name() } });
+  });
+
+  it("cleans up an owned container independently of the canceled inference signal", async () => {
+    const cancel = new AbortController();
+    fakeDocker({ cancel });
+    const result = await adapter().run({ ...input, signal: cancel.signal });
+    expect(result.terminal).toBe("canceled");
+    expect(result.cleanup).toBeUndefined();
+    expect(docker.mock.calls.map(([, args]) => args[0])).toEqual(["image", "run", "container", "rm"]);
+  });
+
+  it("reports unconfirmed removal of the preflight version container", async () => {
+    const name = fakeDocker({ listed: "unavailable" });
+    expect(await adapter().preflight(input.configuration)).toMatchObject({ ok: true, cleanup: { container: "unconfirmed", containerName: name() } });
+  });
+});

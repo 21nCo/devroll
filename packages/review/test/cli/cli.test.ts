@@ -26,7 +26,7 @@ afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, {
 it("initializes defaults without overwriting", async () => {
   const { root } = await fixture();
   expect(await initializeConfiguration(root)).toHaveLength(2);
-  expect((await loadConfig(path.join(root, ".reviewfn/config.json"))).version).toBe(1);
+  expect((await loadConfig(path.join(root, ".devroll/review/config.json"))).version).toBe(1);
   await expect(initializeConfiguration(root)).rejects.toThrow(/overwrite/);
 });
 it("retains gate evidence through the CLI execution adapter and file artifact store", async () => {

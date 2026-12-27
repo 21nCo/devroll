@@ -176,7 +176,12 @@ describe("GitHubAdvisoryPublisher with panel reports", () => {
       if (url.includes("/issues/1/comments") && method === "POST") { comments.push({ id: comments.length + 1, user: { login: "github-actions[bot]" }, body: body.body }); return json(comments.at(-1), 201); }
       const commentPatch = url.match(/\/issues\/comments\/(\d+)$/);
       if (commentPatch && method === "PATCH") { const comment = comments.find(item => item.id === Number(commentPatch[1]))!; comment.body = body.body; return json(comment); }
-      if (url.includes("/commits/") && url.includes("/check-runs")) return json({ check_runs: checks.map(({ id, external_id }) => ({ id, external_id })) });
+      const endpoint = new URL(url);
+      const checkHead = endpoint.pathname.match(/\/commits\/([^/]+)\/check-runs$/)?.[1];
+      if (checkHead) {
+        const name = endpoint.searchParams.get("check_name");
+        return json({ check_runs: checks.filter(check => check.body.name === name && check.body.head_sha === checkHead).map(({ id, external_id }) => ({ id, external_id })) });
+      }
       if (url.endsWith("/check-runs") && method === "POST") { checks.push({ id: checks.length + 10, external_id: body.external_id, body }); return json(checks.at(-1), 201); }
       const checkPatch = url.match(/\/check-runs\/(\d+)$/);
       if (checkPatch && method === "PATCH") { const check = checks.find(item => item.id === Number(checkPatch[1]))!; check.body = body; return json(check); }
@@ -187,17 +192,33 @@ describe("GitHubAdvisoryPublisher with panel reports", () => {
 
   it("publishes one summary and one neutral check, and re-publishing the same run updates them", async () => {
     const { comments, checks, publisher } = github();
-    const first = await publisher.publish({ report: panelReport(), rendered: "# ReviewFn panel report\n\nfirst", expectedHead: "b".repeat(40), profile: "panel" });
+    const first = await publisher.publish({ report: panelReport(), rendered: "# Devroll panel review\n\nfirst", expectedHead: "b".repeat(40), profile: "panel" });
     expect(first.status).toBe("published");
-    const second = await publisher.publish({ report: panelReport(), rendered: "# ReviewFn panel report\n\nsecond", expectedHead: "b".repeat(40), profile: "panel" });
+    const second = await publisher.publish({ report: panelReport(), rendered: "# Devroll panel review\n\nsecond", expectedHead: "b".repeat(40), profile: "panel" });
     expect(second).toEqual({ status: "updated", reference: first.reference });
     expect(comments).toHaveLength(1);
-    expect(comments[0].body).toBe("<!-- reviewfn-panel -->\n<!-- reviewfn-run:panel-run -->\n# ReviewFn panel report\n\nsecond");
+    expect(comments[0].body).toBe("<!-- reviewfn-panel -->\n<!-- reviewfn-run:panel-run -->\n# Devroll panel review\n\nsecond");
     expect(checks).toHaveLength(1);
-    expect(checks[0].body).toMatchObject({ name: "ReviewFn / panel", external_id: "panel-report:panel-run", status: "completed", conclusion: "neutral", output: { title: "ReviewFn: needs_verification", summary: "# ReviewFn panel report\n\nsecond" } });
-    expect((await publisher.publish({ report: panelReport(), rendered: "# ReviewFn panel report\n\nsecond", expectedHead: "b".repeat(40), profile: "panel" })).status).toBe("unchanged");
+    expect(checks[0].body).toMatchObject({ name: "Devroll review / panel", external_id: "panel-report:panel-run", status: "completed", conclusion: "neutral", output: { title: "Devroll review: needs_verification", summary: "# Devroll panel review\n\nsecond" } });
+    expect((await publisher.publish({ report: panelReport(), rendered: "# Devroll panel review\n\nsecond", expectedHead: "b".repeat(40), profile: "panel" })).status).toBe("unchanged");
     expect(comments).toHaveLength(1);
     expect(checks).toHaveLength(1);
+  });
+
+  it("renames the matching legacy check on the reviewed head", async () => {
+    const { checks, writes, publisher } = github();
+    const expectedHead = "b".repeat(40);
+    const externalId = "panel-report:panel-run";
+    const name = "ReviewFn / panel";
+    checks.push(
+      { id: 10, external_id: externalId, body: { name, head_sha: "c".repeat(40) } },
+      { id: 11, external_id: "panel-report:another-run", body: { name, head_sha: expectedHead } },
+      { id: 12, external_id: externalId, body: { name, head_sha: expectedHead } },
+    );
+    const result = await publisher.publish({ report: panelReport(), rendered: "# Devroll panel review", expectedHead, profile: "panel" });
+    expect(result.status).toBe("published");
+    expect(writes.filter(write => write.url.includes("/check-runs"))).toEqual([{ method: "PATCH", url: "https://api.github.com/repos/acme/repo/check-runs/12" }]);
+    expect(checks.map(check => check.body.name)).toEqual([name, name, "Devroll review / panel"]);
   });
 
   it("refuses a canceled panel run without writing", async () => {

@@ -211,6 +211,9 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
   public readonly id = "local-isolated";
   private readonly artifacts?: ArtifactStore;
   private readonly host: typeof executionHost;
+  private unconfirmedCleanup = false;
+
+  public get cleanupConfirmed(): boolean { return !this.unconfirmedCleanup; }
 
   public constructor(artifacts?: ArtifactStore, host = executionHost) {
     this.artifacts = artifacts;
@@ -259,7 +262,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
         await this.host.rm(owned, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
       } catch {
         if (cleanup) cleanup.archive = "failed";
-        else console.warn("ReviewFn could not remove the isolated execution archive.");
+        else console.warn("Devroll could not remove the isolated execution archive.");
       }
     }
   }
@@ -276,6 +279,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       ...(kind === "gate" ? [GATE_SUPERVISOR] : []), ...command,
     ];
     let runtimeMs = 0;
+    let creationConfirmed = false;
     let input: Pick<FileHandle, "fd" | "close"> | undefined;
     try {
       // Keep Docker creation warnings ahead of attach, where they cannot obscure the first protocol record.
@@ -283,6 +287,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       const createTimeout = kind === "gate" ? 30_000 : timeout;
       const created = await this.host.runProcess("docker", ["create", ...createOptions, ...options], root, createTimeout, 64_000, signal);
       runtimeMs = created.runtimeMs;
+      creationConfirmed = created.exitCode === 0 && !interruption(created, signal);
       if (kind === "test" && (created.exitCode !== 0 || interruption(created, signal))) return { ...created, stdout: "", stderr: "" };
       requireSetup(created, `Unable to create isolated ${kind} container.`, signal);
       const prefixBytes = kind === "gate" ? STARTED.length : TEST_READY.length;
@@ -308,12 +313,13 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     } finally {
       if (input) await closeArchive(input, cleanup);
       // Container teardown kills all descendants even after their parent exits or detaches.
-      const removed = await this.removeContainer(root, name, kind);
+      const removed = await this.removeContainer(root, name, kind, creationConfirmed);
       if (!removed) cleanup.container = "unconfirmed";
+      if (kind === "test" && (cleanup.container || cleanup.archive)) this.unconfirmedCleanup = true;
     }
   }
 
-  private async removeContainer(root: string, name: string, kind: "gate" | "test"): Promise<boolean> {
+  private async removeContainer(root: string, name: string, kind: "gate" | "test", creationConfirmed: boolean): Promise<boolean> {
     const missing = `Error response from daemon: No such container: ${name}`;
     for (let attempt = 0; attempt < 3; attempt++) {
       let removed: ProcessResult | undefined;
@@ -323,9 +329,9 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
         // A synchronous throw or rejection counts as a failed removal attempt.
       }
       if (!removed || interruption(removed)) continue;
-      if (removed.exitCode === 0 || (removed.stdout === "" && removed.stderr.replace(/\r?\n$/, "") === missing)) return true;
+      if (removed.exitCode === 0 || (creationConfirmed && removed.stdout === "" && removed.stderr.replace(/\r?\n$/, "") === missing)) return true;
     }
-    console.warn(`ReviewFn could not remove isolated ${kind} container ${name}.`);
+    console.warn(`Devroll could not remove isolated ${kind} container ${name}.`);
     return false;
   }
 
@@ -414,35 +420,43 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
   public async run(root: string, headCommit: string, commands: string[][], policy: ReviewPolicy, signal?: AbortSignal): Promise<TestReceipt[]> {
     if (!commands.length || signal?.aborted) return [];
     if (!/^[a-f0-9]{40,64}$/i.test(headCommit)) throw new Error("Execution requires an immutable commit hash.");
-    return this.withArchive(root, headCommit, signal, async (archive, image) => {
-      const receipts: TestReceipt[] = [];
-      const deadline = Date.now() + policy.limits.testTimeoutMs;
-      for (const [index, command] of commands.entries()) {
-        if (signal?.aborted) break;
-        if (!command.length || command.some(part => !part || part.includes("\0"))) throw new Error(`Invalid command ${index}.`);
-        const startedAt = new Date();
-        const cleanup: ExecutionCleanup = {};
-        const result = await this.runCommand(root, archive, image, command, "test", Math.max(1, deadline - Date.now()), policy.limits.maxOutputBytes, signal, cleanup);
-        const archiveReady = result.stderr.startsWith(TEST_READY);
-        const interrupted = interruption(result, signal);
-        const canceled = interrupted?.status === "canceled";
-        const setupFailed = !archiveReady && (!interrupted || interrupted.status === "crashed");
-        const exitCode = archiveReady && !interrupted && !cleanup.container && !cleanup.archive ? result.exitCode : null;
-        const stdout = archiveReady ? redactText(result.stdout, []) : "";
-        const stderr = archiveReady ? redactText(result.stderr.slice(TEST_READY.length), []) : "";
-        const stdoutArtifact = archiveReady ? await this.artifacts?.put("test-stdout", stdout, policy.retention.testLogDays) : undefined;
-        const stderrArtifact = archiveReady ? await this.artifacts?.put("test-stderr", stderr, policy.retention.testLogDays) : undefined;
-        const limitations = [`Docker image ${image}; network disabled; 1 CPU, 512 MiB memory, 128 PIDs, 256 MiB workspace, 64 MiB temporary disk.`];
-        if (setupFailed) limitations.push("Isolated test setup failed before archive delivery was confirmed.");
-        if (result.outputLimited) limitations.push("Command exceeded output budget.");
-        if (result.timedOut) limitations.push("Test batch deadline exhausted.");
-        if (cleanup.container) limitations.push("Isolated test container cleanup could not be confirmed.");
-        if (cleanup.archive) limitations.push("Isolated test archive descriptor could not be closed.");
-        receipts.push({ stdoutArtifact: stdoutArtifact?.id, stderrArtifact: stderrArtifact?.id, id: `test-${index}-${sha256(JSON.stringify(command)).slice(0, 12)}`, command, cwd: ".", commit: headCommit, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), runtimeMs: result.runtimeMs, exitCode, signal: result.signal, timedOut: result.timedOut, canceled, stdoutDigest: sha256(stdout), stderrDigest: sha256(stderr), limitations });
-        if (setupFailed || result.timedOut || canceled || result.outputLimited || cleanup.container || cleanup.archive) break;
+    const batchCleanup: ExecutionCleanup = {};
+    try {
+      return await this.withArchive(root, headCommit, signal, async (archive, image) => {
+        const receipts: TestReceipt[] = [];
+        const deadline = Date.now() + policy.limits.testTimeoutMs;
+        for (const [index, command] of commands.entries()) {
+          if (signal?.aborted) break;
+          if (!command.length || command.some(part => !part || part.includes("\0"))) throw new Error(`Invalid command ${index}.`);
+          const startedAt = new Date();
+          const cleanup: ExecutionCleanup = {};
+          const result = await this.runCommand(root, archive, image, command, "test", Math.max(1, deadline - Date.now()), policy.limits.maxOutputBytes, signal, cleanup);
+          const archiveReady = result.stderr.startsWith(TEST_READY);
+          const interrupted = interruption(result, signal);
+          const canceled = interrupted?.status === "canceled";
+          const setupFailed = !archiveReady && (!interrupted || interrupted.status === "crashed");
+          const exitCode = archiveReady && !interrupted && !cleanup.container && !cleanup.archive ? result.exitCode : null;
+          const stdout = archiveReady ? redactText(result.stdout, []) : "";
+          const stderr = archiveReady ? redactText(result.stderr.slice(TEST_READY.length), []) : "";
+          const stdoutArtifact = archiveReady ? await this.artifacts?.put("test-stdout", stdout, policy.retention.testLogDays) : undefined;
+          const stderrArtifact = archiveReady ? await this.artifacts?.put("test-stderr", stderr, policy.retention.testLogDays) : undefined;
+          const limitations = [`Docker image ${image}; network disabled; 1 CPU, 512 MiB memory, 128 PIDs, 256 MiB workspace, 64 MiB temporary disk.`];
+          if (setupFailed) limitations.push("Isolated test setup failed before archive delivery was confirmed.");
+          if (result.outputLimited) limitations.push("Command exceeded output budget.");
+          if (result.timedOut) limitations.push("Test batch deadline exhausted.");
+          if (cleanup.container) limitations.push("Isolated test container cleanup could not be confirmed.");
+          if (cleanup.archive) limitations.push("Isolated test archive descriptor could not be closed.");
+          receipts.push({ stdoutArtifact: stdoutArtifact?.id, stderrArtifact: stderrArtifact?.id, id: `test-${index}-${sha256(JSON.stringify(command)).slice(0, 12)}`, command, cwd: ".", commit: headCommit, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), runtimeMs: result.runtimeMs, exitCode, signal: result.signal, timedOut: result.timedOut, canceled, stdoutDigest: sha256(stdout), stderrDigest: sha256(stderr), limitations });
+          if (setupFailed || result.timedOut || canceled || result.outputLimited || cleanup.container || cleanup.archive) break;
+        }
+        return receipts;
+      }, batchCleanup);
+    } finally {
+      if (batchCleanup.archive) {
+        this.unconfirmedCleanup = true;
+        console.warn("Devroll could not remove the isolated execution archive.");
       }
-      return receipts;
-    });
+    }
   }
 }
 
@@ -455,13 +469,16 @@ export async function runProcess(command: string, args: string[], cwd: string, t
     const started = Date.now();
     const env = command === "git" ? { ...isolatedGitEnvironment(), GIT_NO_REPLACE_OBJECTS: "1" } : Object.fromEntries(["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "TMPDIR"].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
     // Node's spawn types do not infer the fixed stdout and stderr pipes when stdin is a descriptor.
-    const child = spawn(command, args, { cwd, env, detached: process.platform !== "win32", stdio: [stdin ?? "ignore", "pipe", "pipe"] }) as ChildProcessByStdio<null, Readable, Readable>;
+    const child = spawn(command, args, { cwd, env, stdio: [stdin ?? "ignore", "pipe", "pipe"] }) as ChildProcessByStdio<null, Readable, Readable>;
     const output = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
     let bytes = 0;
     let stdoutBytes = 0;
     let timedOut = false, canceled = false, outputLimited = false;
     let streamFailed = false;
-    const kill = () => { try { process.platform === "win32" ? child.kill("SIGKILL") : process.kill(-child.pid!, "SIGKILL"); } catch { /* process group already gone */ } };
+    const kill = () => {
+      if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    };
+    let drain: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => { timedOut = true; kill(); }, timeoutMs);
     const abort = () => { canceled = true; kill(); };
     signal?.addEventListener("abort", abort, { once: true });
@@ -484,9 +501,20 @@ export async function runProcess(command: string, args: string[], cwd: string, t
       child[target].on("data", (chunk: Buffer) => append(target, chunk));
       child[target].once("error", () => { streamFailed = true; kill(); });
     }
-    const cleanup = () => { clearTimeout(timer); signal?.removeEventListener("abort", abort); kill(); };
+    const cleanup = () => {
+      clearTimeout(timer);
+      clearTimeout(drain);
+      signal?.removeEventListener("abort", abort);
+    };
     child.once("error", error => { cleanup(); reject(error); });
-    child.once("exit", kill);
+    child.once("exit", () => {
+      // Only the still-live child is ours to signal. Bound pipes inherited by other processes.
+      drain = setTimeout(() => {
+        streamFailed = true;
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, 1_000);
+    });
     child.once("close", (exitCode, exitSignal) => {
       cleanup();
       const stdout = Buffer.concat(output.stdout);

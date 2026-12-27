@@ -1,11 +1,15 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
 
-import { safeRead, strictProviderSchema, structuredOutputValidator, unsupportedOutputSchema, omitOptionalNulls, validateHarnessPayload, redactJson, redactText, runProcessGroup, type CommandRunner, type HarnessAdapter, type HarnessCapabilities, type HarnessInput, type HarnessOutput, type JsonValue, type NormalizedRunEvent, type PreflightResult, type ReviewFnConfig } from "../core/index.js";
+import { safeRead, strictProviderSchema, structuredOutputValidator, unsupportedOutputSchema, omitOptionalNulls, validateHarnessPayload, redactJson, redactText, type HarnessAdapter, type HarnessCapabilities, type HarnessInput, type HarnessOutput, type JsonValue, type NormalizedRunEvent, type PreflightResult, type ReviewFnConfig } from "../core/index.js";
+import { runProcessGroup, type CommandResult, type CommandRunner } from "../core/process.js";
+import { newContainer, runContainer, type CodexContainerCleanupResult } from "./container.js";
 
-export type { CommandResult, CommandRunner } from "../core/index.js";
+export type { CommandResult, CommandRunner } from "../core/process.js";
+export type { CodexContainerCleanupFailure, CodexContainerCleanupResult } from "./container.js";
+export type CodexHarnessOutput = HarnessOutput & CodexContainerCleanupResult;
+export type CodexPreflightResult = PreflightResult & CodexContainerCleanupResult;
 
 const defaultRunner: CommandRunner = runProcessGroup;
 
@@ -38,7 +42,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     this.environment = options.environment ?? process.env;
   }
 
-  public async preflight(config: ReviewFnConfig, signal?: AbortSignal): Promise<PreflightResult> {
+  public async preflight(config: ReviewFnConfig, signal?: AbortSignal): Promise<CodexPreflightResult> {
     const diagnostics: PreflightResult["diagnostics"] = [];
     if (config.harness.adapter !== this.capabilities.id) diagnostics.push({ code: "REVIEWFN_HARNESS_MISMATCH", level: "error", message: `Configured harness ${config.harness.adapter} does not match codex.` });
     if (!this.capabilities.providers.includes(config.inference.provider)) diagnostics.push({ code: "REVIEWFN_PROVIDER_UNSUPPORTED", level: "error", message: `Provider ${config.inference.provider} is unsupported by this adapter.` });
@@ -59,19 +63,36 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     if (config.inference.auth === "api-key" && (!credential || !this.environment[credential])) diagnostics.push({ code: "REVIEWFN_CREDENTIAL_MISSING", level: "error", message: "API-key auth requires a populated credentialEnv available only to the harness process." });
     if (config.inference.auth === "api-key") diagnostics.push({ code: "REVIEWFN_API_KEY_LOCAL_TRUST", level: "warning", message: "Raw API-key CLI execution is for trusted local workspaces only; CI should use the official Codex Action proxy." });
     if (config.inference.auth === "action-proxy" && !this.environment.OPENAI_BASE_URL && !this.environment.CODEX_API_BASE_URL) diagnostics.push({ code: "REVIEWFN_PROXY_REQUIRED", level: "error", message: "action-proxy auth requires OPENAI_BASE_URL or CODEX_API_BASE_URL." });
-    const containerVersion = config.inference.auth === "action-proxy" && this.runner === defaultRunner;
-    const version = await this.runner(containerVersion ? "docker" : this.executableFor(config), containerVersion ? ["run", "--rm", "--network=none", "--read-only", "--tmpfs=/tmp:rw,size=16777216,mode=1777", "reviewfn-codex:0.154.0", "--version"] : ["--version"], { cwd: process.cwd(), env: containerVersion ? { PATH: this.environment.PATH, HOME: this.environment.HOME } : minimalEnvironment(this.environment, config), timeoutMs: 10_000, maxOutputBytes: 64_000, signal }).catch((error) => ({ code: null, signal: null, stdout: "", stderr: error instanceof Error ? error.message : String(error), timedOut: false, canceled: false }));
+    const container = config.inference.auth === "action-proxy" && this.runner === defaultRunner ? newContainer() : undefined;
+    const options = { cwd: process.cwd(), env: container ? { PATH: this.environment.PATH, HOME: this.environment.HOME } : minimalEnvironment(this.environment, config), timeoutMs: 10_000, maxOutputBytes: 64_000, signal };
+    const command = container
+      ? runContainer(container, defaultRunner, ["--rm", "--network=none", "--read-only", "--tmpfs=/tmp:rw,size=16777216,mode=1777", "reviewfn-codex:0.154.0", "--version"], options)
+      : this.runner(this.executableFor(config), ["--version"], options);
+    const version = await command.catch((error) => ({ code: null, signal: null, stdout: "", stderr: error instanceof Error ? error.message : String(error), timedOut: false, canceled: false }));
     if (version.code !== 0) diagnostics.push({ code: "REVIEWFN_CODEX_UNAVAILABLE", level: "error", message: `Codex executable is unavailable: ${version.stderr.trim() || `exit ${String(version.code)}`}.` });
     if (version.code === 0) this.capabilities.version = version.stdout.trim() || "unknown";
-    return { ok: diagnostics.every((item) => item.level !== "error"), resolved: diagnostics.some((item) => item.level === "error") ? undefined : { provider: config.inference.provider, model: config.inference.model, auth: config.inference.auth, harnessVersion: version.stdout.trim() || "unknown" }, diagnostics };
+    return { ok: diagnostics.every((item) => item.level !== "error"), resolved: diagnostics.some((item) => item.level === "error") ? undefined : { provider: config.inference.provider, model: config.inference.model, auth: config.inference.auth, harnessVersion: version.stdout.trim() || "unknown" }, diagnostics, ...(container?.cleanup ? { cleanup: container.cleanup } : {}) };
   }
 
-  public async run(input: HarnessInput): Promise<HarnessOutput> {
+  public async run(input: HarnessInput): Promise<CodexHarnessOutput> {
     if (input.change.pullRequest !== undefined && input.configuration.inference.auth !== "action-proxy") {
       return emptyFailure("failed", "Direct credential authentication is forbidden for pull-request review because untrusted repository content could expose the credential. Use action-proxy authentication.");
     }
     const forbiddenInstructionChanges = input.change.changedPaths.filter((changed) => /(^|\/)(AGENTS(?:\.override)?\.md|\.codex\/|\.agents\/|\.claude\/)/i.test(changed));
     if (forbiddenInstructionChanges.length) return emptyFailure("failed", `Review target changes auto-loaded instruction/configuration paths: ${forbiddenInstructionChanges.join(", ")}. Trusted policy refuses inference.`);
+    const container = input.change.pullRequest !== undefined && this.runner === defaultRunner ? newContainer() : undefined;
+    let output: HarnessOutput;
+    try {
+      output = await this.review(input, container);
+    } catch (error) {
+      if (!container?.cleanup) throw error;
+      const secret = this.environment[input.configuration.inference.credentialEnv ?? ""] ?? "";
+      output = emptyFailure(input.signal?.aborted ? "canceled" : "failed", redactText(error instanceof Error ? error.message : String(error), [secret]));
+    }
+    return container?.cleanup ? { ...output, cleanup: container.cleanup } : output;
+  }
+
+  private async review(input: HarnessInput, container: ReturnType<typeof newContainer> | undefined): Promise<HarnessOutput> {
     // A caller-supplied output schema (for example the panel lens schema) replaces the 0.1 harness schema. It must compile as
     // given and lie inside the provider strict subset before inference. Codex receives its provider-strict form, where each
     // property its own object schema does not require is required and nullable, and the raw output is validated against
@@ -102,21 +123,21 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     }
     if (input.configuration.inference.model !== "configured") args.push("--model", input.configuration.inference.model);
     args.push("-");
-    const container = input.change.pullRequest !== undefined && this.runner === defaultRunner ? `reviewfn-harness-${randomUUID()}` : undefined;
     try {
-      let executable = this.executableFor(input.configuration);
-      let runArgs = args;
+      const options = { cwd: input.workspace, env: container ? { PATH: this.environment.PATH, HOME: this.environment.HOME } : minimalEnvironment(this.environment, input.configuration), timeoutMs: input.policy.limits.harnessTimeoutMs, maxOutputBytes: input.policy.limits.maxOutputBytes, signal: input.signal, stdin: input.prompt };
+      let result: CommandResult;
       if (container) {
         if (input.configuration.harness.executable) throw new Error("Custom executables are forbidden for containerized PR review.");
-        executable = "docker";
         const inspected = await defaultRunner("docker", ["image", "inspect", "reviewfn-codex:0.154.0", "--format", "{{.Id}}"], { cwd: input.workspace, env: { PATH: this.environment.PATH, HOME: this.environment.HOME }, timeoutMs: 10_000, maxOutputBytes: 64_000, signal: input.signal });
         const imageId = inspected.stdout.trim();
         if (inspected.code !== 0 || !/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error("Trusted Codex image unavailable.");
         // The only writable host mount is an owned, fresh output directory. No token, home, Docker socket or host config is mounted.
         const endpoint = this.environment.OPENAI_BASE_URL ?? this.environment.CODEX_API_BASE_URL!;
-        runArgs = ["run", "--interactive", "--rm", "--name", container, "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=256", "--memory=1g", "--memory-swap=1g", "--cpus=2", "--user", `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`, "--tmpfs=/tmp:rw,nosuid,nodev,size=134217728,mode=1777", "--mount", `type=bind,source=${path.resolve(input.workspace)},target=/workspace,readonly`, "--mount", `type=bind,source=${directory},target=${directory}`, "--workdir=/workspace", "--env", `OPENAI_BASE_URL=${endpoint}`, imageId, ...args];
+        const runArgs = ["--interactive", "--rm", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=256", "--memory=1g", "--memory-swap=1g", "--cpus=2", "--user", `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`, "--tmpfs=/tmp:rw,nosuid,nodev,size=134217728,mode=1777", "--mount", `type=bind,source=${path.resolve(input.workspace)},target=/workspace,readonly`, "--mount", `type=bind,source=${directory},target=${directory}`, "--workdir=/workspace", "--env", `OPENAI_BASE_URL=${endpoint}`, imageId, ...args];
+        result = await runContainer(container, defaultRunner, runArgs, options);
+      } else {
+        result = await this.runner(this.executableFor(input.configuration), args, options);
       }
-      const result = await this.runner(executable, runArgs, { cwd: input.workspace, env: container ? { PATH: this.environment.PATH, HOME: this.environment.HOME } : minimalEnvironment(this.environment, input.configuration), timeoutMs: input.policy.limits.harnessTimeoutMs, maxOutputBytes: input.policy.limits.maxOutputBytes, signal: input.signal, stdin: input.prompt });
       const secrets = input.configuration.inference.credentialEnv ? [this.environment[input.configuration.inference.credentialEnv] ?? ""] : [];
       const stdout = redactText(result.stdout, secrets);
       const normalized = normalizeEvents(result.stdout);
@@ -151,7 +172,6 @@ export class CodexHarnessAdapter implements HarnessAdapter {
         return { ...emptyFailure("malformed", `Codex output was not valid structured JSON: ${error instanceof Error ? error.message : String(error)}`), events, transcript: `${stdout}\n${stderr}` };
       }
     } finally {
-      if (container) await defaultRunner("docker", ["rm", "--force", container], { cwd: input.workspace, env: { PATH: this.environment.PATH, HOME: this.environment.HOME }, timeoutMs: 10_000, maxOutputBytes: 64_000 }).catch(() => undefined);
       await rm(directory, { recursive: true, force: true });
     }
   }

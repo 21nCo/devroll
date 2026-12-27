@@ -4,7 +4,8 @@ import path from "node:path";
 import type { Worker } from "node:worker_threads";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, lensOutputSchema, runProcessGroup, structuredOutputValidator, type CommandRunner, type HarnessProfile, type ReviewFnConfig, type SlotHarnessInput } from "../../src/core/index.js";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, lensOutputSchema, structuredOutputValidator, type HarnessProfile, type ReviewFnConfig, type SlotHarnessInput } from "../../src/core/index.js";
+import { runProcessGroup, type CommandRunner } from "../../src/core/process.js";
 
 import { AGENT, LAUNCH } from "./launcher.js";
 import { CliHarnessAdapter, cliArguments, cliEnvironment, lastJsonObjectLine, matchReporter, parseCliVersion, valueAtPath, withModelReportField } from "../../src/harness-cli/index.js";
@@ -48,8 +49,8 @@ vi.mock("node:fs/promises", async importOriginal => {
   }) as typeof actual.lstat;
   return { ...actual, stat, lstat, default: { ...actual, stat, lstat } };
 });
-vi.mock("../../src/core/index.js", async importOriginal => {
-  const actual = await importOriginal<typeof import("../../src/core/index.js")>();
+vi.mock("../../src/core/process.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("../../src/core/process.js")>();
   const runProcessGroup: typeof actual.runProcessGroup = async (command, args, options) => {
     if (identity.beforeRemove && args[0] === "-e" && (JSON.parse(options.stdin ?? "{}") as { op?: string }).op === "remove") await identity.beforeRemove(options.cwd);
     return actual.runProcessGroup(command, args, options);

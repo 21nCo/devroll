@@ -100,24 +100,29 @@ export class GitHubAdvisoryPublisher implements ReportPublisher {
   private async publishCheck(request: GitHubPublishRequest): Promise<void> {
     const conclusion = "neutral";
     const externalId = isPanelReport(request.report) ? `panel-report:${request.report.runId}` : `${request.profile}:${request.report.runId}`;
-    const runs: CheckRun[] = [];
-    for (let page = 1; page <= 100; page++) {
-      const existing = await this.options.api.request<CheckRunsResponse>("GET", this.options.api.endpoint(`/commits/${request.expectedHead}/check-runs?check_name=${encodeURIComponent(`ReviewFn / ${request.profile}`)}&per_page=100&page=${page}`));
-      runs.push(...existing.check_runs);
-      if (existing.check_runs.length < 100) break;
-      if (page === 100) throw new Error("Check pagination budget exhausted.");
-    }
-    const prior = runs.find((run) => run.external_id === externalId);
+    const name = `Devroll review / ${request.profile}`;
+    const prior = await this.findCheck(request.expectedHead, name, externalId)
+      ?? await this.findCheck(request.expectedHead, `ReviewFn / ${request.profile}`, externalId);
     if (await this.currentHead() !== request.expectedHead) throw new Error("PR advanced before check publication.");
     const body = {
-      name: `ReviewFn / ${request.profile}`,
+      name,
       head_sha: request.expectedHead,
       external_id: externalId,
       status: "completed",
       conclusion,
-      output: { title: `ReviewFn: ${request.report.verdict ?? "incomplete"}`, summary: request.rendered.slice(0, 65_000) },
+      output: { title: `Devroll review: ${request.report.verdict ?? "incomplete"}`, summary: request.rendered.slice(0, 65_000) },
     };
     await this.options.api.request(prior ? "PATCH" : "POST", this.options.api.endpoint(prior ? `/check-runs/${prior.id}` : "/check-runs"), body);
+  }
+
+  private async findCheck(head: string, name: string, externalId: string): Promise<CheckRun | undefined> {
+    let match: CheckRun | undefined;
+    for (let page = 1; page <= 100; page++) {
+      const existing = await this.options.api.request<CheckRunsResponse>("GET", this.options.api.endpoint(`/commits/${head}/check-runs?check_name=${encodeURIComponent(name)}&per_page=100&page=${page}`));
+      match ??= existing.check_runs.find(run => run.external_id === externalId);
+      if (existing.check_runs.length < 100) return match;
+    }
+    throw new Error("Check pagination budget exhausted.");
   }
 }
 

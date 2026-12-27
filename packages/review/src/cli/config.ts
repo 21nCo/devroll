@@ -1,11 +1,10 @@
-import { execFile } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 
-import { safeDirectory, DEFAULT_CONFIG, DEFAULT_POLICY, PANEL_POLICY_PATH, parsePanelPolicy, validateConfig, validatePolicy, type PanelPolicy, type ReviewFnConfig, type ReviewPolicy } from "../core/index.js";
+import { safeDirectory, DEFAULT_CONFIG, DEFAULT_POLICY, parsePanelPolicy, validateConfig, validatePolicy, type PanelPolicy, type ReviewFnConfig, type ReviewPolicy } from "../core/index.js";
 
-const execFileAsync = promisify(execFile);
+import { isCommitId } from "../core/change.js";
+import { LEGACY_REVIEW_DIRECTORY, REVIEW_DIRECTORY, readReviewTreeFile, resolveReviewCommit, resolveReviewDirectory, reviewPathExists } from "../core/review-directory.js";
 
 export async function loadConfig(file: string): Promise<ReviewFnConfig> {
   return validateConfig(JSON.parse(await readFile(file, "utf8")));
@@ -15,39 +14,44 @@ export async function loadPolicy(file: string): Promise<ReviewPolicy> {
   return validatePolicy(JSON.parse(await readFile(file, "utf8")));
 }
 
-export async function loadTrustedConfigFromBase(root: string, base: string, relative = ".reviewfn/config.json"): Promise<ReviewFnConfig> {
-  if (relative.startsWith("/") || relative.split(/[\\/]/).includes("..")) throw new Error("Trusted configuration path must be repository-relative.");
-  const commit = (await execFileAsync("git", ["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`], { cwd: root })).stdout.trim();
-  const { stdout } = await execFileAsync("git", ["show", `${commit}:${relative}`], { cwd: root, maxBuffer: 5_000_000 });
-  return validateConfig(JSON.parse(stdout));
+async function trustedJson(root: string, revision: string, name: string, relative?: string, signal?: AbortSignal): Promise<unknown> {
+  const commit = isCommitId(revision) ? revision : await resolveReviewCommit(root, revision, signal);
+  const file = relative ?? `${await resolveReviewDirectory(root, commit, signal)}/${name}`;
+  const text = await readReviewTreeFile(root, commit, file, 5_000_000, signal);
+  if (text === undefined) throw new Error(`Trusted base configuration is missing ${file}.`);
+  return JSON.parse(text);
 }
 
-export async function loadTrustedPolicyFromBase(root: string, base: string, relative = ".reviewfn/policy.json"): Promise<ReviewPolicy> {
-  if (relative.startsWith("/") || relative.split(/[\\/]/).includes("..")) throw new Error("Trusted policy path must be repository-relative.");
-  const commit = (await execFileAsync("git", ["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`], { cwd: root })).stdout.trim();
-  const { stdout } = await execFileAsync("git", ["show", `${commit}:${relative}`], { cwd: root, maxBuffer: 5_000_000 });
-  return validatePolicy(JSON.parse(stdout));
+export async function loadTrustedConfigFromBase(root: string, commit: string, relative?: string, signal?: AbortSignal): Promise<ReviewFnConfig> {
+  return validateConfig(await trustedJson(root, commit, "config.json", relative, signal));
 }
 
-async function refuseExisting(root: string, files: string[]): Promise<void> {
-  for (const file of files) {
-    try { await readFile(file); throw new Error(`Refusing to overwrite ${path.relative(root, file)}.`); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+export async function loadTrustedPolicyFromBase(root: string, commit: string, relative?: string, signal?: AbortSignal): Promise<ReviewPolicy> {
+  return validatePolicy(await trustedJson(root, commit, "policy.json", relative, signal));
+}
+
+async function refuseExisting(root: string, names: string[]): Promise<void> {
+  for (const directory of [REVIEW_DIRECTORY, LEGACY_REVIEW_DIRECTORY]) {
+    for (const name of names) {
+      const relative = `${directory}/${name}`;
+      if (await reviewPathExists(path.join(root, relative))) throw new Error(`Refusing to overwrite ${relative}.`);
+    }
   }
 }
 
 export async function initializeConfiguration(root: string): Promise<string[]> {
-  const directory = path.join(root, ".reviewfn");
+  const directory = path.join(root, REVIEW_DIRECTORY);
+  const names = ["config.json", "policy.json"];
+  await refuseExisting(root, names);
   await safeDirectory(directory);
-  const files = [path.join(directory, "config.json"), path.join(directory, "policy.json")];
-  await refuseExisting(root, files);
+  const files = names.map(name => path.join(directory, name));
   await writeFile(files[0], `${JSON.stringify(DEFAULT_CONFIG, null, 2)}\n`, { flag: "wx", mode: 0o600 });
   await writeFile(files[1], `${JSON.stringify(DEFAULT_POLICY, null, 2)}\n`, { flag: "wx", mode: 0o600 });
   return files;
 }
 
 /**
- * The `reviewfn init --panel` template: one general stage-1 slot that also extracts requirements, and one general
+ * The panel initialization template: one general stage-1 slot that also extracts requirements, and one general
  * stage-2 slot, both on the Codex harness with the default inference. `harness.version` is the exact version the
  * harness reports (`codex --version`) and must be updated to the installed Codex before a run can complete.
  */
@@ -63,11 +67,12 @@ export const PANEL_POLICY_TEMPLATE: PanelPolicy = parsePanelPolicy({
   incremental: "full",
 });
 
-/** Write the panel policy template to `.reviewfn/panel.json`, refusing to overwrite an existing file. */
+/** Write the panel policy template without replacing an existing file. */
 export async function initializePanelPolicy(root: string): Promise<string> {
-  await safeDirectory(path.join(root, ".reviewfn"));
-  const file = path.join(root, PANEL_POLICY_PATH);
-  await refuseExisting(root, [file]);
+  await refuseExisting(root, ["panel.json"]);
+  const directory = path.join(root, REVIEW_DIRECTORY);
+  await safeDirectory(directory);
+  const file = path.join(directory, "panel.json");
   await writeFile(file, `${JSON.stringify(PANEL_POLICY_TEMPLATE, null, 2)}\n`, { flag: "wx", mode: 0o600 });
   return file;
 }

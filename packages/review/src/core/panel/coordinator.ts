@@ -5,7 +5,7 @@ import path from "node:path";
 import { createAttemptId, digestJson, stableStringify } from "../canonical.js";
 import {
   assembleReviewReport, componentDiagnostics, fallbackDiagnostics, harnessAuthDiagnostics, harnessSecrets, normalizeHarnessOutput, normalizeReviewOutput,
-  preflightContexts, preflightExecution, preflightSince, prepareReview, type PreparedReview, type SharedRunDependencies,
+  preflightContexts, preflightExecution, preflightSince, prepareReview, testCleanupConfirmed, unconfirmedContainerCleanup, verifyConfiguredTests, type PreparedReview, type ReviewEvidence, type SharedRunDependencies,
 } from "../coordinator.js";
 import { ReviewFnError } from "../errors.js";
 import { createSlotIdDigest, isHarnessTerminal, redactHarnessOutput, redactStructuredValues, redactText, type SlotIdDigest } from "../redaction.js";
@@ -66,6 +66,8 @@ export interface PanelHarnessAdapter {
 }
 
 export interface PanelCoordinatorDependencies extends SharedRunDependencies {
+  gate?: boolean;
+  onCleanupWarning?: (message: string) => void;
   /** Installed harnesses, selected by `capabilities.id` equal to a slot's `harness.adapter`. */
   harnesses: PanelHarnessAdapter[];
   lenses?: LensRegistry;
@@ -125,6 +127,7 @@ export interface PanelRunResult {
   slots: SlotOutcome[];
   quorum: PanelQuorumStatus[];
   validation: PanelReportValidationResult;
+  live: ReviewEvidence & { panelPolicy: PanelPolicy; originalValidation: PanelReportValidationResult };
   /** Binds the stored requirements report to its completed slot run; absent when there is none, its stored copy could not be confirmed or the run was canceled. */
   requirementsArtifact?: RequirementsArtifactBinding;
   /**
@@ -132,6 +135,20 @@ export interface PanelRunResult {
    * canceled run's result.
    */
   supersededArtifacts?: string[];
+}
+
+const livePanels = new WeakMap<PanelRunResult["live"], { result: PanelRunResult; digest: string }>();
+
+export function isLivePanelEvidence(
+  live: PanelRunResult["live"], report: PanelReport, validation: PanelReportValidationResult,
+  quorum: PanelQuorumStatus[], requirementsArtifact?: RequirementsArtifactBinding,
+): boolean {
+  const entry = livePanels.get(live);
+  if (!entry) return false;
+  const original = entry.result;
+  return original.report === report && original.live.originalValidation === validation
+    && original.quorum === quorum && original.requirementsArtifact === requirementsArtifact
+    && entry.digest === digestJson({ live, report, quorum, requirementsArtifact });
 }
 
 interface SlotRecord {
@@ -164,6 +181,8 @@ interface RunContext {
   runSignal: AbortSignal;
   /** Checkouts or slot outputs the run could not remove or store; each makes coverage incomplete. */
   cleanupErrors: string[];
+  containerCleanupUnconfirmed: boolean;
+  configuredTestsVerified: boolean;
   /** Checkout removals (and abandoned creations) still running, by what they remove; the run waits for them before its report. */
   pendingCleanups: Map<Promise<void>, string>;
   /** The deadline of the last stage started; outstanding cleanup is awaited until then. */
@@ -346,6 +365,9 @@ export class PanelCoordinator {
     if (errors.length) throw new ReviewFnError("REVIEWFN_PREFLIGHT_FAILED", "Panel preflight failed.", { diagnostics: errors });
     const policy = request.panelPolicy;
     const prepared = await prepareReview(this.dependencies, request);
+    const configuredTestsVerified = this.dependencies.gate === true
+      && await verifyConfiguredTests(request.config.execution.tests, prepared.tests, prepared.change.headCommit, this.dependencies.artifacts);
+    const containerCleanupUnconfirmed = !testCleanupConfirmed(this.dependencies.execution, prepared.tests);
     const policyDigest = panelPolicyDigest(policy);
     const { capturedAt: _capturedAt, ...identityChange } = prepared.change;
     // The run identity binds everything that shapes a slot's prompt and harness configuration, including each slot's
@@ -370,7 +392,7 @@ export class PanelCoordinator {
       try {
         // The checkout directory is owned from here: a provider that fails to initialize still leaves nothing behind.
         const provider = (this.dependencies.workspaces ?? (options => new GitSlotWorkspaceProvider(options)))({ objectStore: request.root, headCommit: prepared.change.headCommit, referenceCommits: [prepared.change.mergeBaseCommit, prepared.change.baseCommit, ...(request.since === undefined ? [] : [request.since])], parent });
-        const context: RunContext = owned = { request, prepared, runId, attemptId: request.attemptId || createAttemptId(), secrets, slotIdDigest, resolved, provider, runSignal: runController.signal, cleanupErrors: [], pendingCleanups: new Map(), lastDeadline: Date.now(), graceMs: this.stageTimings(request.policy.limits.harnessTimeoutMs).graceMs };
+        const context: RunContext = owned = { request, prepared, runId, attemptId: request.attemptId || createAttemptId(), secrets, slotIdDigest, resolved, provider, runSignal: runController.signal, cleanupErrors: [], containerCleanupUnconfirmed, configuredTestsVerified, pendingCleanups: new Map(), lastDeadline: Date.now(), graceMs: this.stageTimings(request.policy.limits.harnessTimeoutMs).graceMs };
         const stageOne = await this.runStage(1, context, undefined);
         // Stage 2 always runs, whatever stage 1 found, and is told what stage 1 reported.
         const stageTwo = await this.runStage(2, context, await this.priorFindings(stageOne, context, policyDigest));
@@ -430,7 +452,14 @@ export class PanelCoordinator {
       if (!pending) { pending = harness.preflight(config, request.signal).catch(error => ({ ok: false, diagnostics: [{ code: "REVIEWFN_PREFLIGHT_FAILED", level: "error" as const, message: message(error) }] })); results.set(key, pending); }
       const result = await pending;
       resolved.set(slot.id, result.resolved);
-      if (first) diagnostics.push(...componentDiagnostics(`${slot.harness.adapter} (slot ${slot.id})`, result, `Harness preflight for slot ${slot.id} refused execution.`));
+      if (first) {
+        if (unconfirmedContainerCleanup(result)) {
+          const message = "Devroll could not confirm removal of a review preflight container.";
+          if (this.dependencies.gate) throw new ReviewFnError("REVIEWFN_HARNESS_FAILED", message);
+          this.dependencies.onCleanupWarning?.(message);
+        }
+        diagnostics.push(...componentDiagnostics(`${slot.harness.adapter} (slot ${slot.id})`, result, `Harness preflight for slot ${slot.id} refused execution.`));
+      }
     }
     diagnostics.push(...await preflightExecution(this.dependencies, request));
     diagnostics.push(...preflightSince(this.dependencies, request));
@@ -584,7 +613,10 @@ export class PanelCoordinator {
       const slotPolicy = { ...request.policy, limits: { ...request.policy.limits, harnessTimeoutMs: timeoutMs, maxOutputBytes } };
       const harness = this.dependencies.harnesses.find(item => item.capabilities.id === slot.harness.adapter)!;
       const input: SlotHarnessInput = { runId: context.runId, workspace: workspace.path, change: prepared.change, context: prepared.context, policy: slotPolicy, configuration: config, testReceipts: prepared.tests, prompt: prompt.prompt, ...(requirements ? {} : { outputSchema: lensOutputSchema }), signal, slot };
-      const settled = await settle(Promise.resolve().then(() => harness.run(input)), signal, timings.graceMs);
+      const running = Promise.resolve().then(() => harness.run(input));
+      const settled = await settle(running, signal, timings.graceMs);
+      if (unconfirmedContainerCleanup(settled.value) || unconfirmedContainerCleanup(settled.error)
+        || (this.dependencies.gate && settled.abandoned)) context.containerCleanupUnconfirmed = true;
       const reasons: string[] = [];
       let raw: SlotHarnessOutput;
       if (settled.abandoned) raw = emptyOutput(timedOut ? "timed_out" : "canceled", "The harness did not stop after it was aborted; the slot was abandoned.");
@@ -743,6 +775,8 @@ export class PanelCoordinator {
       stored.push(result.reportArtifact);
       if (supersedes.length) result.supersededArtifacts = supersedes;
       if (requirementsReport.binding) result.requirementsArtifact = requirementsReport.binding;
+      const { live, report, quorum, requirementsArtifact } = result;
+      livePanels.set(live, { result: { ...result }, digest: digestJson({ live, report, quorum, requirementsArtifact }) });
     }
     return { ...(result ? { result } : {}), stored };
   }
@@ -920,12 +954,17 @@ export class PanelCoordinator {
     // The cancellation marker is fixed text that consumers match exactly (panelReportCanceled), never a secret, so it is
     // kept verbatim: a collected secret it happens to contain must not hide the cancellation from publication.
     const redactReason = (reason: string) => canceled && reason === PANEL_CANCELED_REASON ? reason : redactText(reason, context.secrets);
-    const validation = await settleReport(report, coverageReasons, request.policy, options, redactReason);
+    const { validation, originalValidation } = await settleReport(report, coverageReasons, request.policy, options, redactReason);
     // Cancellation is observed until the report is stored: one during validation restarts in canceled mode.
     if (!input.canceled && context.runSignal.aborted) return undefined;
     const stored = await this.dependencies.artifacts.put(PANEL_REPORT_ARTIFACT_KIND, JSON.stringify(report, null, 2), prepared.retention.reportDays);
     const slots = records.map(record => ({ slotId: record.slot.id, stage: record.slot.stage, terminal: record.run.terminal, reasons: record.reasons, admittedFindings: admitted.get(record.slot.id) ?? 0 }));
-    return { report, reportArtifact: stored.id, slots, quorum, validation };
+    if (context.containerCleanupUnconfirmed) this.dependencies.onCleanupWarning?.("Devroll could not confirm removal of a review container.");
+    const live = Object.freeze({
+      runId: context.runId, panelPolicy: request.panelPolicy, originalValidation, configuredTestsVerified: context.configuredTestsVerified,
+      cleanupConfirmed: !context.containerCleanupUnconfirmed && input.cleanupErrors.length === 0,
+    });
+    return { report, reportArtifact: stored.id, slots, quorum, validation, live };
   }
 }
 
@@ -963,7 +1002,7 @@ function slotCandidates(record: SlotRecord): { findings: PanelFinding[]; evidenc
  * Set the report's coverage from `reasons`, derive its verdict and validate it. A report that fails validation keeps
  * its issues as coverage reasons, with coverage incomplete and the verdict re-derived.
  */
-async function settleReport(report: PanelReport, reasons: string[], policy: ReviewPolicy, options: Parameters<typeof validatePanelReport>[2], redactReason: (reason: string) => string): Promise<PanelReportValidationResult> {
+async function settleReport(report: PanelReport, reasons: string[], policy: ReviewPolicy, options: Parameters<typeof validatePanelReport>[2], redactReason: (reason: string) => string): Promise<{ validation: PanelReportValidationResult; originalValidation: PanelReportValidationResult }> {
   report.coverageReasons = [...new Set(reasons.map(redactReason))];
   report.coverage = report.coverageReasons.length ? "incomplete" : "complete";
   const derive = () => {
@@ -971,15 +1010,15 @@ async function settleReport(report: PanelReport, reasons: string[], policy: Revi
     if (verdict === undefined) delete report.verdict; else report.verdict = verdict;
   };
   derive();
-  let validation = await validatePanelReport(report, policy, options);
-  if (!validation.valid) {
+  const originalValidation = await validatePanelReport(report, policy, options);
+  if (!originalValidation.valid) {
     report.coverage = "incomplete";
-    const validationReasons = validation.issues.map(issue => redactReason(`${issue.code} ${issue.path || "/"}: ${issue.message}`));
+    const validationReasons = originalValidation.issues.map(issue => redactReason(`${issue.code} ${issue.path || "/"}: ${issue.message}`));
     report.coverageReasons = [...new Set([...report.coverageReasons, ...validationReasons])];
     derive();
-    validation = await validatePanelReport(report, policy, options);
+    return { validation: await validatePanelReport(report, policy, options), originalValidation };
   }
-  return validation;
+  return { validation: originalValidation, originalValidation };
 }
 
 /**

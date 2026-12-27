@@ -1,9 +1,36 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ComposioLinearContextAdapter, type ComposioRunner } from "../../src/context-composio/index.js";
+import { resolveTrustedExecutable } from "../../src/core/index.js";
+import { runProcessGroup } from "../../src/core/process.js";
+
+vi.mock("../../src/core/index.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../../src/core/index.js")>(),
+  resolveTrustedExecutable: vi.fn(),
+}));
+vi.mock("../../src/core/process.js", () => ({ runProcessGroup: vi.fn() }));
 
 const request = { root: ".", issue: "ENG-1", account: "work", expectedWorkspace: "workspace-1", limits: { maxSources: 20, maxBytes: 100_000, maxDepth: 3 } };
 
 describe("ComposioLinearContextAdapter", () => {
+  it("uses bounded execution and reports a budget failure as unavailable", async () => {
+    vi.stubEnv("COMPOSIO_API_KEY", "test-token");
+    try {
+      vi.mocked(resolveTrustedExecutable).mockResolvedValue("test-composio");
+      vi.mocked(runProcessGroup).mockResolvedValue({ code: 0, signal: null, stdout: "0.4.1", stderr: "", timedOut: true, canceled: false });
+      const signal = new AbortController().signal;
+      const result = await new ComposioLinearContextAdapter().preflight({ ...request, signal });
+      expect(resolveTrustedExecutable).toHaveBeenCalledWith("composio");
+      expect(runProcessGroup).toHaveBeenCalledWith("test-composio", ["--version"], expect.objectContaining({ timeoutMs: 30_000, maxOutputBytes: 5_000_000, signal }));
+      expect(result.ok).toBe(false);
+      expect(result.diagnostics).toContainEqual(expect.objectContaining({
+        code: "REVIEWFN_COMPOSIO_UNAVAILABLE",
+        message: expect.stringContaining("Composio time or output budget exhausted."),
+      }));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("requires explicit account and workspace", async () => {
     const adapter = new ComposioLinearContextAdapter({ runner: async () => ({ code: 0, stdout: "0.4.1", stderr: "" }) });
     const result = await adapter.preflight({ ...request, account: undefined, expectedWorkspace: undefined });

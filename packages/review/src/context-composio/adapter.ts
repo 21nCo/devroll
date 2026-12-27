@@ -1,35 +1,23 @@
-import { spawn } from "node:child_process";
 import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { homedir } from "node:os";
 
 import { safeRead, resolveTrustedExecutable, sha256, type ContextAdapter, type ContextManifest, type ContextRequest, type ContextSource, type PreflightResult } from "../core/index.js";
+import { runProcessGroup } from "../core/process.js";
 
 export interface ComposioCommandResult { code: number | null; stdout: string; stderr: string }
 export type ComposioRunner = (args: string[], signal?: AbortSignal) => Promise<ComposioCommandResult>;
 
 const defaultRunner: ComposioRunner = async (args, signal) => {
   const executable = await resolveTrustedExecutable("composio");
-  return new Promise((resolve, reject) => {
-  if (signal?.aborted) { reject(new Error("Context retrieval canceled.")); return; }
+  if (signal?.aborted) throw new Error("Context retrieval canceled.");
   const env = Object.fromEntries(["PATH", "HOME", "COMPOSIO_API_KEY", "COMPOSIO_CONFIG_DIR"].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
-  const child = spawn(executable, args, { env, detached: process.platform !== "win32", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-  let stdout = "";
-  let stderr = "";
-  let exceeded = false;
-  let bytes = 0;
-  const abort = () => { try { process.kill(-child.pid!, "SIGKILL"); } catch { child.kill("SIGKILL"); } };
-  const timer = setTimeout(() => { exceeded = true; abort(); }, 30_000);
-  const append = (chunk: Buffer, target: "stdout" | "stderr") => { bytes += chunk.length; if (bytes > 5_000_000) { exceeded = true; abort(); return; } if (target === "stdout") stdout += chunk.toString("utf8"); else stderr += chunk.toString("utf8"); };
-  signal?.addEventListener("abort", abort, { once: true });
-  child.stdout.on("data", (chunk: Buffer) => append(chunk, "stdout"));
-  child.stderr.on("data", (chunk: Buffer) => append(chunk, "stderr"));
-  const cleanup = () => { clearTimeout(timer); signal?.removeEventListener("abort", abort); abort(); };
-  if (signal?.aborted) abort();
-  child.once("error", error => { cleanup(); reject(error); });
-  child.once("exit", abort);
-  child.once("close", (code) => { cleanup(); resolve({ code: exceeded || signal?.aborted ? 1 : code, stdout, stderr: exceeded ? "Composio time or output budget exhausted." : stderr }); });
-  });
+  const result = await runProcessGroup(executable, args, { cwd: process.cwd(), env, timeoutMs: 30_000, maxOutputBytes: 5_000_000, signal });
+  return {
+    code: result.timedOut || result.canceled || signal?.aborted ? 1 : result.code,
+    stdout: result.stdout,
+    stderr: result.timedOut ? "Composio time or output budget exhausted." : result.stderr,
+  };
 };
 
 export interface ComposioContextOptions { runner?: ComposioRunner }

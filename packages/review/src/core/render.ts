@@ -5,7 +5,7 @@ function escapeCell(value: string): string { return value.replace(/[\\`*_{}[\]()
 export function renderMarkdownReport(report: ReviewReport): string {
   const verdict = report.verdict ?? "no valid assessment";
   const lines = [
-    `# ReviewFn report`,
+    "# Devroll review",
     "",
     `- Reviewed head: \`${report.change.headCommit}\``,
     `- Base: \`${report.change.baseCommit}\` (merge base \`${report.change.mergeBaseCommit}\`)`,
@@ -37,6 +37,6 @@ export function renderMarkdownReport(report: ReviewReport): string {
   else for (const receipt of report.tests) lines.push(`- ${escapeCell(receipt.command.join(" "))}: ${receipt.exitCode === 0 && !receipt.timedOut && !receipt.canceled ? "passed" : "did not pass"} in ${receipt.runtimeMs} ms (receipt ${escapeCell(receipt.id)})`);
   if (report.uninspected.length) lines.push("", "## Uninspected scope", "", ...report.uninspected.map((item) => `- ${escapeCell(item.scope)}: ${escapeCell(item.reason)}`));
   if (report.limitations.length) lines.push("", "## Limitations", "", ...report.limitations.map((item) => `- ${escapeCell(item)}`));
-  lines.push("", "_Advisory ReviewFn output; it cannot merge or push code._", "");
+  lines.push("", "_Advisory Devroll review output; it cannot merge or push code._", "");
   return lines.join("\n");
 }
