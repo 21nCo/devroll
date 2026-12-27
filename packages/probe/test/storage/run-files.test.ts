@@ -1,4 +1,4 @@
-import { link, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -41,6 +41,10 @@ async function checkpoint(paths: Record<string, string>) {
 }
 const input = () => ({ repoRoot, artifactRoot, checkpointId: 'home' });
 const baselineKey = 'home.desktop.chromium.light.10x10.utc';
+const deterministic = {
+  enabled: true, viewport, locale: 'en-US', timezone: 'UTC', colorScheme: 'light', reducedMotion: 'reduce', animationPolicy: 'freeze', networkIdleMs: 10,
+} as const;
+const record = () => recordBaseline({ ...input(), sessionId: 'session', runId: 'run', baselineKey, deterministic });
 const refused = { code: 'E_STORAGE_WRITE_FAILED', message: 'Stored path is linked, changed, or has an unexpected file type.' };
 
 describe('files named by a stored record', () => {
@@ -63,18 +67,44 @@ describe('files named by a stored record', () => {
 
   it('copies no outside file into a baseline and compares with none', async () => {
     await checkpoint({ dom: outside });
-    const options = { ...input(), sessionId: 'session', runId: 'run', baselineKey };
-    await expect(recordBaseline({
-      ...options,
-      deterministic: {
-        enabled: true, viewport, locale: 'en-US', timezone: 'UTC', colorScheme: 'light', reducedMotion: 'reduce', animationPolicy: 'freeze', networkIdleMs: 10,
-      },
-    })).rejects.toMatchObject(refused);
+    await expect(record()).rejects.toMatchObject(refused);
     await expect(readdir(path.join(repoRoot, '.artifacts/baselines'))).rejects.toMatchObject({ code: 'ENOENT' });
 
     await checkpoint({});
     await put('.artifacts/baselines/registry.json', { entries: [{ baselineKey, dimensions: viewport, artifacts: { screenshotPath: outside, layoutPath: outside } }] });
-    await expect(compareBaseline(options)).rejects.toMatchObject(refused);
+    await expect(compareBaseline({ ...input(), runId: 'run', baselineKey })).rejects.toMatchObject(refused);
+  });
+
+  it('writes a baseline inside its folder when a stored file is a link', async () => {
+    const entry = `.artifacts/baselines/entries/${baselineKey}`;
+    const before = await readFile(outside, 'utf8');
+    await mkdir(path.join(repoRoot, entry), { recursive: true });
+    await symlink(outside, path.join(repoRoot, entry, 'dom.json'));
+    await symlink(outside, path.join(repoRoot, '.artifacts/baselines/registry.json.tmp'));
+    await record();
+    expect(await readFile(outside, 'utf8')).toBe(before);
+    expect((await lstat(path.join(repoRoot, entry, 'dom.json'))).isFile()).toBe(true);
+    expect(await readdir(path.join(repoRoot, entry))).toEqual(['ax.json', 'checkpoint.json', 'dom.json', 'layout.json', 'screenshot.png']);
+    expect(JSON.parse(await readFile(path.join(repoRoot, '.artifacts/baselines/registry.json'), 'utf8'))).toMatchObject({ entries: [{ baselineKey }] });
+  });
+
+  it.each(['entries', `entries/${baselineKey}`])('refuses a baseline whose %s folder is a link', async folderName => {
+    const target = path.join(parent, 'outside-folder');
+    const linked = path.join(repoRoot, '.artifacts/baselines', folderName);
+    await mkdir(target);
+    await mkdir(path.dirname(linked), { recursive: true });
+    await symlink(target, linked, 'junction');
+    await expect(record()).rejects.toMatchObject({ code: 'E_STORAGE_WRITE_FAILED' });
+    expect(await readdir(target)).toEqual([]);
+  });
+
+  it('refuses a linked baseline registry and leaves the baseline as it was', async () => {
+    const before = await readFile(outside, 'utf8');
+    await mkdir(path.join(repoRoot, '.artifacts/baselines'), { recursive: true });
+    await symlink(outside, path.join(repoRoot, '.artifacts/baselines/registry.json'));
+    await expect(record()).rejects.toMatchObject(refused);
+    expect(await readFile(outside, 'utf8')).toBe(before);
+    expect(await readdir(path.join(repoRoot, '.artifacts/baselines'))).toEqual(['registry.json']);
   });
 
   it('leaves a linked checkpoint record out of the report', async () => {

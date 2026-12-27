@@ -1,4 +1,3 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
@@ -106,8 +105,11 @@ export async function recordBaseline(
     'entries',
     sanitizeBaselineKey(input.baselineKey),
   );
+  // Refuse an unreadable registry before the first write; the update below reads it again.
+  await readBaselineRegistry(input.repoRoot, baselineRoot);
   const copiedArtifacts = await copyCheckpointArtifacts(
     input.repoRoot,
+    baselineRoot,
     entryRoot,
     checkpoint,
   );
@@ -151,11 +153,8 @@ export async function recordBaseline(
   };
 
   const registryPath = path.posix.join(baselineRoot, 'registry.json');
-  await writeJsonAtomic(
-    input.repoRoot,
-    registryPath,
-    filterSensitiveExportData(nextRegistry).value,
-  );
+  const baselineFiles = await RunFiles.open(input.repoRoot, baselineRoot);
+  await baselineFiles.write(registryPath, `${JSON.stringify(filterSensitiveExportData(nextRegistry).value, null, 2)}\n`);
 
   return {
     baselineKey: input.baselineKey,
@@ -169,9 +168,9 @@ export async function readBaselineRegistry(
   repoRoot: string,
   baselineRoot = DEFAULT_BASELINE_ROOT,
 ): Promise<BaselineRegistry> {
-  const registryPath = path.resolve(repoRoot, baselineRoot, 'registry.json');
   try {
-    return JSON.parse(await readFile(registryPath, 'utf8')) as BaselineRegistry;
+    const files = await RunFiles.open(repoRoot, baselineRoot);
+    return await files.readJson<BaselineRegistry>(path.posix.join(baselineRoot, 'registry.json'));
   } catch (error) {
     if (isMissingFile(error)) {
       return {
@@ -233,6 +232,7 @@ export async function loadCheckpointArtifacts(input: {
 
 async function copyCheckpointArtifacts(
   repoRoot: string,
+  baselineRoot: string,
   entryRoot: string,
   checkpoint: LoadedCheckpointArtifacts,
 ): Promise<BaselineArtifactIndex> {
@@ -260,8 +260,8 @@ async function copyCheckpointArtifacts(
   ];
   // Read every file before writing one, so a refused file leaves the stored baseline as it was.
   const contents = await Promise.all(sources.map(async ([source, target]) => ({ target, bytes: await checkpoint.files.read(source) })));
-  await mkdir(path.resolve(repoRoot, entryRoot), { recursive: true });
-  await Promise.all(contents.map(({ target, bytes }) => writeFile(path.resolve(repoRoot, target), bytes)));
+  const baselineFiles = await RunFiles.create(repoRoot, baselineRoot);
+  await Promise.all(contents.map(({ target, bytes }) => baselineFiles.write(target, bytes)));
 
   return copied;
 }
@@ -297,18 +297,6 @@ function normalizeRepoRelativePath(value: string): string {
   }
 
   return normalized;
-}
-
-async function writeJsonAtomic(
-  repoRoot: string,
-  relativePath: string,
-  value: unknown,
-): Promise<void> {
-  const targetPath = path.resolve(repoRoot, relativePath);
-  await mkdir(path.dirname(targetPath), { recursive: true });
-  const tempPath = `${targetPath}.tmp`;
-  await writeFile(tempPath, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
-  await import('node:fs/promises').then(({ rename }) => rename(tempPath, targetPath));
 }
 
 function isMissingFile(error: unknown): boolean {

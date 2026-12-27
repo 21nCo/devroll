@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -324,6 +324,30 @@ describe("unified MCP over stdio", () => {
     expect(await call("devroll_probe_session_stop", { sessionId: "unknown" })).toMatchObject({
       isError: true, structuredContent: { error: { code: "E_CONFIG_INVALID" } },
     });
+  });
+
+  it.each(["auth-profiles", "auth-profiles/test-profile"])("keeps saved logins inside the workspace when %s is a link", async (name) => {
+    const { ProbefnRuntime: Runtime } = await import("@devroll/probe/mcp-server");
+    const stored = new Runtime(cwd);
+    await storedSession(stored, ".artifacts", "default-run");
+    const { artifactStore, sessionManager } = stored.createScope(".artifacts");
+    const storageStatePath = path.posix.join(artifactStore.getRunPaths("default-run").runRoot, "session-storage", "storage-state.json");
+    await artifactStore.writeArtifact(storageStatePath, JSON.stringify({ cookies: [], origins: [] }));
+    await sessionManager.markRunning("same", { artifacts: { storageStatePath } });
+    const outside = path.join(folder, "outside");
+    const linked = path.join(cwd, ".artifacts", name);
+    await mkdir(outside);
+    await mkdir(path.dirname(linked), { recursive: true });
+    await symlink(outside, linked, "junction");
+    await start();
+    const refused = { isError: true, structuredContent: { error: { code: "E_CONFIG_INVALID" } } };
+    expect(await call("devroll_probe_auth_profile_save", { sessionId: "same", profileId: "test-profile" })).toMatchObject(refused);
+    expect(await readdir(outside)).toEqual([]);
+
+    const login = name === "auth-profiles" ? path.join(outside, "test-profile") : outside;
+    await mkdir(login, { recursive: true });
+    await writeFile(path.join(login, "storage-state.json"), JSON.stringify({ cookies: [], origins: [] }));
+    expect(await call("devroll_probe_session_start", { url: "http://localhost:1", authProfileId: "test-profile" })).toMatchObject(refused);
   });
 
   it("does not reuse another workspace's trust for the same canonical Probe config", async () => {

@@ -593,6 +593,11 @@ export class ProbefnRuntime {
     return Promise.resolve(entry.filename);
   }
 
+  /** A login profile's files lie outside its run, so a session's own check does not cover them. */
+  public async verifyAuthProfile(store: AuthProfileStore, profileId: string): Promise<void> {
+    await this.verifyWorkspacePath({ filename: store.getProfileStorageStatePath(profileId), kind: 'file' });
+  }
+
   protected readSession(manager: SessionManager, sessionId: string): Promise<SessionState> {
     return manager.read(sessionId);
   }
@@ -1119,6 +1124,7 @@ async function startConfiguredSession(
     repoRoot: runtime.getRepoRoot(),
     artifactStore: scope.artifactStore,
   });
+  if (input.authProfileId) await runtime.verifyAuthProfile(authProfileStore, input.authProfileId);
   const storageStatePath = input.authProfileId
     ? (
         await authProfileStore.initializeSessionStorageFromProfile({
@@ -1695,6 +1701,8 @@ export async function saveAuthProfile(
     repoRoot: runtime.getRepoRoot(),
     artifactStore: scope.artifactStore,
   });
+
+  await runtime.verifyAuthProfile(authProfileStore, input.profileId);
 
   let sourceStorageStatePath = session.artifacts.storageStatePath;
   if (!(await authProfileStore.hasStorageStatePath(sourceStorageStatePath))) {
