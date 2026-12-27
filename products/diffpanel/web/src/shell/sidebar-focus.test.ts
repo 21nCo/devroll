@@ -1,9 +1,13 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
+import { createReviewDecisions, type ReviewRequest } from "diffpanel";
 import { tick } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ReviewSummary } from "../lib/api";
+import monday from "../../../examples/reports/monday-bundle.json";
+import viteWeek from "../../../examples/reports/vite-week.json";
+import type { DecisionClient, ReviewClient, ReviewSummary, StoredReview } from "../lib/api";
 import { reviewPath } from "../lib/route";
 import ReviewSidebar from "./ReviewSidebar.svelte";
+import Shell from "./Shell.svelte";
 
 // Synthetic reviews only: the repository is public.
 const NOW = new Date(2026, 11, 17, 12, 0);
@@ -139,5 +143,66 @@ describe("sidebar focus across a refresh", () => {
     focus(link("moving"));
     await refresh([summary("moving", { ...submitted(), title: "Renamed" }), summary("neighbour", { title: "Findable too" })]);
     expect(document.activeElement).toBe(document.body);
+  });
+});
+
+describe("sidebar focus while the open review's newer revision loads", () => {
+  const vite = viteWeek as unknown as ReviewRequest;
+  const decision = (monday as unknown as ReviewRequest).items.find((item) => item.type !== "report")!;
+  const group = { id: "sample-group", title: "Sample group" };
+  const asReport = vite.items.slice(0, 1);
+  const asDecision = [...asReport, { ...decision, group: group.id }];
+
+  const stored = (items: ReviewRequest["items"], revision: number): StoredReview => {
+    const request = { ...vite, groups: [group], items, revision, title: `Sample revision ${revision}` };
+    return { request, decisions: createReviewDecisions(request, "0".repeat(64), []), progress: [], replies: [], cursor: revision };
+  };
+  const listed = ({ request }: StoredReview) =>
+    [...others, summary(request.reviewId, { title: request.title, revision: request.revision, decisionItems: request.items === asReport ? 0 : 1 })];
+
+  /** Opens revision 1, moves the focus, then lists revision 2 while its load is still pending. */
+  async function behind(before: ReviewRequest["items"], after: ReviewRequest["items"], focusFirst: () => void) {
+    history.replaceState(null, "", reviewPath(vite.reviewId));
+    const older = stored(before, 1);
+    const newer = stored(after, 2);
+    const client = {
+      listReviews: vi.fn(async () => listed(older)),
+      getReview: vi.fn(async (): Promise<StoredReview | null> => older),
+      watch: () => () => {},
+      applyDecision: async () => older.decisions,
+    } satisfies ReviewClient & DecisionClient;
+    render(Shell, { client, now: NOW });
+    await screen.findByRole("heading", { name: older.request.title });
+    await screen.findByRole("link", { name: /Sample other-open/ });
+    focusFirst();
+    let finish!: (value: StoredReview) => void;
+    client.getReview.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    client.listReviews.mockResolvedValue(listed(newer));
+    window.dispatchEvent(new Event("focus"));
+    await screen.findByText("Loading the newer review revision…");
+    await settled();
+    return async () => {
+      finish(newer);
+      await screen.findByRole("heading", { name: newer.request.title });
+      await settled();
+    };
+  }
+  const settled = () => new Promise((resolve) => setTimeout(resolve));
+
+  afterEach(() => history.replaceState(null, "", "/"));
+
+  it.each([
+    ["Reports", "Needs you", asReport, asDecision],
+    ["Needs you", "Reports", asDecision, asReport],
+  ])("stays on the row that moves from %s to %s, during the load and after it", async (from, to, before, after) => {
+    const finish = await behind(before, after, () => focus(link(vite.reviewId, section(from))));
+    expect(document.activeElement).toBe(link(vite.reviewId, section(to)));
+    await finish();
+    expect(document.activeElement).toBe(link(vite.reviewId, section(to)));
+  });
+
+  it("still hands focus from inside the review to the notice when its row moves", async () => {
+    await behind(asReport, asDecision, () => focus(screen.getByRole("article").querySelector<HTMLElement>("a, button")!));
+    expect(document.activeElement).toBe(screen.getByRole("group", { name: "Review update" }));
   });
 });
