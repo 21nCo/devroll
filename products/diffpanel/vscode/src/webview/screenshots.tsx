@@ -1,45 +1,75 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { GeneratedReview } from "diffpanel";
-import { comparePixels, MAX_DIFF_PIXELS, pixelAreas, type PixelImage } from "../../../storage/src/assets/pixels.js";
+import { SegmentGroup } from "@uifn/react/segment-group";
+import { screenshotRefsInGeneratedReview, type ScreenshotsBlock } from "../../../storage/src/screenshot-refs.js";
 // The rules and words of the web viewer, so both show the same modes, defaults and summary.
 import { areaBoxes, COMPARE_MODES, compareSummary, defaultMode, isChanged, type CompareMode, type PairDiff, type PairImage } from "../../../web/src/evidence/screenshots/compare/pair.js";
 import { rememberedMode, rememberMode, shotDetails, shotKey } from "../../../web/src/evidence/screenshots/library.js";
+import type { ScreenshotDiff } from "../screenshot-diff.js";
 
-export type ScreenshotsBlock = NonNullable<GeneratedReview["chapters"][number]["visuals"]>[number];
+export type { ScreenshotsBlock };
 
-/** The webview addresses of library images by ref. `settled` is false while an answer is on its way. */
+/** The webview addresses of library images by ref, and their comparisons. `settled` is false while an answer is on its way. */
 export interface LibraryImages {
   uris: Readonly<Record<string, string>>;
   settled: boolean;
+  /** The library's comparison of two refs, or null when the pair has none. */
+  compare: (before: string, after: string) => Promise<ScreenshotDiff | null>;
 }
 
-export const LibraryImagesContext = createContext<LibraryImages>({ uris: {}, settled: false });
+export const LibraryImagesContext = createContext<LibraryImages>({ uris: {}, settled: false, compare: async () => null });
+
+/** Each image a review shows, once. */
+export function imageRefs(review: GeneratedReview): string[] {
+  return [...new Set(screenshotRefsInGeneratedReview(review).map(({ ref }) => ref))];
+}
+
+type LibraryAnswer =
+  | { type: "images"; images: Record<string, string> }
+  | { type: "comparison"; before: string; after: string; diff: ScreenshotDiff | null };
 
 /** Asks the extension for the address of every image in a review, again each time the review is sent. */
-export function useLibraryImages(review: GeneratedReview | null | undefined, resolve: (refs: string[]) => void): LibraryImages {
-  const [images, setImages] = useState<LibraryImages>({ uris: {}, settled: false });
+export function useLibraryImages(review: GeneratedReview | null | undefined, post: (message: object) => void): LibraryImages {
+  const [images, setImages] = useState<Omit<LibraryImages, "compare">>({ uris: {}, settled: false });
+  const comparisons = useRef(new Map<string, { answer: ReturnType<LibraryImages["compare"]>; settle: (diff: ScreenshotDiff | null) => void }>());
+  const compare = useCallback((before: string, after: string) => {
+    const key = `${before} ${after}`;
+    const asked = comparisons.current.get(key);
+    if (asked) return asked.answer;
+    let settle!: (diff: ScreenshotDiff | null) => void;
+    const answer = new Promise<ScreenshotDiff | null>((resolve) => { settle = resolve; });
+    comparisons.current.set(key, { answer, settle });
+    post({ type: "compareImages", before, after });
+    return answer;
+    // `post` only posts a message, so any version of it will do.
+  }, []);
   // The extension answers in order, so only the last answer covers the review shown.
   const waiting = useRef(0);
   useEffect(() => {
-    const listener = (event: MessageEvent<{ type?: string; images?: Record<string, string> }>) => {
-      if (event.data.type !== "images") return;
+    const listener = ({ data }: MessageEvent<LibraryAnswer>) => {
+      if (data.type === "comparison") {
+        const key = `${data.before} ${data.after}`;
+        comparisons.current.get(key)?.settle(data.diff);
+        comparisons.current.delete(key);
+        return;
+      }
+      if (data.type !== "images") return;
       waiting.current = Math.max(0, waiting.current - 1);
       const settled = waiting.current === 0;
-      setImages(({ uris }) => ({ uris: { ...uris, ...event.data.images }, settled }));
+      setImages(({ uris }) => ({ uris: { ...uris, ...data.images }, settled }));
     };
     window.addEventListener("message", listener);
     return () => window.removeEventListener("message", listener);
   }, []);
   useEffect(() => {
-    const refs = new Set(review?.chapters.flatMap(({ visuals }) => visuals ?? []).flatMap(({ shots }) => shots)
-      .flatMap(({ before, after }) => [before, after]).filter((ref) => ref !== null));
-    if (refs.size === 0) return;
+    const refs = review ? imageRefs(review) : [];
+    if (refs.length === 0) return;
     waiting.current += 1;
     setImages(({ uris }) => ({ uris, settled: false }));
-    resolve([...refs]);
-    // `resolve` only posts a message; a new function for it is no reason to ask again.
+    post({ type: "resolveImages", refs });
+    // `post` only posts a message; a new function for it is no reason to ask again.
   }, [review]);
-  return images;
+  return { ...images, compare };
 }
 
 /** Each block by the change it goes under: the first of its changes in the list, so it shows once. */
@@ -58,54 +88,38 @@ export interface ComparedPair {
   after: PairImage;
   diff: PairDiff;
   /** The changed pixels, drawn on a canvas the size of the pair's. */
-  mask: HTMLCanvasElement | null;
+  mask: ImageBitmap | null;
 }
 
-async function readPixels(src: string): Promise<PixelImage> {
-  const image = new Image();
-  // The editor serves library files from another origin and allows reading them; without this the pixels are locked.
-  image.crossOrigin = "anonymous";
-  image.src = src;
-  await image.decode();
-  if (image.naturalWidth * image.naturalHeight > MAX_DIFF_PIXELS) throw new Error("The image is too large to compare");
-  // The pixels as the file stores them, which is what the library compares: not turned or recoloured by its metadata.
-  const bitmap = await createImageBitmap(image, { imageOrientation: "none", colorSpaceConversion: "none", premultiplyAlpha: "none" });
-  const { width, height } = bitmap;
-  const context = canvasOf(width, height).getContext("2d", { willReadFrequently: true })!;
-  context.drawImage(bitmap, 0, 0);
-  bitmap.close();
-  return context.getImageData(0, 0, width, height);
-}
-
-function canvasOf(width: number, height: number): HTMLCanvasElement {
-  return Object.assign(document.createElement("canvas"), { width, height });
-}
-
-async function comparePair(label: string, before: string, after: string): Promise<ComparedPair> {
-  const [first, second] = await Promise.all([readPixels(before), readPixels(after)]);
-  if (Math.max(first.width, second.width) * Math.max(first.height, second.height) > MAX_DIFF_PIXELS) throw new Error("The pair is too large to compare");
-  const { mask: data, ...diff } = comparePixels(first, second);
-  const mask = canvasOf(diff.width, diff.height);
-  mask.getContext("2d")!.putImageData(new ImageData(data, diff.width, diff.height), 0, 0);
+async function comparedPair(label: string, before: string, after: string, comparison: ScreenshotDiff): Promise<ComparedPair> {
+  const { beforeSize, afterSize, mask, ...diff } = comparison;
   return {
     label,
-    before: { src: before, width: first.width, height: first.height },
-    after: { src: after, width: second.width, height: second.height },
-    diff: { ...diff, areas: pixelAreas({ ...diff, data }) },
-    mask,
+    before: { src: before, ...beforeSize },
+    after: { src: after, ...afterSize },
+    diff,
+    mask: await createImageBitmap(new Blob([mask], { type: "image/png" })),
   };
 }
 
 function Choices<Id extends string>({ label, options, value, onPick }: {
   label: string; options: readonly { id: Id; label: string }[]; value: Id; onPick: (id: Id) => void;
 }): React.JSX.Element {
-  return <div className="shot-choices" role="group" aria-label={label}>
-    {options.map((option) => <button key={option.id} type="button" aria-pressed={value === option.id} onClick={() => onPick(option.id)}>{option.label}</button>)}
-  </div>;
+  // An arrow key moves the group's tab stop to another choice, but this version leaves the focus behind.
+  const followTabStop = ({ key, currentTarget }: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!/^(Arrow|Home$|End$)/.test(key)) return;
+    requestAnimationFrame(() => currentTarget.querySelector<HTMLElement>('[role="radio"][tabindex="0"]')?.focus());
+  };
+  return <SegmentGroup.Root onKeyDown={followTabStop} className="shot-choices" aria-label={label} orientation="horizontal" items={options.map((option) => ({ id: option.id, textValue: option.label }))} value={value} onValueChange={(next) => {
+    const picked = options.find(({ id }) => id === next);
+    if (picked) onPick(picked.id);
+  }}>
+    {options.map((option) => <SegmentGroup.Item key={option.id} value={option.id}>{option.label}</SegmentGroup.Item>)}
+  </SegmentGroup.Root>;
 }
 
 /** One image on the canvas of the pair, so the mask, the boxes and the other image line up with it. */
-function Frame({ image, alt, diff, mask, boxes = false }: { image: PairImage; alt: string; diff: PairDiff; mask?: HTMLCanvasElement | null; boxes?: boolean }): React.JSX.Element {
+function Frame({ image, alt, diff, mask, boxes = false }: { image: PairImage; alt: string; diff: PairDiff; mask?: ImageBitmap | null; boxes?: boolean }): React.JSX.Element {
   return <div className="shot-frame" style={{ aspectRatio: `${diff.width} / ${diff.height}` }}>
     <img className={mask === undefined ? undefined : "shot-back"} src={image.src} alt={alt} style={{ width: `${(image.width * 100) / diff.width}%`, aspectRatio: `${image.width} / ${image.height}` }} />
     {mask !== undefined && <canvas width={diff.width} height={diff.height} data-mask="" ref={(canvas) => { if (mask) canvas?.getContext("2d")?.drawImage(mask, 0, 0); }} />}
@@ -185,7 +199,7 @@ function SingleSide({ side, label, imageRef, uri, missing, onFailure }: {
 
 /** The before/after screenshots of a change, one viewport or theme at a time. */
 export function Screenshots({ block }: { block: ScreenshotsBlock }): React.JSX.Element {
-  const { uris, settled } = useContext(LibraryImagesContext);
+  const { uris, settled, compare } = useContext(LibraryImagesContext);
   const place = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(0);
   const [selectedId, setSelectedId] = useState(block.shots[0]!.id);
@@ -211,15 +225,15 @@ export function Screenshots({ block }: { block: ScreenshotsBlock }): React.JSX.E
   // A closed section has no width. Its images are compared once it opens.
   const visible = width > 0;
   useEffect(() => {
-    if (!visible || !beforeUri || !afterUri) return;
+    if (!visible || !before || !after || !beforeUri || !afterUri) return;
     let cancelled = false;
-    void comparePair(label, beforeUri, afterUri).then((pair) => {
+    void compare(before, after).then((diff) => diff && comparedPair(label, beforeUri, afterUri, diff)).then((pair) => {
       if (cancelled) return;
       setResult({ key, pair });
-      setCompared((diffs) => ({ ...diffs, [key]: pair.diff }));
+      if (pair) setCompared((diffs) => ({ ...diffs, [key]: pair.diff }));
     }, () => { if (!cancelled) setResult({ key, pair: null }); });
     return () => { cancelled = true; };
-  }, [visible, key, label, beforeUri, afterUri]);
+  }, [visible, key, label, beforeUri, afterUri, compare]);
 
   const pair = result?.key === key && beforeUri && afterUri ? result.pair : undefined;
   const missing = isMissing(before) || isMissing(after);

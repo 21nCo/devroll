@@ -13,13 +13,16 @@ export interface EvidenceProps {
   onChapter: (chapter: Chapter) => void;
 }
 
-const PAGE_SIZE = 30;
+/** The screenshots under each change, worked out once for the whole chapter so every list shows a block in the same place. */
+type PlacedScreenshots = ReadonlyMap<string, ScreenshotsBlock[]>;
 
-export function FileList({ matches, chapters, chapterId, visuals = [], onOpen, onChapter }: EvidenceProps): React.JSX.Element {
+const PAGE_SIZE = 30;
+const NO_SCREENSHOTS: PlacedScreenshots = new Map();
+
+export function FileList({ matches, chapters, chapterId, screenshots = NO_SCREENSHOTS, onOpen, onChapter }: Omit<EvidenceProps, "visuals"> & { screenshots?: PlacedScreenshots }): React.JSX.Element {
   const [limit, setLimit] = useState(PAGE_SIZE);
   const listId = useId();
   const groups = groupFiles(matches);
-  const screenshots = screenshotsByItem(visuals, groups.flatMap(({ items }) => items.map(({ id }) => id)));
   // A file whose changes have screenshots starts open, so they are not hidden.
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(groups.filter(({ items }) => items.some(({ id }) => screenshots.has(id))).map(({ file }) => file.id)));
   return <div className="files">
@@ -59,7 +62,7 @@ export function FileList({ matches, chapters, chapterId, visuals = [], onOpen, o
   </div>;
 }
 
-function HunkList({ matches, screenshots, onOpen }: Pick<EvidenceProps, "matches" | "onOpen"> & { screenshots: Map<string, ScreenshotsBlock[]> }): React.JSX.Element {
+function HunkList({ matches, screenshots, onOpen }: Pick<EvidenceProps, "matches" | "onOpen"> & { screenshots: PlacedScreenshots }): React.JSX.Element {
   const [limit, setLimit] = useState(PAGE_SIZE);
   return <div className="hunk-list">
     {matches.slice(0, limit).map(({ item }) => <div key={item.id}>
@@ -72,17 +75,18 @@ function HunkList({ matches, screenshots, onOpen }: Pick<EvidenceProps, "matches
 }
 
 export function ReviewEvidence(props: EvidenceProps): React.JSX.Element | null {
+  const { visuals = [], ...list } = props;
+  const screenshots = screenshotsByItem(visuals, props.matches.map(({ item }) => item.id));
   // A change with screenshots is always listed by itself: inside a group of repeated edits they would be hidden.
-  const shown = new Set(screenshotsByItem(props.visuals ?? [], props.matches.map(({ item }) => item.id)).keys());
-  const { transformations, individual: others } = partitionChanges(props.matches.filter(({ item }) => !shown.has(item.id)));
-  const individual = props.matches.filter((match) => shown.has(match.item.id) || others.includes(match));
+  const { transformations, individual: others } = partitionChanges(props.matches.filter(({ item }) => !screenshots.has(item.id)));
+  const individual = props.matches.filter((match) => screenshots.has(match.item.id) || others.includes(match));
   const [showAll, setShowAll] = useState(false);
   if (props.matches.length === 0) return null;
   return <div className="review-evidence">
     <div className="evidence-toolbar"><button aria-pressed={showAll} onClick={() => setShowAll(!showAll)}>{showAll ? "Show grouped changes" : "Browse all files"}</button>
       <span>{groupFiles(props.matches).length} files · {props.matches.length} changes</span></div>
     {transformations.length > 0 && <p className="compression-summary">{props.matches.length - individual.length} changes in {transformations.length} transformation {transformations.length === 1 ? "group" : "groups"} · {individual.length} individual changes</p>}
-    {showAll ? <FileList {...props} /> : <>
+    {showAll ? <FileList {...list} screenshots={screenshots} /> : <>
       <MoveMap {...props} />
       {transformations.length > 0 && <section><h3>Repeated transformations</h3>
         {transformations.map((group) => <details className="transformation" key={group.key}>
@@ -97,10 +101,10 @@ export function ReviewEvidence(props: EvidenceProps): React.JSX.Element | null {
             <button onClick={() => props.onOpen(group.matches[0]!.item.id)}>Open representative saved diff</button>
             <details><summary>Inspect examples</summary>{groupFiles(group.matches).slice(0, 3).map(({ file, items }) => <button key={file.id} onClick={() => props.onOpen(items[0]!.id)}>{file.filePath}</button>)}</details>
           </> : <p>Before and after snapshot content hashes match. Paths changed.</p>}
-          <details><summary>Browse all {groupFiles(group.matches).length} affected files</summary><FileList {...props} matches={group.matches} /></details>
+          <details><summary>Browse all {groupFiles(group.matches).length} affected files</summary><FileList {...list} screenshots={screenshots} matches={group.matches} /></details>
         </details>)}
       </section>}
-      {individual.length > 0 && <section><h3>{transformations.length ? "Exceptions and other edits" : "Files to review"}</h3><FileList {...props} matches={individual} /></section>}
+      {individual.length > 0 && <section><h3>{transformations.length ? "Exceptions and other edits" : "Files to review"}</h3><FileList {...list} screenshots={screenshots} matches={individual} /></section>}
     </>}
   </div>;
 }

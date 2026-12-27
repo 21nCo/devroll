@@ -45,7 +45,7 @@ function App(): React.JSX.Element {
     return () => window.removeEventListener("message", listener);
   }, []);
 
-  const images = useLibraryImages(selection?.run.review, (refs) => vscodeApi.postMessage({ type: "resolveImages", refs }));
+  const images = useLibraryImages(selection?.run.review, (message) => vscodeApi.postMessage(message));
 
   if (!selection) {
     return <main className="empty"><div className="mark">◇</div><h2>Select a review</h2><p>Generated reviews appear here after an agent publishes them.</p></main>;

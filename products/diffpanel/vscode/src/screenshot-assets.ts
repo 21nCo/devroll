@@ -17,17 +17,23 @@ export function screenshotLibrary(configuredHome: string, workingDirectory: stri
 }
 
 /**
- * The webview URI of a stored image, or null when the ref is malformed or does not name a regular file inside the
- * library. A link anywhere below the home is refused, so the file served is always the one at the library's own path.
+ * The file of a stored image, or null when the ref is malformed or does not name a regular file inside the library. A
+ * link anywhere below the home is refused, so the file read is always the one at the library's own path.
  */
-export function screenshotUri(webview: Pick<vscode.Webview, "asWebviewUri">, library: string, ref: string): vscode.Uri | null {
+export function screenshotPath(library: string, ref: string): string | null {
   const hex = REF_PATTERN.exec(ref)?.[1];
   if (!hex) return null;
   for (const extension of EXTENSIONS) {
     const path = join(library, "sha256", hex.slice(0, 2), `${hex}.${extension}`);
-    if (isUnlinkedFile(path)) return webview.asWebviewUri(vscode.Uri.file(path));
+    if (isUnlinkedFile(path)) return path;
   }
   return null;
+}
+
+/** The webview URI of a stored image, or null when `screenshotPath` finds no file for the ref. */
+export function screenshotUri(webview: Pick<vscode.Webview, "asWebviewUri">, library: string, ref: string): vscode.Uri | null {
+  const path = screenshotPath(library, ref);
+  return path === null ? null : webview.asWebviewUri(vscode.Uri.file(path));
 }
 
 /** The webview URIs of the refs a webview asked for, by ref. Anything that does not resolve is left out. */

@@ -137,6 +137,14 @@ describe("details panel", () => {
     expect(messages.at(-1)).toEqual({ type: "images", images: { [REF]: `file:///webview${path}` } });
   });
 
+  it("answers a pair it cannot compare with no comparison", async () => {
+    put(imagePath(HEX));
+    const { messages, receive } = openPanel();
+    messages.length = 0;
+    receive({ type: "compareImages", before: REF, after: "sha256:../../secret" });
+    await vi.waitFor(() => expect(messages).toEqual([{ type: "comparison", before: REF, after: "sha256:../../secret", diff: null }]));
+  });
+
   it("replaces the library root when the home setting changes, and sends the selection again when the page is ready", () => {
     const { provider, view, messages, receive, optionsSet } = openPanel();
     provider.show(fakeSelection);

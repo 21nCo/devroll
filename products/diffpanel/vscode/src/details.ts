@@ -1,7 +1,9 @@
+import { join } from "node:path";
 import * as vscode from "vscode";
 import type { Chapter } from "diffpanel";
 import type { StoredRun } from "@diffpanel/storage";
-import { screenshotLibrary, screenshotUris } from "./screenshot-assets.js";
+import { screenshotComparer } from "./compare-screenshots.js";
+import { screenshotLibrary, screenshotPath, screenshotUris } from "./screenshot-assets.js";
 
 export interface DetailsSelection {
   run: StoredRun;
@@ -12,12 +14,15 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
   private view: vscode.WebviewView | undefined;
   private selection: DetailsSelection | undefined;
   private library: string | undefined;
+  private readonly compare: ReturnType<typeof screenshotComparer>;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly onOpenItem: (runId: string, itemId: string) => Promise<void>,
     private readonly onOpenDiagram: (runId: string, chapterId?: string) => Promise<void>,
-  ) {}
+  ) {
+    this.compare = screenshotComparer(join(extensionUri.fsPath, "dist", "compare-worker.js"));
+  }
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
@@ -31,11 +36,14 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
       if (this.view === view) this.view = undefined;
     });
     view.webview.html = this.html(view.webview);
-    view.webview.onDidReceiveMessage((message: { type?: string; runId?: string; itemId?: string; chapterId?: string; refs?: unknown }) => {
+    view.webview.onDidReceiveMessage((message: { type?: string; runId?: string; itemId?: string; chapterId?: string; refs?: unknown; before?: unknown; after?: unknown }) => {
       // The page asks for the selection once it listens, so one sent while it was loading is not lost.
       if (message.type === "ready") this.pushSelection();
       if (message.type === "resolveImages" && this.library) {
         void view.webview.postMessage({ type: "images", images: screenshotUris(view.webview, this.library, message.refs) });
+      }
+      if (message.type === "compareImages" && typeof message.before === "string" && typeof message.after === "string") {
+        void this.sendComparison(view, message.before, message.after);
       }
       if (message.type === "openDiagram" && typeof message.runId === "string" && message.runId === this.selection?.run.summary.runId
         && (message.chapterId === undefined || typeof message.chapterId === "string")) {
@@ -55,6 +63,13 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
   show(selection: DetailsSelection): void {
     this.selection = selection;
     this.pushSelection();
+  }
+
+  /** Answers a pair of refs with their comparison, or with null when there is none. */
+  private async sendComparison(view: vscode.WebviewView, before: string, after: string): Promise<void> {
+    const [beforePath, afterPath] = [before, after].map((ref) => this.library ? screenshotPath(this.library, ref) : null);
+    const diff = beforePath && afterPath ? await this.compare(beforePath, afterPath) : null;
+    if (this.view === view) void view.webview.postMessage({ type: "comparison", before, after, diff });
   }
 
   private pushSelection(): void {

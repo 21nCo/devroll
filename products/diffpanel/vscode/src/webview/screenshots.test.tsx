@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ReviewEvidence } from "./review-evidence.js";
-import { Comparison, LibraryImagesContext, Screenshots, screenshotsByItem, type ComparedPair, type LibraryImages, type ScreenshotsBlock } from "./screenshots.js";
+import { Comparison, imageRefs, LibraryImagesContext, Screenshots, screenshotsByItem, type ComparedPair, type LibraryImages, type ScreenshotsBlock } from "./screenshots.js";
 
 const ref = (digit: string) => `sha256:${digit.repeat(64)}`;
 const pair: ComparedPair = {
@@ -23,8 +23,8 @@ function block(extra: Partial<ScreenshotsBlock> = {}): ScreenshotsBlock {
   };
 }
 
-function render(shown: ScreenshotsBlock, images: LibraryImages): string {
-  return renderToStaticMarkup(<LibraryImagesContext.Provider value={images}><Screenshots block={shown} /></LibraryImagesContext.Provider>);
+function render(shown: ScreenshotsBlock, images: Omit<LibraryImages, "compare">): string {
+  return renderToStaticMarkup(<LibraryImagesContext.Provider value={{ ...images, compare: async () => null }}><Screenshots block={shown} /></LibraryImagesContext.Provider>);
 }
 
 describe("compare modes", () => {
@@ -48,6 +48,14 @@ describe("compare modes", () => {
     expect(compare({ mode: "slider" })).toContain('aria-valuetext="50% before"');
     expect(compare({ mode: "onion" })).toContain("opacity:0.5");
     expect(compare({ mode: "toggle" })).toMatch(/visibility:hidden[^>]*><div[^>]*><img src="fake:after"/);
+  });
+
+  it("offers the sides of the toggle as one choice, with the shown one checked", () => {
+    const markup = compare({ mode: "toggle" });
+    expect(markup).toMatch(/<div[^>]*role="radiogroup"[^>]*>/);
+    expect(markup.match(/<div[^>]*role="radiogroup"[^>]*>/)![0]).toContain('aria-label="Image shown"');
+    const items = markup.match(/<button[^>]*role="radio"[^>]*>[^<]*/g)!;
+    expect(items.map((item) => [item.slice(item.lastIndexOf(">") + 1), item.includes('aria-checked="true"')])).toEqual([["Before", true], ["After", false]]);
   });
 
   it("marks the changed areas on request, and always in Changes", () => {
@@ -85,6 +93,18 @@ describe("screenshots block", () => {
   });
 });
 
+describe("image requests", () => {
+  it("asks for each image of a review once, and for no side that is null", () => {
+    const [shot] = block().shots;
+    const chapter = (id: string, visuals?: ScreenshotsBlock[]) => ({ id, parentId: null, order: 1, title: id, summary: id, itemRefs: [], keyChanges: [], visuals });
+    const review = { chapters: [
+      chapter("one", [block()]), chapter("none"),
+      chapter("two", [block({ shots: [shot!, { ...shot!, id: "new", before: null, after: ref("c") }] })]),
+    ] } as unknown as Parameters<typeof imageRefs>[0];
+    expect(imageRefs(review)).toEqual([ref("a"), ref("b"), ref("c")]);
+  });
+});
+
 describe("placement", () => {
   it("puts a block under the first of its changes in the list, once", () => {
     const shared = block({ for: { items: ["c", "b"] } });
@@ -109,5 +129,10 @@ describe("placement", () => {
     expect(own).toContain("Screenshots: Fake settings page");
     expect(own).not.toContain("one.ts");
     expect(count(markup, "Screenshots: Fake settings page")).toBe(1);
+
+    // Its second change stays among the repeated edits, whose own list must not show the block again.
+    const shared = list([block({ for: { items: ["three-0", "two-1"] } })]);
+    expect(count(shared, "Screenshots: Fake settings page")).toBe(1);
+    expect(shared.indexOf("Screenshots: Fake settings page")).toBeGreaterThan(shared.indexOf("Exceptions and other edits"));
   });
 });

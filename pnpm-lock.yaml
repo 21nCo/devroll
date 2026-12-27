@@ -285,12 +285,18 @@ importers:
 
   products/diffpanel/vscode:
     dependencies:
+      '@cwasm/webp':
+        specifier: 0.1.5
+        version: 0.1.5
       '@diffpanel/presentation':
         specifier: workspace:*
         version: link:../presentation
       '@diffpanel/storage':
         specifier: workspace:*
         version: link:../storage
+      '@uifn/react':
+        specifier: 0.0.34
+        version: 0.0.34(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       diffpanel:
         specifier: workspace:*
         version: link:../core
@@ -328,6 +334,9 @@ importers:
       esbuild:
         specifier: ^0.27.0
         version: 0.27.7
+      jsdom:
+        specifier: ^29.1.1
+        version: 29.1.1
       typescript:
         specifier: ^5.8.3
         version: 5.9.3
@@ -1474,6 +1483,15 @@ packages:
       '@noble/hashes':
         optional: true
 
+  '@floating-ui/core@1.8.1':
+    resolution: {integrity: sha512-ICELHXRERaMRzWhB8/3NbOyS+2C/bCmb1xblaZnXoI8Uv5L1vRLtw7ZHKKWC3OXstsWfBxQQRYFWnJbE4pR1lA==}
+
+  '@floating-ui/dom@1.8.1':
+    resolution: {integrity: sha512-KNnegGZCJPfvsRRI8EdkX2iV2VLeUgpRg2H7kN4a7YlYLHP1bT3KtN9PDMVdHRbKVSNiZTtyo+fLuVWFJ+RvxQ==}
+
+  '@floating-ui/utils@0.2.13':
+    resolution: {integrity: sha512-5dSoJ3TQsGLtUbvINWs/cpQv8VIzMF7s3axJYsYdhE7D8CFVwT60c3RTEuXZVCmwlIp36dqaeBQ5mvy4c0A2jg==}
+
   '@hono/node-server@2.1.6':
     resolution: {integrity: sha512-p/KH9MnfNcsm3sR6x4lNgm5j+QN4Et8srKredl9DZfXiyZ1UQ3aQ2YVpFLbqktYN5JI+DB+VZFKM2PqE5hLKjQ==}
     engines: {node: '>=20'}
@@ -2189,6 +2207,25 @@ packages:
   '@typespec/ts-http-runtime@0.3.8':
     resolution: {integrity: sha512-bLMpVcWZNzq6lYOybwFwOAR1IXKcHnhUNqYeHjl1bET/qE3jFPFH+p8Wrh3rU4xwdnifPxmKNESBYnvnmc75aA==}
     engines: {node: '>=22.0.0'}
+
+  '@uifn/adapter-kit@0.0.32':
+    resolution: {integrity: sha512-kg8uM5n+jK5HFQMN0fBAthZMMBcyUpLxLunMEAmxxn9TNenNVE7qr3Kaf86coqA0ohX9VC4HEklmb4/QrG7WDw==}
+    engines: {node: '>=20 <25'}
+
+  '@uifn/core@0.0.33':
+    resolution: {integrity: sha512-6KDPyv+GRJxeUrChfXvH9sPVIVs4WxKvfz5DjrvfIm1zJigRy5HtYL6udPyhmUOUBR0UUNVi7xVK355IVYqaNQ==}
+    engines: {node: '>=20 <25'}
+
+  '@uifn/dom@0.0.32':
+    resolution: {integrity: sha512-QJMc4LWYme1GICsfWzu5rHO2j7mZSGt3LBoVnSdQbEqBikSuGObqB7g39LdtAVbryB/dEJHytwaWP45q4nrKFA==}
+    engines: {node: '>=20 <25'}
+
+  '@uifn/react@0.0.34':
+    resolution: {integrity: sha512-KfRDyYEIf9hkEpzebZ2d1BwcQCL4awlixPGyJAV8pj07pSHJ1gsRdgbQ4HL7pbf4P1A3Hak48jAHw3FQtrnClQ==}
+    engines: {node: '>=20 <25'}
+    peerDependencies:
+      react: '>=18.3.0 <20'
+      react-dom: '>=18.3.0 <20'
 
   '@upsetjs/venn.js@2.0.0':
     resolution: {integrity: sha512-WbBhLrooyePuQ1VZxrJjtLvTc4NVfpOyKx0sKqioq9bX1C1m7Jgykkn8gLrtwumBioXIqam8DLxp88Adbue6Hw==}
@@ -4013,6 +4050,9 @@ packages:
     resolution: {integrity: sha512-+Owyggi9IxT1ePKGafcI87ubSmxol6smwJ+RAHDQlx9+9cPwFWDiKFFCPuWhr9ignlGpZ9vDQLw67N4dcTVFEA==}
     engines: {node: '>=20'}
 
+  qrcode-generator@2.0.4:
+    resolution: {integrity: sha512-mZSiP6RnbHl4xL2Ap5HfkjLnmxfKcPWpWe/c+5XxCuetEenqmNFf1FH/ftXPCtFG5/TDobjsjz6sSNL0Sr8Z9g==}
+
   qs@6.17.1:
     resolution: {integrity: sha512-jd3COkaKVgGUW+ZHyEHCG9bH7RoaaiWuMgzsIBjUMVjLAaWGWpoUAVwljVvBHxRu/2qEHnadLGZrkutYUBPQJA==}
     engines: {node: '>=0.6'}
@@ -4318,6 +4358,9 @@ packages:
 
   symbol-tree@3.2.4:
     resolution: {integrity: sha512-9QNk5KwDF+Bvz+PyObkmSYjI5ksVUYtjW7AU22r2NKcfLJcXp96hkDWU3+XndOsUb+AQ9QhfzfCT2O+CNWT5Tw==}
+
+  tabbable@6.5.3:
+    resolution: {integrity: sha512-j4SIctxVKG30ZFqT+NETm1f6NS5fiE6WGCXvwvwnUTKB1GptoRzY1oHbBroG2B7aAalbCOVwXZouUXqgbwnEAQ==}
 
   table@6.9.0:
     resolution: {integrity: sha512-9kY+CygyYM6j02t5YFHbNz2FN5QmYGv9zAjVp4lCDjlCw7amdckXlEt/bjMhUIfj4ThGRE4gCUH5+yGnNuPo5A==}
@@ -5478,6 +5521,17 @@ snapshots:
 
   '@exodus/bytes@1.16.0': {}
 
+  '@floating-ui/core@1.8.1':
+    dependencies:
+      '@floating-ui/utils': 0.2.13
+
+  '@floating-ui/dom@1.8.1':
+    dependencies:
+      '@floating-ui/core': 1.8.1
+      '@floating-ui/utils': 0.2.13
+
+  '@floating-ui/utils@0.2.13': {}
+
   '@hono/node-server@2.1.6(hono@4.13.16)':
     dependencies:
       hono: 4.13.16
@@ -6253,6 +6307,28 @@ snapshots:
       tslib: 2.8.1
     transitivePeerDependencies:
       - supports-color
+
+  '@uifn/adapter-kit@0.0.32':
+    dependencies:
+      '@uifn/core': 0.0.33
+
+  '@uifn/core@0.0.33':
+    dependencies:
+      qrcode-generator: 2.0.4
+
+  '@uifn/dom@0.0.32':
+    dependencies:
+      '@floating-ui/dom': 1.8.1
+      '@uifn/core': 0.0.33
+      tabbable: 6.5.3
+
+  '@uifn/react@0.0.34(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
+    dependencies:
+      '@uifn/adapter-kit': 0.0.32
+      '@uifn/core': 0.0.33
+      '@uifn/dom': 0.0.32
+      react: 19.2.8
+      react-dom: 19.2.8(react@19.2.8)
 
   '@upsetjs/venn.js@2.0.0':
     optionalDependencies:
@@ -8096,6 +8172,8 @@ snapshots:
     dependencies:
       hookified: 2.2.0
 
+  qrcode-generator@2.0.4: {}
+
   qs@6.17.1:
     dependencies:
       es-define-property: 1.0.1
@@ -8481,6 +8559,8 @@ snapshots:
       - '@typescript-eslint/types'
 
   symbol-tree@3.2.4: {}
+
+  tabbable@6.5.3: {}
 
   table@6.9.0:
     dependencies:

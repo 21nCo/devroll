@@ -92,7 +92,7 @@ details { margin-top: 8px; min-width: 0; }
 .shot-changed { color: var(--vscode-foreground); }
 .screenshots .shot-choices { display: flex; flex-wrap: wrap; gap: 4px; }
 .screenshots .shot-choices button, .screenshots .shot-bar button { width: auto; margin: 0; padding: 3px 8px; font-size: 11px; }
-.screenshots button[aria-pressed="true"] { border-color: var(--vscode-focusBorder); box-shadow: inset 0 0 0 1px var(--vscode-focusBorder); }
+.screenshots button:is([aria-pressed="true"], [aria-checked="true"]) { border-color: var(--vscode-focusBorder); box-shadow: inset 0 0 0 1px var(--vscode-focusBorder); }
 .screenshots button:disabled { opacity: .5; cursor: default; }
 .shot-compare { display: grid; gap: 8px; min-width: 0; }
 .shot-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
