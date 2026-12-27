@@ -205,7 +205,9 @@ it('checks raw text and masks form copies in MCP replies, assertion events, and 
   const shadowValue = ['test', 'shadow', 'secret'].join('-');
   const frameValue = ['test', 'frame', 'secret'].join('-');
   const prefix = 'x'.repeat(190);
-  const f = await fixture(`<!doctype html><html><body>
+  // Without 'unsafe-eval', as many sites do: the page must still be readable.
+  const f = await fixture(`<!doctype html><html><head>
+    <meta http-equiv="Content-Security-Policy" content="script-src 'unsafe-inline'"></head><body>
     <input id="password" type="password" value="${defaultPassword}">
     <main><textarea name="private-secret">${textarea}</textarea></main>
     <p id="copies" data-copy="${password}">${password} ${defaultPassword} ${shadowValue} ${frameValue}</p>
