@@ -145,17 +145,19 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
 
   it("skips acknowledged open winner picks and keeps the older pending choice", async () => {
     const daemon = await project.startDaemon();
-    const older = await sendFeedback(daemon, chooseVariantDraft, false);
+    const draft = chooseVariantDraft;
+    if (draft.kind !== "choose_variant") throw new Error("Expected a winner-pick draft");
+    const older = await sendFeedback(daemon, draft);
     const newer = await sendFeedback(daemon, {
-      ...chooseVariantDraft, choice: { slot: "pricing", variant: "v3" },
-    }, false);
+      ...draft, choice: { ...draft.choice, variant: "v3" },
+    });
     const alreadyRead = await comment(daemon);
     const agent = await project.connectAgent();
     await ok(agent, "acknowledge_feedback", { feedbackId: newer.id });
     await ok(agent, "acknowledge_feedback", { feedbackId: alreadyRead.id });
 
     const nextAgent = await project.connectAgent({ name: "other-test-agent", version: "1.0.0" });
-    const input = { slot: "pricing", pageUrls: [older.pageUrl, alreadyRead.pageUrl] };
+    const input = { slot: draft.choice.slot, pageUrls: [older.pageUrl, alreadyRead.pageUrl] };
     expect(await ok(nextAgent, "get_slot_picks", input)).toMatchObject({
       action: "apply", next: { feedbackId: older.id }, fallback: [], unread: [],
       events: [{ feedbackId: older.id, state: "eligible" }, { feedbackId: newer.id, state: "acknowledged" }],
