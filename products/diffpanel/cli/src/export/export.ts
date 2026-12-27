@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { copyFile, link, mkdir, readdir, readFile, readlink, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { access, copyFile, link, mkdir, readdir, readFile, readlink, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -125,11 +125,11 @@ export interface WrittenExport {
  * Writes both files into `directory` (made when missing). Each is written under a temporary name in the same folder and
  * renamed into place, so an earlier export of the same revision is never half written, and a failed write leaves no
  * temporary file behind. A lock per target name, held for the two renames only, keeps the pair of one export together
- * when another process exports the same target. When the second rename is known to have failed and the page is still the
- * one written here, the earlier page is put back, or the new one is removed when there was none. In any doubt nothing more
- * is changed. An earlier page that is not back at its path stays in the folder under its temporary name, which the error
- * gives. The renames are still not one step: a process killed between them leaves the page of one export beside the source
- * of another until the next export replaces both.
+ * when another process exports the same target. When the second rename is known to have failed, the page is moved aside
+ * and only then compared: the one written here gives way to the earlier page, if there was one, and any other goes back.
+ * Neither replaces a page that is there by then. In any doubt nothing more is changed. A page that is not back at its path
+ * stays in the folder under its temporary name, which the error gives. The renames are still not one step: a process
+ * killed between them leaves the page of one export beside the source of another until the next export replaces both.
  */
 export async function writeExport(
   built: Pick<BuiltExport, "html" | "json" | "files">, directory: string, fs: ExportFileSystem = { writeFile, rename },
@@ -142,31 +142,36 @@ export async function writeExport(
   ].map(({ name, data }) => ({ data, path: join(target, name), temporary: temporaryPath(target, name) }));
   const [html, json] = entries;
   const earlier = temporaryPath(target, built.files.html);
-  let keepEarlier = false;
-  try {
+  const aside = temporaryPath(target, built.files.html);
+  let kept: string[] = [];
+  await thenRelease(async () => {
     for (const { data, temporary } of entries) await fs.writeFile(temporary, data, { flag: "wx", mode: 0o600 });
     await withTargetLock(target, built.files.html, html!.temporary, async () => {
       const replaces = await copyIfPresent(html!.path, earlier);
       const pageFailure = await moveIntoPlace(html!, fs);
       const failure = pageFailure ?? await moveIntoPlace(json!, fs);
       if (!failure) return;
-      const earlierPage = replaces ? await readFile(earlier).catch(() => undefined) : undefined;
-      let undone = false;
-      if (!pageFailure && failure.notMoved && await contentAt(html!.path, html!.data) === "same") {
-        // The first error is the one to report, also when this fails.
-        undone = await (replaces ? fs.rename(earlier, html!.path) : rm(html!.path, { force: true })).then(() => true, () => false);
+      kept = replaces ? [earlier] : [];
+      // A drive can move the page and still report a failure, so then the folder decides.
+      if (!pageFailure && failure.notMoved && await fs.rename(html!.path, aside).then(() => true, () => mayExist(aside))) {
+        if (await contentAt(aside, html!.data) !== "same") kept.push(aside);
+        // The last one is what belongs at the path: a page of somebody else, or else the earlier page.
+        if (kept.length) await putBack(kept.at(-1)!, html!.path);
       }
-      // The copy is only given up when the earlier page is known to be at its path.
-      keepEarlier = replaces && !undone && !(earlierPage && await contentAt(html!.path, earlierPage) === "same");
-      if (!keepEarlier) throw failure.error;
+      for (const copy of [...kept]) {
+        // A copy is only given up when its page is known to be at the path.
+        const page = await readFile(copy).catch(() => undefined);
+        if (page && await contentAt(html!.path, page) === "same") kept = kept.filter((path) => path !== copy);
+      }
+      if (!kept.length) throw failure.error;
       const reason = failure.error instanceof Error ? failure.error.message : String(failure.error);
-      throw new Error(`${reason}. The earlier page is kept as ${earlier}.`, { cause: failure.error });
+      const copies = kept.map((copy) => ` The ${copy === earlier ? "earlier page" : "page that was found there"} is kept as ${copy}.`);
+      throw new Error(`${reason}.${copies.join("")}`, { cause: failure.error });
     });
-  } finally {
-    const leftovers = entries.map(({ temporary }) => temporary);
-    if (!keepEarlier) leftovers.push(earlier);
+  }, async () => {
+    const leftovers = [...entries.map(({ temporary }) => temporary), earlier, aside].filter((path) => !kept.includes(path));
     await Promise.all(leftovers.map((path) => rm(path, { force: true })));
-  }
+  });
   return { directory: dirname(html!.path), paths: { html: html!.path, json: json!.path } };
 }
 
@@ -221,6 +226,20 @@ async function copyIfPresent(from: string, to: string): Promise<boolean> {
 
 /** What `link` fails with on a drive without hard links (exFAT, for example); Windows says EISDIR. */
 const NO_HARD_LINKS = new Set(["ENOTSUP", "EOPNOTSUPP", "EPERM", "ENOSYS", "EISDIR"]);
+
+/**
+ * Puts the page `from` at `to` as well, unless something is there: `link` and the "wx" flag both refuse then, and a rename
+ * would replace it. The second is for a drive without hard links, where a failure can leave a part of the page at `to`.
+ * `copyFile` would remove that, and with it a page that came in between. Never fails; the caller looks at what is there.
+ */
+async function putBack(from: string, to: string): Promise<void> {
+  await link(from, to).catch(async (error: NodeJS.ErrnoException) => {
+    if (NO_HARD_LINKS.has(error.code ?? "")) await writeFile(to, await readFile(from), { flag: "wx", mode: 0o600 });
+  }).catch(() => undefined);
+}
+
+/** False only when there is known to be nothing at `path`. */
+const mayExist = (path: string) => access(path).then(() => true, (error: NodeJS.ErrnoException) => error.code !== "ENOENT");
 
 /**
  * Runs `action` while no other process exports `name` into `target`. The locks are always in the

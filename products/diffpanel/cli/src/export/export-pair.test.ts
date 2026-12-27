@@ -18,6 +18,12 @@ const drive = vi.hoisted(() => ({
   hidesNextLock: false,
   /** The end of a path that cannot be read. */
   unreadable: undefined as string | undefined,
+  /** Whether `path` ends with `end`, which is written with "/", also on Windows. */
+  endsWith: (path: unknown, end: string) => String(path).replaceAll("\\", "/").endsWith(end),
+  /** Runs once, right after a page with the text `page` was read, at its path or beside it. */
+  afterReading: undefined as { page: string; run: () => Promise<void> } | undefined,
+  /** Temporary files of a page or a JSON file cannot be removed. */
+  removes: true,
 }));
 
 afterEach(() => {
@@ -26,6 +32,8 @@ afterEach(() => {
   drive.beforeRelease = undefined;
   drive.hidesNextLock = false;
   drive.unreadable = undefined;
+  drive.afterReading = undefined;
+  drive.removes = true;
 });
 
 const noHardLinks = () => Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
@@ -41,9 +49,19 @@ vi.mock("node:fs/promises", async (original) => {
       await fs.link(from, to);
     }) as typeof fs.link,
     readFile: (async (path: string, ...rest: []) => {
-      if (drive.unreadable && String(path).endsWith(drive.unreadable)) throw Object.assign(new Error("no answer from the drive"), { code: "EIO" });
-      return fs.readFile(path, ...rest);
+      if (drive.unreadable && drive.endsWith(path, drive.unreadable)) throw Object.assign(new Error("no answer from the drive"), { code: "EIO" });
+      const content = await fs.readFile(path, ...rest);
+      const after = drive.afterReading;
+      if (after && /a\.html(\.[0-9a-f]+\.tmp)?$/.test(String(path)) && String(content) === after.page) {
+        drive.afterReading = undefined;
+        await after.run();
+      }
+      return content;
     }) as typeof fs.readFile,
+    rm: (async (path, options) => {
+      if (!drive.removes && /\.a\.(html|json)\.[0-9a-f]+\.tmp$/.test(String(path))) throw Object.assign(new Error("cannot remove"), { code: "EBUSY" });
+      await fs.rm(path, options);
+    }) as typeof fs.rm,
     rename: (async (from, to) => {
       if (!drive.releases && String(to).includes(".released.")) throw Object.assign(new Error("drive is busy"), { code: "EBUSY" });
       if (String(to).includes(".claim.released.")) {
@@ -435,7 +453,7 @@ describe("a second file that cannot be put in place", () => {
     writeFile,
     rename: (async (from, to) => {
       await rename(from, to);
-      if (!String(to).endsWith(suffix)) return;
+      if (!drive.endsWith(to, suffix)) return;
       drive.unreadable = suffix;
       throw Object.assign(new Error("no answer from the drive"), { code: "EIO" });
     }) as typeof rename,
@@ -508,5 +526,130 @@ describe("a second file that cannot be put in place", () => {
     const [copy, ...rest] = await names();
     expect(rest).toEqual(["a.html", "a.json"]);
     expect(await readFile(join(directory, copy!), "utf8")).toBe("old");
+  });
+
+  it("finds the file that cannot be read also behind a Windows path separator", async () => {
+    drive.unreadable = "/a.html";
+    await expect(readFile("exports\\a.html")).rejects.toThrow("no answer from the drive");
+    await expect(readFile("exports/a.html")).rejects.toThrow("no answer from the drive");
+  });
+
+  /** The temporary files in the folder, with their text. */
+  const copies = async () => Promise.all((await names()).filter((name) => name.endsWith(".tmp"))
+    .map(async (name) => ({ path: join(directory, name), text: await readFile(join(directory, name), "utf8") })));
+  const page = () => readFile(join(directory, "a.html"), "utf8");
+  const failedExport = async (fs = diskFull) => {
+    const error = await writeExport(built("new"), directory, fs).catch((failure: unknown) => failure);
+    return (error as Error).message;
+  };
+  /** Another export writes its page over the one that was just written, and the JSON file cannot be put in place. */
+  const otherPage = beforeSecondStep(async () => {
+    await writeFile(join(directory, "a.html"), "other");
+    throw new Error("disk full");
+  });
+
+  describe.each([true, false])("undoing it (hard links: %s)", (hardLinks) => {
+    beforeEach(() => { drive.hardLinks = hardLinks; });
+
+    it("puts the earlier page back, and leaves nothing else", async () => {
+      await writeExport(built("old"), directory);
+      expect(await failedExport()).toBe("disk full");
+      expect(await pair()).toEqual(["old", "old"]);
+      expect(await names()).toEqual(["a.html", "a.json"]);
+    });
+
+    it("leaves the place empty when there was no earlier page", async () => {
+      expect(await failedExport()).toBe("disk full");
+      expect(await names()).toEqual([]);
+    });
+
+    it("does not put the earlier page back over a newer one, and names the copy", async () => {
+      await writeExport(built("old"), directory);
+      drive.afterReading = { page: "new", run: () => writeFile(join(directory, "a.html"), "newer") };
+      const message = await failedExport();
+      expect(await page()).toBe("newer");
+      const kept = await copies();
+      expect(kept.map(({ text }) => text)).toEqual(["old"]);
+      expect(message).toBe(`disk full. The earlier page is kept as ${kept[0]!.path}.`);
+    });
+
+    it("does not remove a newer page when there was no earlier one", async () => {
+      drive.afterReading = { page: "new", run: () => writeFile(join(directory, "a.html"), "newer") };
+      expect(await failedExport()).toBe("disk full");
+      expect(await page()).toBe("newer");
+      expect(await names()).toEqual(["a.html"]);
+    });
+
+    it("puts a page that is not its own back where it was", async () => {
+      expect(await failedExport(otherPage)).toBe("disk full");
+      expect(await page()).toBe("other");
+      expect(await names()).toEqual(["a.html"]);
+    });
+
+    it("keeps a page that is not its own beside a newer one, and names every copy", async () => {
+      await writeExport(built("old"), directory);
+      drive.afterReading = { page: "other", run: () => writeFile(join(directory, "a.html"), "newer") };
+      const message = await failedExport(otherPage);
+      expect(await page()).toBe("newer");
+      const kept = await copies();
+      expect(kept.map(({ text }) => text).sort()).toEqual(["old", "other"]);
+      expect(message).toContain("disk full");
+      for (const { path } of kept) expect(message).toContain(path);
+    });
+  });
+
+  it.each([true, false])("puts the earlier page back when moving the page aside was done but reported as failed (over an earlier export: %s)", async (earlier) => {
+    if (earlier) await writeExport(built("old"), directory);
+    expect(await failedExport({
+      writeFile,
+      rename: (async (from, to) => {
+        if (String(to).endsWith(".json")) throw new Error("disk full");
+        await rename(from, to);
+        if (String(from).endsWith("a.html")) throw Object.assign(new Error("no answer from the drive"), { code: "EIO" });
+      }) as typeof rename,
+    })).toBe("disk full");
+    expect(await names()).toEqual(earlier ? ["a.html", "a.json"] : []);
+    if (earlier) expect(await pair()).toEqual(["old", "old"]);
+  });
+
+  it("puts a page back when it cannot be told whose it is", async () => {
+    await writeExport(built("old"), directory);
+    let aside = "";
+    const message = await failedExport({
+      writeFile,
+      rename: (async (from, to) => {
+        if (String(to).endsWith(".json")) throw new Error("disk full");
+        await rename(from, to);
+        if (String(from).endsWith("a.html")) drive.unreadable = aside = String(to).replaceAll("\\", "/");
+      }) as typeof rename,
+    });
+    drive.unreadable = undefined;
+    expect(aside).not.toBe("");
+    // As it was before the undo, with a copy of both pages.
+    expect(await pair()).toEqual(["new", "old"]);
+    const kept = await copies();
+    expect(kept.map(({ text }) => text).sort()).toEqual(["new", "old"]);
+    for (const { path } of kept) expect(message).toContain(path);
+  });
+
+  it("reports the first error when the temporary files cannot be removed", async () => {
+    await writeExport(built("old"), directory);
+    drive.removes = false;
+    expect(await failedExport()).toBe("disk full");
+    expect(await pair()).toEqual(["old", "old"]);
+  });
+
+  it("names the copy of the earlier page also when the temporary files cannot be removed", async () => {
+    await writeExport(built("old"), directory);
+    drive.removes = false;
+    const message = await failedExport(otherPage);
+    expect(message).toContain("disk full. The earlier page is kept as ");
+    expect((await copies()).filter(({ path, text }) => text === "old" && message.includes(path))).toHaveLength(1);
+  });
+
+  it("reports temporary files that cannot be removed after a complete export", async () => {
+    drive.removes = false;
+    await expect(writeExport(built("new"), directory)).rejects.toThrow("cannot remove");
+    expect(await pair()).toEqual(["new", "new"]);
   });
 });
