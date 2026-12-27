@@ -1,10 +1,18 @@
-import { COMPARE_MODES, type CompareMode, type PairDiff, type ScreenshotsEvidence } from "./compare/pair";
+import { COMPARE_MODES, daemonLinks, type CompareMode, type PairDiff, type ScreenshotLinks, type ScreenshotsEvidence } from "./compare/pair";
 
 export type Shot = ScreenshotsEvidence["shots"][number];
 
 export interface LibraryDiff extends PairDiff {
   beforeSize: { width: number; height: number };
   afterSize: { width: number; height: number };
+}
+
+/** What the viewer reads images and comparisons from: the local daemon, or the data an HTML export carries. */
+export interface ScreenshotLibrary extends ScreenshotLinks {
+  /** The stored comparison of a pair, or null when there is none. */
+  diff: (before: string, after: string, signal: AbortSignal) => Promise<LibraryDiff | null>;
+  /** What brings a missing image back once it is in the library, as the end of a sentence. */
+  retry: string;
 }
 
 const MODE_KEY = "diffpanel:screenshot-compare-mode";
@@ -39,3 +47,5 @@ export async function loadDiff(before: string, after: string, signal: AbortSigna
   if (!response.ok) throw new Error("Screenshot comparison unavailable");
   return response.json();
 }
+
+export const daemonLibrary: ScreenshotLibrary = { ...daemonLinks, diff: loadDiff, retry: "reload the review" };

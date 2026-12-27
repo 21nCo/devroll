@@ -10,6 +10,7 @@ import { withFileLock } from "@devfn/ports";
 import { processBirthSignature, processIdentityStatus } from "@devfn/processes";
 import { isDecisionItem, type ReviewDecisions, type ReviewRequest } from "diffpanel";
 import { sha256 } from "diffpanel/node";
+import type { ScreenshotSource } from "./screenshots.js";
 
 // One export, made the same way for `diffpanel export` and the serve endpoint: the review as stored, rendered by the
 // web package's export renderer (built into dist/web/export), to a self-contained page and the JSON file behind it.
@@ -21,6 +22,8 @@ export interface ExportRenderInput {
   exportedAt: string;
   reportId?: string;
   revisioned: true;
+  /** What `inlineScreenshots` answered. */
+  screenshots?: unknown;
 }
 
 export interface ExportFileNames {
@@ -29,6 +32,8 @@ export interface ExportFileNames {
 }
 
 export interface ExportRenderer {
+  /** Reads the screenshots the export shows, each once, into data the page carries. */
+  inlineScreenshots?(input: ExportRenderInput, open: () => Promise<ScreenshotSource>): Promise<unknown>;
   renderExport(input: ExportRenderInput): { html: string; json: string; files: ExportFileNames };
 }
 
@@ -67,6 +72,8 @@ export interface ExportServices {
   renderer: () => Promise<ExportRenderer>;
   now: () => Date;
   directory: string;
+  /** Opens the image library the screenshots are read from. Without it, a page shows its screenshots as missing. */
+  screenshots?: () => Promise<ScreenshotSource>;
   /** Receives non-fatal automatic export errors (for example, a disk failure after Submit). */
   onError?: (error: unknown) => void;
 }
@@ -81,13 +88,15 @@ export interface ExportRequest {
 
 export interface BuiltExport {
   revision: number;
-  html: string;
+  /** The page. The first call reads and encodes its screenshots, which the JSON file does not need. */
+  html: () => Promise<string>;
   json: string;
   files: ExportFileNames;
 }
 
 export async function buildExport(
   source: ExportSource, load: () => Promise<ExportRenderer>, { reviewId, reportId, revision }: ExportRequest, now: () => Date = () => new Date(),
+  openScreenshots?: () => Promise<ScreenshotSource>,
 ): Promise<BuiltExport> {
   const review = await source.getReview(reviewId, revision);
   if (!review) {
@@ -103,11 +112,24 @@ export async function buildExport(
       throw new ExportError("not-a-report", `Item "${reportId}" is a decision, not a report: only a report can be exported on its own.`);
     }
   }
-  const { renderExport } = await load();
-  const result = renderExport({
+  const { renderExport, inlineScreenshots } = await load();
+  const input: ExportRenderInput = {
     request, decisions, exportedAt: now().toISOString(), revisioned: true, ...(reportId === undefined ? {} : { reportId }),
-  });
-  return { revision: request.revision, html: result.html, json: result.json, files: result.files };
+  };
+  const result = renderExport(input);
+  const page = async () => {
+    if (!openScreenshots || !inlineScreenshots) return result.html;
+    let opened = false;
+    const screenshots = await inlineScreenshots(input, () => { opened = true; return openScreenshots(); });
+    // The library is opened only for a page that shows screenshots; any other page is already whole.
+    return opened ? renderExport({ ...input, screenshots }).html : result.html;
+  };
+  let html: Promise<string> | undefined;
+  return {
+    revision: request.revision, json: result.json, files: result.files,
+    // A failed read is not kept, so the next call tries again.
+    html: () => html ??= page().catch((error: unknown) => { html = undefined; throw error; }),
+  };
 }
 
 export interface ExportFileSystem {
@@ -131,7 +153,7 @@ export interface WrittenExport {
  * of another until the next export replaces both.
  */
 export async function writeExport(
-  built: Pick<BuiltExport, "html" | "json" | "files">, directory: string, fs: ExportFileSystem = { writeFile, rename },
+  built: Pick<BuiltExport, "json" | "files"> & { html: string }, directory: string, fs: ExportFileSystem = { writeFile, rename },
 ): Promise<WrittenExport> {
   const target = resolve(directory);
   await mkdir(target, { recursive: true, mode: 0o700 });
