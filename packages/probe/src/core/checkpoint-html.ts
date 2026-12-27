@@ -85,9 +85,10 @@ class CheckpointTokenizer extends Tokenizer {
     return this.currentToken;
   }
 
+  // As before parse5 8.1, a name that opens with an astral character starts at its second code unit.
   protected override _createAttr(firstCharacter: string) {
     super._createAttr(firstCharacter);
-    this.attributeOffsets.set(this.currentAttr, this.preprocessor.offset);
+    this.attributeOffsets.set(this.currentAttr, this.preprocessor.droppedBufferSize + this.preprocessor.pos);
   }
 
   // Keep duplicate attributes. The stock tokenizer discards their values.
@@ -111,6 +112,18 @@ class CheckpointTokenizer extends Tokenizer {
     }
   }
 
+  // As before parse5 8.1, the '<' of a malformed comment that opens with an astral character is text.
+  protected override _createCommentToken(offset: number) {
+    const { pos, codePointStart } = this.preprocessor;
+    super._createCommentToken(offset - (pos - codePointStart));
+  }
+
+  // Text before an unfinished tag runs to the end of the page.
+  protected override _emitEOFToken() {
+    if (this.currentToken) this._emitCurrentCharacterToken(this.getCurrentLocation(0));
+    super._emitEOFToken();
+  }
+
   // Source offsets stay valid when the tokenizer drops input it has read; buffer positions do not.
   protected override _startCharacterReference() {
     this.referenceStart = this.preprocessor.offset;
@@ -125,16 +138,24 @@ class CheckpointTokenizer extends Tokenizer {
 
   // While a reference is decoded, this receives each of its one or two code points.
   protected override _extendRunWith(text: string, codePointOffset: number) {
-    if (this.decodingReference) {
-      const start = this.referenceStart;
-      const end = this.preprocessor.offset + 1;
-      const previous = this.references.at(-1);
-      if (previous?.start === start) {
-        previous.decoded += text;
-        previous.end = end;
-      } else this.references.push({ start, end, decoded: text });
-    }
+    if (this.decodingReference) this.recordReference(text);
     super._extendRunWith(text, codePointOffset);
+  }
+
+  // An ampersand that starts no reference is recorded too, with the letters and digits after it in text.
+  protected override _flushCodePointConsumedAsCharacterReference(codePoint: number) {
+    this.recordReference(String.fromCodePoint(codePoint));
+    super._flushCodePointConsumedAsCharacterReference(codePoint);
+  }
+
+  private recordReference(text: string) {
+    const start = this.referenceStart;
+    const end = this.preprocessor.offset + 1;
+    const previous = this.references.at(-1);
+    if (previous?.start === start) {
+      previous.decoded += text;
+      previous.end = end;
+    } else this.references.push({ start, end, decoded: text });
   }
 }
 

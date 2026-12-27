@@ -511,6 +511,56 @@ describe('checkpoint redaction', () => {
     const { result, redact } = scanCheckpointHtml(`<title><input type=password value="${password}`);
     expect(result.value).toBe('<title><input[REDACTED]');
     expect(redact(password).value).toBe('[REDACTED]');
+    expect(scanCheckpointHtml(`<noscript>TOKEN=<${password}`).result.value).toBe('<noscript>TOKEN=[REDACTED]');
+  });
+
+  const savedDom = async (html: string, fieldValues: string[] = []) => {
+    await capture({
+      domSnapshot: async () => html,
+      accessibilitySnapshot: async () => new CapturedCheckpointAccessibility('- paragraph: Public', fieldValues, 0),
+    });
+    return readCheckpointJson(root, store.getCheckpointPaths('run_example', 'form').domPath);
+  };
+
+  it.each([
+    ['<!', 'page', (html: string) => html],
+    ['<!', 'srcdoc', (html: string) => `<iframe srcdoc="${html}"></iframe>`],
+    ['</', 'page', (html: string) => html],
+    ['</', 'srcdoc', (html: string) => `<iframe srcdoc="${html}"></iframe>`],
+  ])('masks every value around %s and an astral character in a %s', async (opening, _, wrap) => {
+    const page = (value: string) => wrap(`<p>Bearer ${value}${opening}\u{1F600}${value}>${value}</p>`);
+    expect(await savedDom(page(bearer))).toBe(page('[REDACTED]'));
+  });
+
+  it.each([
+    ['begins', 'written', '&test-long-secret', (value: string) => value],
+    ['begins', 'encoded', '&test-long-secret', escapeHtml],
+    ['ends', 'written', 'test-long-secret&test', (value: string) => value],
+    ['ends', 'encoded', 'test-long-secret&test', escapeHtml],
+  ])('masks both forms of a value that %s with an ampersand and a name, %s in its field', async (_, _form, value, encode) => {
+    const page = (field: string, raw: string, encoded: string) =>
+      `<input type="password" value="${field}"><p title="${raw}">${raw}</p><p title="${encoded}">${encoded}</p><p>Public</p>`;
+    expect(await savedDom(page(encode(value), value, escapeHtml(value)), [value]))
+      .toBe(page('[REDACTED]', '[REDACTED]', '[REDACTED]'));
+  });
+
+  it.each([
+    ['page', (html: string) => html],
+    ['srcdoc', (html: string) => `<iframe srcdoc="${escapeHtml(html)}"></iframe>`],
+  ])('masks a quoted value after two equals signs and an astral attribute name in a %s', async (_, wrap) => {
+    const html = wrap(`<p \u{1F600}=="Bearer ${bearer}">Public</p>`);
+    const dom = await savedDom(html);
+    expect(dom).not.toContain(bearer);
+    expect(dom).toBe(html.replace(bearer, '[REDACTED]'));
+  });
+
+  it('refuses a page with one equals sign after an astral attribute name', () => {
+    expect(() => scanCheckpointHtml('<p \u{1F600}="Public">Public</p>')).toThrow('Invalid checkpoint HTML attribute span');
+  });
+
+  it('masks a value with the ampersand and name after it', async () => {
+    expect(await savedDom('<p>token=test-secret&te</p><p>Bearer pass</p><p>test-secret&tepass z</p>'))
+      .toBe('<p>token=[REDACTED]</p><p>Bearer [REDACTED]</p><p>[REDACTED] z</p>');
   });
 
   it('accepts a page with two low surrogates in a row', () => {
