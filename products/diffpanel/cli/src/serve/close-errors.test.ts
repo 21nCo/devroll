@@ -50,7 +50,7 @@ it("reports the callback's error and names the store's on stderr when both fail"
   expect(closeStore).toHaveBeenCalledTimes(1);
 });
 
-it.each(["\r\n", "\v", "\f", "\u0085", "\u2028", "\u2029"])("keeps the store's error on one line across the line break %j", async (lineBreak) => {
+it.each(["\r\n", "\v", "\f", "\u001c", "\u001d", "\u001e", "\u0085", "\u2028", "\u2029"])("keeps the store's error on one line across the line break %j", async (lineBreak) => {
   const closeStore = failStoreClose(new Error(`store failed (test)${lineBreak}second line (test)`));
   const daemon = await startReviewDaemon({
     home, port: 0, assets: join(home, "web"), onClose: () => Promise.reject(new Error("callback failed (test)")),

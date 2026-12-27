@@ -168,7 +168,8 @@ export async function startReviewDaemon({
       for (const error of errors.slice(1)) {
         let reason = "an error that cannot be shown as text";
         try {
-          reason = String(error).replace(/[\r\n\v\f\u0085\u2028\u2029]+\s*/g, " ");
+          // All control characters and the two Unicode separators: which of them break a line depends on the reader.
+          reason = String(error).replace(/[\p{Cc}\u2028\u2029]+\s*/gu, " ");
         } catch { /* Keep the fallback. */ }
         // A closed pipe fails later, as an event that ends the process when nothing listens. The listener goes
         // only after a good write: a failed one calls back before its event.
