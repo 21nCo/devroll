@@ -107,6 +107,16 @@ it("compares publication repository identity across GitHub remote formats", () =
 it.each(["file://github.com/acme/repo", "ftp://github.com/acme/repo", "https://github.com:444/acme/repo"])("rejects noncanonical publication transport %s", remote => expect(githubRepositoryIdentity(remote)).toBeUndefined());
 it("normalizes uppercase SCP hosts", () => expect(githubRepositoryIdentity("git@GITHUB.COM:Acme/repo.git")).toBe("acme/repo"));
 
+it.each([
+  "github.com:Octo/Widget.git",
+  "test-user@GITHUB.COM:Octo/Widget.git/",
+  "ssh://github.com/Octo/Widget.git",
+  "ssh://test-user@GITHUB.COM:22/Octo/Widget.git/",
+  "https://GITHUB.COM:443/Octo/Widget.git/",
+])("normalizes GitHub repository identity for %s", remote => {
+  expect(githubRepositoryIdentity(remote)).toBe("octo/widget");
+});
+
 it.each(["private-user@github.com:acme/repo.git", "ssh://private-user@github.com/acme/repo.git"])("redacts usernames and retains host identity for %s", async remote => {
   const runner = async (args: string[]) => {
     if (args[0] === "config") return remote;

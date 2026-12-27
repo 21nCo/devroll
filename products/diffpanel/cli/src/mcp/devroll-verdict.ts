@@ -6,6 +6,8 @@ import { DiffpanelToolError } from "./errors.js";
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const FULL_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+const ITEM_ID = "devroll-review";
+const REPORT_SOURCE = "Devroll";
 const UNSAFE_TEXT = /[<>\p{Cc}\p{Cs}]|[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]/u;
 const URL_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/|\b(?:(?:https?|ftp|file|ssh|git|mailto|data|javascript):|www\.)\S|(?:^|[\s("'=])\/\/\S/i;
 
@@ -69,6 +71,11 @@ const appearance = {
 
 const severityTone = { critical: "danger", high: "danger", medium: "warn", low: "neutral", info: "neutral" } as const;
 
+export function isGeneratedDevrollReport(value: unknown): boolean {
+  const item = value as Partial<ReviewReportItem> | null | undefined;
+  return item?.id === ITEM_ID && item.type === "report" && item.report?.source === REPORT_SOURCE;
+}
+
 /** Build an informational report item against an already validated review request. */
 export function verdictItem(value: unknown, request: ReviewRequest): ReviewReportItem {
   const parsed = verdictSchema.safeParse(value);
@@ -114,13 +121,13 @@ export function verdictItem(value: unknown, request: ReviewRequest): ReviewRepor
     ...(incomplete ? [{ text: "The review did not cover the whole change.", tone: "warn" as const }] : []),
   ];
   return {
-    id: "devroll-review",
+    id: ITEM_ID,
     type: "report",
     title: "Devroll review",
     summary: `${label} · ${coverage} coverage`,
     report: {
       ...(request.bundle ? { parent: request.bundle.main } : {}),
-      source: "Devroll",
+      source: REPORT_SOURCE,
       // The run's status says whether the review ran to its end; the verdict is in the glance.
       run: { at: createdAt, status: incomplete || verdict === null ? "partial" : "success" },
       glance: { label: "Verdict", value: label, tone: incomplete ? "warn" : tone },

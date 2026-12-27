@@ -70,6 +70,9 @@ export const PANEL_POLICY_TEMPLATE: PanelPolicy = parsePanelPolicy({
 /** Write the panel policy template without replacing an existing file. */
 export async function initializePanelPolicy(root: string): Promise<string> {
   await refuseExisting(root, ["panel.json"]);
+  if (await resolveReviewDirectory(root) === LEGACY_REVIEW_DIRECTORY) {
+    throw new Error(`Refusing to write ${REVIEW_DIRECTORY}/panel.json beside an existing ${LEGACY_REVIEW_DIRECTORY}/config.json or ${LEGACY_REVIEW_DIRECTORY}/policy.json. Move ${LEGACY_REVIEW_DIRECTORY} to ${REVIEW_DIRECTORY}, or add ${LEGACY_REVIEW_DIRECTORY}/panel.json by hand.`);
+  }
   const directory = path.join(root, REVIEW_DIRECTORY);
   await safeDirectory(directory);
   const file = path.join(directory, "panel.json");

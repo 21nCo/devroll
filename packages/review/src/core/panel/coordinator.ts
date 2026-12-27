@@ -5,7 +5,7 @@ import path from "node:path";
 import { createAttemptId, digestJson, stableStringify } from "../canonical.js";
 import {
   assembleReviewReport, componentDiagnostics, fallbackDiagnostics, harnessAuthDiagnostics, harnessSecrets, normalizeHarnessOutput, normalizeReviewOutput,
-  preflightContexts, preflightExecution, preflightSince, prepareReview, testCleanupConfirmed, unconfirmedContainerCleanup, verifyConfiguredTests, type PreparedReview, type ReviewEvidence, type SharedRunDependencies,
+  preflightContexts, preflightExecution, preflightSince, prepareReview, testCleanupConfirmed, unconfirmedHarnessCleanup, verifyConfiguredTests, type PreparedReview, type ReviewEvidence, type SharedRunDependencies,
 } from "../coordinator.js";
 import { ReviewFnError } from "../errors.js";
 import { createSlotIdDigest, isHarnessTerminal, redactHarnessOutput, redactStructuredValues, redactText, type SlotIdDigest } from "../redaction.js";
@@ -181,7 +181,7 @@ interface RunContext {
   runSignal: AbortSignal;
   /** Checkouts or slot outputs the run could not remove or store; each makes coverage incomplete. */
   cleanupErrors: string[];
-  containerCleanupUnconfirmed: boolean;
+  executionCleanupUnconfirmed: boolean;
   configuredTestsVerified: boolean;
   /** Checkout removals (and abandoned creations) still running, by what they remove; the run waits for them before its report. */
   pendingCleanups: Map<Promise<void>, string>;
@@ -367,7 +367,7 @@ export class PanelCoordinator {
     const prepared = await prepareReview(this.dependencies, request);
     const configuredTestsVerified = this.dependencies.gate === true
       && await verifyConfiguredTests(request.config.execution.tests, prepared.tests, prepared.change.headCommit, this.dependencies.artifacts);
-    const containerCleanupUnconfirmed = !testCleanupConfirmed(this.dependencies.execution, prepared.tests);
+    const executionCleanupUnconfirmed = !testCleanupConfirmed(this.dependencies.execution, prepared.tests);
     const policyDigest = panelPolicyDigest(policy);
     const identityChange = Object.fromEntries(Object.entries(prepared.change).filter(([key]) => key !== "capturedAt"));
     // The run identity binds everything that shapes a slot's prompt and harness configuration, including each slot's
@@ -395,7 +395,7 @@ export class PanelCoordinator {
       try {
         // The checkout directory is owned from here: a provider that fails to initialize still leaves nothing behind.
         const provider = (this.dependencies.workspaces ?? (options => new GitSlotWorkspaceProvider(options)))({ objectStore: request.root, headCommit: prepared.change.headCommit, referenceCommits: [prepared.change.mergeBaseCommit, prepared.change.baseCommit, ...(request.since === undefined ? [] : [request.since])], parent });
-        const context: RunContext = owned = { request, prepared, runId, attemptId: request.attemptId || createAttemptId(), secrets, slotIdDigest, resolved, provider, runSignal: runController.signal, cleanupErrors: [], containerCleanupUnconfirmed, configuredTestsVerified, pendingCleanups: new Map(), lastDeadline: Date.now(), graceMs: this.stageTimings(request.policy.limits.harnessTimeoutMs).graceMs };
+        const context: RunContext = owned = { request, prepared, runId, attemptId: request.attemptId || createAttemptId(), secrets, slotIdDigest, resolved, provider, runSignal: runController.signal, cleanupErrors: [], executionCleanupUnconfirmed, configuredTestsVerified, pendingCleanups: new Map(), lastDeadline: Date.now(), graceMs: this.stageTimings(request.policy.limits.harnessTimeoutMs).graceMs };
         const stageOne = await this.runStage(1, context, undefined);
         // Stage 2 always runs, whatever stage 1 found, and is told what stage 1 reported.
         const stageTwo = await this.runStage(2, context, await this.priorFindings(stageOne, context, policyDigest));
@@ -456,7 +456,7 @@ export class PanelCoordinator {
       const result = await pending;
       resolved.set(slot.id, result.resolved);
       if (first) {
-        if (unconfirmedContainerCleanup(result)) {
+        if (unconfirmedHarnessCleanup(result)) {
           const message = "Devroll could not confirm removal of a review preflight container.";
           if (this.dependencies.gate) throw new ReviewFnError("REVIEWFN_HARNESS_FAILED", message);
           this.dependencies.onCleanupWarning?.(message);
@@ -618,8 +618,8 @@ export class PanelCoordinator {
       const input: SlotHarnessInput = { runId: context.runId, workspace: workspace.path, change: prepared.change, context: prepared.context, policy: slotPolicy, configuration: config, testReceipts: prepared.tests, prompt: prompt.prompt, ...(requirements ? {} : { outputSchema: lensOutputSchema }), signal, slot };
       const running = Promise.resolve().then(() => harness.run(input));
       const settled = await settle(running, signal, timings.graceMs);
-      if (unconfirmedContainerCleanup(settled.value) || unconfirmedContainerCleanup(settled.error)
-        || (this.dependencies.gate && settled.abandoned)) context.containerCleanupUnconfirmed = true;
+      if (unconfirmedHarnessCleanup(settled.value) || unconfirmedHarnessCleanup(settled.error)
+        || (this.dependencies.gate && settled.abandoned)) context.executionCleanupUnconfirmed = true;
       const reasons: string[] = [];
       let raw: SlotHarnessOutput;
       if (settled.abandoned) raw = emptyOutput(timedOut ? "timed_out" : "canceled", "The harness did not stop after it was aborted; the slot was abandoned.");
@@ -961,10 +961,10 @@ export class PanelCoordinator {
     if (!input.canceled && context.runSignal.aborted) return undefined;
     const stored = await this.dependencies.artifacts.put(PANEL_REPORT_ARTIFACT_KIND, JSON.stringify(report, null, 2), prepared.retention.reportDays);
     const slots = records.map(record => ({ slotId: record.slot.id, stage: record.slot.stage, terminal: record.run.terminal, reasons: record.reasons, admittedFindings: admitted.get(record.slot.id) ?? 0 }));
-    if (context.containerCleanupUnconfirmed) this.dependencies.onCleanupWarning?.("Devroll could not confirm removal of a review container.");
+    if (context.executionCleanupUnconfirmed) this.dependencies.onCleanupWarning?.("Devroll could not confirm removal of a review container or termination of a review process.");
     const live = Object.freeze({
       runId: context.runId, panelPolicy: request.panelPolicy, originalValidation, configuredTestsVerified: context.configuredTestsVerified,
-      cleanupConfirmed: !context.containerCleanupUnconfirmed && input.cleanupErrors.length === 0,
+      cleanupConfirmed: !context.executionCleanupUnconfirmed && input.cleanupErrors.length === 0,
     });
     return { report, reportArtifact: stored.id, slots, quorum, validation, live };
   }

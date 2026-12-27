@@ -29,6 +29,11 @@ describe("repository folders and settings", () => {
     ["ssh://git@github.com/octo/widget", "octo/widget"],
     ["ssh://git@github.com/octo/widget.git", "octo/widget"],
     ["https://github.com/octo/widget.js.git", "octo/widget.js"],
+    ["github.com:Octo/Widget.git", "Octo/Widget"],
+    ["test-user@GITHUB.COM:Octo/Widget.git/", "Octo/Widget"],
+    ["ssh://github.com/Octo/Widget.git", "Octo/Widget"],
+    ["ssh://test-user@GITHUB.COM:22/Octo/Widget.git/", "Octo/Widget"],
+    ["https://GITHUB.COM:443/Octo/Widget.git/", "Octo/Widget"],
   ])("matches %s", (remote, expected) => {
     expect(parseGithubRemote(remote)).toBe(expected);
   });
@@ -40,6 +45,8 @@ describe("repository folders and settings", () => {
     "https://github.com/octo/widget/extra",
     "https://github.com/octo",
     "git://github.com/octo/widget",
+    "ssh://github.com:2222/octo/widget",
+    "https://github.com/octo/widget?ref=main",
     "git@github.com:octo/widget/extra.git",
     "https://github.com/../widget",
     "",
@@ -51,13 +58,15 @@ describe("repository folders and settings", () => {
     const captured = await repository("work", "captured", "https://github.com/octo/captured.git");
     const sibling = await repository("work", "sibling", "git@github.com:octo/sibling");
     const ssh = await repository("extra", "ssh", "ssh://git@github.com/octo/ssh.git");
+    const scp = await repository("extra", "scp", "github.com:Octo/Scp.git");
     await repository("work", "other", "https://gitlab.com/octo/other.git");
     await repository("work", "bare");
     await mkdir(join(root, "work", "plain"));
     const found = await findRepositories({ capturedRoots: [captured], roots: [join(root, "extra")] });
     expect(Object.fromEntries([...found].map(([key, match]) => [key, match.folder]))).toEqual({
-      "octo/captured": captured, "octo/sibling": sibling, "octo/ssh": ssh,
+      "octo/captured": captured, "octo/sibling": sibling, "octo/ssh": ssh, "octo/scp": scp,
     });
+    expect(found.get("octo/scp")?.repository).toBe("Octo/Scp");
   });
 
   it("finds dot-named and symlinked checkouts, and uses the first origin URL", async () => {

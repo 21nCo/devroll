@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { writeFile, mkdtemp, symlink, rm } from "node:fs/promises";
+import { ProcessCleanupError } from "@devroll/harness";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, DEFAULT_POLICY, type HarnessInput } from "../../src/core/index.js";
 import { CodexHarnessAdapter, type CommandResult, type CommandRunner } from "../../src/harness-codex/index.js";
@@ -183,6 +184,7 @@ describe("Codex review container cleanup", () => {
       expect(options.stdin).toBeUndefined();
       if (args[0] === "rm") {
         expect(args).toEqual(["rm", "--force", containerId]);
+        if (removed === "process-cleanup") throw new ProcessCleanupError("Fixture cleanup could not be confirmed.");
         if (removed === "rejected") throw new Error("test removal rejected");
         return removed === "success" ? ok : nonzero;
       }
@@ -212,6 +214,12 @@ describe("Codex review container cleanup", () => {
   it.each(["rejected", "nonzero"])("accepts independently verified absence after a %s removal", async removed => {
     fakeDocker({ removed });
     expect((await adapter().run(input)).cleanup).toBeUndefined();
+    expect(docker.mock.calls.map(([, args]) => args[0])).toEqual(["image", "run", "container", "rm", "container"]);
+  });
+
+  it("propagates an unconfirmed removal process even after confirming container absence", async () => {
+    fakeDocker({ removed: "process-cleanup" });
+    await expect(adapter().run(input)).rejects.toBeInstanceOf(ProcessCleanupError);
     expect(docker.mock.calls.map(([, args]) => args[0])).toEqual(["image", "run", "container", "rm", "container"]);
   });
 

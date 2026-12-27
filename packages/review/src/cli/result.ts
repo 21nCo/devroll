@@ -32,6 +32,7 @@ export function commandResult(reportPath: string, report: ReviewReport | PanelRe
   const result: ReviewCommandResult = { report: reportPath, runId: report.runId, coverage: report.coverage, verdict: report.verdict ?? null, gate };
   if (!live || !hasLiveEvidence(live) || live.canceled || !live.live.cleanupConfirmed || !live.validation.valid
     || (gate && ["failed", "invalid", "stale", "canceled"].includes(gate.reason))
+    || (gate?.passed === false && report.coverage === "complete" && report.verdict === "ready")
     || report.change.repositoryId !== live.expectedRepository || report.change.baseCommit !== live.expectedBase
     || report.change.pullRequest !== live.expectedPullRequest) return result;
 

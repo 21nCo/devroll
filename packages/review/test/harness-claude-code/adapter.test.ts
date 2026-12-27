@@ -3,6 +3,7 @@ import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { ProcessCleanupError } from "@devroll/harness";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, DEFAULT_POLICY, harnessAuthDiagnostics, lensOutputSchema, type CommandResult, type CommandRunnerOptions, type ReviewFnConfig, type SlotHarnessInput } from "../../src/core/index.js";
 
@@ -86,6 +87,12 @@ describe("ClaudeCodeHarnessAdapter invocation", () => {
 });
 
 describe("ClaudeCodeHarnessAdapter results", () => {
+  it("propagates unconfirmed cleanup from the bounded runner", async () => {
+    const error = new ProcessCleanupError("Fixture cleanup could not be confirmed.");
+    const harness = new ClaudeCodeHarnessAdapter({ environment, runner: async () => { throw error; } });
+    await expect(harness.run(baseInput)).rejects.toBe(error);
+  });
+
   it("parses a completed review with usage, the resolved model and content-free events", async () => {
     const { adapter: harness } = adapter([fixture("completed-review")]);
     const output = await harness.run(baseInput);

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { ProcessCleanupError } from "@devroll/harness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, PANEL_CANCELED_REASON, PANEL_QUORUM_UNMET, PANEL_REPORT_COPY_NAMES, panelPolicyDigest, panelReportCanceled, parsePanelPolicy, type PanelPolicy, type PanelReport, type PanelSlot } from "../../src/core/index.js";
 import { GitHubAdvisoryPublisher, GitHubApi } from "../../src/github/index.js";
@@ -613,8 +614,8 @@ describe("reviewfn panel code references", () => {
 });
 
 describe("live panel gate", () => {
-  it("passes a fully covered panel with verified requirements and both quorums", async () => {
-    await repository(panel([slot("one", 1), slot("two", 2)], { requirementsSlot: "one", quorum: { stage1: 1, stage2: 1 } }));
+  it.each([false, true])("gates a fully covered panel with both quorums and unconfirmed process cleanup = %s", async unconfirmed => {
+    await repository(panel([slot("one", 1), slot("extra", 1), slot("two", 2)], { requirementsSlot: "one", quorum: { stage1: 1, stage2: 1 } }));
     const categories = [...new Set([...DEFAULT_POLICY.requiredCategories, ...config.review.categories])];
     const requirements = categories.map((category, index) => ({
       id: `R${index + 1}`, statement: "Return the fixture value", sources: [{ sourceId: "repo:README.md", anchor: "L1" }],
@@ -626,11 +627,21 @@ describe("live panel gate", () => {
         assessments: requirements.map(({ id }) => ({ requirementId: id, status: "implemented", reasoning: "Fixture evidence", evidenceIds: ["E1"], gaps: [], confidence: 1 })),
         evidence: [{ id: "E1", kind: "code", description: "Fixture implementation", code: { commit: head, path: "src/value.ts", startLine: 1 } }],
       }),
+      extra: () => {
+        if (unconfirmed) throw new ProcessCleanupError("Fixture cleanup could not be confirmed.");
+        throw new Error("Fixture reviewer failed.");
+      },
     });
     const result = await invoke(["--gate", "--base", base, "--head", head, "--json"], harness);
-    expect(result.stderr).toBe("");
-    expect(result.code).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({ verdict: "ready", coverage: "complete", gate: { passed: true, reason: "ready" } });
+    const { report } = await stored();
+    expect(report).toMatchObject({ verdict: "ready", coverage: "complete" });
+    expect(report.slotRuns.filter(run => run.terminal === "completed").map(run => run.slotId)).toEqual(["one", "two"]);
+    if (unconfirmed) {
+      expect(result).toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("REVIEWFN_HARNESS_FAILED") });
+    } else {
+      expect(result).toMatchObject({ code: 0, stderr: "" });
+      expect(JSON.parse(result.stdout)).toMatchObject({ gate: { passed: true, reason: "ready" } });
+    }
   });
 
   it("reports the same valid no-requirements result with advisory 0 and gated 5", async () => {

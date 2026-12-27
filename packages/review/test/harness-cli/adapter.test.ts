@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Worker } from "node:worker_threads";
 
+import { ProcessCleanupError } from "@devroll/harness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, DEFAULT_POLICY, lensOutputSchema, structuredOutputValidator, type HarnessProfile, type ReviewFnConfig, type SlotHarnessInput } from "../../src/core/index.js";
 import { runProcessGroup, type CommandRunner } from "../../src/core/process.js";
@@ -110,6 +111,18 @@ async function calls(): Promise<Call[]> {
 }
 
 const run = (definition: HarnessProfile, model?: string, extra?: Partial<SlotHarnessInput>) => new CliHarnessAdapter({ environment: environment() }).run(input(configuration(definition, model), extra));
+
+it.each([false, true])("propagates unconfirmed cleanup with a successful version probe = %s", async versionSucceeds => {
+  const error = new ProcessCleanupError("Fixture cleanup could not be confirmed.");
+  const runner: CommandRunner = async (_command, args) => {
+    if (versionSucceeds && args.includes("--version")) {
+      return { code: 0, signal: null, stdout: "fake-cli version 1.2.3\n", stderr: "", timedOut: false, canceled: false };
+    }
+    throw error;
+  };
+  const harness = new CliHarnessAdapter({ environment: environment(), runner });
+  await expect(harness.run(input(configuration(profile())))).rejects.toBe(error);
+});
 
 describe("CliHarnessAdapter prompt and output channels", () => {
   it.each([["stdin", "stdout-last-json"], ["stdin", "file"], ["file", "stdout-last-json"], ["file", "file"]] as const)("completes with promptVia %s and outputVia %s", async (promptVia, outputVia) => {

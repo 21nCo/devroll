@@ -8,7 +8,7 @@ import { Worker } from "node:worker_threads";
 
 import {
   collectSecrets, harnessOutputSchema, isTrustedLocation, omitOptionalNulls, redactJson, redactText, resolveTrustedExecutable, structuredOutputValidator,
-  validateHarnessPayload, validateHarnessProfile,
+  unconfirmedHarnessCleanup, validateHarnessPayload, validateHarnessProfile,
   type HarnessCapabilities, type HarnessOutput, type HarnessProfile, type JsonValue, type NormalizedRunEvent,
   type PanelHarnessAdapter, type PreflightDiagnostic, type PreflightResult, type ReviewFnConfig, type SlotHarnessInput, type SlotHarnessOutput,
   type SlotObservation, type SlotRunLimitation,
@@ -363,7 +363,10 @@ export class CliHarnessAdapter implements PanelHarnessAdapter {
     try {
       let result: CommandResult;
       try { result = await this.runner(run.executable, args, { cwd: input.workspace, env: run.environment, timeoutMs: remaining, maxOutputBytes: outputBytes, signal: watch.signal, onOutput: watch.onOutput, stdin: profile.promptVia === "stdin" ? prompt : "" }); }
-      catch (error) { return state.finish(input.signal?.aborted ? "canceled" : "failed", `The CLI could not be started: ${message(error)}`); }
+      catch (error) {
+        if (unconfirmedHarnessCleanup(error)) throw error;
+        return state.finish(input.signal?.aborted ? "canceled" : "failed", `The CLI could not be started: ${message(error)}`);
+      }
       finally { watch.stop(); }
       // A measurement still in flight when the CLI ended is settled before the answer is judged.
       await watch.settle();
@@ -478,7 +481,10 @@ export class CliHarnessAdapter implements PanelHarnessAdapter {
     const timeoutMs = until - Date.now();
     if (timeoutMs <= 0) return { error: "The CLI version command was not started: its time bound had passed.", timedOut: true };
     try { result = await this.runner(executable, args, { cwd: tmpdir(), env: environment, timeoutMs, maxOutputBytes: VERSION_OUTPUT_BYTES, signal }); }
-    catch (error) { return { error: redact(`The CLI version could not be read: ${message(error)}`, secrets), timedOut: false }; }
+    catch (error) {
+      if (unconfirmedHarnessCleanup(error)) throw error;
+      return { error: redact(`The CLI version could not be read: ${message(error)}`, secrets), timedOut: false };
+    }
     // A late result (the bound never passes a run's deadline) is a timeout, and an interrupted one observes nothing: neither is cached.
     if (result.timedOut || Date.now() > until) return { error: `The CLI version command exceeded its ${timeoutMs} ms or ${VERSION_OUTPUT_BYTES}-byte bound.`, timedOut: true };
     if (result.canceled || signal?.aborted) return { error: "The CLI version command was canceled.", timedOut: false };

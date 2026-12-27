@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { unconfirmedHarnessCleanup } from "../core/coordinator.js";
 import type { CommandResult, CommandRunner, CommandRunnerOptions } from "../core/process.js";
 
 export interface CodexContainerCleanupFailure {
@@ -41,11 +42,15 @@ function succeeded(result: CommandResult | undefined): result is CommandResult {
 
 async function confirmedRemoval(name: string, runner: CommandRunner, { cwd, env }: CommandRunnerOptions, run: CommandResult | undefined): Promise<boolean> {
   const deadline = performance.now() + 10_000;
+  let cleanupError: unknown;
   const docker = async (args: string[]) => {
     const timeoutMs = Math.floor(deadline - performance.now());
     if (timeoutMs <= 0) return undefined;
     try { return await runner("docker", args, { cwd, env, timeoutMs, maxOutputBytes: 64_000 }); }
-    catch { return undefined; }
+    catch (error) {
+      if (unconfirmedHarnessCleanup(error)) cleanupError = error;
+      return undefined;
+    }
   };
   const list = async (filter: string, format: string): Promise<string | undefined> => {
     const listed = await docker(["container", "ls", "--all", "--no-trunc", "--filter", filter, "--format", format]);
@@ -60,5 +65,7 @@ async function confirmedRemoval(name: string, runner: CommandRunner, { cwd, env 
   // Remove by immutable ID so the operation cannot act on a different container that takes the name.
   const id = row[1];
   const removed = await docker(["rm", "--force", id]);
-  return succeeded(removed) || await list(`id=${id}`, "{{.ID}}") === "";
+  const absent = succeeded(removed) || await list(`id=${id}`, "{{.ID}}") === "";
+  if (cleanupError !== undefined) throw cleanupError;
+  return absent;
 }

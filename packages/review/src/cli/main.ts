@@ -75,14 +75,15 @@ async function runSingle(root: string, command: "review" | "preflight", flags: F
       finalize = async () => { stdout(`${JSON.stringify({ ok, diagnostics }, null, 2)}\n`); return ok ? 0 : 1; };
     } else {
       const result = await coordinator.run(request);
-      if (result.report.execution === "canceled") throw new ReviewFnError("REVIEWFN_CANCELED", "The review was canceled.");
-      checkCancellation();
+      const canceled = result.report.execution === "canceled";
+      if (!canceled) checkCancellation();
       const outputDirectory = path.resolve(root, optional(flags, "output") ?? `${working}/output`);
       const store = new FileArtifactStore(path.join(outputDirectory, "artifacts"), outputDirectory);
       await store.importFrom(path.join(owned, "artifacts"));
       const cleanup = await store.deleteExpired();
       await store.writeReportCopies(`${JSON.stringify(result.report, null, 2)}\n`, result.rendered, Math.min(config.retention.reportDays, policy.retention.reportDays));
       if (cleanup.errors.length) throw new ReviewFnError("REVIEWFN_RETENTION_CLEANUP_FAILED", "Review outputs were saved, but retention cleanup failed.", { errors: cleanup.errors });
+      if (canceled) throw new ReviewFnError("REVIEWFN_CANCELED", "The review was canceled.");
       const live: LiveReview = { kind: "single", ...result, expectedRepository: frozen.repository, expectedBase: frozen.base,
         expectedHead: frozen.head, expectedPullRequest: pullRequest, expectedAttemptId: attemptId, canceled: false };
       const verifiedAnchors = flags.has("json") ? await collectVerifiedAnchors(live, sourceControl, snapshot.root, signal) : [];
@@ -96,7 +97,7 @@ async function runSingle(root: string, command: "review" | "preflight", flags: F
         checkCancellation();
         if (!current) throw new ReviewFnError("REVIEWFN_STALE_HEAD", "The review input changed before the gate finished.");
         if (gate?.reason === "failed" && !result.live.cleanupConfirmed) {
-          throw new ReviewFnError("REVIEWFN_HARNESS_FAILED", "Devroll could not confirm removal of a review container.");
+          throw new ReviewFnError("REVIEWFN_HARNESS_FAILED", "Devroll could not confirm removal of a review container or termination of a review process.");
         }
         stdout(flags.has("json") ? json(commandResult(path.join(outputDirectory, "report.json"), result.report, gate, live,
           harnessSecrets([config.inference.credentialEnv], environment), verifiedAnchors)) : `${result.rendered}\n`);

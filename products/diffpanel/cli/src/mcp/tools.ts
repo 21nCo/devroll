@@ -8,7 +8,7 @@ import { validateReviewRequest, type ReviewDecisions, type ReviewRequest } from 
 import { z } from "zod";
 import { describeFailure, type AddedFile, type FailedFile } from "../assets/assets-command.js";
 import { apiReviewId, type DaemonClient } from "./daemon-client.js";
-import { verdictItem } from "./devroll-verdict.js";
+import { isGeneratedDevrollReport, verdictItem } from "./devroll-verdict.js";
 import { DiffpanelToolError } from "./errors.js";
 import { registerBackupTool, type ReviewBackupStatus, type ReviewLastExport } from "./backup.js";
 import { registerWaitTool } from "./wait.js";
@@ -224,6 +224,7 @@ export function registerTools(context: ToolContext): void {
     title: "Publish a review",
     description: "Validates a diffpanel.review/1 request, stores it as the review's next revision and returns its local URL. " +
       "An optional devrollVerdict adds an informational report when a decision cites the same Git repository and full commit. " +
+      "Each revision drops a carried-forward generated Devroll report unless you supply a fresh devrollVerdict to replace it. " +
       "Decisions the owner already made on items that did not change carry over; clearedItemIds lists decided items the new revision reset. " +
       "Post the URL where the ask lives. A validation failure lists each JSON path and rule; missing screenshot refs fail with asset_missing and their JSON paths; " +
       "a revision that is not higher than the stored one fails with revision_not_newer.",
@@ -232,10 +233,13 @@ export function registerTools(context: ToolContext): void {
       devrollVerdict: z.unknown().optional().meta({ type: "object", description: "The devroll.verdict/1 object from Devroll review JSON's diffpanel field." }),
     },
   }, ({ request, devrollVerdict }) => run(context, async () => {
-    const original = validatedReviewRequest(request);
+    const original = validatedReviewRequest(devrollVerdict === undefined && request && typeof request === "object"
+      && "items" in request && Array.isArray(request.items)
+      ? { ...request, items: request.items.filter(item => !isGeneratedDevrollReport(item)) }
+      : request);
     const publication = devrollVerdict === undefined ? original : validatedReviewRequest({
       ...original,
-      items: [...original.items, verdictItem(devrollVerdict, original)],
+      items: [...original.items.filter(item => !isGeneratedDevrollReport(item)), verdictItem(devrollVerdict, original)],
     });
     const { reviewId: id, revision } = publication;
     apiReviewId(id);

@@ -112,6 +112,21 @@ describe("Devroll verdict report item", () => {
     expect(item.id).toBe("devroll-review");
   });
 
+  it.each([
+    "github.com:Octo/Widget.git",
+    "test-user@GITHUB.COM:Octo/Widget.git/",
+    "ssh://github.com/Octo/Widget.git",
+    "ssh://test-user@GITHUB.COM:22/Octo/Widget.git/",
+    "https://GITHUB.COM:443/Octo/Widget.git/",
+  ])("matches %s and refuses conflicting commits under that spelling", repo => {
+    const basis = { kind: "git" as const, repo, ref: "main", commit: head };
+    expect(verdictItem(projection, request([basis])).id).toBe("devroll-review");
+    expect(() => verdictItem(projection, request([
+      { ...basis, repo: "Octo/Widget" },
+      { ...basis, commit: "cd".repeat(20) },
+    ]))).toThrow(/different or incomplete commit/);
+  });
+
   it("requires an exact match for opaque local repository IDs", () => {
     const value = { ...projection, repository: "Test-checkout" };
     const basis: Basis = [{ kind: "git", repo: value.repository, ref: "main", commit: head }];

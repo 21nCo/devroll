@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import {
-  harnessOutputSchema, omitOptionalNulls, redactJson, redactText, structuredOutputValidator, validateHarnessPayload,
+  harnessOutputSchema, omitOptionalNulls, redactJson, redactText, structuredOutputValidator, unconfirmedHarnessCleanup, validateHarnessPayload,
   type HarnessAdapter, type HarnessCapabilities, type HarnessOutput, type JsonValue,
   type NormalizedRunEvent, type PreflightDiagnostic, type PreflightResult, type ReviewFnConfig, type SlotHarnessInput,
   type SlotHarnessOutput, type SlotObservation,
@@ -164,7 +164,10 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
         if (outputBytes <= 0) return state.finish("timed_out", "Claude Code output used its whole byte budget before the repair attempt.");
         let result: CommandResult;
         try { result = await this.runner(this.executableFor(config), args, { cwd: input.workspace, env: environment, timeoutMs: remaining, maxOutputBytes: outputBytes, signal: input.signal, stdin: prompt }); }
-        catch (error) { return state.finish(input.signal?.aborted ? "canceled" : "failed", `Claude Code could not be started: ${message(error)}`); }
+        catch (error) {
+          if (unconfirmedHarnessCleanup(error)) throw error;
+          return state.finish(input.signal?.aborted ? "canceled" : "failed", `Claude Code could not be started: ${message(error)}`);
+        }
         const stream = state.record(result);
         if (result.canceled) return state.finish("canceled", "Claude Code run was canceled.");
         if (result.timedOut) return state.finish("timed_out", "Claude Code run exceeded its configured bound.");

@@ -1,3 +1,5 @@
+import { ProcessCleanupError } from "@devroll/harness/kit";
+
 import { createAttemptId, digestJson, sha256 } from "./canonical.js";
 import { CHANGE_HUNKS_ARTIFACT_KIND, binaryChangePaths, changeHunkPaths, isCommitId, serializeChangeHunks, sinceRangeError } from "./change.js";
 import { ReviewFnError } from "./errors.js";
@@ -70,8 +72,9 @@ export function isLiveReviewEvidence(live: ReviewEvidence, report: ReviewReport,
     && original.digest === digestJson({ report, validation });
 }
 
-export function unconfirmedContainerCleanup(value: unknown): boolean {
-  return (value as { cleanup?: { container?: unknown } } | null | undefined)?.cleanup?.container === "unconfirmed";
+export function unconfirmedHarnessCleanup(value: unknown): boolean {
+  return value instanceof ProcessCleanupError
+    || (value as { cleanup?: { container?: unknown } } | null | undefined)?.cleanup?.container === "unconfirmed";
 }
 
 export function testCleanupConfirmed(execution: ExecutionAdapter, tests: readonly TestReceipt[]): boolean {
@@ -423,7 +426,7 @@ export class ReviewCoordinator {
     // A harness that refuses this request is never preflighted, so its executable never runs.
     if (!refused) {
       const result = await this.dependencies.harness.preflight(request.config, request.signal);
-      if (unconfirmedContainerCleanup(result)) {
+      if (unconfirmedHarnessCleanup(result)) {
         const message = "Devroll could not confirm removal of a review preflight container.";
         if (this.dependencies.gate) throw new ReviewFnError("REVIEWFN_HARNESS_FAILED", message);
         this.dependencies.onCleanupWarning?.(message);
@@ -455,11 +458,11 @@ export class ReviewCoordinator {
       output = await harness.run({ runId, workspace: request.root, change, context, policy: request.policy, configuration: request.config, testReceipts: tests, prompt: prompt.prompt, signal: request.signal });
     } catch (error) {
       if (error instanceof ReviewFnError && error.code === "REVIEWFN_CANCELED") throw error;
-      harnessCleanupUnconfirmed = unconfirmedContainerCleanup(error);
+      harnessCleanupUnconfirmed = unconfirmedHarnessCleanup(error);
       output = { terminal: request.signal?.aborted ? "canceled" : "failed", requirements: [], assessments: [], evidence: [], findings: [], inspectedPaths: [], uninspected: [{ scope: "review", reason: error instanceof Error ? error.message : String(error) }], events: [], error: error instanceof Error ? error.message : String(error) };
     }
-    harnessCleanupUnconfirmed ||= unconfirmedContainerCleanup(output);
-    if (harnessCleanupUnconfirmed) this.dependencies.onCleanupWarning?.("Devroll could not confirm removal of a review container.");
+    harnessCleanupUnconfirmed ||= unconfirmedHarnessCleanup(output);
+    if (harnessCleanupUnconfirmed) this.dependencies.onCleanupWarning?.("Devroll could not confirm removal of a review container or termination of a review process.");
     const cleanupConfirmed = !harnessCleanupUnconfirmed && testCleanupConfirmed(this.dependencies.execution, tests);
     const configuredTestsVerified = this.dependencies.gate === true
       && await verifyConfiguredTests(request.config.execution.tests, tests, change.headCommit, this.dependencies.artifacts);

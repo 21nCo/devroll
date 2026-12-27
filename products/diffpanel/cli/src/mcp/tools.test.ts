@@ -280,7 +280,7 @@ describe("Diffpanel MCP tools", () => {
     expect(await ok("list_reviews")).toEqual({ reviews: [] });
   });
 
-  it("appends the verdict under the bundle's main report", async () => {
+  it("replaces or drops a stored verdict when republishing a bundle", async () => {
     const request = withGitBasis();
     request.items.push({
       id: "main-report",
@@ -290,17 +290,45 @@ describe("Diffpanel MCP tools", () => {
       report: { source: "Test operator", blocks: [] },
     });
     request.bundle = { title: "Rollout bundle", main: "main-report" };
+    const readRequest = async () => {
+      const response = await fetch(`${daemon.url}/api/reviews/${reviewId}`, {
+        headers: { authorization: `Bearer ${daemon.info.token}` },
+      });
+      expect(response.status).toBe(200);
+      return (await response.json() as { request: ReviewRequest }).request;
+    };
     await ok("publish_review", { request, devrollVerdict });
-    const response = await fetch(`${daemon.url}/api/reviews/${reviewId}`, {
-      headers: { authorization: `Bearer ${daemon.info.token}` },
-    });
-    expect(response.status).toBe(200);
-    const stored = await response.json() as { request: ReviewRequest };
-    expect(stored.request.bundle).toEqual(request.bundle);
-    expect(stored.request.items).toEqual([
+    const first = await readRequest();
+    expect(first.bundle).toEqual(request.bundle);
+    expect(first.items).toEqual([
       ...request.items,
       expect.objectContaining({ id: "devroll-review", report: expect.objectContaining({ parent: "main-report" }) }),
     ]);
+
+    const ready = { ...devrollVerdict, verdict: "ready", head: "cd".repeat(20) };
+    (first.items[0] as ReviewDecisionItem).basis = [{ kind: "git", repo: ready.repository, ref: "main", commit: ready.head }];
+    await ok("publish_review", { request: { ...first, revision: 2 }, devrollVerdict: ready });
+    const second = await readRequest();
+    expect(second.items).toHaveLength(4);
+    expect(second.items.at(-1)).toMatchObject({ id: "devroll-review", report: { parent: "main-report", glance: { value: "Ready" } } });
+
+    (second.items[0] as ReviewDecisionItem).basis = [{ kind: "git", repo: ready.repository, ref: "main", commit: "ef".repeat(20) }];
+    await ok("publish_review", { request: { ...second, revision: 3 } });
+    const third = await readRequest();
+    expect(third.bundle).toEqual(request.bundle);
+    expect(third.items).toEqual(second.items.filter(item => item.id !== "devroll-review"));
+
+    const stale = { id: "devroll-review", type: "report", report: { source: "Devroll", parent: "old-main" } };
+    await ok("publish_review", { request: { ...third, revision: 4, items: [...third.items, stale] } });
+    expect((await readRequest()).items).toEqual(third.items);
+  });
+
+  it("keeps a supplied report with the reserved ID when its source is different", async () => {
+    const request = withGitBasis();
+    const report = { id: "devroll-review", type: "report", title: "Operator review", summary: "Rollout notes.",
+      report: { source: "Test operator", blocks: [] } } as const;
+    await ok("publish_review", { request: { ...request, items: [...request.items, report] } });
+    expect(await ok("get_decisions", { reviewId })).toMatchObject({ reports: [{ itemId: "devroll-review" }] });
   });
 
   it("reports progress on a decided item and fails with decision_changed after the owner changes it", async () => {

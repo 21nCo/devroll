@@ -1,13 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initializeConfiguration } from "../../src/cli/config.js";
 import { LocalIsolatedExecutionAdapter } from "../../src/cli/execution.js";
 import { runReviewCli } from "../../src/cli/main.js";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, ReviewFnError, type Assessment, type HarnessInput, type ReviewReport } from "../../src/core/index.js";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, ReviewFnError, sha256, type Assessment, type HarnessInput, type ReviewReport } from "../../src/core/index.js";
 import { CodexHarnessAdapter } from "../../src/harness-codex/index.js";
 import { slotOutput } from "../../src/testing/index.js";
 
@@ -75,7 +75,9 @@ it.each([
   expect(JSON.parse(advisory.stdout)).not.toHaveProperty("gate");
   const gated = await invoke(["--gate", ...argv]);
   expect(gated.exit).toBe(exit);
-  expect(JSON.parse(gated.stdout)).toMatchObject({ verdict: reason, gate: { reason, passed: exit === 0 } });
+  expect(JSON.parse(gated.stdout)).toMatchObject({
+    verdict: reason, gate: { reason, passed: exit === 0 }, diffpanel: { coverage: "complete", verdict: reason },
+  });
 });
 
 it("maps valid incomplete coverage, invalid validation, and failed execution separately", async () => {
@@ -83,13 +85,52 @@ it("maps valid incomplete coverage, invalid validation, and failed execution sep
   const argv = ["--base", base, "--head", head, "--json"];
   run.mockImplementation(async input => ({ ...completed(input), uninspected: [{ scope: "extra scope", reason: "unavailable" }] }));
   expect((await invoke(argv)).exit).toBe(0);
-  expect((await invoke(["--gate", ...argv])).exit).toBe(2);
+  const incomplete = await invoke(["--gate", ...argv]);
+  expect(incomplete.exit).toBe(2);
+  expect(JSON.parse(incomplete.stdout)).toMatchObject({ gate: { passed: false, reason: "incomplete" }, diffpanel: { coverage: "incomplete" } });
   run.mockImplementation(async input => ({ ...completed(input), assessments: [] }));
   expect((await invoke(argv)).exit).toBe(0);
   expect((await invoke(["--gate", ...argv])).exit).toBe(1);
   run.mockResolvedValue(slotOutput({ terminal: "failed", inspectedPaths: [] }));
   expect((await invoke(argv)).exit).toBe(1);
   expect((await invoke(["--gate", ...argv])).exit).toBe(1);
+});
+
+it("withholds a ready projection when the final configured test evidence is missing", async () => {
+  const configFile = path.join(root, ".devroll/review/config.json");
+  const command = ["fixture-test"];
+  const config = JSON.parse(await readFile(configFile, "utf8"));
+  config.execution.tests = [command];
+  await writeFile(configFile, JSON.stringify(config));
+  const log = Buffer.from("fixture log");
+  const digest = sha256(log);
+  const stdoutArtifact = `test-stdout-${digest}`;
+  const stderrArtifact = `test-stderr-${digest}`;
+  vi.spyOn(LocalIsolatedExecutionAdapter.prototype, "run").mockResolvedValue([{
+    id: `test-0-${sha256(JSON.stringify(command)).slice(0, 12)}`, command, cwd: ".", commit: head,
+    startedAt: "2026-01-01T00:00:00Z", finishedAt: "2026-01-01T00:00:01Z", runtimeMs: 1000,
+    exitCode: 0, signal: null, canceled: false, timedOut: false, stdoutArtifact, stderrArtifact,
+    stdoutDigest: digest, stderrDigest: digest, limitations: [],
+  }]);
+  vi.spyOn(CodexHarnessAdapter.prototype, "run").mockImplementation(async input => completed(input));
+  let saved = false;
+  const write = FileArtifactStore.prototype.writeReportCopies;
+  vi.spyOn(FileArtifactStore.prototype, "writeReportCopies").mockImplementation(async function (this: FileArtifactStore, ...args) {
+    await write.apply(this, args);
+    saved = true;
+  });
+  const get = FileArtifactStore.prototype.get;
+  const missing = vi.fn();
+  vi.spyOn(FileArtifactStore.prototype, "get").mockImplementation(async function (this: FileArtifactStore, id) {
+    if (id === stdoutArtifact && saved) { missing(); return undefined; }
+    return id === stdoutArtifact || id === stderrArtifact ? log : get.call(this, id);
+  });
+  const result = await invoke(["--gate", "--base", base, "--head", head, "--json"]);
+  expect(result.exit).toBe(2);
+  expect(missing).toHaveBeenCalledOnce();
+  const output = JSON.parse(result.stdout);
+  expect(output).toMatchObject({ coverage: "complete", verdict: "ready", gate: { passed: false, reason: "incomplete" } });
+  expect(output).not.toHaveProperty("diffpanel");
 });
 
 it("maps thrown and late cancellation to advisory 1 or gated 4 with no stdout", async () => {
@@ -109,6 +150,24 @@ it("maps thrown and late cancellation to advisory 1 or gated 4 with no stdout", 
     expect(await invoke(gated ? ["--gate", ...argv] : argv, controller.signal)).toMatchObject({ exit: gated ? 4 : 1, stdout: "" });
     hook.mockRestore();
   }
+});
+
+it.each([false, true])("keeps a returned cancellation report with gate = %s", async gated => {
+  const run = vi.spyOn(CodexHarnessAdapter.prototype, "run").mockImplementation(async input => completed(input));
+  const argv = ["--base", base, "--head", head, "--json"];
+  const ready = await invoke(argv);
+  expect(ready.exit).toBe(0);
+  const reportPath = JSON.parse(ready.stdout).report;
+  const controller = new AbortController();
+  run.mockImplementation(async () => {
+    controller.abort();
+    return slotOutput({ terminal: "canceled" });
+  });
+  expect(await invoke(gated ? ["--gate", ...argv] : argv, controller.signal)).toMatchObject({
+    exit: gated ? 4 : 1, stdout: "", stderr: expect.stringContaining("REVIEWFN_CANCELED"),
+  });
+  expect(JSON.parse(await readFile(reportPath, "utf8"))).toMatchObject({ execution: "canceled", coverage: "incomplete" });
+  expect(await readFile(path.join(path.dirname(reportPath), "report.md"), "utf8")).toContain("Execution: **canceled**");
 });
 
 it("does not use a ready report from an earlier invocation and buffers stdout through retention", async () => {
@@ -147,14 +206,53 @@ it("fails closed on container cleanup, preserving the advisory exit with a warni
   expect(await invoke(["--gate", ...argv])).toMatchObject({ exit: 1, stdout: "" });
 });
 
-it.each([
-  ["--gate", "--help"], ["--gate", "--version"], ["--version", "--gate"], ["help", "--gate"],
-  ["init", "--gate"], ["preflight", "--gate"], ["report", "--gate"], ["render", "--gate"],
-  ["evaluate", "--gate"], ["publish", "--gate"], ["--gate=true"], ["--gate", "true"],
-  ["--gate", "--extra"], ["--gate", "--base", "--head", "HEAD"], ["--gate", "--head="],
-  ["--gate", "--base", "HEAD", "--base=HEAD"], ["--gate", "--"], ["review", "--gate"],
-])("refuses invalid argv %j", async (...argv) => {
-  expect(await invoke(argv)).toMatchObject({ exit: 1, stdout: "" });
+describe("invalid review arguments", () => {
+  async function expectRefusal(argv: string[], message: string) {
+    const run = vi.spyOn(CodexHarnessAdapter.prototype, "run").mockImplementation(async input => completed(input));
+    const result = await invoke(argv);
+    expect(result).toMatchObject({ exit: 1, stdout: "" });
+    expect(JSON.parse(result.stderr)).toMatchObject({ message });
+    expect(CodexHarnessAdapter.prototype.preflight).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+  }
+
+  it.each(["--version", "help", "init", "preflight", "report", "render", "evaluate", "publish"])("rejects --gate with %s", async command => {
+    await expectRefusal([command, "--gate", "--base", base, "--head", head], `Unknown option --gate for review ${command === "--version" ? "version" : command}.`);
+  });
+
+  it.each([
+    [["--gate", "--help"], "--gate cannot be used with --help."],
+    [["--gate", "--version"], "Unknown option --version for review review."],
+    [["--gate=true"], "--gate takes no value."],
+    [["--gate", "true"], "Unexpected argument true."],
+    [["--gate", "--extra"], "Unknown option --extra for review review."],
+    [["--gate", "--"], "Unknown option -- for review review."],
+    [["review", "--gate"], "Unknown review command review."],
+  ] as const)("rejects %j with otherwise valid refs", async (argv, message) => {
+    await expectRefusal([...argv, "--base", base, "--head", head], message);
+  });
+
+  it("rejects a repeated --base with valid refs", async () => {
+    await expectRefusal(["--gate", "--base", base, `--base=${base}`, "--head", head], "Duplicate option --base.");
+  });
+
+  it.each(["base", "head"])("rejects a missing --%s value", async missing => {
+    const other = missing === "base" ? ["--head", head] : ["--base", base];
+    await expectRefusal(["--gate", `--${missing}`, ...other], `--${missing} requires a value.`);
+    await expectRefusal(["--gate", ...other, `--${missing}=`], `--${missing} requires a value.`);
+  });
+});
+
+it("refuses panel initialization before splitting the selected legacy configuration", async () => {
+  await rename(path.join(root, ".devroll/review"), path.join(root, ".reviewfn"));
+  const plain = await invoke(["init"]);
+  expect(plain).toMatchObject({ exit: 1, stdout: "" });
+  expect(JSON.parse(plain.stderr)).toMatchObject({ message: "Refusing to overwrite .reviewfn/config.json." });
+  const panel = await invoke(["init", "--panel"]);
+  expect(panel).toMatchObject({ exit: 1, stdout: "" });
+  expect(JSON.parse(panel.stderr).message).toBe("Refusing to write .devroll/review/panel.json beside an existing .reviewfn/config.json or .reviewfn/policy.json. Move .reviewfn to .devroll/review, or add .reviewfn/panel.json by hand.");
+  await expect(stat(path.join(root, ".devroll/review"))).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(path.join(root, ".reviewfn/panel.json"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it("supports new init JSON, the empty-group usage failure, and textual help and version", async () => {
