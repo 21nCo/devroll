@@ -3,12 +3,17 @@ import { inflateSync } from "node:zlib";
 import { PNG } from "pngjs";
 import jpeg from "jpeg-js";
 import { AssetError } from "./errors.js";
-import { readPngParts, type AssetType } from "./format.js";
+import { MAX_ASSET_SIDE, readPngParts, type AssetType } from "./format.js";
 
 const require = createRequire(import.meta.url);
 
 /** The largest canvas, in pixels, a diff mask is computed for. Larger pairs are kept but not diffed. */
 export const MAX_DIFF_PIXELS = 25_000_000;
+/**
+ * What the JPEG decoder may use: enough for every JPEG the library keeps, at `MAX_ASSET_SIDE` on both sides and with four
+ * colour channels. The smaller limit for a pair is `assertDiffable`'s, checked before either image is decoded.
+ */
+const JPEG_LIMITS = { maxResolutionInMP: MAX_ASSET_SIDE ** 2 / 1_000_000, maxMemoryUsageInMB: 2048 };
 /** The largest difference in one colour or alpha channel, out of 255, that still counts as the same pixel. */
 export const DIFF_TOLERANCE = 8;
 
@@ -39,7 +44,7 @@ export function decodeImage(type: AssetType, bytes: Uint8Array): DecodedImage {
       return { width: png.width, height: png.height, data: png.data };
     }
     if (type === "image/jpeg") {
-      const image = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, maxResolutionInMP: MAX_DIFF_PIXELS / 1_000_000, maxMemoryUsageInMB: 1024 });
+      const image = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, ...JPEG_LIMITS });
       return { width: image.width, height: image.height, data: image.data };
     }
     const { decode } = require("@cwasm/webp") as { decode(source: Uint8Array): DecodedImage };

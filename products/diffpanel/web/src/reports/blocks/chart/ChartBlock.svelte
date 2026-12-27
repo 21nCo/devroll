@@ -5,7 +5,7 @@
   import BarChart from "./BarChart.svelte";
   import GraphChart from "./GraphChart.svelte";
   import LineChart from "./LineChart.svelte";
-  import { chartText, hasData, type ChartBlock } from "./model";
+  import { chartText, hasData, timelineWindow, type ChartBlock } from "./model";
   import StackedChart from "./StackedChart.svelte";
   import TimelineChart from "./TimelineChart.svelte";
 
@@ -31,7 +31,7 @@
     {#if block.kind === "timeline" && block.day}<span class="muted">{block.day}</span>{/if}
   </figcaption>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling block takes focus so keyboard users can scroll it) -->
-  <div class="frame" tabindex="0" role="region" aria-label="{block.title} (chart)">
+  <div class="frame" tabindex="0" role="region" aria-label="{block.title} (chart{block.kind === 'timeline' ? `, ${timelineWindow(block)}` : ''})">
     {#if !hasData(block)}
       <p class="xs muted">No data.</p>
     {:else if block.kind === "bar"}

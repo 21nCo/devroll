@@ -13,10 +13,25 @@ const PALETTE = ["var(--dp-accent)", "var(--dp-ok)", "var(--dp-warn)", "var(--dp
 /** A series' colour: its tone when it has one, else the palette by position. */
 export const colour = (tone: Tone | undefined, index: number): string => (tone ? TONES[tone] : PALETTE[index % PALETTE.length]!);
 
+/** For each series, how many earlier series without a tone already took its palette colour; a series with a tone has none. */
+export function repeats(series: readonly { tone?: Tone | undefined }[]): number[] {
+  const taken = PALETTE.map(() => 0);
+  return series.map(({ tone }, index) => (tone ? 0 : taken[index % PALETTE.length]!++));
+}
+
+/** The dash pattern of a line whose colour is repeated: one long dash, with one more short dash per further repeat. */
+export const dash = (repeat: number): string | undefined => (repeat > 0 ? `8 3${" 2 3".repeat(repeat - 1)}` : undefined);
+
+/**
+ * The stripes of a fill whose colour is repeated: three directions, then the same three further apart. None runs level,
+ * because a level stripe can cover the whole of a thin segment.
+ */
+export const stripes = (repeat: number): { size: number; angle: number } => ({ size: 5 + 3 * Math.floor((repeat - 1) / 3), angle: [45, 0, 135][(repeat - 1) % 3]! });
+
 const WHOLE = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 3 });
 const SMALL = new Intl.NumberFormat("en-GB", { maximumSignificantDigits: 3 });
 /** A value as text; a value under one keeps its significant digits rather than reading as 0. */
-export const fmt = (value: number): string => (value !== 0 && Math.abs(value) < 1 ? SMALL : WHOLE).format(value);
+export const fmt = (value: number | bigint): string => (typeof value === "number" && value !== 0 && Math.abs(value) < 1 ? SMALL : WHOLE).format(value);
 const withUnit = (value: number, unit: string | undefined) => (unit ? `${fmt(value)} ${unit}` : fmt(value));
 
 /** The lowest and highest of `values` and zero, without spreading (a long series would overflow the call stack). */
@@ -28,6 +43,41 @@ export function extent(values: Iterable<number>): { min: number; max: number } {
     if (value > max) max = value;
   }
   return { min, max };
+}
+
+/** Where `value` sits between `start` (0) and `end` (1), also when the distance between them is too large for a number. */
+export function place(value: number, start: number, end: number): number {
+  if (start === end) return 0;
+  const range = end - start;
+  return Number.isFinite(range) ? (value - start) / range : (value / 2 - start / 2) / (end / 2 - start / 2);
+}
+
+/**
+ * The sum of `values` as written in decimals, so 0.1 + 0.2 - 0.3 is 0. A sum too large for a number is a whole bigint.
+ * A sum below one trillionth of the largest value, by absolute value, is 0: values a report computed, such as
+ * -(0.1 + 0.2), carry rounding errors of that size.
+ */
+export function sum(values: readonly number[]): number | bigint {
+  const parts = values.map((value) => {
+    const [digits, exponent] = value.toExponential().split("e") as [string, string];
+    const [whole, fraction = ""] = digits.split(".") as [string, string?];
+    return { digits: BigInt(whole + fraction), power: Number(exponent) - fraction.length };
+  });
+  const { min: power } = extent(parts.map((part) => part.power));
+  const total = parts.reduce((so, part) => so + part.digits * 10n ** BigInt(part.power - power), 0n);
+  const value = Number(`${total}e${power}`);
+  if (Math.abs(value) < extent(values.map(Math.abs)).max * 1e-12) return 0;
+  return Number.isFinite(value) ? value : total / 10n ** BigInt(-power);
+}
+
+/** The estimated width of chart text, on the wide side: 6 units for most characters at size 10, more for wide ones. */
+export function textWidth(text: string, size = 10): number {
+  let width = 0;
+  for (const char of text) {
+    if (char.codePointAt(0)! >= 0x1100) width += 12; // Such as CJK and emoji.
+    else width += /[MW@%]/.test(char) ? 10 : /[A-Zmw]/.test(char) ? 8 : 6;
+  }
+  return (width * size) / 10;
 }
 
 /** A share of `max` as a percentage in 0..100; a zero or negative max gives 0. */
@@ -50,8 +100,7 @@ export function hasData(chart: ChartBlock): boolean {
  */
 export function barScale(chart: ChartOf<"bar">): { zero: number; span: (value: number) => { x: number; width: number } } {
   const { min, max } = extent(chart.series.flatMap((s) => (s.prev === undefined ? [s.value] : [s.value, s.prev])));
-  const range = max - min || 1;
-  const at = (value: number) => ((value - min) / range) * 100;
+  const at = (value: number) => place(value, min, max) * 100;
   const zero = at(0);
   return {
     zero,
@@ -66,27 +115,41 @@ export function barScale(chart: ChartOf<"bar">): { zero: number; span: (value: n
   };
 }
 
-/** A stacked chart's columns: positive parts stack up from zero, negative parts down, and the total is signed. */
+/**
+ * A stacked chart's columns: positive parts stack up from zero, negative parts down, and the total is signed. When a
+ * column adds up to more than a number holds, every height is scaled down alike; values and totals stay as they are.
+ */
 export function stackColumns(chart: ChartOf<"stacked">) {
-  const columns = chart.categories.map((category, index) => {
-    let up = 0;
-    let down = 0;
-    const parts = chart.series.map((series, si) => {
-      const value = series.values[index]!;
-      const start = value >= 0 ? up : down;
-      if (value >= 0) up += value;
-      else down += value;
-      return { si, label: series.label, value, from: start, to: start + value };
+  const stack = (scale: number) => {
+    const columns = chart.categories.map((category, index) => {
+      let up = 0;
+      let down = 0;
+      const parts = chart.series.map((series, si) => {
+        const value = series.values[index]!;
+        const height = value / scale;
+        const start = value >= 0 ? up : down;
+        if (value >= 0) up += height;
+        else down += height;
+        return { si, label: series.label, value, from: start, to: start + height };
+      });
+      return { category, total: sum(parts.map((part) => part.value)), up, down, parts };
     });
-    return { category, total: up + down, up, down, parts };
-  });
-  return { columns, ...extent(columns.flatMap((column) => [column.up, column.down])) };
+    return { columns, ...extent(columns.flatMap((column) => [column.up, column.down])) };
+  };
+  const plain = stack(1);
+  return Number.isFinite(plain.min) && Number.isFinite(plain.max) ? plain : stack(2 * chart.series.length);
+}
+
+/** Each stacked column's width: an even share of the drawing, or more when its category or total needs it. */
+export function columnWidths(columns: readonly { category: string; total: number | bigint }[]): number[] {
+  const even = Math.max(320, columns.length * 56) / columns.length;
+  return columns.map(({ category, total }) => Math.max(even, textWidth(category) + 4, textWidth(fmt(total), 11) + 4));
 }
 
 /** The value range a line chart draws: from zero (or the lowest value) to a rounded-up top. */
 export function lineRange(chart: ChartOf<"line">): { min: number; max: number } {
   const { min, max: top } = extent(chart.series.flatMap((s) => s.values));
-  const max = top === min ? min + 1 : top > 5 ? Math.ceil(top / 5) * 5 : top;
+  const max = top === min ? min + 1 : top > 5 ? Math.min(Number.MAX_VALUE, Math.ceil(top / 5) * 5) : top;
   return { min, max };
 }
 
@@ -94,6 +157,33 @@ export function lineRange(chart: ChartOf<"line">): { min: number; max: number } 
 export function lineLeft(ticks: readonly number[]): number {
   const longest = Math.max(...ticks.map((value) => fmt(value).length));
   return longest <= 5 ? 34 : Math.min(200, 10 + 6 * longest);
+}
+
+/** How a line chart's x label sits on its point; the end labels align inward, so a long one stays inside the drawing. */
+export const labelAnchor = (index: number, count: number): "start" | "middle" | "end" =>
+  count < 2 ? "middle" : index === 0 ? "start" : index === count - 1 ? "end" : "middle";
+
+const LABEL_GAP = 6;
+/** The drawing width a line chart needs so its first and last x labels fit side by side, 560 or more. */
+export function lineWidth(labels: readonly string[], sides: number): number {
+  const ends = labels.length < 2 ? textWidth(labels[0] ?? "") : textWidth(labels[0]!) + LABEL_GAP + textWidth(labels.at(-1)!);
+  return Math.max(560, sides + ends);
+}
+
+/** The x labels that fit beside each other, by index: always the first and the last, and each other one with room. */
+export function lineLabels(labels: readonly string[], x: (index: number) => number): number[] {
+  const last = labels.length - 1;
+  if (last < 1) return labels.map((_, index) => index);
+  const limit = x(last) - textWidth(labels[last]!) - LABEL_GAP;
+  const shown = [0];
+  let end = x(0) + textWidth(labels[0]!);
+  for (let index = 1; index < last; index += 1) {
+    const half = textWidth(labels[index]!) / 2;
+    if (x(index) - half < end + LABEL_GAP || x(index) + half > limit) continue;
+    shown.push(index);
+    end = x(index) + half;
+  }
+  return [...shown, last];
 }
 
 /** Minutes since midnight of an `HH:MM` time. */
@@ -119,11 +209,19 @@ export const timelineInside = (chart: ChartOf<"timeline">, time: string): boolea
   return span.at(time) >= span.start && span.at(time) <= span.end;
 };
 
-/** Where a run sits along a timeline's span, as a percentage clamped to the drawn span. */
+/**
+ * Where a run sits along a timeline's span, as a percentage. A run outside the span sits at its nearer end. Overnight,
+ * that is the nearer one by the clock: 21:55 is just before a window from 22:00 to 02:00, not almost a day after it.
+ */
 export const timelineAt = (chart: ChartOf<"timeline">, time: string): number => {
   const span = timelineSpan(chart);
+  if (span.end >= 1440 && !timelineInside(chart, time) && span.start - minutes(time) < minutes(time) - minutes(chart.to)) return 0;
   return share(span.at(time) - span.start, span.end - span.start);
 };
+
+/** A timeline's window in words. */
+export const timelineWindow = (chart: ChartOf<"timeline">): string =>
+  `${chart.from} to ${chart.to}${timelineSpan(chart).end >= 1440 ? " the next day" : ""}`;
 
 const TICK_STEPS = [1, 2, 3, 4, 6, 12];
 /**
@@ -212,8 +310,11 @@ export function chartText(chart: ChartBlock): string[] {
     case "stacked":
       return stackColumns(chart).columns.map((column) =>
         `${column.category}: ${fmt(column.total)} in all (${column.parts.map((part) => `${part.label} ${fmt(part.value)}`).join(", ")})`);
-    case "timeline":
-      return chart.rows.map((row) => `${row.label}: ${runWord(row.status)} at ${row.time}${timelineInside(chart, row.time) ? "" : ", outside the window"}`);
+    case "timeline": {
+      const rows = chart.rows.map((row) => `${row.label}: ${runWord(row.status)} at ${row.time}${timelineInside(chart, row.time) ? "" : ", outside the window"}`);
+      // Times past midnight need the window to make sense. The chart's frame names every window.
+      return timelineSpan(chart).end >= 1440 ? [`Window: ${timelineWindow(chart)}`, ...rows] : rows;
+    }
     case "graph": {
       const labels = new Map(chart.nodes.map((node) => [node.id, node.label]));
       const nodes = new Map(chart.nodes.map((node) => [node.id, node]));

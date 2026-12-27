@@ -45,10 +45,10 @@
   .name { color: var(--dp-strong); }
   .at { position: absolute; top: 50%; margin-top: -8px; display: inline-flex; align-items: center; gap: 5px; transform: translateX(-8px); white-space: nowrap; }
   .at.flip { flex-direction: row-reverse; transform: translateX(calc(8px - 100%)); }
-  .pin { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; color: var(--dp-on-fill); background: var(--dp-ok); }
-  .runs > :global(.s-partial .pin) { background: var(--dp-warn); }
-  .runs > :global(.s-failed .pin) { background: var(--dp-danger); }
-  .runs > :global(.s-held .pin) { background: var(--dp-later); }
+  .pin { --fill: var(--dp-ok); display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; color: var(--dp-on-fill); background: var(--fill); }
+  .runs > :global(.s-partial .pin) { --fill: var(--dp-warn); }
+  .runs > :global(.s-failed .pin) { --fill: var(--dp-danger); }
+  .runs > :global(.s-held .pin) { --fill: var(--dp-later); }
   .time { color: var(--dp-muted); }
-  .runs > :global(.outside .pin) { opacity: .45; }
+  .runs > :global(.outside .pin) { color: var(--fill); background: var(--dp-card); box-shadow: inset 0 0 0 1.5px var(--fill); }
 </style>

@@ -4,7 +4,7 @@
   import ReportList from "../reports/list/ReportList.svelte";
   import Icon from "../shell/Icon.svelte";
   import {
-    actionLabel, decisionsByItem, FILTERS, filterCounts, groupItems, itemStatus, matchesFilter, type ItemFilter,
+    actionLabel, decisionsByItem, FILTERS, filterCounts, groupItems, itemStatus, matchesFilter, showsReports, type ItemFilter,
   } from "./model";
 
   let { review, reports, receipts, selected, filter = $bindable(), onpick, onreportpick }: {
@@ -21,12 +21,16 @@
   const stale = $derived(new Set(review.decisions.stale));
   const counts = $derived(filterCounts(review));
   const groups = $derived(groupItems(review));
+  // A newer revision can drop the last report while Reports is on; its button goes with it, so All applies.
+  const active = $derived<ItemFilter>(filter === "reports" && !reports.length ? "all" : filter);
+  const reportsShown = $derived(reports.length > 0 && showsReports(active));
+  const decisionsShown = $derived(active !== "reports" && (groups.length > 0 || !reportsShown));
   const selectedIsReport = $derived(reports.some((report) => report.id === selected));
   const icon = { accept: "check", reject: "x", later: "later", custom: "custom", stale: "warning" } as const;
 
   // Whether the selected row is in the list at all: it leaves under a filter its status no longer matches and
   // re-enters, off-screen, when its status matches again (clearing a decided item under Open).
-  const selectedShown = $derived(selected !== null && groups.some((group) => group.items.some((item) => item.id === selected && matchesFilter(filter, item.id, decided, stale))));
+  const selectedShown = $derived(selected !== null && groups.some((group) => group.items.some((item) => item.id === selected && matchesFilter(active, item.id, decided, stale))));
 
   let decisionScroller: HTMLElement | undefined = $state();
   let reportScroller: HTMLElement | undefined = $state();
@@ -49,24 +53,31 @@
   });
 </script>
 
+{#snippet tabs()}
+  <div class="tabs" role="group" aria-label="Show items">
+    {#each FILTERS as { id, label } (id)}
+      {#if id !== "reports" || reports.length}
+        <button type="button" aria-pressed={active === id} class:on={active === id} onclick={() => (filter = id)}>
+          {label} <span class="n" data-testid="count-{id}">{counts[id]}</span>
+        </button>
+      {/if}
+    {/each}
+  </div>
+{/snippet}
+
 <div class="list">
-  {#if reports.length}
-    <div class="report-scroll" class:with-decisions={groups.length > 0} bind:this={reportScroller}>
+  {#if reports.length}{@render tabs()}{/if}
+  {#if reportsShown}
+    <div class="report-scroll" class:with-decisions={decisionsShown} bind:this={reportScroller}>
       <ReportList {reports} {receipts} {selected} onpick={onreportpick} />
     </div>
   {/if}
-  {#if groups.length || !reports.length}
+  {#if decisionsShown}
   <nav aria-label="Items">
-  <div class="tabs" role="group" aria-label="Show items">
-    {#each FILTERS as { id, label } (id)}
-      <button type="button" aria-pressed={filter === id} class:on={filter === id} onclick={() => (filter = id)}>
-        {label} <span class="n" data-testid="count-{id}">{counts[id]}</span>
-      </button>
-    {/each}
-  </div>
+  {#if !reports.length}{@render tabs()}{/if}
   <div class="scroll" bind:this={decisionScroller}>
     {#each groups as group (group.id)}
-      {@const shown = group.items.filter((item) => matchesFilter(filter, item.id, decided, stale))}
+      {@const shown = group.items.filter((item) => matchesFilter(active, item.id, decided, stale))}
       {#if shown.length}
         <section class="group" aria-label={group.title}>
           <div class="ghead xs">
@@ -105,10 +116,10 @@
         </section>
       {/if}
     {:else}
-      <p class="xs muted none">This review has no items.</p>
+      {#if !reports.length}<p class="xs muted none">This review has no items.</p>{/if}
     {/each}
-    {#if groups.length && !counts[filter]}
-      <p class="xs muted none">No {filter} items.</p>
+    {#if (groups.length || reports.length) && !counts[active]}
+      <p class="xs muted none">No {active} items.</p>
     {/if}
   </div>
   </nav>

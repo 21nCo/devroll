@@ -61,6 +61,11 @@ export interface StartLocalDaemonOptions<Route, Info extends LocalDaemonInfo> {
     close(): Promise<void>;
   };
   readonly schemaVersion?: number;
+  /**
+   * Exact `Host` values to accept besides `127.0.0.1:<port>`, each with its own `https://` origin. Read on every
+   * request, because a proxy's name is known only once the daemon listens. None when left out.
+   */
+  readonly extraHosts?: () => readonly string[];
   readonly forbiddenOriginMessage?: string;
   readonly mapError?: (error: unknown) => DaemonHttpError | null;
   readonly onError?: (error: unknown) => void;
@@ -104,7 +109,9 @@ export async function startOwnedLocalDaemon<Route, Info extends LocalDaemonInfo>
   const file = daemonFile(options.dataDirectory, fileOwner);
   const token = randomBytes(32).toString("hex");
   const origins = new OriginAllowList();
-  const policy = { port: 0, token, origins, forbiddenOriginMessage: options.forbiddenOriginMessage };
+  const policy = {
+    port: 0, token, origins, extraHosts: options.extraHosts?.bind(options), forbiddenOriginMessage: options.forbiddenOriginMessage,
+  };
   const upgrades = new Set<Duplex>();
   let info: Info | undefined;
   let ready = false;

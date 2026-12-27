@@ -72,6 +72,46 @@ it("refuses missing credentials, a foreign Origin and a foreign Host before disp
   await expect(status(daemon, { authorization })).resolves.toBe(204);
 });
 
+it("accepts a configured extra host with its own https Origin, and no other", async () => {
+  const hosts = ["proxied.localhost", "proxied.localhost:8443"];
+  const daemon = await startLocalDaemon(Object.assign(new ContractDaemonOptions((info) => info), { extraHosts: () => hosts }));
+  running.push(daemon);
+  const authorization = `Bearer ${daemon.info.token}`;
+  const { port } = daemon.info;
+  for (const host of hosts) {
+    await expect(status(daemon, { authorization, host })).resolves.toBe(204);
+    await expect(status(daemon, { authorization, host, origin: `https://${host}` })).resolves.toBe(204);
+    await expect(status(daemon, { host })).resolves.toBe(401);
+    for (const origin of [`http://${host}`, "https://evil.localhost", "https://proxied.localhost:9999"]) {
+      await expect(status(daemon, { authorization, host, origin })).resolves.toBe(403);
+    }
+  }
+  for (const host of [`localhost:${port}`, "evil.localhost", `proxied.localhost:${port}`, "sub.proxied.localhost"]) {
+    await expect(status(daemon, { authorization, host })).resolves.toBe(403);
+  }
+  await expect(status(daemon, { authorization })).resolves.toBe(204);
+  // The extra host's Origin counts only for requests sent to that host.
+  await expect(status(daemon, { authorization, origin: "https://proxied.localhost" })).resolves.toBe(403);
+
+  // A host is accepted only while it is configured.
+  hosts.length = 0;
+  await expect(status(daemon, { authorization, host: "proxied.localhost" })).resolves.toBe(403);
+});
+
+it("reads extra hosts through a method that uses its receiver", async () => {
+  class ProxiedDaemonOptions extends ContractDaemonOptions {
+    readonly hosts = ["proxied.localhost"];
+    extraHosts(): readonly string[] {
+      return this.hosts;
+    }
+  }
+  const daemon = await startLocalDaemon(new ProxiedDaemonOptions((info) => info));
+  running.push(daemon);
+  const authorization = `Bearer ${daemon.info.token}`;
+  await expect(status(daemon, { authorization, host: "proxied.localhost" })).resolves.toBe(204);
+  await expect(status(daemon, { authorization, host: "evil.localhost" })).resolves.toBe(403);
+});
+
 it("publishes the running daemon, refuses a second start, and removes the file on close", async () => {
   const daemon = await start();
   const published = await readFile(file, "utf8");

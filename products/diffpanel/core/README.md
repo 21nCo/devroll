@@ -52,7 +52,7 @@ npx diffpanel doctor --verify
 | `archive <run-id>`, `unarchive <run-id>` | Hide a review from default listings, or restore it |
 | `content <run-id> <file-id> <before\|after>` | Read immutable file content for an editor diff |
 | `prune` | Delete expired runs and collect unreferenced blobs |
-| `serve` | Run the local review daemon and the review web app (`--port`, default 7377 or `DIFFPANEL_PORT`; `--stop` stops it) |
+| `serve` | Run the local review daemon and the review web app, and print its address, normally `https://diffpanel.localhost` (`--port`, default 7377 or `DIFFPANEL_PORT`; `--stop` stops it) |
 | `doctor` | Print the installation and storage configuration; `--verify` checks saved runs; `--linear` reads one issue with `DIFFPANEL_LINEAR_API_KEY` to show whether the key works (it never prints the key) |
 
 Run `npx diffpanel <command> --help` for every option, and `npx diffpanel --version` for the version.
@@ -63,10 +63,17 @@ Run `npx diffpanel <command> --help` for every option, and `npx diffpanel --vers
 npx diffpanel serve
 ```
 
-`serve` runs a local daemon and a web app; open the localhost URL it prints (port 7377 unless you set `--port` or
-`DIFFPANEL_PORT`). Coding agents send reviews to it over MCP: add `npx -y diffpanel mcp` to your agent as a stdio MCP
-server. It starts `diffpanel serve` when no daemon answers, and offers `publish_review`, `list_reviews`,
-`get_decisions`, `wait_for_decisions`, `mark_working`, `mark_applied`, `reply`, `add_assets` and `backup_status` (which records where a backup of an export stands).
+`serve` runs a local daemon and a web app, prints the app's address and, in a terminal, opens it in your browser. The
+address is `https://diffpanel.localhost`. The first `serve` in a terminal lists the setup this needs on your computer
+and asks once before doing it. When `serve` uses DevFn's shared proxy, it prints `https://diffpanel.localhost` if port
+443 reaches that proxy, or the address with the proxy's own HTTPS port otherwise, even if you decline the setup.
+The address is `https://diffpanel.localhost:8443` when `serve` uses Diffpanel's fallback proxy and port 443 does not
+reach it. Without a usable Caddy binary (on `PATH`, or downloaded by an earlier DevFn setup), or when the local proxy
+cannot serve the name, `serve` uses `http://127.0.0.1:<port>` (port 7377 unless you set `--port` or `DIFFPANEL_PORT`)
+and says why. Coding agents send reviews to it over MCP: add `npx -y diffpanel mcp` to your
+agent as a stdio MCP server. It starts `diffpanel serve` when no daemon answers, and offers `publish_review`,
+`list_reviews`, `get_decisions`, `wait_for_decisions`, `mark_working`, `mark_applied`, `reply`, `add_assets` and
+`backup_status` (which records where a backup of an export stands).
 
 After upgrading, run `npx diffpanel serve --stop` and start `serve` again, so the running daemon is the new version.
 
@@ -85,7 +92,9 @@ confirmed: if the plan or a decision changed in the meantime, they are refused a
 ### Configuration
 
 The review library lives in `~/Library/Application Support/Diffpanel` on macOS. Set `DIFFPANEL_HOME` to use another
-folder, for example an isolated one per project or for tests.
+folder, for example an isolated one per project or for tests; `serve` then uses `http://127.0.0.1:<port>`.
+`CONDUCTOR_HOME` also moves the library, like `DIFFPANEL_HOME`, which wins when both are set, and a library in another
+folder uses `http://127.0.0.1:<port>`.
 
 ## Install the library
 

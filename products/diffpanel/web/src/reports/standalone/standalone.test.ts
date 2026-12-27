@@ -79,6 +79,24 @@ describe("the standalone report view", () => {
     expect(screen.getByRole("button", { name: /JSON/ })).toBeTruthy();
   });
 
+  it("is labelled a standalone report in the header and above its title", async () => {
+    open(stored(vite));
+    const article = await screen.findByRole("article");
+    expect(within(article).getByText("Standalone report")).toBeTruthy();
+    expect(within(screen.getByTestId("receipt-state")).getByText("Standalone report")).toBeTruthy();
+    expect(within(article).queryByText("Report")).toBeNull();
+  });
+
+  it("keeps the plain label on a report beside a decision", async () => {
+    const decision = { ...(monday as unknown as ReviewRequest).items.find((item) => item.type !== "report")!, group: "g" };
+    const request = { ...vite, reviewId: "one-of-each", items: [vite.items[0]!, decision], groups: [{ id: "g", title: "Group" }] } as ReviewRequest;
+    open(stored(request), [summary(request, 1)]);
+    await fireEvent.click(within(await screen.findByRole("region", { name: "Report cards" })).getByRole("button"));
+    const article = await screen.findByRole("article", { name: vite.items[0]!.title });
+    expect(within(article).getByText("Report")).toBeTruthy();
+    expect(screen.queryByText("Standalone report")).toBeNull();
+  });
+
   it("shows the report as read once it is opened, and acknowledged after Acknowledge", async () => {
     open(stored(vite));
     const state = await screen.findByTestId("receipt-state");

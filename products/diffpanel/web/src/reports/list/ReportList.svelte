@@ -2,7 +2,7 @@
   import type { ReportReceipt, ReviewReportItem } from "diffpanel";
   import Icon from "../../shell/Icon.svelte";
   import { reportIcon, runLabel } from "../model";
-  import { REPORTS_TITLE, reportGlance } from "./model";
+  import { attentionCount, REPORTS_TITLE, reportGlance } from "./model";
   import UnreadDot from "./UnreadDot.svelte";
 
   let { reports, receipts, selected, onpick }: {
@@ -18,6 +18,7 @@
   {#each reports as { id, title, report } (id)}
     {@const receipt = receipts.get(id)}
     {@const glance = reportGlance(report)}
+    {@const attention = attentionCount(report)}
     {@const asked = receipt?.decisionAsked.length ?? 0}
     <button type="button" class="report" class:sel={selected === id} aria-current={selected === id ? "true" : undefined} data-item={id} onclick={() => onpick(id)}>
       <span class="icon"><Icon name={reportIcon(report.icon)} size={11} /></span>
@@ -30,6 +31,8 @@
           {:else if glance}
             <span><b>{glance.value}</b> {glance.label}</span>
           {/if}
+          {#if report.run?.status === "partial"}<span>{runLabel(report.run.status)}</span>{/if}
+          {#if attention}<span class="flag attention"><Icon name="warning" size={10} /> {attention} to look at</span>{/if}
           {#if receipt?.acknowledgedAt}<span class="flag"><Icon name="check" size={10} /> acknowledged</span>{/if}
           {#if asked}<span class="flag asked"><Icon name="chat" size={10} /> {asked} asked</span>{/if}
         </span>
@@ -49,5 +52,6 @@
   .meta { display: flex; flex-wrap: wrap; gap: 4px 6px; }
   .meta:empty { display: none; }
   .flag { display: inline-flex; align-items: center; gap: 3px; }
+  .attention { color: var(--dp-warn-text); }
   .asked { color: var(--dp-accent); }
 </style>

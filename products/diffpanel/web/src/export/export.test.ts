@@ -150,6 +150,15 @@ describe("the Monday bundle", () => {
     expect(document.querySelectorAll("[data-receipt]").length).toBe((MONDAY_DECISIONS.reports ?? []).filter((r) => r.readAt || r.acknowledgedAt || r.decisionAsked.length).length);
     expect(document.querySelectorAll("button:not([data-sort-col]), input:not([data-filter])").length).toBe(0);
   });
+
+  it("keeps the report cards plain: no summary line and no open-decision count", () => {
+    const undecided: ReviewDecisions = { ...MONDAY_DECISIONS, decisions: [], open: MONDAY.items.filter((item) => !isReportItem(item)).map(({ id }) => id) };
+    const page = open(renderExport({ request: MONDAY, decisions: undecided, exportedAt: EXPORTED_AT }).html).window.document;
+    const cards = page.querySelector('[aria-label="Report cards"]')!;
+    expect(cards.querySelectorAll("a")).toHaveLength(MONDAY.items.filter(isReportItem).length);
+    expect(page.querySelectorAll("button:not([data-sort-col])")).toHaveLength(0);
+    expect(cards.textContent).not.toMatch(/nothing to decide here|\d decisions?/);
+  });
 });
 
 describe("one report", () => {

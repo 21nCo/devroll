@@ -53,3 +53,32 @@ test("drafts survive a reload in order, and one whose element is gone says so an
   await openPanel(page, "drafts");
   await expect(inBar(page, "[data-role=drafts-empty]")).toBeVisible();
 });
+
+test("two tabs that each add a draft while another holds the lock store both once it lets go", async ({ page, context, openFixture, fixtureServer }) => {
+  const other = await context.newPage();
+  const holder = await context.newPage();
+  await openFixture();
+  for (const each of [other, holder]) {
+    await each.goto(fixtureServer.origin);
+    await each.waitForFunction(() => window.fixture !== undefined);
+  }
+  await mountBar(page, { project: PROJECT });
+  await mountBar(other, { project: PROJECT });
+  // Granted after the turns in which both bars restored their drafts.
+  await holder.evaluate(() => new Promise<void>((granted) => {
+    void navigator.locks.request("iterbar:drafts", () => new Promise<void>((free) => {
+      window.addEventListener("fake-release", () => free(), { once: true });
+      granted();
+    }));
+  }));
+  for (const [each, text] of [[page, "Fake draft of tab one"], [other, "Fake draft of tab two"]] as const) {
+    await each.bringToFront();
+    await inBar(each, "[data-role=comment]").click();
+    await draft(each, "#page-button", text);
+  }
+  const storedTexts = () => holder.evaluate((key) =>
+    (JSON.parse(localStorage.getItem(key) ?? "[]") as { text: string }[]).map(({ text }) => text).sort(), `iterbar:drafts:${PROJECT}`);
+  expect(await storedTexts()).toEqual([]);
+  await holder.evaluate(() => window.dispatchEvent(new Event("fake-release")));
+  await expect.poll(storedTexts).toEqual(["Fake draft of tab one", "Fake draft of tab two"]);
+});

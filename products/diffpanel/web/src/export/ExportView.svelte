@@ -4,6 +4,7 @@
   import ReportDetail from "../reports/ReportDetail.svelte";
   import { reportTrail } from "../reports/nav/model";
   import ReportStrip from "../reports/strip/ReportStrip.svelte";
+  import { standaloneReport } from "../reports/standalone/model";
   import { anchorId, fragment, setRenderContext } from "../reports/model";
   import Icon from "../shell/Icon.svelte";
   import StaticDecision from "./StaticDecision.svelte";
@@ -70,7 +71,7 @@
       {@const receipt = receipts.get(report.id)}
       {@const elsewhere = linkedElsewhere(report, scope)}
       <section class="entry" data-entry={report.id}>
-        <ReportDetail item={report} {items} mode="export" {bundle} includes={scope.includes} decisions={decided} {stale} />
+        <ReportDetail item={report} {items} mode="export" {bundle} standalone={!!standaloneReport(request)} includes={scope.includes} decisions={decided} {stale} />
         {#if receipt?.readAt || receipt?.acknowledgedAt || receipt?.decisionAsked.length}
           <div class="xs muted receipt" data-receipt>
             {#if receipt.readAt}<span>Read <time datetime={receipt.readAt}>{formatDateTime(receipt.readAt)}</time>.</span>{/if}

@@ -2,12 +2,14 @@ import { isDecisionItem, type ReviewDecision, type ReviewDecisionItem } from "di
 import type { DecisionChange, ReviewReply, StoredReview } from "../lib/api";
 import type { DecisionKind } from "../lib/review";
 
-export type ItemFilter = "all" | "open" | "decided" | "stale";
+export type ItemFilter = "all" | "open" | "decided" | "stale" | "reports";
+/** The list's filter buttons in order; Reports shows only when the review has reports. */
 export const FILTERS: readonly { id: ItemFilter; label: string }[] = [
   { id: "all", label: "All" },
   { id: "open", label: "Open" },
   { id: "decided", label: "Decided" },
   { id: "stale", label: "Stale" },
+  { id: "reports", label: "Reports" },
 ];
 
 /** What an item's status marker shows: its decision, or stale or open while undecided. */
@@ -50,23 +52,40 @@ export function itemStatus(itemId: string, decided: ReadonlyMap<string, ReviewDe
   return decided.get(itemId)?.kind ?? (stale.has(itemId) ? "stale" : "open");
 }
 
+/** Whether the filter shows this decision item. */
 export function matchesFilter(filter: ItemFilter, itemId: string, decided: ReadonlyMap<string, ReviewDecision>, stale: ReadonlySet<string>): boolean {
   switch (filter) {
     case "all": return true;
     case "open": return !decided.has(itemId);
     case "decided": return decided.has(itemId);
     case "stale": return stale.has(itemId);
+    case "reports": return false;
   }
 }
 
+/** Whether the filter shows the review's reports: the other filters are about decisions. */
+export const showsReports = (filter: ItemFilter): boolean => filter === "all" || filter === "reports";
+
+/** The number on each filter button. All, Open, Decided and Stale count decisions only. */
 export function filterCounts(review: StoredReview): Record<ItemFilter, number> {
   const decided = decisionsByItem(review);
   const stale = new Set(review.decisions.stale);
-  const counts: Record<ItemFilter, number> = { all: 0, open: 0, decided: 0, stale: 0 };
+  const counts: Record<ItemFilter, number> = { all: 0, open: 0, decided: 0, stale: 0, reports: 0 };
+  counts.reports = review.request.items.filter((item) => item.type === "report").length;
   for (const item of decisionItems(review)) {
     for (const { id } of FILTERS) if (matchesFilter(id, item.id, decided, stale)) counts[id] += 1;
   }
   return counts;
+}
+
+/** How many decisions each report raised that are still undecided; a report with none has no entry. */
+export function openDecisionsByReport(review: StoredReview): Map<string, number> {
+  const decided = decisionsByItem(review);
+  const open = new Map<string, number>();
+  for (const { id, fromReport } of decisionItems(review)) {
+    if (fromReport !== undefined && !decided.has(id)) open.set(fromReport, (open.get(fromReport) ?? 0) + 1);
+  }
+  return open;
 }
 
 /** The request's groups in order, with linked decisions following their reports' order in each group. */

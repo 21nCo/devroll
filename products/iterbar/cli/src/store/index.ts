@@ -15,8 +15,10 @@ export {
 export {
   openFeedbackStore,
   type AttachmentContent,
+  type DeliveryMarkOptions,
   type FeedbackFiles,
   type FeedbackStore,
+  type MarkedEvent,
   type OpenFeedbackStoreOptions,
   type ReplyInput,
 } from "./store.js";

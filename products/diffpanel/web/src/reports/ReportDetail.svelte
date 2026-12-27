@@ -8,15 +8,18 @@
   import { anchorId, reportIcon, runIcon, runLabel, setRenderContext, type ReceiptControls, type RenderContext, type RunStatus } from "./model";
   import Breadcrumbs from "./nav/Breadcrumbs.svelte";
   import SeriesInstances from "./series/SeriesInstances.svelte";
+  import { STANDALONE_LABEL } from "./standalone/model";
 
   // The shared report renderer: the app's detail pane uses it in app mode, and the HTML export in export mode.
-  let { item, items, mode = "app", reviewId, bundle, back, navigate, receiptControls, decisionControls, onexport, loadSeries, onopeninstance, revision, includes, decisions, stale }: {
+  let { item, items, mode = "app", reviewId, bundle, standalone = false, back, navigate, receiptControls, decisionControls, onexport, loadSeries, onopeninstance, revision, includes, decisions, stale }: {
     item: ReviewReportItem;
     /** Every item of the request, for link targets and placeholders. */
     items: readonly ReviewRequestItem[];
     mode?: "app" | "export";
     reviewId?: string;
     bundle?: ReviewBundle;
+    /** The report is the whole review: see `standaloneReport`. */
+    standalone?: boolean;
     back?: Snippet;
     /** App mode: follows a link to an item or an anchor in place. */
     navigate?: (link: ReportLink, from: string) => void;
@@ -74,7 +77,7 @@
       {#if bundle}
         <Breadcrumbs {bundle} {item} {items} />
       {:else}
-        <span class="eyebrow">Report</span>
+        <span class="eyebrow">{standalone ? STANDALONE_LABEL : "Report"}</span>
       {/if}
       {@render back?.()}
       <span class="grow"></span>

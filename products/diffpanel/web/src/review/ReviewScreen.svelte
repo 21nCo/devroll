@@ -13,7 +13,7 @@
   import RoadmapBand from "../visuals/RoadmapBand.svelte";
   import ItemDetail from "./ItemDetail.svelte";
   import ItemList from "./ItemList.svelte";
-  import { decisionsInListOrder, decisionsByItem, matchesFilter, sameComment, type DecisionControls, type ItemFilter } from "./model";
+  import { decisionsInListOrder, decisionsByItem, matchesFilter, openDecisionsByReport, sameComment, showsReports, type DecisionControls, type ItemFilter } from "./model";
 
   let { review, client, reportClient, submitting = false, reportWriting = false, checkingBasis = false, basisCheck, basisError, onrefresh, loadSeries, onupdate, onreload, navigation, onexport, shownReport = $bindable() }: {
     review: StoredReview;
@@ -51,18 +51,21 @@
   const standalone = $derived(!!standaloneReport(review.request));
   const receipts = $derived(new Map(review.decisions.reports?.map((receipt) => [receipt.itemId, receipt])));
 
-  /** The first open item, otherwise the first item; a review without decision items opens on its first report. */
-  const firstOpen = () => items.find((item) => !decided.has(item.id))?.id ?? items[0]?.id ?? reports[0]?.id ?? null;
-  // The review opens on its first open item, and the selection stays put while the owner decides.
-  let picked = $state<string | null>(untrack(() => navigation?.destination?.itemId ?? firstOpen()));
+  /**
+   * A bundle opens on its main report. Any other review opens on its first open item, otherwise its first item, and
+   * one without decision items on its first report.
+   */
+  const firstShown = () => reports.find((item) => item.id === review.request.bundle?.main)?.id ?? items.find((item) => !decided.has(item.id))?.id ?? items[0]?.id ?? reports[0]?.id ?? null;
+  // A linked item wins over the item the review opens on, and the selection stays put while the owner decides.
+  let picked = $state<string | null>(untrack(() => navigation?.destination?.itemId ?? firstShown()));
   let filter = $state<ItemFilter>("all");
   const routedItem = $derived(navigation?.destination?.itemId);
   // A standalone report has nothing else to open, so a stale item URL shows the report instead of a dead end.
   const missingDestination = $derived(!standalone && routedItem !== undefined && !review.request.items.some((item) => item.id === routedItem));
-  // Keep a stale explicit URL visible as unavailable. The base page can still fall back to its first open item.
+  // Keep a stale explicit URL visible as unavailable. The base page can still fall back to the item it opens on.
   const selected = $derived.by(() => {
     if (missingDestination) return null;
-    return review.request.items.some((item) => item.id === picked) ? picked : firstOpen();
+    return review.request.items.some((item) => item.id === picked) ? picked : firstShown();
   });
   const item = $derived(items.find((entry) => entry.id === selected));
   const report = $derived(item ? undefined : reports.find((entry) => entry.id === selected));
@@ -116,7 +119,7 @@
     const destination = navigation?.destination;
     if ((destination && !missingDestination) || (!destination && hadDestination)) {
       const focus = focusNext;
-      untrack(() => void showItem(destination?.itemId ?? firstOpen(), focus, destination?.anchor));
+      untrack(() => void showItem(destination?.itemId ?? firstShown(), focus, destination?.anchor));
     }
     hadDestination = destination !== undefined;
     focusNext = true;
@@ -172,7 +175,10 @@
   /** Applies a selection and reveals its destination after the new detail has rendered. */
   async function showItem(itemId: string | null, focus: boolean, anchor?: string) {
     const request = ++scrollRequest;
-    if (itemId !== null && items.some((entry) => entry.id === itemId) && !matchesFilter(filter, itemId, decided, stale)) filter = "all";
+    // The picked item's row is always in the list: a filter that hides it gives way to All.
+    const listed = reports.some((entry) => entry.id === itemId) ? showsReports(filter)
+      : itemId === null || !items.some((entry) => entry.id === itemId) || matchesFilter(filter, itemId, decided, stale);
+    if (!listed) filter = "all";
     if (picked !== itemId) {
       readFailure = null;
       actionFailure = null;
@@ -307,7 +313,7 @@
 {#if review.request.visuals?.length}
   <RoadmapBand {review} {selected} onpick={(itemId) => pick(itemId, true)} />
 {/if}
-{#if reports.length && !standalone}<ReportStrip {reports} {receipts} {selected} onpick={pickReport} />{/if}
+{#if reports.length && !standalone}<ReportStrip {reports} {receipts} {selected} bundle={review.request.bundle} openDecisions={openDecisionsByReport(review)} onpick={pickReport} />{/if}
 <div class="split" class:standalone>
   {#if !standalone}
     <div class="listpane">
@@ -341,6 +347,7 @@
           items={review.request.items}
           reviewId={navigation ? review.request.reviewId : undefined}
           bundle={review.request.bundle}
+          {standalone}
           {back}
           navigate={(link, from) => void follow(link, from)}
           {decisionControls}
