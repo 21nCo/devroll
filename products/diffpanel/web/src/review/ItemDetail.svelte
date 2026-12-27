@@ -138,7 +138,7 @@
   {/if}
 
   <!-- The decision bar below stays in view while the evidence scrolls. -->
-  <div class="evidence"><EvidenceList evidence={item.evidence ?? []} {repository} /></div>
+  <div class="evidence"><EvidenceList evidence={item.evidence ?? []} {repository} switcher="tabs" /></div>
 
   <footer>
     {#if decision?.basis === "stale"}

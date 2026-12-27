@@ -43,7 +43,7 @@ importers:
         version: 8.70.1(eslint@10.11.0(jiti@2.7.0)(supports-color@7.2.0))(supports-color@7.2.0)(typescript@5.9.3)
       vitest:
         specifier: ^3.2.4
-        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1)(supports-color@7.2.0)(tsx@4.23.11)
+        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(supports-color@7.2.0)(tsx@4.23.11)
 
   packages/devroll:
     devDependencies:
@@ -55,7 +55,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^3.2.4
-        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1)(supports-color@7.2.0)(tsx@4.23.11)
+        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(supports-color@7.2.0)(tsx@4.23.11)
 
   packages/front-door-launcher:
     devDependencies:
@@ -73,7 +73,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^3.2.4
-        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1)(supports-color@7.2.0)(tsx@4.23.11)
+        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(supports-color@7.2.0)(tsx@4.23.11)
 
   packages/local-daemon:
     dependencies:
@@ -92,7 +92,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.11
-        version: 4.1.12(@types/node@22.20.1)(jsdom@29.1.1)(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
+        version: 4.1.12(@types/node@22.20.1)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
 
   products/diffpanel/cli:
     dependencies:
@@ -156,7 +156,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^3.2.4
-        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1)(supports-color@7.2.0)(tsx@4.23.11)
+        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(supports-color@7.2.0)(tsx@4.23.11)
 
   products/diffpanel/core:
     dependencies:
@@ -181,7 +181,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^3.2.4
-        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1)(supports-color@7.2.0)(tsx@4.23.11)
+        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(supports-color@7.2.0)(tsx@4.23.11)
 
   products/diffpanel/generation:
     dependencies:
@@ -197,7 +197,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^3.2.4
-        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1)(supports-color@7.2.0)(tsx@4.23.11)
+        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(supports-color@7.2.0)(tsx@4.23.11)
 
   products/diffpanel/git:
     dependencies:
@@ -216,7 +216,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^3.2.4
-        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1)(supports-color@7.2.0)(tsx@4.23.11)
+        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(supports-color@7.2.0)(tsx@4.23.11)
 
   products/diffpanel/presentation:
     dependencies:
@@ -232,7 +232,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^3.2.4
-        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1)(supports-color@7.2.0)(tsx@4.23.11)
+        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(supports-color@7.2.0)(tsx@4.23.11)
 
   products/diffpanel/storage:
     dependencies:
@@ -247,7 +247,7 @@ importers:
         version: link:../git
       '@superfunctions/db':
         specifier: 0.4.0
-        version: 0.4.0(drizzle-orm@0.45.4(@types/better-sqlite3@7.6.13)(better-sqlite3@12.11.1)(kysely@0.29.9))(kysely@0.29.9)(vitest@3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1)(supports-color@7.2.0)(tsx@4.23.11))
+        version: 0.4.0(drizzle-orm@0.45.4(@types/better-sqlite3@7.6.13)(better-sqlite3@12.11.1)(kysely@0.29.9))(kysely@0.29.9)(vitest@3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(supports-color@7.2.0)(tsx@4.23.11))
       better-sqlite3:
         specifier: ^12.2.0
         version: 12.11.1
@@ -281,7 +281,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^3.2.4
-        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1)(supports-color@7.2.0)(tsx@4.23.11)
+        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(supports-color@7.2.0)(tsx@4.23.11)
 
   products/diffpanel/vscode:
     dependencies:
@@ -333,7 +333,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^3.2.4
-        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1)(supports-color@7.2.0)(tsx@4.23.11)
+        version: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(supports-color@7.2.0)(tsx@4.23.11)
 
   products/diffpanel/web:
     devDependencies:
@@ -351,13 +351,16 @@ importers:
         version: 10.4.2
       '@testing-library/svelte':
         specifier: ^5.4.2
-        version: 5.4.2(svelte@5.57.3(@typescript-eslint/types@8.70.1))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))(vitest@4.1.12(@types/node@22.20.1)(jsdom@29.1.1)(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11)))
+        version: 5.4.2(svelte@5.57.3(@typescript-eslint/types@8.70.1))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))(vitest@4.1.12(@types/node@22.20.1)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11)))
+      '@uifn/components-svelte':
+        specifier: 0.0.33
+        version: 0.0.33(svelte@5.57.3(@typescript-eslint/types@8.70.1))
       diffpanel:
         specifier: workspace:*
         version: link:../core
       jsdom:
         specifier: ^29.1.1
-        version: 29.1.1
+        version: 29.1.1(@noble/hashes@1.8.0)
       svelte:
         specifier: 5.57.3
         version: 5.57.3(@typescript-eslint/types@8.70.1)
@@ -372,7 +375,7 @@ importers:
         version: 7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11)
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@types/node@22.20.1)(jsdom@29.1.1)(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
+        version: 4.1.12(@types/node@22.20.1)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
 
   products/iterbar/bar:
     dependencies:
@@ -409,7 +412,7 @@ importers:
         version: 0.27.7
       jsdom:
         specifier: ^27.4.0
-        version: 27.4.0(supports-color@7.2.0)
+        version: 27.4.0(@noble/hashes@1.8.0)(supports-color@7.2.0)
       modern-screenshot:
         specifier: 4.7.0
         version: 4.7.0(patch_hash=0dbcd8d2c1e960ad22c0bf056e8b497020f5efe0ddea2074f21c8f6cae667575)
@@ -421,7 +424,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.11
-        version: 4.1.12(@types/node@22.20.1)(jsdom@27.4.0(supports-color@7.2.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
+        version: 4.1.12(@types/node@22.20.1)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@7.2.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
 
   products/iterbar/bare:
     dependencies:
@@ -446,7 +449,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.11
-        version: 4.1.12(@types/node@22.20.1)(jsdom@29.1.1)(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
+        version: 4.1.12(@types/node@22.20.1)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
 
   products/iterbar/cli:
     dependencies:
@@ -480,7 +483,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.11
-        version: 4.1.12(@types/node@22.20.1)(jsdom@29.1.1)(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
+        version: 4.1.12(@types/node@22.20.1)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
 
   products/iterbar/controls:
     dependencies:
@@ -493,7 +496,7 @@ importers:
     devDependencies:
       jsdom:
         specifier: ^27.4.0
-        version: 27.4.0(supports-color@7.2.0)
+        version: 27.4.0(@noble/hashes@1.8.0)(supports-color@7.2.0)
       tsup:
         specifier: ^8.5.0
         version: 8.5.1(jiti@2.7.0)(postcss@8.5.26)(supports-color@7.2.0)(tsx@4.23.11)(typescript@5.9.3)
@@ -502,7 +505,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.11
-        version: 4.1.12(@types/node@22.20.1)(jsdom@27.4.0(supports-color@7.2.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
+        version: 4.1.12(@types/node@22.20.1)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@7.2.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
 
   products/iterbar/core:
     dependencies:
@@ -521,7 +524,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.11
-        version: 4.1.12(@types/node@22.20.1)(jsdom@29.1.1)(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
+        version: 4.1.12(@types/node@22.20.1)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
 
   products/iterbar/examples/e2e:
     devDependencies:
@@ -644,7 +647,7 @@ importers:
         version: 0.27.7
       jsdom:
         specifier: ^27.4.0
-        version: 27.4.0(supports-color@7.2.0)
+        version: 27.4.0(@noble/hashes@1.8.0)(supports-color@7.2.0)
       react:
         specifier: ^19.1.0
         version: 19.2.8
@@ -659,7 +662,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.11
-        version: 4.1.12(@types/node@22.20.1)(jsdom@27.4.0(supports-color@7.2.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
+        version: 4.1.12(@types/node@22.20.1)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@7.2.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
 
   products/iterbar/svelte:
     dependencies:
@@ -681,7 +684,7 @@ importers:
         version: 10.4.2
       '@testing-library/svelte':
         specifier: ^5.4.2
-        version: 5.4.2(svelte@5.57.3(@typescript-eslint/types@8.70.1))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))(vitest@4.1.12(@types/node@22.20.1)(jsdom@27.4.0(supports-color@7.2.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11)))
+        version: 5.4.2(svelte@5.57.3(@typescript-eslint/types@8.70.1))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))(vitest@4.1.12(@types/node@22.20.1)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@7.2.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11)))
       '@types/node':
         specifier: ^22.20.1
         version: 22.20.1
@@ -690,7 +693,7 @@ importers:
         version: 0.27.7
       jsdom:
         specifier: ^27.4.0
-        version: 27.4.0(supports-color@7.2.0)
+        version: 27.4.0(@noble/hashes@1.8.0)(supports-color@7.2.0)
       svelte:
         specifier: ^5.57.3
         version: 5.57.3(@typescript-eslint/types@8.70.1)
@@ -705,7 +708,7 @@ importers:
         version: 7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11)
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@types/node@22.20.1)(jsdom@27.4.0(supports-color@7.2.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
+        version: 4.1.12(@types/node@22.20.1)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@7.2.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
 
   products/iterbar/variants:
     dependencies:
@@ -721,7 +724,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.11
-        version: 4.1.12(@types/node@22.20.1)(jsdom@29.1.1)(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
+        version: 4.1.12(@types/node@22.20.1)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
 
   products/iterbar/vite:
     dependencies:
@@ -779,7 +782,7 @@ importers:
         version: 7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11)
       vitest:
         specifier: ^4.1.11
-        version: 4.1.12(@types/node@22.20.1)(jsdom@29.1.1)(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
+        version: 4.1.12(@types/node@22.20.1)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
 
 packages:
 
@@ -1477,6 +1480,15 @@ packages:
       '@noble/hashes':
         optional: true
 
+  '@floating-ui/core@1.8.1':
+    resolution: {integrity: sha512-ICELHXRERaMRzWhB8/3NbOyS+2C/bCmb1xblaZnXoI8Uv5L1vRLtw7ZHKKWC3OXstsWfBxQQRYFWnJbE4pR1lA==}
+
+  '@floating-ui/dom@1.8.1':
+    resolution: {integrity: sha512-KNnegGZCJPfvsRRI8EdkX2iV2VLeUgpRg2H7kN4a7YlYLHP1bT3KtN9PDMVdHRbKVSNiZTtyo+fLuVWFJ+RvxQ==}
+
+  '@floating-ui/utils@0.2.13':
+    resolution: {integrity: sha512-5dSoJ3TQsGLtUbvINWs/cpQv8VIzMF7s3axJYsYdhE7D8CFVwT60c3RTEuXZVCmwlIp36dqaeBQ5mvy4c0A2jg==}
+
   '@hono/node-server@2.1.6':
     resolution: {integrity: sha512-p/KH9MnfNcsm3sR6x4lNgm5j+QN4Et8srKredl9DZfXiyZ1UQ3aQ2YVpFLbqktYN5JI+DB+VZFKM2PqE5hLKjQ==}
     engines: {node: '>=20'}
@@ -1562,6 +1574,10 @@ packages:
     cpu: [x64]
     os: [linux]
     libc: [glibc]
+
+  '@noble/hashes@1.8.0':
+    resolution: {integrity: sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A==}
+    engines: {node: ^14.21.3 || >=16}
 
   '@nodelib/fs.scandir@2.1.5':
     resolution: {integrity: sha512-vq24Bq3ym5HEQm2NKCr3yXDwjc7vTsEThRDnkp2DK9p1uqLR+DHurm/NOTo0KG7HYHU7eppKZj3MyqYuMBf62g==}
@@ -2195,6 +2211,47 @@ packages:
   '@typespec/ts-http-runtime@0.3.8':
     resolution: {integrity: sha512-bLMpVcWZNzq6lYOybwFwOAR1IXKcHnhUNqYeHjl1bET/qE3jFPFH+p8Wrh3rU4xwdnifPxmKNESBYnvnmc75aA==}
     engines: {node: '>=22.0.0'}
+
+  '@uifn/adapter-kit@0.0.32':
+    resolution: {integrity: sha512-kg8uM5n+jK5HFQMN0fBAthZMMBcyUpLxLunMEAmxxn9TNenNVE7qr3Kaf86coqA0ohX9VC4HEklmb4/QrG7WDw==}
+    engines: {node: '>=20 <25'}
+
+  '@uifn/components-svelte@0.0.33':
+    resolution: {integrity: sha512-q8JuNUK2Ni0ze8+4DxAq5t5FRchUPrx/GaGLUk4VbeBe0pJKSfFz0lIPeZvtSpIoNtHN5s0gV53Uq2Zj8+pXHg==}
+    engines: {node: '>=20 <23'}
+    peerDependencies:
+      svelte: '>=5.20.0 <6'
+
+  '@uifn/components@0.0.23':
+    resolution: {integrity: sha512-M+gAl6x1X1pzHxLELbLMXuQR+IJmzseOpnw/T98dItBHJW0OzPpkaVEJqcBo8rJzsbptby6brWIYTYQ56pIAEQ==}
+    engines: {node: '>=18 <23'}
+
+  '@uifn/core@0.0.33':
+    resolution: {integrity: sha512-6KDPyv+GRJxeUrChfXvH9sPVIVs4WxKvfz5DjrvfIm1zJigRy5HtYL6udPyhmUOUBR0UUNVi7xVK355IVYqaNQ==}
+    engines: {node: '>=20 <25'}
+
+  '@uifn/dom@0.0.32':
+    resolution: {integrity: sha512-QJMc4LWYme1GICsfWzu5rHO2j7mZSGt3LBoVnSdQbEqBikSuGObqB7g39LdtAVbryB/dEJHytwaWP45q4nrKFA==}
+    engines: {node: '>=20 <25'}
+
+  '@uifn/recipes@0.0.15':
+    resolution: {integrity: sha512-UbLMxwX2uIX6/9ScaIvd5LJWUczldi2B/UrVYSHV2W8+/7yEDKb2yS1Wk3jwme8bbM833my5Q+TSH64MJeF/yg==}
+    engines: {node: '>=18 <23'}
+
+  '@uifn/svelte@0.0.34':
+    resolution: {integrity: sha512-LToEECryFZJ0Z1fzoFFiJ+3ejdPVOTBpvrw3/eDIUBzJravlL1WFFoMJJjgI8mow33wCje+1wvf11rxNphljPQ==}
+    engines: {node: '>=20 <25'}
+    peerDependencies:
+      svelte: '>=5.20.0 <6'
+
+  '@uifn/theme@0.0.14':
+    resolution: {integrity: sha512-27wmEWNmkZkRqBD1PMGfXLYqm96C5iPEitPRHnziZvMaYu5ssvMcUhMvMlFqJ+j8pOfR1jNHbR7CELaCW1k5kQ==}
+    engines: {node: '>=18 <23'}
+
+  '@uifn/tokens@0.0.8':
+    resolution: {integrity: sha512-9MiRyvr30otVgNyoMSV3y0BlWu97BVZ4ILNqWzEOGwEBLmY+xHusmFPLMGqsKN0P3uzWa57T+VCvIfFvkmyN3A==}
+    engines: {node: '>=18 <23'}
+    hasBin: true
 
   '@upsetjs/venn.js@2.0.0':
     resolution: {integrity: sha512-WbBhLrooyePuQ1VZxrJjtLvTc4NVfpOyKx0sKqioq9bX1C1m7Jgykkn8gLrtwumBioXIqam8DLxp88Adbue6Hw==}
@@ -4019,6 +4076,9 @@ packages:
     resolution: {integrity: sha512-+Owyggi9IxT1ePKGafcI87ubSmxol6smwJ+RAHDQlx9+9cPwFWDiKFFCPuWhr9ignlGpZ9vDQLw67N4dcTVFEA==}
     engines: {node: '>=20'}
 
+  qrcode-generator@2.0.4:
+    resolution: {integrity: sha512-mZSiP6RnbHl4xL2Ap5HfkjLnmxfKcPWpWe/c+5XxCuetEenqmNFf1FH/ftXPCtFG5/TDobjsjz6sSNL0Sr8Z9g==}
+
   qs@6.17.1:
     resolution: {integrity: sha512-jd3COkaKVgGUW+ZHyEHCG9bH7RoaaiWuMgzsIBjUMVjLAaWGWpoUAVwljVvBHxRu/2qEHnadLGZrkutYUBPQJA==}
     engines: {node: '>=0.6'}
@@ -4325,6 +4385,9 @@ packages:
   symbol-tree@3.2.4:
     resolution: {integrity: sha512-9QNk5KwDF+Bvz+PyObkmSYjI5ksVUYtjW7AU22r2NKcfLJcXp96hkDWU3+XndOsUb+AQ9QhfzfCT2O+CNWT5Tw==}
 
+  tabbable@6.5.3:
+    resolution: {integrity: sha512-j4SIctxVKG30ZFqT+NETm1f6NS5fiE6WGCXvwvwnUTKB1GptoRzY1oHbBroG2B7aAalbCOVwXZouUXqgbwnEAQ==}
+
   table@6.9.0:
     resolution: {integrity: sha512-9kY+CygyYM6j02t5YFHbNz2FN5QmYGv9zAjVp4lCDjlCw7amdckXlEt/bjMhUIfj4ThGRE4gCUH5+yGnNuPo5A==}
     engines: {node: '>=10.0.0'}
@@ -4544,6 +4607,10 @@ packages:
 
   util-deprecate@1.0.2:
     resolution: {integrity: sha512-EPD5q1uXyFxJpCrLnCc1nHnq3gOa6DZBocAIiI2TaSCA7VCJ1UJDMagCzIkXNsUYfD1daK//LTEQ8xiIbrHtcw==}
+
+  uuid@11.1.1:
+    resolution: {integrity: sha512-vIYxrBCC/N/K+Js3qSN88go7kIfNPssr/hHCesKCQNAjmgvYS2oqr69kIufEG+O4+PfezOH4EbIeHCfFov8ZgQ==}
+    hasBin: true
 
   uuid@14.0.2:
     resolution: {integrity: sha512-xZe/16rV4aa+HGSOCiY2YeLT1OybRLrrkL/Rqaq7p7GMVXjFh+6wN4oMYgjFmnSnhY8t6Xpdl2l9qmnHYuMHwQ==}
@@ -5485,7 +5552,20 @@ snapshots:
       '@eslint/core': 1.2.1
       levn: 0.4.1
 
-  '@exodus/bytes@1.16.0': {}
+  '@exodus/bytes@1.16.0(@noble/hashes@1.8.0)':
+    optionalDependencies:
+      '@noble/hashes': 1.8.0
+
+  '@floating-ui/core@1.8.1':
+    dependencies:
+      '@floating-ui/utils': 0.2.13
+
+  '@floating-ui/dom@1.8.1':
+    dependencies:
+      '@floating-ui/core': 1.8.1
+      '@floating-ui/utils': 0.2.13
+
+  '@floating-ui/utils@0.2.13': {}
 
   '@hono/node-server@2.1.6(hono@4.13.16)':
     dependencies:
@@ -5588,6 +5668,8 @@ snapshots:
 
   '@napi-rs/lzma-linux-x64-gnu@1.5.1':
     optional: true
+
+  '@noble/hashes@1.8.0': {}
 
   '@nodelib/fs.scandir@2.1.5':
     dependencies:
@@ -5803,7 +5885,7 @@ snapshots:
 
   '@superfunctions/config@0.0.2': {}
 
-  '@superfunctions/db@0.4.0(drizzle-orm@0.45.4(@types/better-sqlite3@7.6.13)(better-sqlite3@12.11.1)(kysely@0.29.9))(kysely@0.29.9)(vitest@3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1)(supports-color@7.2.0)(tsx@4.23.11))':
+  '@superfunctions/db@0.4.0(drizzle-orm@0.45.4(@types/better-sqlite3@7.6.13)(better-sqlite3@12.11.1)(kysely@0.29.9))(kysely@0.29.9)(vitest@3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(supports-color@7.2.0)(tsx@4.23.11))':
     dependencies:
       '@aws-sdk/client-dynamodb': 3.1188.0
       '@aws-sdk/lib-dynamodb': 3.1188.0(@aws-sdk/client-dynamodb@3.1188.0)
@@ -5811,7 +5893,7 @@ snapshots:
       drizzle-orm: 0.45.4(@types/better-sqlite3@7.6.13)(better-sqlite3@12.11.1)(kysely@0.29.9)
     optionalDependencies:
       kysely: 0.29.9
-      vitest: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1)(supports-color@7.2.0)(tsx@4.23.11)
+      vitest: 3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(supports-color@7.2.0)(tsx@4.23.11)
 
   '@superfunctions/http@0.3.1':
     dependencies:
@@ -5914,23 +5996,23 @@ snapshots:
     dependencies:
       svelte: 5.57.3(@typescript-eslint/types@8.70.1)
 
-  '@testing-library/svelte@5.4.2(svelte@5.57.3(@typescript-eslint/types@8.70.1))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))(vitest@4.1.12(@types/node@22.20.1)(jsdom@27.4.0(supports-color@7.2.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11)))':
+  '@testing-library/svelte@5.4.2(svelte@5.57.3(@typescript-eslint/types@8.70.1))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))(vitest@4.1.12(@types/node@22.20.1)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@7.2.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11)))':
     dependencies:
       '@testing-library/dom': 10.4.2
       '@testing-library/svelte-core': 1.1.3(svelte@5.57.3(@typescript-eslint/types@8.70.1))
       svelte: 5.57.3(@typescript-eslint/types@8.70.1)
     optionalDependencies:
       vite: 7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11)
-      vitest: 4.1.12(@types/node@22.20.1)(jsdom@27.4.0(supports-color@7.2.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
+      vitest: 4.1.12(@types/node@22.20.1)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@7.2.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
 
-  '@testing-library/svelte@5.4.2(svelte@5.57.3(@typescript-eslint/types@8.70.1))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))(vitest@4.1.12(@types/node@22.20.1)(jsdom@29.1.1)(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11)))':
+  '@testing-library/svelte@5.4.2(svelte@5.57.3(@typescript-eslint/types@8.70.1))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))(vitest@4.1.12(@types/node@22.20.1)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11)))':
     dependencies:
       '@testing-library/dom': 10.4.2
       '@testing-library/svelte-core': 1.1.3(svelte@5.57.3(@typescript-eslint/types@8.70.1))
       svelte: 5.57.3(@typescript-eslint/types@8.70.1)
     optionalDependencies:
       vite: 7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11)
-      vitest: 4.1.12(@types/node@22.20.1)(jsdom@29.1.1)(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
+      vitest: 4.1.12(@types/node@22.20.1)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
 
   '@textlint/ast-node-types@15.8.0': {}
 
@@ -6266,6 +6348,54 @@ snapshots:
       tslib: 2.8.1
     transitivePeerDependencies:
       - supports-color
+
+  '@uifn/adapter-kit@0.0.32':
+    dependencies:
+      '@uifn/core': 0.0.33
+
+  '@uifn/components-svelte@0.0.33(svelte@5.57.3(@typescript-eslint/types@8.70.1))':
+    dependencies:
+      '@uifn/components': 0.0.23
+      '@uifn/recipes': 0.0.15
+      '@uifn/svelte': 0.0.34(svelte@5.57.3(@typescript-eslint/types@8.70.1))
+      svelte: 5.57.3(@typescript-eslint/types@8.70.1)
+
+  '@uifn/components@0.0.23':
+    dependencies:
+      '@uifn/recipes': 0.0.15
+      '@uifn/theme': 0.0.14
+      '@uifn/tokens': 0.0.8
+
+  '@uifn/core@0.0.33':
+    dependencies:
+      qrcode-generator: 2.0.4
+
+  '@uifn/dom@0.0.32':
+    dependencies:
+      '@floating-ui/dom': 1.8.1
+      '@uifn/core': 0.0.33
+      tabbable: 6.5.3
+
+  '@uifn/recipes@0.0.15':
+    dependencies:
+      '@uifn/theme': 0.0.14
+      '@uifn/tokens': 0.0.8
+
+  '@uifn/svelte@0.0.34(svelte@5.57.3(@typescript-eslint/types@8.70.1))':
+    dependencies:
+      '@uifn/adapter-kit': 0.0.32
+      '@uifn/core': 0.0.33
+      '@uifn/dom': 0.0.32
+      svelte: 5.57.3(@typescript-eslint/types@8.70.1)
+
+  '@uifn/theme@0.0.14':
+    dependencies:
+      '@noble/hashes': 1.8.0
+      '@uifn/tokens': 0.0.8
+      css-tree: 3.2.1
+      uuid: 11.1.1
+
+  '@uifn/tokens@0.0.8': {}
 
   '@upsetjs/venn.js@2.0.0':
     optionalDependencies:
@@ -6947,10 +7077,10 @@ snapshots:
       whatwg-mimetype: 5.0.0
       whatwg-url: 15.1.0
 
-  data-urls@7.0.0:
+  data-urls@7.0.0(@noble/hashes@1.8.0):
     dependencies:
       whatwg-mimetype: 5.0.0
-      whatwg-url: 16.0.1
+      whatwg-url: 16.0.1(@noble/hashes@1.8.0)
     transitivePeerDependencies:
       - '@noble/hashes'
 
@@ -7467,9 +7597,9 @@ snapshots:
     dependencies:
       lru-cache: 10.4.3
 
-  html-encoding-sniffer@6.0.0:
+  html-encoding-sniffer@6.0.0(@noble/hashes@1.8.0):
     dependencies:
-      '@exodus/bytes': 1.16.0
+      '@exodus/bytes': 1.16.0(@noble/hashes@1.8.0)
     transitivePeerDependencies:
       - '@noble/hashes'
 
@@ -7588,15 +7718,15 @@ snapshots:
     dependencies:
       argparse: 2.0.1
 
-  jsdom@27.4.0(supports-color@7.2.0):
+  jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@7.2.0):
     dependencies:
       '@acemir/cssom': 0.9.32
       '@asamuzakjp/dom-selector': 6.8.1
-      '@exodus/bytes': 1.16.0
+      '@exodus/bytes': 1.16.0(@noble/hashes@1.8.0)
       cssstyle: 5.3.7
       data-urls: 6.0.1
       decimal.js: 10.6.0
-      html-encoding-sniffer: 6.0.0
+      html-encoding-sniffer: 6.0.0(@noble/hashes@1.8.0)
       http-proxy-agent: 7.0.2(supports-color@7.2.0)
       https-proxy-agent: 7.0.6(supports-color@7.2.0)
       is-potential-custom-element-name: 1.0.1
@@ -7616,17 +7746,17 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  jsdom@29.1.1:
+  jsdom@29.1.1(@noble/hashes@1.8.0):
     dependencies:
       '@asamuzakjp/css-color': 5.1.11
       '@asamuzakjp/dom-selector': 7.1.1
       '@bramus/specificity': 2.4.6
       '@csstools/css-syntax-patches-for-csstree': 1.1.16(css-tree@3.2.1)
-      '@exodus/bytes': 1.16.0
+      '@exodus/bytes': 1.16.0(@noble/hashes@1.8.0)
       css-tree: 3.2.1
-      data-urls: 7.0.0
+      data-urls: 7.0.0(@noble/hashes@1.8.0)
       decimal.js: 10.6.0
-      html-encoding-sniffer: 6.0.0
+      html-encoding-sniffer: 6.0.0(@noble/hashes@1.8.0)
       is-potential-custom-element-name: 1.0.1
       lru-cache: 11.5.2
       parse5: 8.1.0
@@ -7637,7 +7767,7 @@ snapshots:
       w3c-xmlserializer: 5.0.0
       webidl-conversions: 8.0.1
       whatwg-mimetype: 5.0.0
-      whatwg-url: 16.0.1
+      whatwg-url: 16.0.1(@noble/hashes@1.8.0)
       xml-name-validator: 5.0.0
     transitivePeerDependencies:
       - '@noble/hashes'
@@ -8109,6 +8239,8 @@ snapshots:
     dependencies:
       hookified: 2.2.0
 
+  qrcode-generator@2.0.4: {}
+
   qs@6.17.1:
     dependencies:
       es-define-property: 1.0.1
@@ -8495,6 +8627,8 @@ snapshots:
 
   symbol-tree@3.2.4: {}
 
+  tabbable@6.5.3: {}
+
   table@6.9.0:
     dependencies:
       ajv: 8.20.0
@@ -8704,6 +8838,8 @@ snapshots:
 
   util-deprecate@1.0.2: {}
 
+  uuid@11.1.1: {}
+
   uuid@14.0.2: {}
 
   validate-npm-package-license@3.0.4:
@@ -8754,7 +8890,7 @@ snapshots:
     optionalDependencies:
       vite: 7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11)
 
-  vitest@3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1)(supports-color@7.2.0)(tsx@4.23.11):
+  vitest@3.2.7(@types/node@22.20.1)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(supports-color@7.2.0)(tsx@4.23.11):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/expect': 3.2.7
@@ -8781,7 +8917,7 @@ snapshots:
       why-is-node-running: 2.3.0
     optionalDependencies:
       '@types/node': 22.20.1
-      jsdom: 29.1.1
+      jsdom: 29.1.1(@noble/hashes@1.8.0)
     transitivePeerDependencies:
       - jiti
       - less
@@ -8796,7 +8932,7 @@ snapshots:
       - tsx
       - yaml
 
-  vitest@4.1.12(@types/node@22.20.1)(jsdom@27.4.0(supports-color@7.2.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11)):
+  vitest@4.1.12(@types/node@22.20.1)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@7.2.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11)):
     dependencies:
       '@vitest/expect': 4.1.12
       '@vitest/mocker': 4.1.12(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
@@ -8820,11 +8956,11 @@ snapshots:
       why-is-node-running: 2.3.0
     optionalDependencies:
       '@types/node': 22.20.1
-      jsdom: 27.4.0(supports-color@7.2.0)
+      jsdom: 27.4.0(@noble/hashes@1.8.0)(supports-color@7.2.0)
     transitivePeerDependencies:
       - msw
 
-  vitest@4.1.12(@types/node@22.20.1)(jsdom@29.1.1)(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11)):
+  vitest@4.1.12(@types/node@22.20.1)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11)):
     dependencies:
       '@vitest/expect': 4.1.12
       '@vitest/mocker': 4.1.12(vite@7.3.8(@types/node@22.20.1)(jiti@2.7.0)(tsx@4.23.11))
@@ -8848,7 +8984,7 @@ snapshots:
       why-is-node-running: 2.3.0
     optionalDependencies:
       '@types/node': 22.20.1
-      jsdom: 29.1.1
+      jsdom: 29.1.1(@noble/hashes@1.8.0)
     transitivePeerDependencies:
       - msw
 
@@ -8873,9 +9009,9 @@ snapshots:
       tr46: 6.0.0
       webidl-conversions: 8.0.1
 
-  whatwg-url@16.0.1:
+  whatwg-url@16.0.1(@noble/hashes@1.8.0):
     dependencies:
-      '@exodus/bytes': 1.16.0
+      '@exodus/bytes': 1.16.0(@noble/hashes@1.8.0)
       tr46: 6.0.0
       webidl-conversions: 8.0.1
     transitivePeerDependencies:
