@@ -60,10 +60,14 @@ function failure(error: IterbarToolError): CallToolResult {
 }
 
 /** Runs a tool body, turning every failure into a typed tool error; unexpected ones are also reported. */
-export async function run(context: ToolContext, body: () => Promise<CallToolResult>): Promise<CallToolResult> {
+export async function run(
+  context: ToolContext, body: () => Promise<CallToolResult>, signal?: AbortSignal,
+): Promise<CallToolResult> {
   try {
+    signal?.throwIfAborted();
     return await body();
   } catch (error) {
+    if (signal?.aborted) return failure(new IterbarToolError("internal", "The tool call was cancelled"));
     if (error instanceof IterbarToolError) return failure(error);
     context.onError(error);
     return failure(new IterbarToolError("internal", `Unexpected error: ${error instanceof Error ? error.message : String(error)}`));
@@ -104,7 +108,8 @@ export const HANDLED_EVENT_RULE =
   "Events are delivered at least once: after a very large burst, or when a wait's timeout cuts its cursor upkeep " +
   "short, an event you already got can come back. A created event is identified by its feedbackId and a user_reply " +
   "event by its replyId: remember the ones you have handled (a user reply you read and answered counts) and skip an " +
-  "event you already handled. Any other event is new, including a user reply that arrived while you were working, " +
+  "event you already handled or that the stored backlog shows is acknowledged. Look for pending events, " +
+  "including a user reply that arrived while you were working, " +
   "even when your own reply now comes after it.";
 
 /**
@@ -112,19 +117,22 @@ export const HANDLED_EVENT_RULE =
  * user reply leaves a thread's status as it was, and who wrote a thread's last reply does not show whether an earlier
  * user reply was read: a user can reply on a resolved thread, or between the agent's get_feedback and its reply, and
  * the session can end before a cursor call returns that reply. So a session starts by checking the replies of every
- * listed item, whatever its status, re-reads a thread right before finishing it, and makes one more unfiltered cursor
- * call and checks the unacknowledged list before it stops. Shared by the server instructions and tool descriptions.
+ * listed item, using stored acknowledgement to decide which events still need handling. It re-reads a thread right
+ * before finishing it and checks for pending work before stopping. Shared by the server and tool descriptions.
  */
 export const SESSION_RULE =
   "A listing without a cursor counts everything sent before it as seen, so at the start of a session check every " +
-  "item it returns, whatever its status, resolved and done ones included, using the replies each item carries: " +
-  "handle open and working items, and answer any user reply that no later agent reply answers, judged by what the " +
+  "item it returns, whatever its status, resolved and done ones included, using the replies each item carries. " +
+  "Call list_unacknowledged_feedback at startup and after a poll reports pending keys. Use its pendingKeys to " +
+  "decide what still needs handling, even if an event was returned by a cursor poll or the thread is still open. " +
+  "Resume your own unfinished working items separately. Among pending events, handle new feedback and answer " +
+  "any user reply that no later agent reply answers, judged by what the " +
   "replies say, not by who wrote last. Such a reply on a resolved or done thread reopens it: set_status working and " +
   "handle it like new feedback, except on a winner pick (a choose_variant item, or a comment get_slot_picks lists " +
   "as a pick), which a reply never reopens: answer it through get_slot_picks and the skill's collapse steps. For that check, call get_feedback only when you need an item's detail, with " +
   "includeAttachments: false unless you need its screenshot or evidence. Right before you reply and set a thread " +
   "done or needs-info, read it again with get_feedback so your reply covers every user reply in it. Before you stop, " +
-  "call list_feedback without filters and with your latest cursor once more, and handle what it returns. " +
+  "call list_feedback without filters and with your latest cursor once more. " +
   "Before you stop, list_unacknowledged_feedback must return an empty items list. Read and handle its pending events " +
   "even if your cursor is past them. Use acknowledge_feedback for a thread you have read and handled that needs no reply or status change.";
 
@@ -193,8 +201,8 @@ export function registerTools(context: ToolContext): void {
       "with its thread of replies, status and attachment references. Filters are optional. Also returns a cursor for " +
       "wait_for_feedback. Pass your latest cursor in: without filters, the result says what is new since that cursor " +
       "and the cursor moves past it; with filters, your cursor comes back unchanged, so nothing the filters hid is " +
-      "skipped, but the items it shows come back too: take work only from an unfiltered listing (or a wait) and use " +
-      "filters to look things up. An unfiltered listing also returns controlRuns: the latest dev control runs agents made " +
+      "skipped, but the items it shows come back too. Use filters to look things up and the unacknowledged list to " +
+      "find pending work. An unfiltered listing also returns controlRuns: the latest dev control runs agents made " +
       "with run_control (oldest first, large values truncated), history to read, never work to handle, and " +
       "unacknowledged, the number of pending event keys across all threads. " + SESSION_RULE + " " + HANDLED_EVENT_RULE,
     inputSchema: {
@@ -257,13 +265,17 @@ export function registerTools(context: ToolContext): void {
       "user replies on done threads. Each item carries pendingKeys. This lookup leaves delivery and your cursor " +
       "unchanged. Before you stop, this tool must return an empty items list. An older daemon returns daemon_outdated.",
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, ({ signal }) => run(context, async () => {
-    const listed = await client.listFeedback({}, signal, DELIVERY_STATE_FEATURES);
-    const items = listed.map((item) => ({ ...item, pendingKeys: pendingEventKeys(item) }))
-      .filter((item) => item.pendingKeys.length > 0);
-    if (!signal.aborted) marks.show(items);
-    return success({ items });
-  }));
+  }, ({ signal }) => {
+    const ended = AbortSignal.any([signal, context.closing]);
+    return run(context, async () => {
+      const listed = await client.listFeedback({}, ended, DELIVERY_STATE_FEATURES);
+      const items = listed.map((item) => ({ ...item, pendingKeys: pendingEventKeys(item) }))
+        .filter((item) => item.pendingKeys.length > 0);
+      ended.throwIfAborted();
+      marks.show(items);
+      return success({ items });
+    }, ended);
+  });
 
   server.registerTool("acknowledge_feedback", {
     title: "Acknowledge Iterbar feedback",
@@ -274,9 +286,10 @@ export function registerTools(context: ToolContext): void {
       "An older daemon returns daemon_outdated and changes nothing.",
     inputSchema: { feedbackId },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, (input, { signal }) => run(context, async () => {
-    return success({ events: await marks.acknowledgeFeedback(input.feedbackId, signal) });
-  }));
+  }, (input, { signal }) => {
+    const ended = AbortSignal.any([signal, context.closing]);
+    return run(context, async () => success({ events: await marks.acknowledgeFeedback(input.feedbackId, ended) }), ended);
+  });
 
   server.registerTool("get_feedback", {
     title: "Read Iterbar feedback",
@@ -529,7 +542,8 @@ export function registerTools(context: ToolContext): void {
     // needs a full listing, which leaves the cursor and delivery unchanged.
     const finishTime = AbortSignal.timeout(Math.min(Math.max(deadline - Date.now(), MIN_WAIT_REQUEST_MS), DAEMON_REQUEST_TIMEOUT_MS));
     const listed = await client.listFeedback({}, AbortSignal.any([ended, finishTime])).catch((error: unknown) => {
-      const failure = finishTime.aborted && !ended.aborted
+      if (ended.aborted) throw new IterbarToolError("internal", "The wait was cancelled");
+      const failure = finishTime.aborted
         ? daemonUnavailable("The Iterbar daemon did not return the acknowledgement count in time.", { cause: error })
         : error;
       // None of the wait's events have been returned. Retry from the input cursor, never from the advanced one.

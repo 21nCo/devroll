@@ -106,6 +106,37 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
     expect(await stored.getFeedback(feedback.id)).toEqual(before);
   });
 
+  it.each(["list_unacknowledged_feedback", "acknowledge_feedback"] as const)("cancels %s while its read is in flight", async (name) => {
+    const daemon = await project.startDaemon();
+    const feedback = await comment(daemon);
+    const agent = await project.connectAgent();
+    let daemonSignal: AbortSignal | undefined;
+    const stall = (signal?: AbortSignal): Promise<never> => {
+      if (!signal) throw new Error("The read did not receive a cancellation signal");
+      daemonSignal = signal;
+      return new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
+      });
+    };
+    const read = name === "list_unacknowledged_feedback"
+      ? vi.spyOn(DaemonClient.prototype, "listFeedback").mockImplementation((_query, signal) => stall(signal))
+      : vi.spyOn(DaemonClient.prototype, "getFeedback").mockImplementation((_id, options) => stall(options?.signal));
+    try {
+      const controller = new AbortController();
+      const call = agent.callTool({
+        name,
+        arguments: name === "acknowledge_feedback" ? { feedbackId: feedback.id } : {},
+      }, undefined, { signal: controller.signal });
+      const rejected = expect(call).rejects.toThrow();
+      await expect.poll(() => daemonSignal).toBeDefined();
+      controller.abort();
+      await rejected;
+      await expect.poll(() => daemonSignal?.aborted).toBe(true);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it("keeps the input cursor when a wait finds events but cannot count the backlog", async () => {
     const daemon = await project.startDaemon();
     await comment(daemon);

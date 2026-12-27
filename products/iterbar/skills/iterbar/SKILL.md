@@ -82,8 +82,10 @@ step 1 and step 7 say.
 
 1. At the start of a session, before you have a cursor, call `list_feedback` without filters and keep its `cursor`.
    A listing without a cursor counts everything sent before it as seen, so at the start of a session check every item
-   it returns, whatever its status, resolved and done ones included, using the replies each item carries: handle
-   `open` and `working` items (an earlier session left those unfinished), and answer any user reply that no later
+   it returns, whatever its status, resolved and done ones included, using the replies each item carries.
+   Call `list_unacknowledged_feedback` and use its `pendingKeys` to decide what still needs handling. An acknowledged
+   event needs no more work, including when it comes back in a poll or its thread is still open. Resume your own
+   unfinished `working` items separately. Among pending events, handle new feedback and answer any user reply that no later
    agent reply answers, judged by what the replies say, not by who wrote last. A user may have replied after an
    earlier session read the thread and before it replied; that reply comes before the agent's, yet nobody has
    answered it. A user can also reply on a thread after it was resolved, and the reply leaves its status unchanged.
@@ -92,7 +94,8 @@ step 1 and step 7 say.
    item's detail, with `includeAttachments: false` unless you need its screenshot or evidence.
    To pick up what arrived while you worked, call `list_feedback` again without filters and with your latest
    `cursor`: its `events` say what arrived since that cursor (`created` items and `user_reply` answers), and the
-   cursor it returns moves past them. Never take work from a filtered listing: it hands your cursor back unchanged,
+   cursor it returns moves past them. Check `list_unacknowledged_feedback` for pending work when that poll reports a
+   positive count. Never take work from a filtered listing: it hands your cursor back unchanged,
    so the next wait returns its items again even after you have handled them.
 2. For each item, `get_feedback`. Use `target.sourceLocation` (project-relative `path:line:column`), the selector,
    the text excerpt, the screenshot and `activeVariants` to find exactly what the user meant. A comment applies to
@@ -171,12 +174,12 @@ that thread only: handle it like any reply, without reopening the rest of the ba
 When nothing new is left, call `wait_for_feedback` with the latest `cursor` (from the unfiltered `list_feedback`
 or the previous wait). It returns when a user sends new feedback or replies in a thread:
 
-- `outcome: "feedback"`: handle each item in `items`; `events` says whether it is new (`created`) or has a new user
-  reply (`user_reply` with its `replyId`). Continue with the returned `cursor`.
+- `outcome: "feedback"`: `events` says whether an item is new (`created`) or has a new user reply (`user_reply` with
+  its `replyId`). Use the pending keys to decide which events to handle. Continue with the returned `cursor`.
 - `outcome: "timeout"`: nothing arrived. Wait again with the returned `cursor`, or stop.
 
-Before you stop, call `list_feedback` without filters and with your latest cursor once more, and handle what it
-returns: a user reply sent after you last read a thread arrives there. Before you stop, `list_unacknowledged_feedback`
+Before you stop, call `list_feedback` without filters and with your latest cursor once more to see if a user replied
+after your last read. Before you stop, `list_unacknowledged_feedback`
 must return an empty `items` list. Check it when an unfiltered listing or a wait reports a positive
 `unacknowledged` count, even on a timeout. The count is of event keys across all threads. Read and handle the
 pending events it lists, even if your cursor is past them. If you have handled a thread and it needs no reply or
@@ -194,8 +197,9 @@ the maximum 1,800; if your client gives up on long tool calls, use a shorter `ti
 Events are delivered at least once: after a very large burst, or when a wait's timeout cuts its cursor upkeep short,
 an event you already got can come back, from either tool. A `created` event is identified by its `feedbackId` and a
 `user_reply` event by its `replyId`: remember the ones you have handled (a user reply you read and answered counts)
-and skip an event you already handled. Any other event is new, including a user reply that arrived while you were
-working, even when your own reply now comes after it: read the thread with `get_feedback` and handle it. The same
+and skip an event you already handled or that the stored backlog shows is acknowledged. Look for pending events,
+including a user reply that arrived while you were working, even when your own reply now comes after it: read the
+thread with `get_feedback` and handle it. The same
 check covers an item you acted on after a filtered lookup showed it.
 
 If any tool fails with `daemon_unavailable` during the loop, the user stopped the dev server or daemon. Tell them to

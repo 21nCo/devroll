@@ -5,7 +5,7 @@ import {
   type Feedback,
 } from "@iterbar/core";
 import { DAEMON_REQUEST_TIMEOUT_MS, DELIVERY_STATE_FEATURES, type ChangedFeedback, type DaemonClient, type MarkedEvents } from "./daemon-client.js";
-import { IterbarToolError } from "./errors.js";
+import { daemonUnavailable, IterbarToolError } from "./errors.js";
 
 /**
  * Reported next to the result of a call that did its work but could not store its delivery or acknowledgement marks.
@@ -92,11 +92,19 @@ export class DeliveryMarks {
   /** Acknowledges a thread without replying or setting its status. An unseen user reply stays pending. */
   async acknowledgeFeedback(feedbackId: string, signal: AbortSignal): Promise<MarkedEvents> {
     const shown = new Set(this.#shown);
-    const requests = AbortSignal.any([signal, AbortSignal.timeout(DAEMON_REQUEST_TIMEOUT_MS)]);
-    const feedback = await this.#client.getFeedback(feedbackId, { signal: requests, requires: DELIVERY_STATE_FEATURES });
-    const acknowledged = await this.#client.acknowledge(addressedEvents(feedback, shown), requests, DELIVERY_STATE_FEATURES);
-    if (!acknowledged.length) throw new IterbarToolError("not_found", `Feedback ${feedbackId} no longer exists`);
-    return acknowledged;
+    const deadline = AbortSignal.timeout(DAEMON_REQUEST_TIMEOUT_MS);
+    const requests = AbortSignal.any([signal, deadline]);
+    try {
+      const feedback = await this.#client.getFeedback(feedbackId, { signal: requests, requires: DELIVERY_STATE_FEATURES });
+      const acknowledged = await this.#client.acknowledge(addressedEvents(feedback, shown), requests, DELIVERY_STATE_FEATURES);
+      if (!acknowledged.length) throw new IterbarToolError("not_found", `Feedback ${feedbackId} no longer exists`);
+      return acknowledged;
+    } catch (error) {
+      if (!signal.aborted && deadline.aborted && !(error instanceof IterbarToolError)) {
+        throw daemonUnavailable("The Iterbar daemon did not confirm the acknowledgement in time.", { cause: error });
+      }
+      throw error;
+    }
   }
 
   /**

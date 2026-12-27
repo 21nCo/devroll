@@ -21,15 +21,14 @@ export const DEFAULT_HEARTBEAT_MS = 15_000;
 export const ITERBAR_MCP_INSTRUCTIONS = `Iterbar collects UI feedback that users leave on a running dev page (comments on elements and choices between
 variants) and shows your replies and statuses in its dev bar. Every tool talks to the project's Iterbar daemon; when it
 is not running, tools fail with error code daemon_unavailable and you should ask the user to run \`iterbar dev\`.
-Loop: start with list_feedback without filters and keep its cursor, then pick out what still needs you as the session
-rule below says. After that, take new work only from list_feedback without filters and with your latest cursor (its
-events are what arrived since that cursor, and its cursor moves past them) or from wait_for_feedback with your latest
-cursor. For each item: get_feedback, set_status "working", change the code, read the thread again, reply with what
+Loop: start with list_feedback without filters, keep its cursor, and read list_unacknowledged_feedback for pending work.
+After that, use list_feedback without filters or wait_for_feedback with your latest cursor to see what arrived. Use the
+pending keys to decide which events still need handling. For each item: get_feedback, set_status "working", change the code, read the thread again, reply with what
 you did, set_status "done" (or reply with a question and set_status "needs-info"). Always continue with the newest cursor, including one that a failed wait_for_feedback returns next to
 its error. An unfiltered list_feedback or any wait_for_feedback counts pending event keys in unacknowledged. Check
 list_unacknowledged_feedback when it is positive, including on a timeout. Items the user sent together from the bar's
-draft tray share a batchId: when new or unfinished items carry one, read
-the batch with get_batch and work through its unfinished items as one change, replying on and closing each of them.
+draft tray share a batchId: when pending items carry one, read the batch with get_batch and work through the pending
+items as one change, replying on and closing each of them.
 A later user reply on one item of a batch concerns that thread only. A filtered list_feedback (status, kind, since or batchId) hands your cursor back unchanged, so use it only to look
 things up, never to pick up work.
 ${ANNOUNCE_RULE}
