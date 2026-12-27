@@ -19,6 +19,8 @@ open an attachment file whose `path` a tool gave you.
    [references/setup.md](references/setup.md). If only `announce_update` is missing, the project's Iterbar MCP server is
    older than this skill: work through feedback as usual, without announcing (see
    [Announce a preview update](#announce-a-preview-update)).
+   If `list_unacknowledged_feedback` or `acknowledge_feedback` is missing, ask the user to update Iterbar and restart
+   the MCP server before relying on the acknowledgement tools.
 2. The daemon runs. Call `list_feedback`. If it fails with error code `daemon_unavailable`, ask the user to run
    `iterbar dev` in the project root (or the app's dev server, when its Iterbar plugin starts the daemon), then
    retry. Do not try to start long-running processes yourself unless the user asks you to.
@@ -174,7 +176,15 @@ or the previous wait). It returns when a user sends new feedback or replies in a
 - `outcome: "timeout"`: nothing arrived. Wait again with the returned `cursor`, or stop.
 
 Before you stop, call `list_feedback` without filters and with your latest cursor once more, and handle what it
-returns: a user reply sent after you last read a thread arrives there. Then tell the user you are stopping.
+returns: a user reply sent after you last read a thread arrives there. Before you stop, `list_unacknowledged_feedback`
+must return an empty `items` list. Check it when an unfiltered listing or a wait reports a positive
+`unacknowledged` count, even on a timeout. The count is of event keys across all threads. Read and handle the
+pending events it lists, even if your cursor is past them. If you have handled a thread and it needs no reply or
+status change, use `acknowledge_feedback` with its `feedbackId`. It acknowledges the original feedback and the user
+replies this connection already showed you. Repeat the check, then tell the user you are stopping.
+
+If either tool fails with `daemon_outdated`, ask the user to update Iterbar in the project and restart the dev
+server. A missing tool or a failed check cannot confirm the backlog is clear.
 
 Always pass the most recent cursor, to `list_feedback` as well as to `wait_for_feedback`, so nothing sent while you
 were working is missed. Never start over without one once you have it. A filtered `list_feedback` is only for

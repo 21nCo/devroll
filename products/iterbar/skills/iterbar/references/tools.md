@@ -61,6 +61,9 @@ seen only what you were shown:
   filtered one only to look things up;
 - without a cursor: the cursor starts now, and everything sent before the call counts as seen.
 
+An unfiltered listing also returns `unacknowledged`, the number of pending event keys across all threads. Advancing
+the cursor and recording delivery leave those keys pending. Filtered listings omit the count.
+
 A listing without a cursor counts everything sent before it as seen, so at the start of a session check every item it
 returns, whatever its status, resolved and done ones included, using the replies each item carries: handle `open` and
 `working` items, and answer any user reply that no later agent reply answers, judged by what the replies say, not by
@@ -73,6 +76,30 @@ when you need an item's detail, with `includeAttachments: false` unless you need
 before you reply and set a thread done or needs-info, read it again with `get_feedback` so your reply covers every user
 reply in it. Before you stop, call `list_feedback` without filters and with your latest cursor once more, and handle
 what it returns.
+
+## `list_unacknowledged_feedback`
+
+No inputs. Returns `{ items }` with every thread that has at least one pending event, oldest first. An item includes
+`pendingKeys` in thread order: `feedback:<id>` for the original feedback and `reply:<id>` for user replies. It
+includes events that were delivered and still need acknowledgement, including new replies on done threads. Delivery
+marks and the cursor stay unchanged.
+
+On older feedback without delivery state, open, working and needs-info threads count as pending, and done,
+resolved and archived threads count as acknowledged. Before you stop, `list_unacknowledged_feedback` must return an
+empty `items` list. Read and handle any pending events it returns, even if your cursor is past them, then check again.
+
+## `acknowledge_feedback`
+
+Input: `feedbackId`. Use it after reading and handling a thread that needs no reply or status change. It
+acknowledges the original feedback and the user replies this MCP connection showed you before the call. New and
+unseen replies remain pending. The acknowledgement applies to all agents and keeps the first acknowledgement time
+on retry. Status, replies and delivery marks stay as they were.
+
+Result: `{ events }`, each with `feedbackId`, `key` and `delivery` including `acknowledgedAt`.
+
+Both acknowledgement tools require a daemon that supports delivery and preserves pending keys during status changes.
+If it lacks either ability, the tools fail with `daemon_outdated` before making a request. If the tools are missing
+from the MCP server, update Iterbar and restart the MCP server to make them available.
 
 ## `get_feedback`
 
@@ -255,16 +282,19 @@ skipped. A `created` event is identified by its `feedbackId` and a `user_reply` 
 ones you have handled (a user reply you read and answered counts) and skip an event you already handled. Any other
 event is new, including a user reply that arrived while you were working, even when your own reply now comes after it.
 
-The wait ends at its timeout however much else changes meanwhile: every daemon request it makes, including both
+The event wait ends at its timeout however much else changes meanwhile: every event request it makes, including both
 baseline listings and the extra listings after a burst, is cut short at the timeout. The returned cursor stays at the
 last listing that finished, so nothing a cut-short listing would have found counts as seen: a later call returns it.
-A `timeoutSeconds` of 0 checks once and returns (within about a second).
+A `timeoutSeconds` of 0 checks once. After waiting for events, the tool gives the backlog count and delivery marks
+up to one extra second if the deadline has passed. If counting fails, retry from the cursor you passed, since the
+wait has returned no events.
 
-Result: `{ outcome, items, events, cursor }`:
+Result: `{ outcome, items, events, cursor, unacknowledged }`:
 
 - `outcome`: `feedback` or `timeout`;
 - `items`: the items with something new, oldest first (empty on timeout);
 - `events`: `[{ feedbackId, kind: "created" | "user_reply", at, replyId? }]`;
+- `unacknowledged`: the number of pending event keys across all threads, including on timeout;
 - `cursor`: pass it to the next wait. It is missing only when a wait without a cursor timed out or failed before its
   baseline listings finished, so nothing was handed to you. Then call `list_feedback` without filters, which shows
   every item, including anything sent meanwhile, and continue with its cursor.

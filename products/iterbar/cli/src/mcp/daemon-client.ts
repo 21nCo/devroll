@@ -50,6 +50,9 @@ export type ChangedFeedback = Feedback & { readonly deliveryNotKept?: true };
 /** How long one daemon request may take before the daemon counts as unavailable. */
 export const DAEMON_REQUEST_TIMEOUT_MS = 30_000;
 
+/** The explicit acknowledgement tools need both the delivery routes and status changes that preserve pending keys. */
+export const DELIVERY_STATE_FEATURES = ["delivery", "keepDelivery"] as const;
+
 /** Connection failures that mean nothing (or nothing that answers) listens at the address in `daemon.json`. */
 const UNREACHABLE_CODES: ReadonlySet<string> = new Set([
   "ECONNREFUSED", "ECONNRESET", "EPIPE", "EHOSTUNREACH", "ENETUNREACH", "ETIMEDOUT", "UND_ERR_SOCKET",
@@ -67,8 +70,8 @@ interface RequestOptions {
   readonly query?: Readonly<Record<string, string | undefined>>;
   readonly json?: unknown;
   readonly signal?: AbortSignal;
-  /** A feature the request relies on: a daemon whose `daemon.json` does not list it gets no request. */
-  readonly requires?: DaemonFeature;
+  /** Features the request relies on: a daemon whose `daemon.json` omits one gets no request. */
+  readonly requires?: DaemonFeature | readonly DaemonFeature[];
   /** The daemon the request was made for, when its features decided what to send; read from `daemon.json` otherwise. */
   readonly daemon?: DaemonInfo;
 }
@@ -147,8 +150,10 @@ export class DaemonClient {
     options: RequestOptions = {},
   ): Promise<T> {
     const info = options.daemon ?? await this.info();
-    if (options.requires !== undefined && !info.features?.includes(options.requires)) {
-      throw new IterbarToolError("daemon_outdated", `The running Iterbar daemon (pid ${info.pid}) is older than this MCP server and does not support ${options.requires}; nothing was sent. Ask the user to update Iterbar in the project and restart the dev server.`);
+    const required = typeof options.requires === "string" ? [options.requires] : options.requires;
+    const missing = required?.find((feature) => !info.features?.includes(feature));
+    if (missing !== undefined) {
+      throw new IterbarToolError("daemon_outdated", `The running Iterbar daemon (pid ${info.pid}) is older than this MCP server and does not support ${missing}; nothing was sent. Ask the user to update Iterbar in the project and restart the dev server.`);
     }
     const { method } = daemonEndpoints[endpoint];
     let path: string;
@@ -244,10 +249,11 @@ export class DaemonClient {
     }
   }
 
-  listFeedback(query: FeedbackListQuery = {}, signal?: AbortSignal): Promise<Feedback[]> {
+  listFeedback(query: FeedbackListQuery = {}, signal?: AbortSignal, requires?: readonly DaemonFeature[]): Promise<Feedback[]> {
     return this.#json("listFeedback", {}, (json) => parseMessage(feedbackListResponseSchema, json, "feedback list").items, {
       query,
       ...(signal ? { signal } : {}),
+      ...(requires ? { requires } : {}),
     });
   }
 
@@ -289,8 +295,8 @@ export class DaemonClient {
     });
   }
 
-  getFeedback(feedbackId: string): Promise<Feedback> {
-    return this.#json("getFeedback", { feedbackId }, (json) => parseMessage(feedbackSchema, json, "feedback"));
+  getFeedback(feedbackId: string, options?: Pick<RequestOptions, "signal" | "requires">): Promise<Feedback> {
+    return this.#json("getFeedback", { feedbackId }, (json) => parseMessage(feedbackSchema, json, "feedback"), options);
   }
 
   async getAttachment(feedbackId: string, attachmentId: string): Promise<Uint8Array> {
@@ -335,10 +341,10 @@ export class DaemonClient {
   }
 
   /** Marks `events` as acknowledged, for all agents; otherwise as {@link markDelivered}. */
-  acknowledge(events: readonly EventRef[], signal?: AbortSignal): Promise<MarkedEvents> {
+  acknowledge(events: readonly EventRef[], signal?: AbortSignal, requires: DaemonFeature | readonly DaemonFeature[] = "delivery"): Promise<MarkedEvents> {
     return this.#markEvents(events, (batch) => this.#json("acknowledge", {}, (json) => parseMessage(acknowledgeResponseSchema, json, "acknowledge response").events, {
       json: { schemaVersion: SCHEMA_VERSION, events: batch },
-      requires: "delivery",
+      requires,
       ...(signal ? { signal } : {}),
     }));
   }

@@ -1,0 +1,132 @@
+import { readFile, writeFile } from "node:fs/promises";
+import { DAEMON_FEATURES, feedbackEventKey, replyEventKey, type Feedback } from "@iterbar/core";
+import { iterbarPaths } from "@iterbar/core/node";
+import { describe, expect, it, vi } from "vitest";
+import type { RunningDaemon } from "../daemon/index.js";
+import { commentDraft } from "../store/test-support/helpers.js";
+import { DaemonClient } from "./daemon-client.js";
+import { daemonUnavailable } from "./errors.js";
+import { useMcpProject } from "./test-support/agent.js";
+import { ok, plainStatus, sendFeedback, userReply } from "./test-support/calls.js";
+
+const project = useMcpProject({ name: "test-agent", version: "1.0.0" });
+const comment = (daemon: RunningDaemon) => sendFeedback(daemon, { ...commentDraft, evidenceWindow: null });
+
+type UnacknowledgedList = { items: (Feedback & { pendingKeys: string[] })[] };
+
+describe("unacknowledged feedback", { timeout: 30_000 }, () => {
+  it("counts a delivered thread after the cursor moved past it and clears it for every agent", async () => {
+    const daemon = await project.startDaemon();
+    const feedback = await comment(daemon);
+    const key = feedbackEventKey(feedback.id);
+    const agent = await project.connectAgent();
+    const other = await project.connectAgent({ name: "other-test-agent", version: "1.0.0" });
+
+    const first = await ok<{ cursor: string; items: Feedback[]; unacknowledged: number }>(agent, "list_feedback");
+    expect(first.items.map(({ id }) => id)).toEqual([feedback.id]);
+    expect(first.unacknowledged).toBe(1);
+    expect(await ok(agent, "list_feedback", { cursor: first.cursor })).toMatchObject({ events: [], unacknowledged: 1 });
+    expect(await ok(agent, "list_feedback", { status: "done", cursor: first.cursor })).toEqual({ items: [], cursor: first.cursor });
+    expect(await ok(agent, "wait_for_feedback", { cursor: first.cursor, timeoutSeconds: 0 }))
+      .toMatchObject({ outcome: "timeout", items: [], events: [], unacknowledged: 1 });
+
+    const pending = await ok<UnacknowledgedList>(other, "list_unacknowledged_feedback");
+    expect(pending.items.map(({ id, pendingKeys }) => ({ id, pendingKeys }))).toEqual([{ id: feedback.id, pendingKeys: [key] }]);
+    const delivery = pending.items[0]!.delivery?.[key];
+    expect(delivery).toEqual({ deliveredAt: expect.any(String) as string, deliveredTo: "test-agent" });
+
+    const acknowledged = await ok(other, "acknowledge_feedback", { feedbackId: feedback.id });
+    expect(acknowledged).toEqual({
+      events: [{ feedbackId: feedback.id, key, delivery: { ...delivery, acknowledgedAt: expect.any(String) as string } }],
+    });
+    expect(await ok(other, "acknowledge_feedback", { feedbackId: feedback.id })).toEqual(acknowledged);
+    expect(await ok(agent, "list_unacknowledged_feedback")).toEqual({ items: [] });
+    expect(await ok(agent, "list_feedback", { cursor: first.cursor })).toMatchObject({
+      items: [{ id: feedback.id, status: "open", replies: [] }], events: [], unacknowledged: 0,
+    });
+  });
+
+  it("counts individual event keys on both new and older threads when a wait returns only the new thread", async () => {
+    const daemon = await project.startDaemon();
+    const early = await comment(daemon);
+    const withReply = await userReply(daemon, early.id, "One more detail");
+    const agent = await project.connectAgent();
+    const before = await ok<{ cursor: string; unacknowledged: number }>(agent, "list_feedback");
+    expect(before.unacknowledged).toBe(2);
+    const late = await comment(daemon);
+
+    expect(await ok(agent, "wait_for_feedback", { cursor: before.cursor, timeoutSeconds: 1 }))
+      .toMatchObject({ outcome: "feedback", items: [{ id: late.id }], unacknowledged: 3 });
+    const pending = await ok<UnacknowledgedList>(agent, "list_unacknowledged_feedback");
+    expect(pending.items.map(({ id, pendingKeys }) => ({ id, pendingKeys }))).toEqual([
+      { id: early.id, pendingKeys: [feedbackEventKey(early.id), replyEventKey(withReply.replies[0]!.id)] },
+      { id: late.id, pendingKeys: [feedbackEventKey(late.id)] },
+    ]);
+  });
+
+  it("acknowledges replies this agent saw and leaves a newer reply on a done thread pending", async () => {
+    const daemon = await project.startDaemon();
+    const feedback = await comment(daemon);
+    await plainStatus(daemon, feedback.id, "done");
+    const agent = await project.connectAgent();
+    expect(await ok(agent, "list_unacknowledged_feedback")).toEqual({ items: [] });
+
+    const first = await userReply(daemon, feedback.id, "Could you check this as well?");
+    const firstKey = replyEventKey(first.replies[0]!.id);
+    expect(await ok(agent, "list_unacknowledged_feedback"))
+      .toMatchObject({ items: [{ id: feedback.id, status: "done", pendingKeys: [firstKey] }] });
+
+    const later = await userReply(daemon, feedback.id, "And one more thing");
+    const laterKey = replyEventKey(later.replies[1]!.id);
+    await ok(await project.connectAgent(), "get_feedback", { feedbackId: feedback.id, includeAttachments: false });
+    await ok(agent, "acknowledge_feedback", { feedbackId: feedback.id });
+    expect(await ok(agent, "list_unacknowledged_feedback"))
+      .toMatchObject({ items: [{ id: feedback.id, status: "done", pendingKeys: [laterKey] }] });
+    await ok(agent, "acknowledge_feedback", { feedbackId: feedback.id });
+    expect(await ok(agent, "list_unacknowledged_feedback")).toEqual({ items: [] });
+  });
+
+  it.each(["delivery", "keepDelivery"] as const)("refuses both tools without daemon feature %s and leaves the thread as it was", async (feature) => {
+    const daemon = await project.startDaemon();
+    const feedback = await comment(daemon);
+    const agent = await project.connectAgent();
+    const { daemonFile } = iterbarPaths(project.root);
+    const info = JSON.parse(await readFile(daemonFile, "utf8")) as Record<string, unknown>;
+    await writeFile(daemonFile, JSON.stringify({ ...info, features: DAEMON_FEATURES.filter((name) => name !== feature) }));
+    const stored = new DaemonClient({ projectRoot: project.root });
+    const before = await stored.getFeedback(feedback.id);
+
+    for (const [name, args] of [
+      ["list_unacknowledged_feedback", {}],
+      ["acknowledge_feedback", { feedbackId: feedback.id }],
+    ] as const) {
+      const result = await agent.callTool({ name, arguments: args });
+      expect(result).toMatchObject({ isError: true, structuredContent: { error: { code: "daemon_outdated" } } });
+    }
+    expect(await stored.getFeedback(feedback.id)).toEqual(before);
+  });
+
+  it("keeps the input cursor when a wait finds events but cannot count the backlog", async () => {
+    const daemon = await project.startDaemon();
+    await comment(daemon);
+    const agent = await project.connectAgent();
+    const first = await ok<{ cursor: string }>(agent, "list_feedback");
+    const later = await comment(daemon);
+    const listFeedback = DaemonClient.prototype.listFeedback;
+    const listings = vi.spyOn(DaemonClient.prototype, "listFeedback").mockImplementation(function (this: DaemonClient, query, signal) {
+      if (!query?.since) return Promise.reject(daemonUnavailable("Could not list the backlog."));
+      return listFeedback.call(this, query, signal);
+    });
+    try {
+      const result = await agent.callTool({ name: "wait_for_feedback", arguments: { cursor: first.cursor, timeoutSeconds: 1 } });
+      expect(result).toMatchObject({
+        isError: true, structuredContent: { error: { code: "daemon_unavailable" }, cursor: first.cursor },
+      });
+    } finally {
+      listings.mockRestore();
+    }
+    expect(await ok(agent, "wait_for_feedback", { cursor: first.cursor, timeoutSeconds: 1 })).toMatchObject({
+      outcome: "feedback", events: [{ feedbackId: later.id, kind: "created" }], unacknowledged: 2,
+    });
+  });
+});

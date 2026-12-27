@@ -4,7 +4,7 @@ import {
   type EventRef,
   type Feedback,
 } from "@iterbar/core";
-import { DAEMON_REQUEST_TIMEOUT_MS, type ChangedFeedback, type DaemonClient } from "./daemon-client.js";
+import { DAEMON_REQUEST_TIMEOUT_MS, DELIVERY_STATE_FEATURES, type ChangedFeedback, type DaemonClient, type MarkedEvents } from "./daemon-client.js";
 import { IterbarToolError } from "./errors.js";
 
 /**
@@ -33,6 +33,11 @@ const toRef = ({ feedbackId, key }: EventRef): EventRef => ({ feedbackId, key })
 
 /** Names an event across threads: a user reply's key alone only does within its own. */
 const eventId = ({ feedbackId, key }: EventRef): string => `${feedbackId} ${key}`;
+
+/** A thread's creation and the replies the agent was shown before it acted. */
+function addressedEvents(feedback: Feedback, shown: ReadonlySet<string>): EventRef[] {
+  return feedbackEvents(feedback).filter((event) => event.kind === "created" || shown.has(eventId(event))).map(toRef);
+}
 
 /**
  * The delivery and acknowledgement marks of one agent's MCP connection.
@@ -84,6 +89,16 @@ export class DeliveryMarks {
     return failure ? { deliveryNotRecorded: failure } : {};
   }
 
+  /** Acknowledges a thread without replying or setting its status. An unseen user reply stays pending. */
+  async acknowledgeFeedback(feedbackId: string, signal: AbortSignal): Promise<MarkedEvents> {
+    const shown = new Set(this.#shown);
+    const requests = AbortSignal.any([signal, AbortSignal.timeout(DAEMON_REQUEST_TIMEOUT_MS)]);
+    const feedback = await this.#client.getFeedback(feedbackId, { signal: requests, requires: DELIVERY_STATE_FEATURES });
+    const acknowledged = await this.#client.acknowledge(addressedEvents(feedback, shown), requests, DELIVERY_STATE_FEATURES);
+    if (!acknowledged.length) throw new IterbarToolError("not_found", `Feedback ${feedbackId} no longer exists`);
+    return acknowledged;
+  }
+
   /**
    * Runs `change`, the agent's reply or status change, acknowledges the events it addresses, and returns the thread
    * with those marks. `change` resolves with the thread as the daemon stored it.
@@ -108,7 +123,7 @@ export class DeliveryMarks {
     const shown = new Set(this.#shown);
     const { deliveryNotKept, ...feedback } = await change();
     if (deliveryNotKept) return { feedback, unreadRepliesNotKept: UNREAD_REPLIES_NOT_KEPT };
-    const addressed = feedbackEvents(feedback).filter((event) => event.kind === "created" || shown.has(eventId(event))).map(toRef);
+    const addressed = addressedEvents(feedback, shown);
     const delivery = feedbackDelivery(feedback);
     try {
       // One limit for all its requests, so that a slow daemon cannot hold back the answer to a change that was stored.
