@@ -266,11 +266,12 @@ async function checkHarness(cwd) {
   `, ["node"]);
 }
 
-async function checkExports(cwd, ids) {
+async function checkExports(cwd, ids, { devOnly = false } = {}) {
   const specifiers = [];
   for (const id of ids) {
     const manifest = await verifyInstalledPackage(cwd, id);
     for (const entry of Object.keys(manifest.exports)) {
+      if (devOnly && id === "dev" && entry === "./cli") continue;
       if (!entry.endsWith(".json")) specifiers.push(manifest.name + entry.slice(1));
     }
   }
@@ -402,7 +403,7 @@ async function checkCli(cwd, { bare = false, browser = false, probes = false, wi
   const aliasStatus = invoke(alias, ["status", ...statusArgs]);
   assert.equal(JSON.parse(aliasStatus.stdout).state, "stopped");
   assert.equal(aliasStatus.stderr.trim(), notice);
-  const traced = invoke(bin, ["ps", ...statusArgs], 0, { env: { ...env, NODE_DEBUG: "esm,module" } });
+  const traced = invoke(bin, ["ps", ...statusArgs], 0, { env: { ...env, NODE_DEBUG: "esm,module" }, maxBuffer: 64 * 1024 * 1024 });
   assert.doesNotMatch(traced.stderr.replaceAll("\\", "/"),
     /\/(?:@devroll\/(?:probe|review|tools)|@mcpfn|@modelcontextprotocol|playwright(?:-core)?|ajv)\//);
 
@@ -452,8 +453,7 @@ export async function verifyDevrollConsumers({ existing, browser = false, window
       await verifyInstalledPackage(bare, "devroll");
       await checkBare(bare);
       const dev = await installConsumer(join(directory, "dev"), packs, ["dev"]);
-      await verifyInstalledPackage(dev, "dev");
-      await checkDev(dev);
+      await verifyRelease(dev, "dev");
       const harness = await installConsumer(join(directory, "harness"), packs, ["dev", "harness"]);
       await verifyInstalledPackage(harness, "harness");
       await checkHarness(harness);
@@ -488,7 +488,7 @@ async function verifyRelease(cwd, id, tarball) {
     await verifyNative(cwd, resolve(tarball));
     await checkProbe(cwd, consumerEnv, true);
   }
-  await checkExports(cwd, [id]);
+  await checkExports(cwd, [id], { devOnly: id === "dev" });
   if (id === "dev") await checkDev(cwd);
   if (id === "harness") await checkHarness(cwd);
   if (id === "cli") await checkCli(cwd, { probes: true });

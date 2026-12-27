@@ -138,6 +138,10 @@ jobs:
         # packages it depends on (and builds them first); "./dir..." would select the package alone.
         run: pnpm --filter "{./${PACKAGE_PATH}}..." build
 
+      - name: Install Chromium for the Probe tests
+        if: steps.resolve.outputs.pkg_name == '@devroll/probe'
+        run: pnpm --filter @devroll/probe exec playwright install --with-deps chromium
+
       - name: Test package
         env:
           PACKAGE_PATH: ${{ steps.resolve.outputs.pkg_path }}

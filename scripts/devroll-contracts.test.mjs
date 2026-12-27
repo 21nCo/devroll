@@ -99,7 +99,33 @@ test("Probe publishes the same archive that passed the native check", async () =
   const stages = ["Stage native Probe helpers", "Pack package", "Verify clean external install", "Hand the package to the publish job"];
   const steps = stages.map(step);
   assert(steps.every((index, i) => index >= 0 && (i === 0 || index > steps[i - 1])));
-  assert.match(jobs.build.steps[steps[2]].run, /verify-devroll-consumer\.mjs" --release/);
-  assert.equal(jobs.build.steps[steps[3]].with.path, "${{ steps.pack.outputs.tarball }}");
+  const archive = "${{ steps.pack.outputs.tarball }}";
+  const verify = jobs.build.steps[steps[2]].run;
+  assert.match(verify, /verify-devroll-consumer\.mjs" --release\s*\\\n\s*[^\n]+ "\$\{\{ steps\.pack\.outputs\.tarball \}\}"/);
+  const upload = jobs.build.steps[steps[3]];
+  assert.match(upload.uses, /^actions\/upload-artifact@/);
+  assert.equal(upload.with.path, archive);
   assert.equal(jobs.publish.needs, "build");
+  const publishSteps = jobs.publish.steps;
+  const download = publishSteps.find((item) => item.uses?.startsWith("actions/download-artifact@"));
+  const publish = publishSteps.find((item) => item.run?.includes("npm publish "));
+  assert(download && publish && publishSteps.indexOf(download) < publishSteps.indexOf(publish));
+  assert(upload.with.name);
+  assert.equal(download.with.name, upload.with.name);
+  const destination = download.with.path.replace("${{ runner.temp }}", "${RUNNER_TEMP}");
+  const commands = publish.run.split("\n").map((line) => line.trim());
+  assert(commands.includes(`mapfile -t tarballs < <(find "${destination}" -maxdepth 1 -type f -name '*.tgz')`));
+  assert.deepEqual(commands.filter((line) => line.startsWith("npm publish ")), [
+    'npm publish "${tarballs[0]}" --access public --tag "${NPM_TAG}"',
+  ]);
+});
+
+test("Probe tag installs Chromium before running the package tests", async () => {
+  const { jobs } = load(await read(".github/workflows/publish-tag.yml"));
+  const steps = jobs.build.steps;
+  const install = steps.findIndex((step) => step.name === "Install Chromium for the Probe tests");
+  const tests = steps.findIndex((step) => step.name === "Test package");
+  assert(install >= 0 && install < tests);
+  assert.equal(steps[install].if, "steps.resolve.outputs.pkg_name == '@devroll/probe'");
+  assert.equal(steps[install].run, "pnpm --filter @devroll/probe exec playwright install --with-deps chromium");
 });
