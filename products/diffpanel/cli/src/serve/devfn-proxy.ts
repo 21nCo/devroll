@@ -469,8 +469,5 @@ async function stopUnusedProxy(stateDir: string, env: NodeJS.ProcessEnv): Promis
     if (owner) stops.push(stopProcessGroup(owner, "Diffpanel's local proxy", PROXY_STOP_MS));
     const failed = (await Promise.allSettled(stops)).find((result) => result.status === "rejected");
     if (failed) throw failed.reason;
-    if (!owner && await exists(join(stateDir, "proxy-owner.json"))) {
-      throw new Error(`Diffpanel's local proxy may still run: ${stateDir} has no usable record of it.`);
-    }
   });
 }

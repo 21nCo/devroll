@@ -107,6 +107,11 @@ async function expectProxyStoppedAndNameClaimed() {
   await expectNameClaimed();
 }
 
+const damagedRecords: [string, (path: string) => Promise<void>][] = [
+  ["is missing", (path) => rm(path)],
+  ["cannot be read", (path) => writeFile(path, "{")],
+];
+
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "diffpanel-proxy-release-"));
   vi.stubEnv("XDG_STATE_HOME", root);
@@ -206,10 +211,7 @@ describe("when DevFn's release fails", () => {
     await expectNameClaimed();
   });
 
-  it.each([
-    ["is missing", (path: string) => rm(path)],
-    ["cannot be read", (path: string) => writeFile(path, "{")],
-  ])("keeps the shared name when the record of the proxy %s", async (_, damage) => {
+  it.each(damagedRecords)("keeps the shared name when the record of the proxy %s", async (_, damage) => {
     const attached = await attachOwn();
     await damage(join(ownDir, "proxy-owner.json"));
     await expect(attached.release()).rejects.toThrow(RELEASE_FAILED);
@@ -294,9 +296,26 @@ it("waits to the end of a release without a failure, however long it takes, and 
   const attached = await attachOwn(stopping.signal);
   const now = performance.now.bind(performance);
   stopping.abort();
-  // More than any limit has passed since the stop was asked for, and the last steps still take their time.
+  // More than any limit has passed since the stop was asked for.
   vi.spyOn(performance, "now").mockImplementation(() => now() + 60_000);
-  fakes.stopProcessGroup.mockImplementation(() => sleep(300));
+  let endStop = () => {};
+  fakes.stopProcessGroup.mockReturnValue(new Promise<void>((resolve) => { endStop = resolve; }));
+  let released = false;
+  const release = attached.release().then(() => { released = true; });
+  await vi.waitFor(() => expect(fakes.stopProcessGroup).toHaveBeenCalled());
+  // The 2.5 s that apply after a failure pass once more while the proxy is still ending.
+  await sleep(3_000);
+  expect(released).toBe(false);
+  await expectNameClaimed();
+  endStop();
+  await release;
+  await expectNameFree();
+}, 20_000);
+
+it.each(damagedRecords)("frees the shared name after a release without a failure when the record of the proxy %s", async (_, damage) => {
+  fakes.release.mockImplementation(() => writeRoutes([]));
+  const attached = await attachOwn();
+  await damage(join(ownDir, "proxy-owner.json"));
   await attached.release();
   await expectNameFree();
 });
