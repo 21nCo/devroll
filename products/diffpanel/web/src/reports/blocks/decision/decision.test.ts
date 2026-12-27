@@ -4,6 +4,7 @@ import { afterEach, expect, it } from "vitest";
 import { createReviewClient, type StoredReview } from "../../../lib/api";
 import { reviewPath } from "../../../lib/route";
 import DecisionBar from "../../../review/DecisionBar.svelte";
+import decisionBarSource from "../../../review/DecisionBar.svelte?raw";
 import Shell from "../../../shell/Shell.svelte";
 
 const AT = "2026-12-16T09:30:00.000Z";
@@ -222,4 +223,12 @@ it("asks for no comment while the bar is locked, and asks again when a failed Su
   expect(comment.getAttribute("aria-invalid")).toBe("true");
   expect(comment.getAttribute("placeholder")).toContain("needed for Revise");
   expect(changes).toEqual([]);
+});
+
+it("takes the spacing of the action buttons from the spacing tokens, with the same size without a theme", () => {
+  // The test page has no styles, so this reads the rules themselves.
+  const value = (selector: string, property: string) => decisionBarSource
+    .split(`\n  ${selector} {`)[1]?.split("}")[0]?.match(new RegExp(`[\\s;]${property}: ([^;]+);`))?.[1];
+  expect(value(".act", "padding")).toBe("var(--uifn-space-1, 4px) var(--uifn-space-3, 12px)");
+  expect(value(".label", "gap")).toBe("3px var(--uifn-space-2, 8px)");
 });

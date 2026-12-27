@@ -172,7 +172,7 @@
   .decide { display: grid; gap: 7px; }
   .buttons { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .act {
-    position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; max-width: 100%; padding: 4px 12px;
+    position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; max-width: 100%; padding: var(--uifn-space-1, 4px) var(--uifn-space-3, 12px);
     border-radius: 7px; border: 1px solid var(--dp-border-strong); background: var(--dp-card); color: var(--dp-strong);
     font-size: var(--dp-text-sm); font-weight: 500; text-align: left; cursor: pointer; box-shadow: var(--dp-shadow-sm);
   }
@@ -184,7 +184,7 @@
   .act:disabled { cursor: default; opacity: .75; }
   .act:disabled.chosen { opacity: 1; }
   /* The marker moves below a label that leaves it no room. */
-  .label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; min-width: 0; overflow-wrap: anywhere; }
+  .label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px var(--uifn-space-2, 8px); min-width: 0; overflow-wrap: anywhere; }
   .recmark { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; background: var(--k-soft); color: var(--k-text); }
   .chosen .recmark { background: var(--k-wash); color: var(--dp-on-fill); }
   .clear { margin-left: auto; }
