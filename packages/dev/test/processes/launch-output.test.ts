@@ -1,34 +1,18 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { guardDirectory } from "../../test-support/leak-guard.mjs";
+import { prepareProcessModules } from "./process-module-fixture.js";
 
 const execFileAsync = promisify(execFile);
-const packageDir = fileURLToPath(new URL("../..", import.meta.url));
 
 // Transpile the process driver and its sibling configuration modules for the child.
 let dir: string;
 beforeAll(async () => {
-  await mkdir(path.join(packageDir, "node_modules", ".cache"), { recursive: true });
-  dir = await mkdtemp(path.join(packageDir, "node_modules", ".cache", "devfn-launch-"));
-  // Outside the temp folder, so the leak guard is told to watch it.
-  guardDirectory(dir);
-  await writeFile(path.join(dir, "package.json"), '{ "type": "module" }');
-  for (const module of ["processes", "config"]) {
-    await mkdir(path.join(dir, module));
-    for (const name of await readdir(path.join(packageDir, "src", module))) {
-      if (!name.endsWith(".ts")) continue;
-      const source = await readFile(path.join(packageDir, "src", module, name), "utf8");
-      const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
-      await writeFile(path.join(dir, module, name.replace(/\.ts$/, ".js")), outputText);
-    }
-  }
+  dir = await prepareProcessModules("devfn-launch-");
 });
-afterAll(async () => { await rm(dir, { recursive: true, force: true }); });
+afterAll(async () => { if (dir) await rm(dir, { recursive: true, force: true }); });
 
 const emit = 'process.stdout.write(`out-${process.env.LAUNCH_TOKEN}`); process.stderr.write(`err-${process.env.LAUNCH_TOKEN}`);';
 

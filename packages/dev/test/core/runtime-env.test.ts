@@ -1,4 +1,4 @@
-import { link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -135,6 +135,43 @@ it.each(["missing", "different", "ambiguous"] as const)("keeps a legacy runtime.
   });
 }, 30_000);
 
+it.each(["unchanged", "edited", "backdated edit", "missing startup timestamp"] as const)("handles a legacy runtime.env that is %s", async (scenario) => {
+  await withFixture(async ({ root, stateDir, orchestrator }) => {
+    const options = { config: configFor(), root, stateDir };
+    const ready = await orchestrator.up(options);
+    const [file] = ready.environmentOutputs;
+    const legacy: Partial<typeof ready> = { ...ready };
+    delete legacy.runtime;
+    if (scenario === "missing startup timestamp") delete legacy.updatedAt;
+    await rm(claimPath(root, ready.instanceId));
+    for (const receipt of [stablePath(root, ready.instanceId), path.join(ready.runtimeDir, "receipt.json")]) {
+      await writeFile(receipt, JSON.stringify(legacy));
+    }
+
+    const original = await readFile(file, "utf8");
+    expect(original).toContain(`DEVFN_INSTANCE_ID=${ready.instanceId}\n`);
+    let expected = original;
+    if (scenario === "edited" || scenario === "backdated edit") {
+      const { atime, mtime } = await lstat(file);
+      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(Date.parse(ready.updatedAt)));
+      const edit = "USER_SETTING=keep\n";
+      await appendFile(file, edit);
+      if (scenario === "backdated edit") await utimes(file, atime, mtime);
+      expected += edit;
+    }
+
+    const down = await orchestrator.down(options);
+    expect(down.state).toBe("stopped");
+    if (scenario === "unchanged") {
+      expect(down.warnings).toBeUndefined();
+      await expect(lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    } else {
+      expect(down.warnings).toEqual([`Environment output ${file} was changed and kept.`]);
+      expect(await readFile(file, "utf8")).toBe(expected);
+    }
+  });
+}, 30_000);
+
 it.each([
   { priorReceipt: false, settled: false, command: "down" },
   { priorReceipt: true, settled: false, command: "down" },
@@ -202,21 +239,37 @@ it.each(["fixture.env", "exports/runtime.env"])("keeps a manifest's declared out
   });
 }, 30_000);
 
-it.each([false, true])("cleans up a legacy stopped runtime on a second down (first unlink fails: %s)", async (failFirst) => {
+it.each([
+  { scenario: "unchanged", edit: false, failFirst: false },
+  { scenario: "unlink initially fails", edit: false, failFirst: true },
+  { scenario: "edited before the old stop", edit: true, failFirst: false },
+])("handles a stopped legacy runtime on a second down ($scenario)", async ({ edit, failFirst }) => {
   await withFixture(async ({ root, stateDir, orchestrator }) => {
-    const config = configFor();
+    const config = validateDevFnConfig({
+      ...configFor(),
+      processes: { app: { adapter: "command", command: [process.execPath, "-e", "setInterval(() => {}, 1000)"] } },
+      profiles: { default: { processes: ["app"] } },
+    });
     const options = { config, root, stateDir };
     const ready = await orchestrator.up(options);
     const [file] = ready.environmentOutputs;
     const content = await readFile(file);
+    await rm(claimPath(root, ready.instanceId));
+    if (edit) await appendFile(file, "USER_SETTING=keep\n");
+    await writeReceipt({ ...ready, environmentOutputs: [] });
     expect(await orchestrator.down(options)).toMatchObject({ state: "stopped" });
     const stopped = await readReceipt(config, root, ready.instanceId);
     if (!stopped) throw new Error("Missing stopped receipt");
-    await rm(claimPath(root, ready.instanceId));
-    await writeFile(file, content, { mode: 0o600 });
     await writeReceipt({ ...stopped, environmentOutputs: [file] });
 
     const legacyOptions = { ...options, stateDir: path.join(path.dirname(stateDir), "new-state") };
+    if (edit) {
+      expect(await orchestrator.down(legacyOptions)).toMatchObject({
+        state: "stopped", alreadyStopped: true, warnings: [`Environment output ${file} was changed and kept.`],
+      });
+      expect(await readFile(file, "utf8")).toBe(content.toString("utf8") + "USER_SETTING=keep\n");
+      return;
+    }
     if (failFirst) {
       failures.unlink = file;
       expect(await orchestrator.down(legacyOptions)).toMatchObject({

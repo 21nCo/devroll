@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 
@@ -15,12 +14,11 @@ vi.mock("../../src/proxy/index.js", async (importOriginal) => {
   };
 });
 
-import { requestedProxySettings, FilePortRegistry, withFileLock } from "../../src/ports/index.js";
+import { FilePortRegistry, withFileLock } from "../../src/ports/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 import { OAUTH_RELAY_OWNER_ID, OAUTH_RELAY_ROUTE_ID } from "../../src/proxy/oauth-relay/index.js";
 import { recoverOrphanedProxyRoutes } from "../../src/core/index.js";
-
-const CADDY_STUB = "#!/bin/sh\ncase \"$1\" in version|validate|reload) exit 0;; esac\nexit 1\n";
+import { stubbedProxy } from "./proxy-fixture.js";
 
 async function exitedProcess(): Promise<{ pid: number; birthSignature: string }> {
   const child = execFile(process.execPath, ["-e", "setTimeout(() => undefined, 200)"]);
@@ -31,16 +29,10 @@ async function exitedProcess(): Promise<{ pid: number; birthSignature: string }>
 }
 
 it("keeps the live relay route and recovers it after its process and lock holder exit", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "devfn-relay-recovery-"));
-  const stateDir = path.join(root, "state");
-  const toolsDir = path.join(root, "tools");
-  const originalPath = process.env.PATH;
+  const { root, stateDir, birthSignature, restore } = await stubbedProxy("devfn-relay-recovery-");
   try {
-    await Promise.all([mkdir(path.join(stateDir, "oauth-relay"), { recursive: true }), mkdir(toolsDir)]);
-    await writeFile(path.join(toolsDir, "caddy"), CADDY_STUB, { mode: 0o700 });
-    process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
-    const self = { pid: process.pid, birthSignature: (await processBirthSignature(process.pid))! };
-    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ ...self, ports: requestedProxySettings() }));
+    await mkdir(path.join(stateDir, "oauth-relay"));
+    const self = { pid: process.pid, birthSignature };
     const route = (id: string, instanceId: string, hostname: string, targetPort: number, serviceProcess?: { pid: number; birthSignature: string }) => ({
       id, instanceId, hostname, targetHost: "127.0.0.1", targetPort, tls: "off", updatedAt: new Date().toISOString(), ...(serviceProcess ? { serviceProcess } : {}) });
     const relayRoute = (owner: { pid: number; birthSignature: string }) => route(OAUTH_RELAY_ROUTE_ID, OAUTH_RELAY_OWNER_ID, "auth.localhost", 41001, owner);
@@ -62,22 +54,15 @@ it("keeps the live relay route and recovers it after its process and lock holder
     expect(await recoverOrphanedProxyRoutes(stateDir)).toEqual([OAUTH_RELAY_OWNER_ID]);
     expect(await routedOwners()).toEqual([]);
   } finally {
-    if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
+    restore();
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000);
 
 it("skips a relay whose command holds its lock, and ends a dead relay's claim after its route is gone", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "devfn-relay-gc-"));
-  const stateDir = path.join(root, "state");
-  const toolsDir = path.join(root, "tools");
-  const originalPath = process.env.PATH;
+  const { root, stateDir, restore } = await stubbedProxy("devfn-relay-gc-");
   try {
-    await Promise.all([mkdir(path.join(stateDir, "oauth-relay"), { recursive: true }), mkdir(toolsDir)]);
-    await writeFile(path.join(toolsDir, "caddy"), CADDY_STUB, { mode: 0o700 });
-    process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
-    const self = { pid: process.pid, birthSignature: (await processBirthSignature(process.pid))! };
-    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ ...self, ports: requestedProxySettings() }));
+    await mkdir(path.join(stateDir, "oauth-relay"));
     const dead = await exitedProcess();
     const route = (id: string, instanceId: string, hostname: string, targetPort: number) => ({ id, instanceId, hostname, targetHost: "127.0.0.1", targetPort, tls: "off", updatedAt: new Date().toISOString() });
     await writeFile(path.join(stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: [route(OAUTH_RELAY_ROUTE_ID, OAUTH_RELAY_OWNER_ID, "auth.localhost", 41001), route("dead:app", "dead", "dead.localhost", 41002)] }));
@@ -113,7 +98,7 @@ it("skips a relay whose command holds its lock, and ends a dead relay's claim af
     expect((await registry.read()).invocations.find((item) => item.id === "relay")).toMatchObject({ state: "stopped" });
     await expect(readFile(path.join(stateDir, "oauth-relay", "service.json"))).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
-    if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
+    restore();
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000);

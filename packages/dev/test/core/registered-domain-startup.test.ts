@@ -190,18 +190,18 @@ server.listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");\n`);
         return;
       }
       if (rollbackFails) vi.spyOn(CaddyProxyController.prototype, "restoreInstanceRoutes").mockRejectedValue(new Error("injected rollback failure"));
+      if (failure === "a failed replacement record") {
+        vi.spyOn(FilePortRegistry.prototype, "updateInvocation").mockImplementation(async function (this: FilePortRegistry, id, update) {
+          if (id !== first.invocationId && update.state === "starting") throw new Error("injected registry failure");
+          await updateInvocation.call(this, id, update);
+        });
+      } else {
+        vi.spyOn(ProcessSupervisor.prototype, "stop").mockImplementation(async function (this: ProcessSupervisor, managed, timeoutMs) {
+          if (managed.pid === first.processes[0].pid) throw new Error("injected stop failure");
+          await stop.call(this, managed, timeoutMs);
+        });
+      }
       if (rollbackFails) {
-        if (failure === "a failed replacement record") {
-          vi.spyOn(FilePortRegistry.prototype, "updateInvocation").mockImplementation(async function (this: FilePortRegistry, id, update) {
-            if (id !== first.invocationId && update.state === "starting") throw new Error("injected registry failure");
-            await updateInvocation.call(this, id, update);
-          });
-        } else {
-          vi.spyOn(ProcessSupervisor.prototype, "stop").mockImplementation(async function (this: ProcessSupervisor, managed, timeoutMs) {
-            if (managed.pid === first.processes[0].pid) throw new Error("injected stop failure");
-            await stop.call(this, managed, timeoutMs);
-          });
-        }
         // The replacement routes stay committed; that is reported, never
         // claimed as the prior routes kept.
         const error = await orchestrator.up({ config: replacement, root, stateDir, replace: true }).then(() => undefined, (caught: unknown) => caught);
@@ -217,17 +217,6 @@ server.listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");\n`);
         expect((await orchestrator.down({ config: original, root, stateDir })).state).toBe("stopped");
         expect(JSON.parse(await readFile(path.join(stateDir, "proxy-routes.json"), "utf8"))).toMatchObject({ routes: [] });
         return;
-      }
-      if (failure === "a failed replacement record") {
-        vi.spyOn(FilePortRegistry.prototype, "updateInvocation").mockImplementation(async function (this: FilePortRegistry, id, update) {
-          if (id !== first.invocationId && update.state === "starting") throw new Error("injected registry failure");
-          await updateInvocation.call(this, id, update);
-        });
-      } else {
-        vi.spyOn(ProcessSupervisor.prototype, "stop").mockImplementation(async function (this: ProcessSupervisor, managed, timeoutMs) {
-          if (managed.pid === first.processes[0].pid) throw new Error("injected stop failure");
-          await stop.call(this, managed, timeoutMs);
-        });
       }
       const failed = await orchestrator.up({ config: replacement, root, stateDir, replace: true }).then(() => undefined, (caught: unknown) => caught);
       expect(failed).toBeInstanceOf(Error);

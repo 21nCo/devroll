@@ -9,22 +9,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
-import { requestedProxySettings, isPortAvailable, withFileLock } from "../../src/ports/index.js";
+import { allocateEphemeralPort, requestedProxySettings, isPortAvailable, withFileLock } from "../../src/ports/index.js";
 import { CaddyProxyController, renderCaddyfile, type ProxyRoute } from "../../src/proxy/index.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 
 const withCaddyAdminPort = async <T>(action: () => Promise<T>): Promise<T> =>
   await withFileLock(caddyAdminLockPath(), action, { timeoutMs: 120_000 });
-
-
-async function freePort(): Promise<number> {
-  const server = net.createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  const port = typeof address === "object" && address ? address.port : 0;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
-}
 
 /** An upstream that answers with the path it received, as plain text. */
 async function upstream(): Promise<{ server: http.Server; port: number }> {
@@ -74,7 +64,7 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("observes isolated Caddy exact, 
     "-days", "1", "-subj", "/CN=explicit.dev.example.test", "-addext", "subjectAltName=DNS:explicit.dev.example.test"], { stdio: "ignore" });
   const [exact, prefix, secure] = await Promise.all([upstream(), upstream(), upstream()]);
   const listenerPorts = new Set<number>();
-  while (listenerPorts.size < 3) listenerPorts.add(await freePort());
+  while (listenerPorts.size < 3) listenerPorts.add(await allocateEphemeralPort());
   const [httpPort, httpsPort, adminPort] = [...listenerPorts];
   const route = (id: string, hostname: string, targetPort: number, tls: "off" | "internal", routePath = "/", match: "exact" | "prefix" = "prefix", stripPrefix = false): ProxyRoute =>
     ({ id, instanceId: "fixture", hostname, targetHost: "127.0.0.1", targetPort, tls, updatedAt: "now", path: routePath, match, stripPrefix });
@@ -175,7 +165,7 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1").each([
       target.once("exit", (code, signal) => { clearTimeout(deadline); reject(new Error(`The slow upstream exited before listening (${signal ?? code}).`)); });
     }));
     const listenerPorts = new Set<number>();
-    while (listenerPorts.size < 3) listenerPorts.add(await freePort());
+    while (listenerPorts.size < 3) listenerPorts.add(await allocateEphemeralPort());
     const [httpPort, httpsPort, adminPort] = [...listenerPorts];
     const route: ProxyRoute = { id: "fixture:web", instanceId: "fixture", hostname, targetHost: "127.0.0.1", targetPort, tls, updatedAt: "now",
       ...(registeredDomain ? { registeredDomain } : {}) };

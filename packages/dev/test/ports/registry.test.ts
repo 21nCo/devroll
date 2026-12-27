@@ -572,49 +572,48 @@ describe("FilePortRegistry", () => {
     }
   });
 
-  it.skipIf(process.platform !== "darwin")("recovers a stale legacy lock whose PID now belongs to a process started after it", async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), "devfn-lock-"));
+  async function withLegacyDarwinProcess(prefix: string, check: (fixture: { dir: string; pid: number; born: number; birthSignature: string }) => Promise<void>): Promise<void> {
+    const dir = await mkdtemp(path.join(tmpdir(), prefix));
     const unrelated = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
     const saved = process.env.TZ;
     try {
       await new Promise<void>((resolve) => unrelated.once("spawn", () => resolve()));
-      const lstart = async (TZ: string) => (await promisify(execFile)("ps", ["-o", "lstart=", "-p", String(unrelated.pid)], { env: { ...process.env, TZ, LC_ALL: "C" } })).stdout.trim();
+      const pid = unrelated.pid!;
+      const lstart = async (TZ: string) => (await promisify(execFile)("ps", ["-o", "lstart=", "-p", String(pid)], { env: { ...process.env, TZ, LC_ALL: "C" } })).stdout.trim();
       const born = Date.parse(`${await lstart("UTC0")} UTC`);
       const birthSignature = `darwin:${await lstart("UTC+1")}`;
       process.env.TZ = "UTC+1";
-      // Its legacy text equals this caller's rendering, but the record predates the process.
-      const reusedLock = path.join(dir, "reused.lock");
-      await mkdir(reusedLock);
-      await writeFile(path.join(reusedLock, "owner.json"), JSON.stringify({ token: "old", pid: unrelated.pid, birthSignature, createdAt: new Date(born - 3_600_000 + 5_000).toISOString() }));
-      await expect(withFileLock(reusedLock, async () => "acquired", { staleMs: 1, timeoutMs: 2_000 })).resolves.toBe("acquired");
-      // An old lock held by the process that recorded it is never taken, in any time zone.
-      process.env.TZ = "UTC";
-      const heldLock = path.join(dir, "held.lock");
-      await mkdir(heldLock);
-      await writeFile(path.join(heldLock, "owner.json"), JSON.stringify({ token: "held", pid: unrelated.pid, birthSignature, createdAt: new Date(born + 5_000).toISOString() }));
-      await expect(withFileLock(heldLock, async () => "acquired", { staleMs: 1, timeoutMs: 300 })).rejects.toMatchObject({ code: "DEVFN_REGISTRY_LOCK_TIMEOUT" });
+      await check({ dir, pid, born, birthSignature });
     } finally {
       if (saved === undefined) delete process.env.TZ; else process.env.TZ = saved;
       await stopChild(unrelated);
       await rm(dir, { recursive: true, force: true });
     }
+  }
+
+  it.skipIf(process.platform !== "darwin")("recovers a stale legacy lock whose PID now belongs to a process started after it", async () => {
+    await withLegacyDarwinProcess("devfn-lock-", async ({ dir, pid, born, birthSignature }) => {
+      // Its legacy text equals this caller's rendering, but the record predates the process.
+      const reusedLock = path.join(dir, "reused.lock");
+      await mkdir(reusedLock);
+      await writeFile(path.join(reusedLock, "owner.json"), JSON.stringify({ token: "old", pid, birthSignature, createdAt: new Date(born - 3_600_000 + 5_000).toISOString() }));
+      await expect(withFileLock(reusedLock, async () => "acquired", { staleMs: 1, timeoutMs: 2_000 })).resolves.toBe("acquired");
+      // An old lock held by the process that recorded it is never taken, in any time zone.
+      process.env.TZ = "UTC";
+      const heldLock = path.join(dir, "held.lock");
+      await mkdir(heldLock);
+      await writeFile(path.join(heldLock, "owner.json"), JSON.stringify({ token: "held", pid, birthSignature, createdAt: new Date(born + 5_000).toISOString() }));
+      await expect(withFileLock(heldLock, async () => "acquired", { staleMs: 1, timeoutMs: 300 })).rejects.toMatchObject({ code: "DEVFN_REGISTRY_LOCK_TIMEOUT" });
+    });
   });
 
   it.skipIf(process.platform !== "darwin")("judges an earlier release's active lease by its activation time through reconcile and gc", async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), "devfn-legacy-lease-"));
-    const unrelated = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
-    const saved = process.env.TZ;
-    try {
-      await new Promise<void>((resolve) => unrelated.once("spawn", () => resolve()));
-      const lstart = async (TZ: string) => (await promisify(execFile)("ps", ["-o", "lstart=", "-p", String(unrelated.pid)], { env: { ...process.env, TZ, LC_ALL: "C" } })).stdout.trim();
-      const born = Date.parse(`${await lstart("UTC0")} UTC`);
+    await withLegacyDarwinProcess("devfn-legacy-lease-", async ({ dir, pid, born, birthSignature }) => {
       // An earlier release recorded the owner in its caller's time zone, with
       // no record time but the lease's activation updatedAt.
-      const birthSignature = `darwin:${await lstart("UTC+1")}`;
-      process.env.TZ = "UTC+1";
       const [reusedPort, heldPort] = [await allocateEphemeralPort(), await allocateEphemeralPort()];
       const lease = (instanceId: string, port: number, activatedAt: string) => ({ id: `${instanceId}-app`, projectId: "app", instanceId, service: "app", protocol: "tcp", host: "127.0.0.1", port,
-        invocationId: instanceId, state: "active", source: "exact", process: { pid: unrelated.pid, birthSignature }, createdAt: activatedAt, updatedAt: activatedAt });
+        invocationId: instanceId, state: "active", source: "exact", process: { pid, birthSignature }, createdAt: activatedAt, updatedAt: activatedAt });
       const invocation = (id: string, at: string) => ({ id, projectId: "app", instanceId: id, profile: "default", state: "ready", createdAt: at, updatedAt: at });
       // The reused lease was activated an hour before its PID's current process started.
       const reusedAt = new Date(born - 3_600_000).toISOString();
@@ -635,11 +634,7 @@ describe("FilePortRegistry", () => {
         requests: [{ name: "app", spec: { preferred: port, exact: true } }] });
       expect((await sibling(reusedPort))[0]).toMatchObject({ port: reusedPort, source: "exact" });
       await expect(sibling(heldPort)).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT" });
-    } finally {
-      if (saved === undefined) delete process.env.TZ; else process.env.TZ = saved;
-      await stopChild(unrelated);
-      await rm(dir, { recursive: true, force: true });
-    }
+    });
   });
 
   it("refreshes planned allocations with the lifecycle heartbeat", async () => {

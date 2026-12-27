@@ -55,6 +55,24 @@ async function processFixture(prefix: string, options: { body?: string; script?:
   return { root, stateDir: path.join(root, "state"), config, orchestrator: new DevFnOrchestrator() };
 }
 
+async function withLiveReplacementFixture(prefix: string, check: (
+  fixture: Awaited<ReturnType<typeof processFixture>>,
+  first: Awaited<ReturnType<DevFnOrchestrator["up"]>>,
+) => Promise<void>): Promise<void> {
+  const fixture = await processFixture(prefix, { proxy: false });
+  const { root, stateDir, config, orchestrator } = fixture;
+  try {
+    const first = await orchestrator.up({ config, root, stateDir });
+    await check(fixture, first);
+    expect(await fetch(`http://127.0.0.1:${first.allocations[0].port}/health`).then((response) => response.text())).toBe("ready");
+  } finally {
+    await rm(path.join(stateDir, "proxy-routes.pending.json"), { force: true });
+    await rm(path.join(stateDir, "proxy-routes.json"), { force: true });
+    await orchestrator.down({ config, root, stateDir }).catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
 /** Poll for a file a fixture process writes, failing after a bounded wait. */
 async function waitForFile(file: string): Promise<void> {
   for (let attempt = 0; attempt < 500; attempt += 1) {
@@ -218,9 +236,7 @@ it("serializes sibling lease and route ownership checks with a replacement decis
 });
 
 it("keeps a ready v0.1 process and sibling routes when proxy replacement selects its exact listener port", async () => {
-  const { root, stateDir, orchestrator, config: original } = await processFixture("devfn-preteardown-listener-", { proxy: false });
-  try {
-    const first = await orchestrator.up({ config: original, root, stateDir });
+  await withLiveReplacementFixture("devfn-preteardown-listener-", async ({ root, stateDir, orchestrator, config: original }, first) => {
     const routeFile = path.join(stateDir, "proxy-routes.json");
     const siblingRoutes = JSON.stringify({ version: 1, routes: [{ id: "sibling", instanceId: "sibling", hostname: "sibling.localhost",
       targetHost: "127.0.0.1", targetPort: first.allocations[0].port, tls: "off", updatedAt: new Date().toISOString() }] });
@@ -236,19 +252,11 @@ it("keeps a ready v0.1 process and sibling routes when proxy replacement selects
     expect((await readReceipt(original, root, first.instanceId))?.invocationId).toBe(first.invocationId);
     expect(await readFile(path.join(stateDir, "registry.json"), "utf8")).toBe(registryBefore);
     expect(await readFile(routeFile, "utf8")).toBe(siblingRoutes);
-    expect(await fetch(`http://127.0.0.1:${first.allocations[0].port}/health`).then((response) => response.text())).toBe("ready");
-  } finally {
-    await rm(path.join(stateDir, "proxy-routes.pending.json"), { force: true });
-    await rm(path.join(stateDir, "proxy-routes.json"), { force: true });
-    await orchestrator.down({ config: original, root, stateDir }).catch(() => undefined);
-    await rm(root, { recursive: true, force: true });
-  }
+  });
 }, 30_000);
 
 it("keeps a ready service when replacement selects a sibling proxy listener or hostname", async () => {
-  const { root, stateDir, orchestrator, config: original } = await processFixture("devfn-preteardown-sibling-", { proxy: false });
-  try {
-    const first = await orchestrator.up({ config: original, root, stateDir });
+  await withLiveReplacementFixture("devfn-preteardown-sibling-", async ({ root, stateDir, orchestrator, config: original }, first) => {
     const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
     const siblingPort = proxyListenerPorts().httpPort;
     await registry.reserve({ projectId: "sibling", instanceId: "sibling", invocationId: "sibling", profile: "default",
@@ -278,13 +286,7 @@ it("keeps a ready service when replacement selects a sibling proxy listener or h
     expect((await registry.read()).allocations).toEqual(withSiblingLease.allocations);
     expect((await registry.read()).invocations).toEqual(withSiblingLease.invocations);
     expect(await readFile(pendingFile, "utf8")).toBe(siblingRoutes);
-    expect(await fetch(`http://127.0.0.1:${first.allocations[0].port}/health`).then((response) => response.text())).toBe("ready");
-  } finally {
-    await rm(path.join(stateDir, "proxy-routes.pending.json"), { force: true });
-    await rm(path.join(stateDir, "proxy-routes.json"), { force: true });
-    await orchestrator.down({ config: original, root, stateDir }).catch(() => undefined);
-    await rm(root, { recursive: true, force: true });
-  }
+  });
 }, 30_000);
 
 it("rejects an occupied Caddy listener before stopping a ready replacement", async ({ skip }) => await withCaddyAdminPort(async () => {

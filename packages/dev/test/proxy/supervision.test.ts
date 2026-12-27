@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
+import { allocateEphemeralPort } from "../../src/ports/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 import { CaddyProxyController, CADDY_LOG_MAX_BYTES, proxySupervisionStatus, readSupervisorRecord, RESTART_LIMIT, runProxySupervisor } from "../../src/proxy/index.js";
 import { openCaddyLog } from "../../src/proxy/supervision.js";
@@ -170,15 +171,6 @@ describe("Caddy supervision", () => {
   });
 });
 
-async function freePort(): Promise<number> {
-  const server = net.createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  const port = typeof address === "object" && address ? address.port : 0;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
-}
-
 async function get(port: number, host: string): Promise<number> {
   return await new Promise((resolve, reject) => {
     const call = http.request({ hostname: "127.0.0.1", port, path: "/", headers: { Host: host } }, (response) => { response.resume(); resolve(response.statusCode ?? 0); });
@@ -191,7 +183,7 @@ async function get(port: number, host: string): Promise<number> {
 it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("brings routes back after Caddy is killed, without another devroll up", async () => {
   const stateDir = await stateDirectory();
   const ports = new Set<number>();
-  while (ports.size < 3) ports.add(await freePort());
+  while (ports.size < 3) ports.add(await allocateEphemeralPort());
   const [adminPort, httpPort, httpsPort] = [...ports];
   const saved = { admin: process.env.DEVFN_PROXY_ADMIN_PORT, http: process.env.DEVFN_PROXY_HTTP_PORT, https: process.env.DEVFN_PROXY_HTTPS_PORT, poll: process.env.DEVFN_PROXY_SUPERVISOR_POLL_MS };
   Object.assign(process.env, { DEVFN_PROXY_ADMIN_PORT: String(adminPort), DEVFN_PROXY_HTTP_PORT: String(httpPort), DEVFN_PROXY_HTTPS_PORT: String(httpsPort), DEVFN_PROXY_SUPERVISOR_POLL_MS: "100" });

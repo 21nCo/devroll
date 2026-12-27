@@ -8,16 +8,8 @@ import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 
 vi.mock("../../src/proxy/index.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../src/proxy/index.js")>();
-  return {
-    ...actual,
-    CaddyProxyController: class extends actual.CaddyProxyController {
-      // The command stub stands in for a Caddy that holds its listeners.
-      constructor(stateDir: string) { super(stateDir, undefined, undefined, async () => true, async () => true); }
-      // Physical owner and listener preflight is covered by the proxy suites.
-      override async assertActivationReady(): Promise<void> {}
-    },
-  };
+  const { mockProxyController } = await import("./proxy-controller-mock.js");
+  return mockProxyController(await importOriginal<typeof import("../../src/proxy/index.js")>());
 });
 
 import { validateDevFnConfig } from "../../src/config/index.js";

@@ -1919,6 +1919,7 @@ export class DevFnOrchestrator {
 
   private async downLocked(options: { root: string; config: DevFnConfig }, stateDir: string, identity: InstanceIdentity, receipt: LifecycleReceipt): Promise<DownResult> {
     const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
+    const readyAt = receipt.state === "ready" && receipt.publicUrls === undefined ? receipt.updatedAt : undefined;
     // Siblings honour a stopping claim only while it is refreshed; an
     // interrupted down expires and the next lifecycle command completes it.
     const heartbeat = setInterval(() => { void registry.updateInvocation(receipt.invocationId, {}).catch(() => undefined); }, 60_000);
@@ -1943,7 +1944,7 @@ export class DevFnOrchestrator {
     let warnings: string[] = [];
     if (receipt.state === "stopped") {
       try {
-        warnings = await releaseEnvironmentOutputs(options.root, identity.instanceId, { config: options.config, runtime: runtimeOf(identity), receipt });
+        warnings = await releaseEnvironmentOutputs(options.root, identity.instanceId, { config: options.config, runtime: runtimeOf(identity), receipt, readyAt });
       } catch (error) {
         cleanup.errors.push(outputReleaseError(identity, error));
         receipt.state = "degraded";

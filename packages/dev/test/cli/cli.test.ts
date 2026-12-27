@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FilePortRegistry, isPortAvailable } from "../../src/ports/index.js";
-import { processBirthSignature, processExists, trustProject, validateDevFnConfig } from "../../src/config/index.js";
+import { processBirthSignature, processExists, trustProject, validateDevFnConfig, type ProcessSpec } from "../../src/config/index.js";
 import { DevFnOrchestrator, readReceipt, resolveInstanceIdentity, writeReceipt, type ResourcePlan } from "../../src/core/index.js";
 import { runCli } from "../../src/cli/index.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
@@ -70,6 +70,31 @@ async function runInit(cwd: string): Promise<{ code: number; error?: { code: str
   let stdout = "";
   const code = await runCli(["init", "--yes", "--json"], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
   return { code, error: JSON.parse(stdout).error };
+}
+
+function jsonLifecycle(cwd: string, stateDir: string) {
+  const invoke = async (args: string[]) => {
+    let stdout = "";
+    const code = await runCli([...args, "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
+    return { code, value: JSON.parse(stdout) as Record<string, unknown> };
+  };
+  const upReady = async () => {
+    const up = await invoke(["up", "--trust"]);
+    expect(up.code, JSON.stringify(up.value)).toBe(0);
+    expect(up.value.state).toBe("ready");
+    return up.value;
+  };
+  return { invoke, upReady };
+}
+
+async function writeAppManifest(cwd: string, projectId: string, range: [number, number], options: Pick<ProcessSpec, "env" | "health"> = {}) {
+  await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({
+    version: 1,
+    project: { id: projectId },
+    ports: { app: { range, env: "PORT" } },
+    processes: { app: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["app"], ...options } },
+    profiles: { default: { processes: ["app"] } },
+  }), "utf8");
 }
 
 /**
@@ -571,24 +596,11 @@ describe("devfn CLI", () => {
     const cwd = tempDir("devfn-lifecycle-");
     const stateDir = tempDir("devfn-state-");
     await writeFile(path.join(cwd, "server.mjs"), "import http from 'node:http'; const server = http.createServer((_request, response) => { response.writeHead(200); response.end('ok'); }); server.listen(Number(process.env.PORT), '127.0.0.1', () => console.log('ready'));\n", "utf8");
-    await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({
-      version: 1,
-      project: { id: "fixture" },
-      ports: { app: { range: [44200, 44300], env: "PORT" } },
-      processes: { app: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["app"], health: { type: "http", port: "app", timeoutMs: 5000 } } },
-      profiles: { default: { processes: ["app"] } },
-    }), "utf8");
-
-    const invoke = async (args: string[]) => {
-      let stdout = "";
-      const code = await runCli([...args, "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
-      return { code, value: JSON.parse(stdout) as Record<string, unknown> };
-    };
+    await writeAppManifest(cwd, "fixture", [44200, 44300], { health: { type: "http", port: "app", timeoutMs: 5000 } });
+    const { invoke, upReady } = jsonLifecycle(cwd, stateDir);
 
     try {
-      const up = await invoke(["up", "--trust"]);
-      expect(up.code, JSON.stringify(up.value)).toBe(0);
-      expect(up.value.state).toBe("ready");
+      await upReady();
       const status = await invoke(["status"]);
       expect(status.value.state).toBe("ready");
       const url = await invoke(["url"]);
@@ -730,16 +742,9 @@ describe("devfn CLI", () => {
     const stateDir = tempDir("devfn-state-");
     const closeMarker = path.join(cwd, "close-listener");
     await writeFile(path.join(cwd, "server.mjs"), "import { existsSync, unlinkSync } from 'node:fs'; import http from 'node:http'; const server = http.createServer((_request, response) => { response.writeHead(200); response.end('ok'); }); server.listen(Number(process.env.PORT), '127.0.0.1'); setInterval(() => { if (existsSync(process.env.CLOSE_FILE)) { unlinkSync(process.env.CLOSE_FILE); server.close(); } }, 25);\n", "utf8");
-    await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({
-      version: 1, project: { id: "readiness-recovery" }, ports: { app: { range: [44710, 44800], env: "PORT" } },
-      processes: { app: { adapter: "command", command: [process.execPath, "server.mjs"], env: { CLOSE_FILE: closeMarker }, ports: ["app"], health: { type: "http", port: "app", timeoutMs: 5000 } } },
-      profiles: { default: { processes: ["app"] } },
-    }), "utf8");
-    const invoke = async (args: string[]) => {
-      let stdout = "";
-      const code = await runCli([...args, "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
-      return { code, value: JSON.parse(stdout) as Record<string, unknown> };
-    };
+    await writeAppManifest(cwd, "readiness-recovery", [44710, 44800],
+      { env: { CLOSE_FILE: closeMarker }, health: { type: "http", port: "app", timeoutMs: 5000 } });
+    const { invoke } = jsonLifecycle(cwd, stateDir);
     try {
       expect((await invoke(["up", "--trust"])).code).toBe(0);
       await writeFile(closeMarker, "close\n");
@@ -990,43 +995,24 @@ describe("devfn CLI", () => {
     expect(JSON.parse(stdout).error.code).toBe("DEVFN_PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED");
   });
 
-  it("does not infer HTTP URLs from inactive profile nodes", async () => {
-    const cwd = tempDir("devfn-profile-url-");
+  it.each([
+    { scenario: "from inactive profile nodes", projectId: "profile-url", range: [44600, 44700], inactiveProfile: true },
+    { scenario: "from a hostname when proxying is disabled", projectId: "nonproxy-url", range: [44810, 44900], inactiveProfile: false },
+  ])("does not infer HTTP URLs $scenario", async ({ projectId, range, inactiveProfile }) => {
+    const cwd = tempDir(`devfn-${projectId}-`);
     const stateDir = tempDir("devfn-state-");
     await writeFile(path.join(cwd, "server.mjs"), "import net from 'node:net'; const server = net.createServer(); server.listen(Number(process.env.PORT), '127.0.0.1');\n", "utf8");
+    const worker = { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["app"], health: { type: "tcp", port: "app", timeoutMs: 5000 } };
     await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({
-      version: 1, project: { id: "profile-url" }, ports: { app: { range: [44600, 44700], env: "PORT" } },
+      version: 1, project: { id: projectId }, ports: { app: { range, env: "PORT" } },
       processes: {
-        worker: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["app"], health: { type: "tcp", port: "app", timeoutMs: 5000 } },
-        web: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["app"], health: { type: "http", port: "app", timeoutMs: 5000 } },
+        worker,
+        ...(inactiveProfile ? { web: { ...worker, health: { ...worker.health, type: "http" } } } : {}),
       },
-      profiles: { default: { processes: ["worker"] }, web: { processes: ["web"] } },
+      profiles: inactiveProfile ? { default: { processes: ["worker"] }, web: { processes: ["web"] } } : { default: { processes: ["worker"], proxy: false } },
+      ...(inactiveProfile ? {} : { hostnames: { app: { target: "app", profiles: ["default"] } } }),
     }), "utf8");
-    const invoke = async (args: string[]) => {
-      let stdout = "";
-      const code = await runCli([...args, "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
-      return { code, value: JSON.parse(stdout) as Record<string, unknown> };
-    };
-    try {
-      expect((await invoke(["up", "--trust"])).code).toBe(0);
-      expect((await invoke(["url"])).value.urls).toEqual({});
-    } finally { await invoke(["down"]).catch(() => undefined); }
-  }, 15_000);
-
-  it("does not infer an HTTP URL from a hostname when proxying is disabled", async () => {
-    const cwd = tempDir("devfn-nonproxy-url-");
-    const stateDir = tempDir("devfn-state-");
-    await writeFile(path.join(cwd, "server.mjs"), "import net from 'node:net'; const server = net.createServer(); server.listen(Number(process.env.PORT), '127.0.0.1');\n", "utf8");
-    await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({
-      version: 1, project: { id: "nonproxy-url" }, ports: { app: { range: [44810, 44900], env: "PORT" } },
-      processes: { worker: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["app"], health: { type: "tcp", port: "app", timeoutMs: 5000 } } },
-      profiles: { default: { processes: ["worker"], proxy: false } }, hostnames: { app: { target: "app", profiles: ["default"] } },
-    }), "utf8");
-    const invoke = async (args: string[]) => {
-      let stdout = "";
-      const code = await runCli([...args, "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
-      return { code, value: JSON.parse(stdout) as Record<string, unknown> };
-    };
+    const { invoke } = jsonLifecycle(cwd, stateDir);
     try {
       expect((await invoke(["up", "--trust"])).code).toBe(0);
       expect((await invoke(["url"])).value.urls).toEqual({});
@@ -1130,21 +1116,11 @@ describe("devfn CLI", () => {
     const cwd = tempDir("devfn-slow-listener-");
     const stateDir = tempDir("devfn-state-");
     await writeFile(path.join(cwd, "server.mjs"), "import net from 'node:net'; setTimeout(() => net.createServer().listen(Number(process.env.PORT), '127.0.0.1'), 900);\n", "utf8");
-    await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify({
-      version: 1, project: { id: "slow-listener" }, ports: { app: { range: [45410, 45500], env: "PORT" } },
-      processes: { app: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["app"] } },
-      profiles: { default: { processes: ["app"] } },
-    }), "utf8");
-    const invoke = async (args: string[]) => {
-      let stdout = "";
-      const code = await runCli([...args, "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
-      return { code, value: JSON.parse(stdout) as Record<string, unknown> };
-    };
+    await writeAppManifest(cwd, "slow-listener", [45410, 45500]);
+    const { invoke, upReady } = jsonLifecycle(cwd, stateDir);
     try {
-      const up = await invoke(["up", "--trust"]);
-      expect(up.code, JSON.stringify(up.value)).toBe(0);
-      expect(up.value.state).toBe("ready");
-      const allocation = (up.value.allocations as Array<{ port: number }>)[0];
+      const up = await upReady();
+      const allocation = (up.allocations as Array<{ port: number }>)[0];
       expect(await isPortAvailable(allocation.port)).toBe(false);
     }
     finally { await invoke(["down"]).catch(() => undefined); }

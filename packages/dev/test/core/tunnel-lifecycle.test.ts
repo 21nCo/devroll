@@ -5,16 +5,8 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("../../src/proxy/index.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../src/proxy/index.js")>();
-  return {
-    ...actual,
-    // The command stub stands in for a Caddy that holds its listeners and serves what it is given.
-    CaddyProxyController: class extends actual.CaddyProxyController {
-      constructor(stateDir: string) { super(stateDir, undefined, undefined, async () => true, async () => true); }
-      // Physical owner and listener preflight is covered by the proxy suites.
-      override async assertActivationReady(): Promise<void> {}
-    },
-  };
+  const { mockProxyController } = await import("./proxy-controller-mock.js");
+  return mockProxyController(await importOriginal<typeof import("../../src/proxy/index.js")>());
 });
 
 import { validateDevFnConfig } from "../../src/config/index.js";

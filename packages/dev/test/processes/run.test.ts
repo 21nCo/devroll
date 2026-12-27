@@ -1,19 +1,17 @@
 import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { constants } from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import ts from "typescript";
+import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { processExists } from "../../src/config/index.js";
 
 import type { runGatedCommand as GatedRunner } from "../../src/processes/gated.js";
 import type { ProcessSupervisor as Supervisor } from "../../src/processes/supervisor.js";
-import { guardDirectory } from "../../test-support/leak-guard.mjs";
+import { prepareProcessModules } from "./process-module-fixture.js";
 
-const packageDir = fileURLToPath(new URL("../..", import.meta.url));
 const exists = async (file: string) => await stat(file).then(() => true, () => false);
 // A zombie (an exited process its parent, or a container PID 1, never reaped) counts as gone.
 const alive = (pid: number) => processExists(pid);
@@ -24,24 +22,11 @@ let dir: string;
 let ProcessSupervisor: typeof Supervisor;
 let runGatedCommand: typeof GatedRunner;
 beforeAll(async () => {
-  await mkdir(path.join(packageDir, "node_modules", ".cache"), { recursive: true });
-  dir = await mkdtemp(path.join(packageDir, "node_modules", ".cache", "devfn-run-"));
-  // Outside the temp folder, so the leak guard is told to watch it.
-  guardDirectory(dir);
-  await writeFile(path.join(dir, "package.json"), '{ "type": "module" }');
-  for (const module of ["processes", "config"]) {
-    await mkdir(path.join(dir, module));
-    for (const name of await readdir(path.join(packageDir, "src", module))) {
-      if (!name.endsWith(".ts")) continue;
-      const source = await readFile(path.join(packageDir, "src", module, name), "utf8");
-      const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
-      await writeFile(path.join(dir, module, name.replace(/\.ts$/, ".js")), outputText);
-    }
-  }
+  dir = await prepareProcessModules("devfn-run-");
   ({ ProcessSupervisor } = await import(/* @vite-ignore */ pathToFileURL(path.join(dir, "processes", "supervisor.js")).href) as { ProcessSupervisor: typeof Supervisor });
   ({ runGatedCommand } = await import(/* @vite-ignore */ pathToFileURL(path.join(dir, "processes", "gated.js")).href) as { runGatedCommand: typeof GatedRunner });
 });
-afterAll(async () => { await rm(dir, { recursive: true, force: true }); });
+afterAll(async () => { if (dir) await rm(dir, { recursive: true, force: true }); });
 
 async function workspace(name: string) {
   const root = await mkdtemp(path.join(dir, `${name}-`));

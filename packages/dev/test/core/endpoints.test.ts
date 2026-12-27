@@ -60,14 +60,18 @@ function configureTemplateConsumer(source: TemplateConsumer, value: string, opti
   return config;
 }
 
+async function expectSecretChannelRejection(config: DevFnConfig, root: string, stateDir: string, marker: string): Promise<void> {
+  const failure = await new DevFnOrchestrator().up({ config, root, stateDir }).then(() => "", (error: Error) => error.message);
+  expect(failure).toMatch(/secret channel/);
+  expect(failure).not.toContain(marker);
+  await expect(stat(stateDir)).rejects.toMatchObject({ code: "ENOENT" });
+}
+
 async function expectCredentialArgvRejected(vectors: string[][], root: string, stateDir: string, marker: string): Promise<void> {
   for (const vector of vectors) for (const source of ["command", "script", "health", "compose-health"] as const) {
     const config = configureTemplateConsumer(source, vector.join(" "), { argv: ["curl", ...vector] });
     expect(() => resolveEndpointTemplates({ config, plan: createPlan(config), ownerId: "owner", ports: { api: 4101, worker: 4102 } })).toThrow(/secret channel/);
-    const failure = await new DevFnOrchestrator().up({ config, root, stateDir }).then(() => "", (error: Error) => error.message);
-    expect(failure).toMatch(/secret channel/);
-    expect(failure).not.toContain(marker);
-    await expect(stat(stateDir)).rejects.toMatchObject({ code: "ENOENT" });
+    await expectSecretChannelRejection(config, root, stateDir, marker);
   }
 }
 
@@ -826,10 +830,7 @@ describe("endpoint and template contract", () => {
         for (const nested of [`https://alice:${marker}@inner.example.test/path`, `https%3A%2F%2Falice%3A${marker}%40inner.example.test%2Fpath`, `//alice:${marker}@inner.example.test/path`, `%2F%2Falice%3A${marker}%40inner.example.test%2Fpath`]) {
           const config = configure(source, `https://outer.example.test/?next=${nested}`);
           expect(() => resolve(config), source).toThrow(/secret channel/);
-          const failure = await new DevFnOrchestrator().up({ config, root, stateDir }).then(() => "", (error: Error) => error.message);
-          expect(failure).toMatch(/secret channel/);
-          expect(failure).not.toContain(marker);
-          await expect(stat(stateDir)).rejects.toMatchObject({ code: "ENOENT" });
+          await expectSecretChannelRejection(config, root, stateDir, marker);
         }
       }
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -1519,10 +1520,7 @@ describe("endpoint and template contract", () => {
           if (location === "query") config.processes!.worker.env = { ENDPOINT: `http://example.test/?${key}=${marker}` };
           if (location === "fragment") config.profiles.default.environment = { ENDPOINT: `http://example.test/#${key}=${marker}` };
           if (location === "health") config.processes!.api.health = { type: "http", port: "api", path: `/health?${key}=${marker}` };
-          const failure = await new DevFnOrchestrator().up({ config, root, stateDir }).then(() => "", (error: Error) => error.message);
-          expect(failure).toMatch(/secret channel/);
-          expect(failure).not.toContain(marker);
-          await expect(stat(stateDir)).rejects.toMatchObject({ code: "ENOENT" });
+          await expectSecretChannelRejection(config, root, stateDir, marker);
         }
       }
     } finally { await rm(root, { recursive: true, force: true }); }
