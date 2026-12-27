@@ -20,7 +20,7 @@ import {
   type RootCauseHypothesis,
 } from './correlation/root-cause.js';
 
-export const ANALYZERS_PACKAGE_NAME = '@probefn/analyzers';
+export const ANALYZERS_PACKAGE_NAME = '@devroll/probe/analyzers';
 export { DESIGN_SEVERITY_POLICY };
 export type {
   AnalyzerResult,

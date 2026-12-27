@@ -111,7 +111,7 @@ describe("Devroll routing", () => {
     const { context } = output();
     expect(await run(["probe", ...args], context)).toBe(2);
     expect(executeCli).toHaveBeenCalledExactlyOnceWith(args, {
-      repoRoot: cwd, io: { stdout: context.stdout, stderr: context.stderr },
+      repoRoot: cwd, io: { stdout: context.stdout, stderr: context.stderr }, signal,
     });
   });
 

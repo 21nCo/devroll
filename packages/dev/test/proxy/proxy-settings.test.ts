@@ -1,3 +1,4 @@
+import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
@@ -208,7 +209,8 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("runs the real Caddy on non-defa
   process.env.XDG_DATA_HOME = dataHome;
   process.env.XDG_CONFIG_HOME = path.join(stateDir, "config");
   cleanups.push(async () => {
-    try { process.kill(-(JSON.parse(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")) as { pid: number }).pid, "SIGTERM"); } catch { /* stopped */ }
+    const owner = await readFile(path.join(stateDir, "proxy-owner.json"), "utf8").then((text) => JSON.parse(text) as { pid: number; birthSignature?: string }, () => undefined);
+    await signalFixtureProcess(owner, "SIGTERM", true);
     delete process.env.XDG_DATA_HOME; delete process.env.XDG_CONFIG_HOME;
   });
   const activated = await proxy.upsert([route({ targetPort: (target.address() as net.AddressInfo).port })]);

@@ -1,3 +1,4 @@
+import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { access, chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -72,7 +73,7 @@ const interruptPublish = async (names: string[], createdDns: string[]) => {
 
 /** A connector crash: its process group is SIGKILLed, and only once the group is gone as DevFn judges it (zombies left unreaped count as gone) does the test go on. */
 const crash = async (record: ConnectorRecord): Promise<void> => {
-  process.kill(-record.pid, "SIGKILL");
+  expect(await signalFixtureProcess(record, "SIGKILL", true)).toBe(true);
   await vi.waitFor(async () => expect(await processGroupStatus(record.pid, record.birthSignature, record.startedAt)).toBe("exited"), { timeout: 5_000 });
 };
 
@@ -96,7 +97,7 @@ afterEach(async () => {
   delete failSync.when;
   delete afterRead.run;
   const state = await readTunnelState(dir, "preview").catch(() => undefined);
-  for (const record of [state?.connector, ...(state?.retired ?? [])]) if (record) { try { process.kill(-record.pid, "SIGKILL"); } catch { /* gone */ } }
+  for (const record of [state?.connector, ...(state?.retired ?? [])]) if (record) await signalFixtureProcess(record, "SIGKILL", true);
   // A test may point dir at a folder inside the one this hook created, so remove that one.
   await rm(base, { recursive: true, force: true });
 });
@@ -505,7 +506,7 @@ describe("tunnel lifecycle", { timeout: 30_000 }, () => {
     await publishTunnelRoutes(options, "owner-b", [B]);
     const connector = (await readTunnelState(dir, "preview")).connector!;
     // The wrapper that leads the group is gone; its connector child remains, so the group is unverifiable.
-    process.kill(connector.pid, "SIGKILL");
+    expect(await signalFixtureProcess(connector, "SIGKILL")).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 200));
     await expect(withdrawTunnelRoutes(options, "owner-a")).rejects.toThrow(`${A}: a connector that may route them has not stopped`);
     expect((await readTunnelState(dir, "preview")).connector).toEqual(connector);
@@ -585,7 +586,7 @@ describe("tunnel lifecycle", { timeout: 30_000 }, () => {
     await publishTunnelRoutes(options, "owner-a", [A]);
     const connector = (await readTunnelState(dir, "preview")).connector!;
     // The wrapper that leads the group is gone; its connector child remains, so the group is unverifiable.
-    process.kill(connector.pid, "SIGKILL");
+    expect(await signalFixtureProcess(connector, "SIGKILL")).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 200));
     await expect(withdrawTunnelRoutes(options, "owner-a")).rejects.toThrow(`${A}: a connector that may route them has not stopped`);
     expect(provider.records.size).toBe(0);

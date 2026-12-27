@@ -1,3 +1,4 @@
+import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { closeSync } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -23,7 +24,7 @@ describe("Caddy supervision", () => {
     const create = fakeController(stateDir);
     startSupervisor(stateDir, { createController: (onStarted) => (controller = create(onStarted)), pollMs: 20, backoffBaseMs: 10 });
     // No Caddy is recorded at first: the supervisor starts one.
-    await waitFor(async () => controller!.children.length === 1 && (await readSupervisorRecord(stateDir))?.state === "watching");
+    await waitFor(async () => controller?.children.length === 1 && (await readSupervisorRecord(stateDir))?.state === "watching");
     const first = controller!.children[0]!;
     first.kill("SIGKILL");
     await waitFor(async () => {
@@ -199,25 +200,25 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("brings routes back after Caddy 
   const targetPort = (target.address() as net.AddressInfo).port;
   const main = fileURLToPath(new URL("../../src/proxy/supervisor-main.ts", import.meta.url));
   const proxy = new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { supervise: true, supervisorCommand: { command: process.execPath, args: ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm")).href, main] } });
-  const ownerPid = async () => (JSON.parse(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")) as { pid: number }).pid;
+  const readOwner = async () => JSON.parse(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")) as { pid: number; birthSignature?: string };
   try {
     const routes = await proxy.upsert([{ id: "web", instanceId: "fixture", hostname: "web.localhost", targetHost: "127.0.0.1", targetPort, tls: "off" }]);
     expect(await get(httpPort!, "web.localhost")).toBe(200);
     await waitFor(async () => (await proxySupervisionStatus(stateDir)).supervisor === "watching" && (await proxySupervisionStatus(stateDir)).supervisorPid !== undefined);
     expect((await readSupervisorRecord(stateDir))?.launcher).toMatchObject({ pid: process.pid });
-    const first = await ownerPid();
-    process.kill(-first, "SIGKILL");
+    const first = await readOwner();
+    expect(await signalFixtureProcess(first, "SIGKILL", true)).toBe(true);
     await waitFor(async () => (await readSupervisorRecord(stateDir))?.events.some((event) => event.restartedPid !== undefined) === true, 30_000);
     expect(await proxy.instanceRoutesLive("fixture", routes)).toBe(true);
     expect(await get(httpPort!, "web.localhost")).toBe(200);
     const status = await proxySupervisionStatus(stateDir);
     expect(status).toMatchObject({ caddy: "running", supervisor: "watching", recentRestarts: 1 });
-    expect(status.exits.at(-1)).toMatchObject({ pid: first, restartedPid: await ownerPid() });
+    expect(status.exits.at(-1)).toMatchObject({ pid: first.pid, restartedPid: (await readOwner()).pid });
   } finally {
     const record = await readSupervisorRecord(stateDir);
-    if (record) try { process.kill(record.pid, "SIGTERM"); } catch { /* stopped */ }
+    await signalFixtureProcess(record, "SIGTERM");
     if (record) await waitFor(async () => { try { process.kill(record.pid, 0); return false; } catch { return true; } }).catch(() => undefined);
-    try { process.kill(-await ownerPid(), "SIGTERM"); } catch { /* stopped */ }
+    await signalFixtureProcess(await readOwner().catch(() => undefined), "SIGTERM", true);
     await waitFor(async () => await new Promise<boolean>((resolve) => { const socket = net.connect(adminPort!, "127.0.0.1"); socket.once("connect", () => { socket.destroy(); resolve(false); }); socket.once("error", () => resolve(true)); })).catch(() => undefined);
     await new Promise<void>((resolve) => target.close(() => resolve()));
     for (const [key, value] of [["DEVFN_PROXY_ADMIN_PORT", saved.admin], ["DEVFN_PROXY_HTTP_PORT", saved.http], ["DEVFN_PROXY_HTTPS_PORT", saved.https], ["DEVFN_PROXY_SUPERVISOR_POLL_MS", saved.poll]] as const) {

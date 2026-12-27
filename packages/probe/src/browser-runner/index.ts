@@ -1,4 +1,4 @@
-export const BROWSER_RUNNER_PACKAGE_NAME = '@probefn/browser-runner';
+export const BROWSER_RUNNER_PACKAGE_NAME = '@devroll/probe/browser-runner';
 
 export * from './actions.js';
 export * from './browser-runner.js';

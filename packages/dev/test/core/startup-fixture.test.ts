@@ -1,3 +1,4 @@
+import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -23,8 +24,7 @@ async function stopFixtureProxy(stateDir: string): Promise<void> {
   if (!raw) return;
   const owner = JSON.parse(raw) as { pid: number; birthSignature?: string };
   if (await proxyOwnerStatus(owner) !== "active") return;
-  try { process.kill(owner.pid, "SIGTERM"); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+  await signalFixtureProcess(owner, "SIGTERM");
   for (let attempt = 0; attempt < 20 && await proxyOwnerStatus(owner) === "active"; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }

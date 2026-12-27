@@ -14,6 +14,7 @@ import { processBirthSignature } from "../../src/config/index.js";
 import { withFileLock } from "../../src/ports/index.js";
 
 import { attributeProcesses, listProcesses, ORIGINAL_TEMP_VARIABLE, pathAliases, pathsNamedUnder, stopProcesses, tempLeftovers } from "../../test-support/leak-guard.mjs";
+import { fixtureProcess, signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 
 const tempDir = temporaryDirectories(afterEach);
@@ -32,7 +33,7 @@ it("runs the offline ownership check in DevFn CI", () => {
 const liveness = fileURLToPath(new URL("./liveness.cjs", import.meta.url));
 const guardFaults = fileURLToPath(new URL("../../test-support/leak-guard-fixture-faults.cjs", import.meta.url));
 type Fixture = { pid: number; started?: string };
-type Liveness = { fixture: (pid: number) => { pid: number; started?: string | null; gone?: true }; live: (pid: number) => boolean; started: (pid: number) => string | undefined; stop: (fixture: Fixture) => "stopped" | "gone" | "unknown"; system: Record<"readFileSync" | "spawnSync", unknown> };
+type Liveness = { fixture: (pid: number) => { pid: number; started?: string | null; gone?: true }; live: (pid: number) => boolean; started: (pid: number) => string | undefined; stop: (fixture: Fixture, signal?: NodeJS.Signals, group?: boolean) => "stopped" | "gone" | "unknown"; system: Record<"readFileSync" | "spawnSync", unknown> };
 const livenessModule = createRequire(import.meta.url)(liveness) as Liveness;
 const { live: alive, started, stop } = livenessModule;
 
@@ -190,6 +191,7 @@ async function runProject(dir: string, record: string, interrupt?: "signal" | "c
   child.stderr.on("data", (chunk) => { output += chunk; });
   const exited = new Promise<number | null>((resolve) => child.once("exit", (code, signal) => resolve(code ?? (signal ? -1 : null))));
   if (interrupt) {
+    const owner = interrupt === "cancel" ? await fixtureProcess(child) : undefined;
     while (!existsSync(record) && child.exitCode === null && child.signalCode === null) await sleep(50);
     if (!existsSync(record)) throw new Error(`Fixture exited before writing its record.\n${output}`);
     await beforeInterrupt?.();
@@ -202,7 +204,7 @@ async function runProject(dir: string, record: string, interrupt?: "signal" | "c
     else {
       child.stdout.destroy();
       child.stderr.destroy();
-      process.kill(-child.pid!, "SIGINT");
+      expect(await signalFixtureProcess(owner, "SIGINT", true)).toBe(true);
     }
   }
   const code = await exited;
@@ -446,7 +448,7 @@ describe.skipIf(process.platform === "win32")("DevFn test leak guard", { timeout
   const folder = mkdtempSync(path.join(tmpdir(), "devfn-clean-"));
   const pid = ${leakProcess("folder")};
   record({ pid, dir: folder });
-  process.kill(-pid, "SIGKILL");
+  require(${JSON.stringify(liveness)}).stop(fixture(pid), "SIGKILL", true);
   while (live(pid)) await sleep(20);
   require("node:fs").rmSync(folder, { recursive: true });
 });`);
@@ -1188,7 +1190,8 @@ test("leaves a guarded directory", () => {
   const interruptingLeader = `const [dir, main] = process.argv.slice(1);
 const { fixture } = require(${JSON.stringify(liveness)});
 process.on("SIGTERM", () => {
-  const script = "setTimeout(() => process.kill(" + main + ", 'SIGTERM'), 300); setInterval(() => {}, 1000)";
+  const owner = fixture(Number(main));
+  const script = "setTimeout(() => require(" + JSON.stringify(${JSON.stringify(liveness)}) + ").stop(" + JSON.stringify(owner) + ", 'SIGTERM'), 300); setInterval(() => {}, 1000)";
   const member = require("node:child_process").spawn(process.execPath, ["-e", script], { stdio: "ignore", cwd: "/", env: { PATH: process.env.PATH } });
   require("node:fs").writeFileSync(require("node:path").join(dir, "member.pid"), JSON.stringify(fixture(member.pid)));
   process.exit(0);
@@ -1199,7 +1202,8 @@ setInterval(() => {}, 1000);`;
   // SIGTERM. The leader exits on SIGTERM; 300 ms after SIGTERM, that process interrupts the run.
   const leaderOfInterrupter = `const [dir, main] = process.argv.slice(1);
 const { fixture } = require(${JSON.stringify(liveness)});
-const script = "process.on('SIGTERM', () => setTimeout(() => process.kill(" + main + ", 'SIGTERM'), 300)); setInterval(() => {}, 1000)";
+const owner = fixture(Number(main));
+const script = "process.on('SIGTERM', () => setTimeout(() => require(" + JSON.stringify(${JSON.stringify(liveness)}) + ").stop(" + JSON.stringify(owner) + ", 'SIGTERM'), 300)); setInterval(() => {}, 1000)";
 const member = require("node:child_process").spawn(process.execPath, ["-e", script], { stdio: "ignore", cwd: "/", env: { PATH: process.env.PATH } });
 process.on("SIGTERM", () => process.exit(0));
 setTimeout(() => require("node:fs").writeFileSync(require("node:path").join(dir, "member.pid"), JSON.stringify(fixture(member.pid))), 300);
@@ -1429,8 +1433,9 @@ writeFileSync(path.join(lock, "owner.json"), JSON.stringify({ token: "fixture", 
       await pausedLockCleanup(lock, async ({ pid, marker }) => {
         guardMarker = marker;
         // The guard's marker identifies it as withFileLock's own records do.
-        expect(JSON.parse(readFileSync(marker, "utf8"))).toMatchObject({ pid, birthSignature: await processBirthSignature(pid) });
-        process.kill(pid, "SIGKILL");
+        const owner = JSON.parse(readFileSync(marker, "utf8")) as { pid: number; birthSignature?: string };
+        expect(owner).toMatchObject({ pid, birthSignature: await processBirthSignature(pid) });
+        expect(await signalFixtureProcess(owner, "SIGKILL")).toBe(true);
       }, { TMPDIR: parent, TMP: parent, TEMP: parent });
       // This live process stands in for one that reused the dead guard's process ID.
       if (reuse !== "free") writeFileSync(guardMarker, JSON.stringify({ ...JSON.parse(readFileSync(guardMarker, "utf8")), pid: process.pid }));
@@ -2201,9 +2206,10 @@ setInterval(() => {}, 1000);`);
     let reads = 0;
     const { spawnSync } = childProcess;
     const { readdirSync } = fs;
+    const owner = { pid: leader, started: started(leader) };
     const exitFirst = () => {
       if ((reads += 1) !== 2) return;
-      process.kill(leader, "SIGKILL");
+      expect(stop(owner)).toBe("stopped");
       while (alive(leader)) { /* until it is a zombie */ }
     };
     (childProcess as { spawnSync: unknown }).spawnSync = (command: string, args: string[], ...rest: unknown[]) => {

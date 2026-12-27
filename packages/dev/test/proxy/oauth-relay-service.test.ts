@@ -16,7 +16,7 @@ import {
 } from "../../src/proxy/oauth-relay/index.js";
 import { createFakeProvider, createOAuthClientApp, FixtureBrowser } from "./fixtures/oauth.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
-import { stopChild } from "../../test-support/child-processes.mjs";
+import { fixtureProcess, signalFixtureProcess, stopChild } from "../../test-support/child-processes.mjs";
 
 const DOMAIN = "dev.example.test";
 const loopback = (async () => [{ address: "127.0.0.1", family: 4 }]) as never;
@@ -51,7 +51,7 @@ async function registeredState(): Promise<string> {
   const stateDir = await realpath(await mkdtemp(path.join(os.tmpdir(), "devfn-oauth-relay-service-")));
   cleanup.push(async () => {
     const service = await readRelayService(stateDir).catch(() => undefined);
-    if (service) try { process.kill(-service.pid, "SIGKILL"); } catch { /* stopped */ }
+    await signalFixtureProcess(service, "SIGKILL", true);
     await rm(stateDir, { recursive: true, force: true });
   });
   await registerDomain(stateDir, { domain: DOMAIN, projectId: "fixture", repositoryIdentity: stateDir, tls: "internal" }, loopback);
@@ -117,7 +117,7 @@ it.skipIf(process.platform === "win32")("starts one relay, survives its crash wi
   expect(await recoverOAuthRelayRoute(stateDir, proxy)).toBe(false);
   expect(await oauthRelayStatus(stateDir, { ...proxy, instanceRoutesLive: async () => false })).toMatchObject({ running: true, routeActive: false });
   expect(await oauthRelayStatus(stateDir, proxy)).toMatchObject({ running: true, routeActive: true });
-  process.kill(-first.pid, "SIGKILL");
+  expect(await signalFixtureProcess(first, "SIGKILL", true)).toBe(true);
   await expect.poll(() => processGroupStatus(first.pid, first.birthSignature), { timeout: 5_000 }).toBe("exited");
   // Status after the whole group exits removes the dead relay's route and ends its claim.
   expect(await oauthRelayStatus(stateDir, proxy)).toMatchObject({ running: false, routeActive: false });
@@ -165,7 +165,8 @@ it.skipIf(process.platform === "win32")("recovers a crashed relay's route only, 
     .rejects.toMatchObject({ code: "DEVFN_OAUTH_RELAY_STATE_INVALID" });
   await writeFile(record, valid);
   const service = JSON.parse(valid) as { pid: number; birthSignature: string };
-  process.kill(-started.pid!, "SIGKILL");
+  expect(service.pid).toBe(started.pid);
+  expect(await signalFixtureProcess(service, "SIGKILL", true)).toBe(true);
   for (let attempt = 0; attempt < 100 && await processIdentityStatus(service.pid, service.birthSignature) === "running"; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 20));
   expect(await recoverOAuthRelayRoute(stateDir, proxy)).toBe(true);
   expect(proxy.routes).toEqual([sibling]);
@@ -279,7 +280,8 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("completes two worktree sign-ins
     process.env.XDG_CONFIG_HOME = path.join(stateDir, "config");
     const proxy = new CaddyProxyController(stateDir, loopback);
     cleanup.push(async () => {
-      try { process.kill(-(JSON.parse(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")) as { pid: number }).pid, "SIGTERM"); } catch { /* stopped */ }
+      const owner = await readFile(path.join(stateDir, "proxy-owner.json"), "utf8").then((text) => JSON.parse(text) as { pid: number; birthSignature?: string }, () => undefined);
+      await signalFixtureProcess(owner, "SIGTERM", true);
       for (const [key, value] of Object.entries(original)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
     });
     const relay = await startOAuthRelay({ stateDir, domain: DOMAIN, projectId: "fixture", repositoryIdentity: stateDir, proxy, command: RELAY_COMMAND });
@@ -323,7 +325,9 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("completes two worktree sign-ins
     // one for an owner without routes leaves Caddy untouched. Caddy then no
     // longer serves the callback host at all (no certificate is selected for
     // it); sibling routes stay served.
-    process.kill(-relay.pid!, "SIGKILL");
+    const owner = await readRelayService(stateDir);
+    expect(owner?.pid).toBe(relay.pid);
+    expect(await signalFixtureProcess(owner, "SIGKILL", true)).toBe(true);
     for (let attempt = 0; attempt < 100 && (await readRelayService(stateDir).then((service) => processIdentityStatus(service!.pid, service!.birthSignature))) === "running"; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
@@ -359,7 +363,7 @@ it("stops by every recorded identity when the service record is unreadable, and 
   const proxy = fakeProxy([sibling]);
   const started = await startOAuthRelay({ stateDir, domain: DOMAIN, projectId: "fixture", repositoryIdentity: stateDir, proxy, command: RELAY_COMMAND });
   const service = (await readRelayService(stateDir))!;
-  cleanup.push(async () => { try { process.kill(-service.pid, "SIGKILL"); } catch { /* stopped */ } });
+  cleanup.push(async () => { await signalFixtureProcess(service, "SIGKILL", true); });
   const record = path.join(stateDir, "oauth-relay", "service.json");
   await writeFile(record, "{");
   expect(await oauthRelayStatus(stateDir, proxy)).toMatchObject({ running: false, unverified: true });
@@ -402,7 +406,7 @@ it.skipIf(process.platform === "win32")("fails a start whose relay exits before 
   const proxy = fakeProxy([sibling]);
   const dying: OAuthRelayProxy = { ...proxy, async upsert() {
     const service = (await readRelayService(stateDir))!;
-    process.kill(-service.pid, "SIGKILL");
+    expect(await signalFixtureProcess(service, "SIGKILL", true)).toBe(true);
     while (await processIdentityStatus(service.pid, service.birthSignature) === "running") await new Promise((resolve) => setTimeout(resolve, 20));
     return []; } };
   await expect(startOAuthRelay({ stateDir, domain: DOMAIN, projectId: "fixture", repositoryIdentity: stateDir, proxy: dying, command: RELAY_COMMAND }))
@@ -508,8 +512,8 @@ spawn(process.argv[2], process.argv.slice(3), { stdio: "inherit" });
     ...proxy,
     async upsert() {
       const service = (await readRelayService(stateDir))!;
-      cleanup.push(async () => { try { process.kill(-service.pid, "SIGKILL"); } catch { /* stopped */ } });
-      process.kill(service.pid, "SIGKILL");
+      cleanup.push(async () => { await signalFixtureProcess(service, "SIGKILL", true); });
+      expect(await signalFixtureProcess(service, "SIGKILL")).toBe(true);
       for (let attempt = 0; attempt < 100 && await processIdentityStatus(service.pid, service.birthSignature) === "running"; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 20));
       throw Object.assign(new Error("The route state could not be committed."), { code: "DEVFN_PROXY_RELOAD_FAILED" });
     },
@@ -579,7 +583,8 @@ it.skipIf(process.platform === "win32")("releases a failed start's relay only af
 it("does not declare the relay stopped while a route or claim records a live relay the service record does not name", async () => {
   const stateDir = await registeredState();
   const live = spawn(process.execPath, ["-e", "setInterval(() => undefined, 1000)"], { detached: true, stdio: "ignore" });
-  cleanup.push(async () => { try { process.kill(-live.pid!, "SIGKILL"); } catch { /* stopped */ } });
+  const liveOwner = await fixtureProcess(live);
+  cleanup.push(async () => { await signalFixtureProcess(liveOwner, "SIGKILL", true); });
   const identity = { pid: live.pid!, birthSignature: (await processBirthSignature(live.pid!))! };
   const relayRoute: ProxyRoute = { ...sibling, id: "devfn-oauth-relay:callback", instanceId: OAUTH_RELAY_OWNER_ID, hostname: `auth.${DOMAIN}`, targetPort: 41999, serviceProcess: identity };
   // No service record: the route still names a live relay process.
@@ -630,7 +635,10 @@ setInterval(() => undefined, 1000);
   }
   child.kill("SIGKILL");
   expect(relayPid).toBeDefined();
-  cleanup.push(async () => { try { process.kill(-relayPid!, "SIGKILL"); } catch { /* stopped */ } });
+  cleanup.push(async () => {
+    const owner = await readRelayService(stateDir).catch(() => undefined);
+    if (owner?.pid === relayPid) await signalFixtureProcess(owner, "SIGKILL", true);
+  });
   const alive = () => processExists(relayPid!);
   for (let attempt = 0; attempt < 100 && alive(); attempt += 1) {
     if ((await readRelayService(stateDir).catch(() => undefined))?.pid === relayPid) break;
@@ -716,9 +724,11 @@ wait();
   const second = await start("member-2");
   const service = (await readRelayService(stateDir))!;
   const survivor = Number(await readFile(path.join(stateDir, "member-2"), "utf8"));
-  cleanup.push(async () => { try { process.kill(-second.pid!, "SIGKILL"); } catch { /* stopped */ } });
+  const survivorOwner = { pid: survivor, birthSignature: await processBirthSignature(survivor) };
+  cleanup.push(async () => { await signalFixtureProcess(survivorOwner, "SIGKILL"); });
   const record = await readFile(path.join(stateDir, "oauth-relay", "service.json"), "utf8");
-  process.kill(second.pid!, "SIGKILL");
+  expect(second.pid).toBe(service.pid);
+  expect(await signalFixtureProcess(service, "SIGKILL")).toBe(true);
   await expect.poll(() => processIdentityStatus(service.pid, service.birthSignature), { timeout: 5_000 }).toBe("exited");
   const routes = [...proxy.routes];
   expect(await recoverOAuthRelayRoute(stateDir, proxy)).toBe(false);
@@ -739,7 +749,7 @@ it("retires an unclaimed relay route-first: a failed replacement leaves no relay
     const proxy = fakeProxy([sibling]);
     await startOAuthRelay({ stateDir, domain: DOMAIN, projectId: "fixture", repositoryIdentity: stateDir, proxy, command: RELAY_COMMAND });
     const old = (await readRelayService(stateDir))!;
-    cleanup.push(async () => { try { process.kill(-old.pid, "SIGKILL"); } catch { /* stopped */ } });
+    cleanup.push(async () => { await signalFixtureProcess(old, "SIGKILL", true); });
     const registry = new FilePortRegistry(path.join(stateDir, "registry.json"), undefined, async () => true);
     await registry.release({ invocationId: old.invocationId });
     // Where a privileged bind is denied, the registry keeps the ended claim on 80/443; it is retirement evidence, not what this test covers.

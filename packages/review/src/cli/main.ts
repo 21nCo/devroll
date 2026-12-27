@@ -178,8 +178,8 @@ async function run(argv: readonly string[], options: ReviewCliOptions): Promise<
   const abort = () => controller.abort();
   const signal = options.signal ?? controller.signal;
   if (!options.signal) {
-    process.once("SIGINT", abort);
-    process.once("SIGTERM", abort);
+    process.on("SIGINT", abort);
+    process.on("SIGTERM", abort);
   }
   try {
     if (command === "panel") {

@@ -75,6 +75,7 @@ export async function executeCli(
   options: {
     repoRoot?: string;
     io?: CliIo;
+    signal?: AbortSignal;
   } = {},
 ): Promise<number> {
   const repoRoot = path.resolve(options.repoRoot ?? process.cwd());
@@ -92,11 +93,11 @@ export async function executeCli(
     }
 
     if (args[0] === 'browsers') {
-      return await runBrowsersCommand(args.slice(1), { cwd: repoRoot, io });
+      return await runBrowsersCommand(args.slice(1), { cwd: repoRoot, io, ...(options.signal ? { signal: options.signal } : {}) });
     }
 
     if (args[0] === 'mcp') {
-      await runMcpCli(args.slice(1), { repoRoot, io });
+      await runMcpCli(args.slice(1), { repoRoot, io, ...(options.signal ? { signal: options.signal } : {}) });
       return 0;
     }
 
@@ -105,49 +106,7 @@ export async function executeCli(
       runtime,
     };
 
-    let result: CliCommandResult;
-    switch (args[0]) {
-      case 'session':
-        if (args[1] === 'list') {
-          const { listSessions } = await import('../core/session-reads.js');
-          result = await runSessionListCommand(args.slice(2), repoRoot, listSessions);
-        } else {
-          result = await runSessionCommand(args.slice(1), context);
-        }
-        break;
-      case 'events': {
-        const { readSessionEvents } = await import('../core/session-reads.js');
-        result = await runEventsCommand(args.slice(1), repoRoot, readSessionEvents);
-        break;
-      }
-      case 'page':
-        result = await runPageCommand(args.slice(1), context);
-        break;
-      case 'checkpoint':
-        result = await runCheckpointCommand(args.slice(1), context);
-        break;
-      case 'audit':
-        result = await runDesignCommand(args.slice(1), context);
-        break;
-      case 'baseline':
-        result = await runBaselineCommand(args.slice(1), context);
-        break;
-      case 'report':
-        result = await runReportCommand(args.slice(1), context);
-        break;
-      case 'auth':
-        result = await runAuthCommand(args.slice(1), context);
-        break;
-      case 'run':
-        result = await runFlowCommand(args.slice(1), context);
-        break;
-      default:
-        throw createProbefnError({
-          code: 'E_CONFIG_INVALID',
-          message: `Unknown CLI command ${args[0] ?? '<none>'}.`,
-          retryable: false,
-        });
-    }
+    const result = await runtime.withRequestSignal(options.signal, () => dispatchCommand(args, context));
 
     if (json) {
       const target = result.envelope.ok ? io.stdout : io.stderr;
@@ -170,6 +129,43 @@ export async function executeCli(
       await writeHumanOutput(io.stderr, formatHumanError(envelope));
     }
     return mapExitCode(envelope);
+  }
+}
+
+async function dispatchCommand(args: string[], context: CliCommandContext): Promise<CliCommandResult> {
+  const { repoRoot } = context;
+  context.runtime.operationSignal()?.throwIfAborted();
+  switch (args[0]) {
+    case 'session':
+      if (args[1] === 'list') {
+        const { listSessions } = await import('../core/session-reads.js');
+        return runSessionListCommand(args.slice(2), repoRoot, listSessions);
+      }
+      return runSessionCommand(args.slice(1), context);
+    case 'events': {
+      const { readSessionEvents } = await import('../core/session-reads.js');
+      return runEventsCommand(args.slice(1), repoRoot, readSessionEvents);
+    }
+    case 'page':
+      return runPageCommand(args.slice(1), context);
+    case 'checkpoint':
+      return runCheckpointCommand(args.slice(1), context);
+    case 'audit':
+      return runDesignCommand(args.slice(1), context);
+    case 'baseline':
+      return runBaselineCommand(args.slice(1), context);
+    case 'report':
+      return runReportCommand(args.slice(1), context);
+    case 'auth':
+      return runAuthCommand(args.slice(1), context);
+    case 'run':
+      return runFlowCommand(args.slice(1), context);
+    default:
+      throw createProbefnError({
+        code: 'E_CONFIG_INVALID',
+        message: `Unknown CLI command ${args[0] ?? '<none>'}.`,
+        retryable: false,
+      });
   }
 }
 

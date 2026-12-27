@@ -1078,15 +1078,20 @@ function renderResult(args: ParsedArgs, result: unknown, output: ReturnType<type
     return;
   }
   if (args.command === "status") { plainLines(statusLines(safe as Record<string, unknown>), options); return; }
+  if (args.command === "ports" && args.positionals[0] === "report" && !options.legacyHelp) {
+    plainLines([(safe as { report: string }).report.trimEnd()], options);
+    return;
+  }
   if (args.command === "doctor") {
     for (const diagnostic of (result as { diagnostics: Array<{ severity: string; code: string; message: string }> }).diagnostics) output[diagnostic.severity === "error" ? "error" : diagnostic.severity === "warning" ? "warn" : "info"](`${diagnostic.code}: ${diagnostic.message}`);
     return;
   }
   const lifecycle = safe as { state?: string; alreadyRunning?: boolean; alreadyStopped?: boolean; runtime?: string; otherRuntimes?: string[];
     cleanup?: { errors?: string[]; publicOutstanding?: string[] } };
-  if (lifecycle.alreadyRunning) output.success("The selected DevFn runtime is already running.", safe);
+  const product = options.legacyHelp ? "DevFn" : "Devroll";
+  if (lifecycle.alreadyRunning) output.success(`The selected ${product} runtime is already running.`, safe);
   else if (lifecycle.alreadyStopped) {
-    output.success(`DevFn runtime ${lifecycle.runtime} is already stopped.`, safe);
+    output.success(`${product} runtime ${lifecycle.runtime} is already stopped.`, safe);
     if (lifecycle.otherRuntimes?.length) output.info(`Other runtimes with live receipts: ${lifecycle.otherRuntimes.join(", ")}. Use --runtime to select one.`);
   } else if (lifecycle.state === "degraded" && ["up", "restart", "down"].includes(args.command)) {
     output.warn(`${args.command} left the selected runtime degraded.`);
@@ -1182,9 +1187,10 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
       return exitCode;
     }
     const cancellation = args.command === "up" || args.command === "restart" ? startCancellation(args, options.signal) : undefined;
-    const load = () => trustedConfig(args, cwd, stateDir, options, cancellation?.signal);
+    const signal = cancellation?.signal ?? options.signal;
+    const load = () => trustedConfig(args, cwd, stateDir, options, signal);
     try {
-      cancellation?.signal.throwIfAborted();
+      signal?.throwIfAborted();
       let result: unknown;
       if (args.command === "oauth-relay") {
         result = await oauthRelayCommand(args, stateDir, load);
@@ -1193,7 +1199,7 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
         try {
           loaded = await load();
         } catch (error) {
-          cancellation?.signal.throwIfAborted();
+          signal?.throwIfAborted();
           const noManifest = error instanceof DevFnConfigError && error.code === "DEVFN_CONFIG_NOT_FOUND" && args.configPath === undefined;
           if (!noManifest) throw error;
           if (args.command === "ports" && args.positionals[0] === "gc") {
@@ -1215,8 +1221,8 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
             throw error;
           }
         }
-        cancellation?.signal.throwIfAborted();
-        if (loaded) result = await executeCommand(args, cwd, stateDir, loaded, env, cancellation?.signal);
+        signal?.throwIfAborted();
+        if (loaded) result = await executeCommand(args, cwd, stateDir, loaded, env, signal);
       }
       renderResult(args, result, output, options);
       return resultExitCode(args.command, result as { ok?: boolean; state?: string });

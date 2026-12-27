@@ -122,7 +122,7 @@ devroll review --base main --head HEAD --gate
 devroll review report
 ```
 
-Both refs must resolve to commits. Local runs are advisory by default. Add `--gate` to require a live, complete, validated `ready` verdict and successful finalization. A valid run that asks for changes or verification exits 5 in gate mode. Use `--json` to read the verdict, coverage, and retained report path. When the result includes `diffpanel`, pass it as `devrollVerdict` to Diffpanel's `publish_review` tool for a non-bundled review. Diffpanel adds it alongside decisions for the same repository and commit.
+Both refs must resolve to commits. Local runs are advisory by default. Add `--gate` to require a live, complete, validated `ready` verdict and successful finalization. A valid run that asks for changes or verification exits 5 in gate mode. Use `--json` to read the verdict, coverage, and retained report path. When the result includes `diffpanel`, pass it as `devrollVerdict` to Diffpanel's `publish_review` tool. Diffpanel adds it alongside decisions for the same repository and commit. In a bundle it appears under the bundle's main report.
 
 For a local panel, run `devroll review init --panel`, configure the slots in `.devroll/review/panel.json`, then run `devroll review panel --base main --head HEAD`. The panel can use configured Codex, Claude Code, or trusted CLI slots. The template uses two Codex slots. Set their executable versions to match your installation. Panel gates require both stages to reach quorum and require full change coverage.
 

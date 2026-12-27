@@ -113,6 +113,7 @@ export function verdictItem(value: unknown, request: ReviewRequest): ReviewRepor
     title: "Devroll review",
     summary: `${label} · ${coverage} coverage`,
     report: {
+      ...(request.bundle ? { parent: request.bundle.main } : {}),
       source: "Devroll",
       run: { at: createdAt, status: incomplete ? "partial" : status },
       glance: { label: "Verdict", value: label, tone: incomplete ? "warn" : tone },

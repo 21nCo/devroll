@@ -71,6 +71,7 @@ it.skipIf(process.platform !== "darwin" && process.platform !== "linux").each([
     members = await Promise.all(pids.map(async (pid) => ({ pid, birth: await processBirthSignature(pid) })));
     expect(members.every(({ birth }) => birth !== undefined)).toBe(true);
     if (!sleepers && !useSecretEnv) expect((await run("up", "b")).value.state).toBe("ready");
+    expect(wrapper.birthSignature).toBeTruthy();
     expect(await processBirthSignature(wrapper.pid)).toBe(wrapper.birthSignature);
     process.kill(wrapper.pid, "SIGKILL");
     await expect.poll(async () => (await run("status")).value.processes[0].state).toBe("unverified");

@@ -1,3 +1,4 @@
+import { matchesProcessIdentity } from "../../../dev/src/config/process-identity.js";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -687,12 +688,21 @@ describe("code references: Git processes end before their callers settle", () =>
     roots.push(directory);
     const executable = path.join(directory, "git");
     const pidFile = path.join(directory, "helper.pid");
-    await writeFile(executable, ["#!/bin/sh", "sleep 20 &", 'echo $! > "$HELPER_PID"', ...body, ""].join("\n"), { mode: 0o755 });
+    const helperFile = path.join(directory, "hold-output.mjs");
+    const identityModule = new URL("../../../dev/dist/config/process-identity.js", import.meta.url).href;
+    await writeFile(helperFile, `import { writeFileSync } from "node:fs";
+import { processBirthSignature } from ${JSON.stringify(identityModule)};
+const birthSignature = await processBirthSignature(process.pid);
+if (birthSignature) writeFileSync(process.env.HELPER_PID, JSON.stringify({ pid: process.pid, birthSignature }));
+setTimeout(() => {}, 20_000);`);
+    await writeFile(executable, ["#!/bin/sh", '"$HELPER_NODE" "$HELPER_FILE" &', ...body, ""].join("\n"), { mode: 0o755 });
     return {
-      run: options => runGit(executable, ["cat-file", "blob", "HEAD:a"], { cwd: directory, env: { PATH: process.env.PATH, HELPER_PID: pidFile }, ...options }),
+      run: options => runGit(executable, ["cat-file", "blob", "HEAD:a"], { cwd: directory, env: { PATH: process.env.PATH, HELPER_PID: pidFile, HELPER_NODE: process.execPath, HELPER_FILE: helperFile }, ...options }),
       stopHelper: async () => {
-        const helper = Number((await readFile(pidFile, "utf8").catch(() => "")).trim());
-        if (helper > 0) { try { process.kill(helper, "SIGKILL"); } catch { /* already gone */ } }
+        const helper = await readFile(pidFile, "utf8").then((text) => JSON.parse(text) as { pid: number; birthSignature: string }, () => undefined);
+        if (helper && await matchesProcessIdentity(helper.pid, helper.birthSignature)) {
+          try { process.kill(helper.pid, "SIGKILL"); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+        }
       },
     };
   }

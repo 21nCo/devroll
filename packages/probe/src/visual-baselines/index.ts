@@ -22,7 +22,7 @@ import {
 import { diffScreenshots } from './pixel-diff.js';
 import { diffSemanticLayouts, type RegressionFinding } from './semantic-diff.js';
 
-export const VISUAL_BASELINES_PACKAGE_NAME = '@probefn/visual-baselines';
+export const VISUAL_BASELINES_PACKAGE_NAME = '@devroll/probe/visual-baselines';
 export {
   DEFAULT_BASELINE_ROOT,
   buildBaselineKey,

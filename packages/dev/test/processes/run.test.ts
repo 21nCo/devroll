@@ -1,3 +1,4 @@
+import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { constants } from "node:os";
@@ -176,7 +177,9 @@ describe.skipIf(process.platform === "win32")("finite process runs", () => {
   it("bounds the launch gate acknowledgement by the run's timeout and abort", async () => {
     const { base } = await workspace("gate-ack");
     const command = [process.execPath, "-e", "setTimeout(() => {}, 60000)"];
-    const freeze = async (managed: { pid: number }) => { process.kill(managed.pid, "SIGSTOP"); };
+    const freeze = async (managed: { pid: number; birthSignature?: string }) => {
+      expect(await signalFixtureProcess(managed, "SIGSTOP")).toBe(true);
+    };
     let started = Date.now();
     const timedOut = await new ProcessSupervisor().run({ ...base, name: "unacknowledged", timeoutMs: 1_500, shutdownTimeoutMs: 500, command, onStarted: freeze });
     expect(timedOut).toMatchObject({ outcome: "timed-out", exitCode: null, signal: null });

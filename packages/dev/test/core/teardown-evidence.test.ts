@@ -1,3 +1,4 @@
+import { fixtureGroupMembers, signalFixtureProcess, stopChild } from "../../test-support/child-processes.mjs";
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -99,7 +100,7 @@ it.skipIf(process.platform !== "darwin" && process.platform !== "linux")("report
     const birth = await processBirthSignature(application);
     const stop = vi.spyOn(ProcessSupervisor.prototype, "stop").mockImplementationOnce(async () => {
       expect(await processBirthSignature(wrapper.pid)).toBe(wrapper.birthSignature);
-      process.kill(wrapper.pid, "SIGKILL");
+      expect(await signalFixtureProcess(wrapper, "SIGKILL")).toBe(true);
       expect(await waitFor(() => !processExists(wrapper.pid))).toBe(true);
       throw new ProcessError("DEVFN_PROCESS_STOP_FAILED", "Fixture process stop failed.");
     });
@@ -121,7 +122,7 @@ it.skipIf(process.platform !== "darwin" && process.platform !== "linux")("report
 
 it("runs a process command only after its identity is recorded, so an interrupted launch never starts it", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "devfn-launch-gate-"));
-  let wrapperPid: number | undefined;
+  let wrapper: { pid: number; birthSignature?: string } | undefined;
   try {
     const marker = path.join(root, "command-ran");
     // The CLI dies while it records the identity of a node it just spawned.
@@ -129,17 +130,17 @@ it("runs a process command only after its identity is recorded, so an interrupte
 import { writeFileSync } from "node:fs";
 await new ProcessSupervisor().start({ name: "app", root: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(path.join(root, "runtime"))}, ports: {},
   spec: { adapter: "command", command: [process.execPath, "-e", ${JSON.stringify(`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran"); setInterval(() => undefined, 1000)`)}] },
-  onStarted: async (managed) => { writeFileSync(${JSON.stringify(path.join(root, "pid"))}, String(managed.pid)); await new Promise((resolve) => setTimeout(resolve, 500)); process.exit(9); } });
+  onStarted: async (managed) => { writeFileSync(${JSON.stringify(path.join(root, "pid"))}, JSON.stringify({ pid: managed.pid, birthSignature: managed.birthSignature })); await new Promise((resolve) => setTimeout(resolve, 500)); process.exit(9); } });
 `;
     await writeFile(path.join(root, "cli.mjs"), cli);
     const exit = await new Promise<number | null>((resolve) => spawn(process.execPath, [path.join(root, "cli.mjs")], { stdio: "ignore" }).once("exit", resolve));
     expect(exit).toBe(9);
-    wrapperPid = Number(await readFile(path.join(root, "pid"), "utf8"));
-    expect(await waitFor(() => !processExists(wrapperPid!))).toBe(true);
+    wrapper = JSON.parse(await readFile(path.join(root, "pid"), "utf8")) as { pid: number; birthSignature?: string };
+    expect(await waitFor(() => !processExists(wrapper!.pid))).toBe(true);
     await delay(300);
     await expect(readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
-    if (wrapperPid && processExists(wrapperPid)) { try { process.kill(-wrapperPid, "SIGKILL"); } catch { /* already gone */ } }
+    await signalFixtureProcess(wrapper, "SIGKILL", true);
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }, 60_000);
@@ -193,9 +194,10 @@ it.skipIf(process.platform === "win32")("keeps a native owner whose wrapper died
     const wrapper = ready.processes[0];
     const application = Number(await readFile(path.join(root, "app.pid"), "utf8"));
     expect(application).not.toBe(wrapper.pid);
+    const members = await fixtureGroupMembers(wrapper);
     try {
       // Only the recorded wrapper dies; the server it ran keeps serving.
-      process.kill(wrapper.pid, "SIGKILL");
+      expect(await signalFixtureProcess(wrapper, "SIGKILL")).toBe(true);
       expect(await waitFor(async () => await new ProcessSupervisor().status(wrapper) !== "running")).toBe(true);
       expect(processExists(application)).toBe(true);
       expect(await new ProcessSupervisor().status(wrapper)).toBe("unverified");
@@ -219,7 +221,8 @@ it.skipIf(process.platform === "win32")("keeps a native owner whose wrapper died
       expect(await routedInstances(stateDir)).toEqual([instanceId]);
       expect(processExists(application)).toBe(true);
     } finally {
-      try { process.kill(-wrapper.pid, "SIGKILL"); } catch { /* already gone */ }
+      await signalFixtureProcess(wrapper, "SIGKILL", true);
+      for (const member of members) await signalFixtureProcess(member, "SIGKILL");
     }
 
     // Once nothing in the group remains, teardown completes.
@@ -244,7 +247,7 @@ it.skipIf(process.platform === "win32")("stops a native owner only once every pr
     expect(processExists(application)).toBe(false);
     expect(await supervisor.status(managed)).toBe("stopped");
   } finally {
-    if (managed) { try { process.kill(-managed.pid, "SIGKILL"); } catch { /* already gone */ } }
+    await signalFixtureProcess(managed, "SIGKILL", true);
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }, 60_000);
@@ -295,7 +298,7 @@ it("stops a journaled process owner its receipt does not list before reporting s
       expect(stopped.cleanup?.stoppedProcesses).toEqual(expect.arrayContaining(["app", "worker"]));
       expect(await waitFor(() => !processExists(extra.pid!))).toBe(true);
     } finally {
-      try { process.kill(-extra.pid!, "SIGKILL"); } catch { /* already gone */ }
+      await stopChild(extra);
     }
   });
 }, 120_000);
@@ -325,7 +328,7 @@ it.skipIf(process.platform !== "darwin")("judges a journaled legacy owner its re
       expect(stopped.cleanup?.stoppedProcesses).toContain("worker");
       expect(await waitFor(() => !processExists(extra.pid!))).toBe(true);
     } finally {
-      try { process.kill(-extra.pid!, "SIGKILL"); } catch { /* already gone */ }
+      await stopChild(extra);
     }
   });
 }, 120_000);
@@ -541,8 +544,9 @@ exit 0
     await registry.beginLaunch(ready.invocationId, "db", launch);
     const launcher = await launchFromDyingCli(root);
     await registry.beginLaunch(ready.invocationId, "db", { ...launch, launcher });
+    const members = await fixtureGroupMembers(launcher);
     try {
-      process.kill(launcher.pid, "SIGKILL");
+      expect(await signalFixtureProcess(launcher, "SIGKILL")).toBe(true);
       expect(await waitFor(async () => await gatedLauncherStatus(launcher) !== "running")).toBe(true);
       expect(await gatedLauncherStatus(launcher)).toBe("unverified");
 
@@ -558,7 +562,8 @@ exit 0
       expect(await recoverOrphanedProxyRoutes(stateDir)).toEqual([]);
       expect(await routedInstances(stateDir)).toEqual([instanceId]);
     } finally {
-      try { process.kill(-launcher.pid, "SIGKILL"); } catch { /* already gone */ }
+      await signalFixtureProcess(launcher, "SIGKILL", true);
+      for (const member of members) await signalFixtureProcess(member, "SIGKILL");
     }
 
     // Once nothing the launch ran remains, the scan is conclusive.

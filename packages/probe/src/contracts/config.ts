@@ -228,7 +228,7 @@ function formatConfigError(error: z.ZodError, input: unknown): ProbefnError {
 
   return createProbefnError({
     code: 'E_CONFIG_INVALID',
-    message: primaryIssue?.message ?? 'Probefn config validation failed.',
+    message: primaryIssue?.message ?? 'Devroll Probe configuration validation failed.',
     retryable: false,
     details: {
       issues: error.issues.map((issue) => ({

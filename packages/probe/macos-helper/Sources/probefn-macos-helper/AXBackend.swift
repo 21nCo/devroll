@@ -11,13 +11,14 @@ final class AXBackend: AccessibilityBackend {
     private static let maxSearchDepth = 64
     private var failOnStale = false
     private static let launchTimeout: TimeInterval = 30
+    private var applicationStart: (pid: pid_t, date: Date)?
 
     // MARK: application lifecycle
 
     func launch(bundleId: String, arguments: [String]) throws -> AppInfo {
         try requireTrusted()
         if let running = Self.runningApplication(bundleId) {
-            return AppInfo(pid: running.processIdentifier, bundleId: bundleId)
+            return remember(running, bundleId: bundleId)
         }
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) else {
             throw HelperError(.appNotFound, "no installed application has bundle id \(bundleId)")
@@ -39,7 +40,7 @@ final class AXBackend: AccessibilityBackend {
         guard let launched else {
             throw HelperError(.actionFailed, "cannot launch \(bundleId): \(failure?.localizedDescription ?? "unknown error")")
         }
-        return AppInfo(pid: launched.processIdentifier, bundleId: bundleId)
+        return remember(launched, bundleId: bundleId)
     }
 
     func attach(bundleId: String) throws -> AppInfo {
@@ -47,20 +48,31 @@ final class AXBackend: AccessibilityBackend {
         guard let running = Self.runningApplication(bundleId) else {
             throw HelperError(.appNotRunning, "no running application has bundle id \(bundleId)")
         }
-        return AppInfo(pid: running.processIdentifier, bundleId: bundleId)
+        return remember(running, bundleId: bundleId)
+    }
+
+    private func remember(_ running: NSRunningApplication, bundleId: String) -> AppInfo {
+        let pid = running.processIdentifier
+        applicationStart = running.launchDate.map { (pid, $0) }
+        return AppInfo(pid: pid, bundleId: bundleId)
     }
 
     func isRunning(_ app: AppInfo) -> Bool {
         // NSRunningApplication state only refreshes on a run-loop turn, which this
         // process never takes, so ask the kernel as well.
-        guard Self.processExists(app.pid) else { return false }
-        guard let running = NSRunningApplication(processIdentifier: app.pid) else { return false }
-        return !running.isTerminated
+        Self.processExists(app.pid) && matchingApplication(app) != nil
+    }
+
+    private func matchingApplication(_ app: AppInfo) -> NSRunningApplication? {
+        guard let start = applicationStart, start.pid == app.pid,
+            let running = NSRunningApplication(processIdentifier: app.pid), !running.isTerminated,
+            running.launchDate == start.date, running.bundleIdentifier == app.bundleId else { return nil }
+        return running
     }
 
     func terminate(_ app: AppInfo) throws {
-        guard let running = NSRunningApplication(processIdentifier: app.pid), !running.isTerminated else {
-            throw HelperError(.appTerminated, "application \(app.bundleId) is no longer running")
+        guard let running = matchingApplication(app) else {
+            throw HelperError(.appTerminated, "application \(app.bundleId) at PID \(app.pid) no longer matches the recorded launch")
         }
         if !running.terminate() {
             throw HelperError(.actionFailed, "application \(app.bundleId) refused to quit")

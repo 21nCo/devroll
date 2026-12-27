@@ -1,3 +1,4 @@
+import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { execFile, spawn } from "node:child_process";
 import { renameSync, symlinkSync } from "node:fs";
 import fs, { cp, mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -2007,7 +2008,7 @@ describe("finite setup tasks (real Compose)", () => {
         return { prepared, launcher, labeled };
       };
       const { prepared, launcher } = await orphanRun("killed.1");
-      process.kill(-launcher.pid, "SIGKILL");
+      expect(await signalFixtureProcess(launcher, "SIGKILL", true)).toBe(true);
       while (alive(launcher.pid)) await new Promise((resolve) => setTimeout(resolve, 50));
       expect(await oneOffs()).not.toBe("");
       // Another attempt's one-off container of the same project and service (as from another scope) is not this attempt's.
@@ -2020,7 +2021,7 @@ describe("finite setup tasks (real Compose)", () => {
       const recovered = await orchestrator.up({ config: config(), root, stateDir });
       expect(recovered.tasks).toMatchObject([{ status: "succeeded", reason: "an attempt since the last success ended interrupted with unknown effects" }]);
       expect(await other.labeled()).not.toBe("");
-      process.kill(-other.launcher.pid, "SIGKILL");
+      expect(await signalFixtureProcess(other.launcher, "SIGKILL", true)).toBe(true);
       await new ComposeController().stopLaunch({ ...other.prepared.launch, launcher: other.launcher });
       expect(await oneOffs()).toBe("");
       expect((await readTaskJournal(stateDir, key))?.attempts[0]).toMatchObject({ invocationId: "killed", outcome: "interrupted", stopped: true });

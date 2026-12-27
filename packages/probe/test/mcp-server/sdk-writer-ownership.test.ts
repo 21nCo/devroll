@@ -7,6 +7,7 @@ import os from 'node:os';
 import { expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { matchesProcessIdentity, processBirthSignature } from '@devroll/dev/processes';
 
 it.each(['stop', 'SIGKILL'] as const)('fences an independent raw writer until native MCP owner %s', async outcome => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'probe-native-sdk-owner-'));
@@ -25,16 +26,20 @@ it.each(['stop', 'SIGKILL'] as const)('fences an independent raw writer until na
   }
   try {
     await client.connect(transport);
+    const pid = transport.pid;
+    expect(pid).not.toBeNull();
+    const birthSignature = outcome === 'SIGKILL' ? await processBirthSignature(pid!) : undefined;
     const start = await client.callTool({ name: 'probefn_session_start', arguments: { configPath: 'config.mjs', sessionId: 'live', runId: 'live' } });
     expect(start.isError, JSON.stringify(start) + diagnostics).toBe(false);
     expect(await write('denied')).toEqual({ ok: false, code: 'E_SESSION_ALREADY_RUNNING' });
     await expect(readFile(path.join(root, '.artifacts/runs/live/denied.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
-    const pid = transport.pid;
-    expect(pid).not.toBeNull();
     if (outcome === 'stop') {
       const stopped = await client.callTool({ name: 'probefn_session_stop', arguments: { sessionId: 'live' } });
       expect(stopped.isError, JSON.stringify(stopped)).toBe(false);
     } else {
+      if (!birthSignature || !await matchesProcessIdentity(pid!, birthSignature)) {
+        throw new Error('The Probe MCP fixture process identity changed before SIGKILL.');
+      }
       process.kill(pid!, 'SIGKILL');
       await expect.poll(() => { try { process.kill(pid!, 0); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; } }).toBe(true);
     }

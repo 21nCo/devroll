@@ -1,3 +1,4 @@
+import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -15,10 +16,6 @@ import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 const withCaddyAdminPort = async <T>(action: () => Promise<T>): Promise<T> =>
   await withFileLock(caddyAdminLockPath(), action, { timeoutMs: 120_000 });
 
-/** Stop a DevFn-started Caddy: its process group on POSIX, the process on Windows. */
-function stopOwnerGroup(pid: number): void {
-  process.kill(process.platform === "win32" ? pid : -pid, "SIGTERM");
-}
 
 async function freePort(): Promise<number> {
   const server = net.createServer();
@@ -253,13 +250,14 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("does not commit a fresh interna
       if (!live) await new Promise((resolve) => setTimeout(resolve, 100));
     }
     expect(live).toMatchObject({ status: 200, body: "/live" });
-    const { pid } = JSON.parse(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")) as { pid: number };
-    stopOwnerGroup(pid);
+    const owner = JSON.parse(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")) as { pid: number; birthSignature?: string };
+    expect(await signalFixtureProcess(owner, "SIGTERM", true)).toBe(true);
     for (let attempt = 0; attempt < 50 && !await isPortAvailable(adminPort); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 50));
     expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(false);
   } finally {
     if (blocker.listening) await new Promise<void>((resolve) => blocker.close(() => resolve()));
-    try { stopOwnerGroup((JSON.parse(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")) as { pid: number }).pid); } catch { /* stopped */ }
+    const owner = await readFile(path.join(stateDir, "proxy-owner.json"), "utf8").then((text) => JSON.parse(text) as { pid: number; birthSignature?: string }, () => undefined);
+    await signalFixtureProcess(owner, "SIGTERM", true);
     for (const [key, value] of Object.entries(original)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
     await new Promise<void>((resolve) => target.server.close(() => resolve()));
     await rm(stateDir, { recursive: true, force: true });

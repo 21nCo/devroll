@@ -7,6 +7,7 @@ export const group: CommandGroup = {
     return executeCli([...argv], {
       repoRoot: context.cwd,
       io: { stdout: context.stdout, stderr: context.stderr },
+      signal: context.signal,
     });
   },
   async mountTools(context) {

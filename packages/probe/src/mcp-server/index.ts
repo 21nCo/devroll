@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 
 import { serveMcpServer, type ServeMcpServerOptions } from './server.js';
 
-export const MCP_SERVER_PACKAGE_NAME = '@probefn/mcp-server';
+export const MCP_SERVER_PACKAGE_NAME = '@devroll/probe/mcp-server';
 
 export * from './server.js';
 

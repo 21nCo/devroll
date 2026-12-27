@@ -66,5 +66,5 @@ it('uses the caller folder and streams for compatibility MCP', async () => {
   })).toBe(0);
   expect([...roots]).toEqual([repoRoot]);
   expect(JSON.parse(stdout.text())).toEqual(response);
-  expect(stderr.text()).toContain('probefn mcp stdio ready: probefn_session_start');
+  expect(stderr.text()).toContain('devroll probe mcp stdio ready: probefn_session_start');
 });

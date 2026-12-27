@@ -14,7 +14,7 @@ interface ExecutorOptions {
   signal: AbortSignal;
 }
 
-export type Executor = (argv: readonly string[], options: ExecutorOptions) => Promise<number>;
+type Executor = (argv: readonly string[], options: ExecutorOptions) => Promise<number>;
 export type ToolResult = Awaited<ReturnType<McpFnToolDefinition["handler"]>>;
 
 export const pathValue = z.string().min(1).refine(value => !value.includes("\0"), "Expected a valid path.");

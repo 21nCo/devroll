@@ -1,3 +1,4 @@
+import { stopChild } from "../../test-support/child-processes.mjs";
 import { execFile, spawn } from "node:child_process";
 import { closeSync, writeSync } from "node:fs";
 import { link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -121,7 +122,7 @@ describe("process identity", () => {
       expect(await supervisor.status(owned)).toBe("stopped");
     } finally {
       if (saved === undefined) delete process.env.TZ; else process.env.TZ = saved;
-      try { process.kill(-unrelated.pid!, "SIGKILL"); } catch { /* already stopped */ }
+      await stopChild(unrelated);
     }
   });
 });

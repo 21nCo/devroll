@@ -64,19 +64,19 @@ function fixture(pid) {
 }
 
 /**
- * Sends `fixture` ({ pid, started }, its start read while it ran) SIGKILL only when a read just
+ * Signals `fixture` ({ pid, started }, its start read while it ran), or its detached group, only when a read just
  * before shows its ID still running with that start. It reads the ID first, whatever the fixture
  * recorded. Returns "stopped" once it has signalled; "gone" when no process runs as the ID (a
  * zombie included), or the ID names a process started at another time than the one recorded
  * (never signalled); "unknown" when it cannot tell (the read failed, the signal did, or the ID
  * runs but no start was recorded to tell it is the fixture), and then it signals nothing.
  */
-function stop(fixture) {
+function stop(fixture, signal = "SIGKILL", group = false) {
   const current = identity(fixture?.pid);
   if (current?.gone) return "gone";
   if (current === undefined || typeof fixture.started !== "string") return "unknown";
   if (current.started !== fixture.started) return "gone";
-  try { process.kill(fixture.pid, "SIGKILL"); return "stopped"; } catch (error) { return error?.code === "ESRCH" ? "gone" : "unknown"; }
+  try { process.kill(group ? -fixture.pid : fixture.pid, signal); return "stopped"; } catch (error) { return error?.code === "ESRCH" ? "gone" : "unknown"; }
 }
 
 module.exports = { fixture, live, started, stop, system };

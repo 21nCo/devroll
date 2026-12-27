@@ -1,3 +1,4 @@
+import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -64,7 +65,7 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const name of ["share", "eph"]) {
     const state = await readTunnelState(stateDir, name).catch(() => undefined);
-    for (const record of [state?.connector, ...(state?.retired ?? [])]) if (record) { try { process.kill(-record.pid, "SIGKILL"); } catch { /* gone */ } }
+    for (const record of [state?.connector, ...(state?.retired ?? [])]) if (record) await signalFixtureProcess(record, "SIGKILL", true);
   }
   if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
   await rm(root, { recursive: true, force: true });
@@ -159,7 +160,7 @@ it("keeps one worktree ready with its current ephemeral URLs across another owne
   await withdrawTunnelRoutes(service, "other-worktree");
   await expectReady();
   await publishTunnelRoutes(service, "other-worktree", [other]);
-  process.kill(-(await readTunnelState(stateDir, "eph")).connector!.pid, "SIGKILL");
+  expect(await signalFixtureProcess((await readTunnelState(stateDir, "eph")).connector, "SIGKILL", true)).toBe(true);
   await vi.waitFor(async () => expect(await orchestrator.status({ config, root })).toMatchObject({ state: "degraded" }), { timeout: 5_000 });
   await recoverTunnel(service);
   await expectReady();
@@ -248,7 +249,7 @@ it("keeps a reserved endpoint's pre-start URL for consumers across replacement a
   expect((await startedEnv()).CALLBACK_URL).toBe(`${planned}/callback`);
   expect(replaced.publicUrls).toEqual({ web: planned });
   // A crashed consumer is recovered by an explicit replacement through the same replacement validation.
-  process.kill(-replaced.processes[0].pid, "SIGKILL");
+  expect(await signalFixtureProcess(replaced.processes[0], "SIGKILL", true)).toBe(true);
   // Gone as DevFn judges a group: a zombie a non-reaping PID 1 keeps has exited, a live member has not.
   await vi.waitFor(async () => expect(await processGroupStatus(replaced.processes[0].pid)).toBe("exited"), { timeout: 5_000 });
   await rm(path.join(root, "started-env.json"));

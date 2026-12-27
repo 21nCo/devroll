@@ -2,29 +2,49 @@ import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { promisify } from 'node:util';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { matchesProcessIdentity } from '@devroll/dev/processes';
 import { ArtifactStore } from '../../src/storage/index.js';
 import { DevServerManager } from '../../src/dev-server/dev-server-manager.js';
 import { gone } from './process-gone.js';
 
 const deterministic = { enabled: true, viewport: { width: 1440, height: 900 }, locale: 'en-US', timezone: 'UTC', colorScheme: 'light' as const, reducedMotion: 'reduce' as const, animationPolicy: 'freeze' as const, networkIdleMs: 10 };
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+const processHelpers = pathToFileURL(createRequire(import.meta.url).resolve('@devroll/dev/processes')).href;
+const recordIdentity = `import { writeFileSync } from 'node:fs';
+import { processBirthSignature } from ${JSON.stringify(processHelpers)};
+async function recordIdentity(filename) {
+  const birthSignature = await processBirthSignature(process.pid);
+  if (birthSignature) writeFileSync(filename, JSON.stringify({ pid: process.pid, birthSignature }));
+}`;
+
+async function stopFixtureProcess(filename: string) {
+  const bytes = await readFile(filename, 'utf8').catch(() => undefined);
+  if (!bytes) return;
+  const owner = JSON.parse(bytes) as { pid: number; birthSignature?: string };
+  if (!owner.birthSignature || !await matchesProcessIdentity(owner.pid, owner.birthSignature)) return;
+  try { process.kill(owner.pid, 'SIGKILL'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+}
+
 async function fixture(code: string, run: (manager: DevServerManager, options: Parameters<DevServerManager['startSession']>[0], root: string, store: ArtifactStore) => Promise<void>) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'probefn-lifecycle-'));
   const script = path.join(root, 'server.mjs');
-  await writeFile(script, `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(path.join(root, 'pid'))}, String(process.pid));\n${code}`);
+  await writeFile(script, `${recordIdentity}
+await recordIdentity(${JSON.stringify(path.join(root, 'owner.json'))});
+writeFileSync(${JSON.stringify(path.join(root, 'pid'))}, String(process.pid));
+${code}`);
   const store = new ArtifactStore({ repoRoot: root });
   const manager = new DevServerManager({ repoRoot: root, artifactStore: store, shutdownTimeoutMs: 100 });
   try {
     await run(manager, { sessionId: 'session', runId: 'run', mode: 'mixed', browser: 'chromium', deterministic, devServer: { mode: 'spawn', name: 'web', command: `${quote(process.execPath)} ${quote(script)}`, cwd: '.', url: 'http://127.0.0.1:1', readyPattern: 'Local: (https?://\\S+)', timeoutMs: 200, envAllowlist: [] } }, root, store);
   } finally {
-    const pid = await readFile(path.join(root, 'pid'), 'utf8').then(Number).catch(() => undefined);
-    if (pid) { try { process.kill(pid, 'SIGKILL'); } catch { /* The fixture may already have exited. */ } }
-    await rm(root, { recursive: true, force: true });
+    try { await stopFixtureProcess(path.join(root, 'owner.json')); }
+    finally { await rm(root, { recursive: true, force: true }); }
   }
 }
 
@@ -108,20 +128,22 @@ describe.skipIf(process.platform === 'win32')('POSIX spawned-process ownership',
     });
   });
   it.each([1, 2, 3, 4, 5, 6, 7, 8])('kills a surviving descendant after the shell and its stdio have closed (attempt %i)', async () => {
-    const descendant = "import { writeFileSync } from 'node:fs'; process.on('SIGTERM', () => {}); writeFileSync('descendant.pid', String(process.pid)); setInterval(() => {}, 1000);";
+    const descendant = `${recordIdentity}
+process.on('SIGTERM', () => {});
+await recordIdentity('descendant-owner.json');
+writeFileSync('descendant.pid', String(process.pid));
+setInterval(() => {}, 1000);`;
     await fixture(`import { spawn } from 'node:child_process'; import { existsSync } from 'node:fs';
 spawn(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(descendant)}], { stdio: 'ignore' });
 const ready = setInterval(async () => { if (existsSync('descendant.pid')) { clearInterval(ready); const http = await import('node:http'); const server = http.createServer((_req,res) => res.end('ready')); server.listen(0, '127.0.0.1', () => console.log('Local: http://127.0.0.1:'+server.address().port)); } }, 5);
 setInterval(() => {}, 1000);`, async (manager, options, root) => {
-      let pid: number | undefined;
       try {
         await manager.startSession({ ...options, devServer: { ...options.devServer, timeoutMs: 2000 } });
-        pid = Number(await readFile(path.join(root, 'descendant.pid'), 'utf8'));
+        const pid = Number(await readFile(path.join(root, 'descendant.pid'), 'utf8'));
         await manager.stopSession('session');
         expect(gone(pid)).toBe(true);
       } finally {
-        pid ??= await readFile(path.join(root, 'descendant.pid'), 'utf8').then(Number).catch(() => undefined);
-        if (pid) { try { process.kill(pid, 'SIGKILL'); } catch { /* The fixture may already have exited. */ } }
+        await stopFixtureProcess(path.join(root, 'descendant-owner.json'));
       }
     });
   });

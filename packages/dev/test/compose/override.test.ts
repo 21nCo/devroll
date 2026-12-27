@@ -1,3 +1,4 @@
+import { fixtureGroupMembers, signalFixtureProcess, stopChild } from "../../test-support/child-processes.mjs";
 import { execFile, spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1068,14 +1069,18 @@ describe("ComposeController", () => {
     // A launcher whose own process died leaves its child running: unresolved,
     // and the scan is not trusted.
     const orphaned = await launchFromDyingCli();
+    const members = await fixtureGroupMembers(orphaned);
     try {
       expect(await gatedLauncherStatus(orphaned)).toBe("running");
-      process.kill(orphaned.pid, "SIGKILL");
+      expect(await signalFixtureProcess(orphaned, "SIGKILL")).toBe(true);
       await waitForLauncherStatus(orphaned, (status) => status !== "running");
       expect(await gatedLauncherStatus(orphaned)).toBe("unverified");
       await expect(emptyScan.stopLaunch({ ...base, launcher: orphaned })).rejects.toMatchObject({ code: "DEVFN_COMPOSE_STOP_FAILED" });
       expect(calls).toEqual([]);
-    } finally { try { process.kill(-orphaned.pid, "SIGKILL"); } catch { /* already gone */ } }
+    } finally {
+      await signalFixtureProcess(orphaned, "SIGKILL", true);
+      for (const member of members) await signalFixtureProcess(member, "SIGKILL");
+    }
     await waitForLauncherStatus(orphaned, (status) => status === "gone");
     await emptyScan.stopLaunch({ ...base, launcher: orphaned });
     expect(calls.map((args) => args[0])).toEqual(["ps", "ps"]);
@@ -1087,7 +1092,7 @@ describe("ComposeController", () => {
       await emptyScan.stopLaunch({ ...base, launcher: pending });
       expect(await gatedLauncherStatus(pending)).toBe("gone");
       expect(calls.map((args) => args[0])).toEqual(["ps", "ps"]);
-    } finally { try { process.kill(-pending.pid, "SIGKILL"); } catch { /* already gone */ } }
+    } finally { await signalFixtureProcess(pending, "SIGKILL", true); }
     // Real process groups are started and stopped, with bounded waits of their own.
   }, 60_000);
 });
@@ -1234,7 +1239,7 @@ describe("gated Compose launcher", () => {
       expect(calls.map((args) => args[0])).toEqual(["ps", "ps"]);
       expect(unrelated.exitCode).toBeNull();
       expect(() => process.kill(unrelated.pid!, 0)).not.toThrow();
-    } finally { try { process.kill(-unrelated.pid!, "SIGKILL"); } catch { /* already gone */ } }
+    } finally { await stopChild(unrelated); }
   });
 
 });

@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { McpFnObjectSchema, McpFnToolDefinition } from "@mcpfn/core";
 import { createProbefnError, toErrorEnvelope, type ProbefnConfig } from "@devroll/probe/contracts";
+import type { SessionManager } from "@devroll/probe/core";
 import { ProbefnRuntime, type McpToolResponse, type RuntimeTransportContext, type ToolDefinition } from "@devroll/probe/mcp-server";
 import { z } from "zod";
 import type { MountedTools, ToolContext } from "../contracts.js";
@@ -75,6 +76,43 @@ export async function mountTools(context: ExecutorContext): Promise<MountedTools
       }
       return checked.config;
     }
+
+    override async loadBrowserFlow(filename: string) {
+      if (path.isAbsolute(filename) || filename.startsWith("..")) {
+        throw invalidPath(new WorkspacePathError("Flow files must use repository-relative paths."));
+      }
+      try {
+        const canonical = await workspacePath(cwd, filename, "Flow file", { kind: "file" });
+        const flow = await super.loadBrowserFlow(path.relative(cwd, canonical));
+        for (const step of flow.steps) {
+          if (step.command === "page.open") step.url = await verifyFileUrl(cwd, step.url);
+        }
+        return flow;
+      } catch (error) {
+        throw invalidPath(error);
+      }
+    }
+
+    override async verifyNavigationUrl(url: string) {
+      try { return await verifyFileUrl(cwd, url); }
+      catch (error) { throw invalidPath(error); }
+    }
+
+    protected override async verifyWorkspacePath({ filename, kind }: { filename: string; kind: "file" | "directory" }) {
+      try { return await workspacePath(cwd, filename, "Session artifact", { kind, allowMissing: true }); }
+      catch (error) { throw invalidPath(error); }
+    }
+
+    protected override async readSession(manager: SessionManager, sessionId: string) {
+      await this.verifyWorkspacePath({ filename: manager.getStatePath(sessionId), kind: "file" });
+      const session = await super.readSession(manager, sessionId);
+      await this.verifyWorkspacePath({ filename: session.artifactRoot, kind: "directory" });
+      for (const filename of Object.values(session.artifacts).flat()) {
+        if (typeof filename === "string") await this.verifyWorkspacePath({ filename, kind: "file" });
+      }
+      if (session.resolvedUrl) await this.verifyNavigationUrl(session.resolvedUrl);
+      return session;
+    }
   }
   const runtime = new WorkspaceProbeRuntime(cwd);
   const owner: RuntimeTransportContext = { closed: false };
@@ -106,12 +144,6 @@ export async function mountTools(context: ExecutorContext): Promise<MountedTools
             const data = parsed.data;
             if (suffix !== "session_start") {
               await workspacePath(cwd, defaultArtifactRoot, "artifactRoot", { kind: "directory", allowMissing: true });
-            }
-            if (typeof data.file === "string") {
-              if (path.isAbsolute(data.file) || data.file.startsWith("..")) {
-                throw new WorkspacePathError("Flow files must use repository-relative paths.");
-              }
-              await workspacePath(cwd, data.file, "Flow file", { kind: "file" });
             }
             const verified = typeof data.url === "string"
               ? { ...args, url: await verifyFileUrl(cwd, data.url) }

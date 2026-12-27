@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 
 const bin = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
@@ -27,8 +27,13 @@ it("keeps configuration output off stdio, checks links before evaluation, and fi
   await symlink(outside, path.join(cwd, "linked-artifacts"), "junction");
   await symlink(path.join(outside, "missing"), path.join(cwd, "dangling"), "junction");
   await writeFile(path.join(outside, "flow.yaml"), "version: 1\nsteps: []\n");
+  const externalUrl = pathToFileURL(path.join(cwd, "linked-artifacts", "flow.yaml")).href;
+  await writeFile(path.join(cwd, "flow.yaml"), `version: 1\nsteps:\n  - command: page.open\n    url: ${externalUrl}\n`);
   await writeFile(path.join(cwd, "invalid-root.cjs"), noisyConfig + 'module.exports = { artifactRoot: "linked-artifacts" };');
   await writeFile(path.join(cwd, "local.cjs"), noisyConfig + 'module.exports = { artifactRoot: "probe-output" };');
+  await mkdir(path.join(cwd, ".artifacts"));
+  await writeFile(path.join(outside, "linked-session.json"), "{}");
+  await symlink(outside, path.join(cwd, ".artifacts", "session-state"), "junction");
 
   const child = spawn(process.execPath, [bin, "mcp", "--stdio"], {
     cwd, stdio: ["pipe", "pipe", "pipe"],
@@ -73,6 +78,12 @@ it("keeps configuration output off stdio, checks links before evaluation, and fi
     });
     expect(await call("run_flow", { sessionId: "test-session", file: "linked-artifacts/flow.yaml" })).toMatchObject({
       isError: true, structuredContent: { error: { code: "E_CONFIG_INVALID" } },
+    });
+    expect(await call("run_flow", { sessionId: "test-session", file: "flow.yaml" })).toMatchObject({
+      isError: true, structuredContent: { error: { code: "E_CONFIG_INVALID", message: expect.stringContaining("workspace") } },
+    });
+    expect(await call("report_export", { sessionId: "linked-session" })).toMatchObject({
+      isError: true, structuredContent: { error: { code: "E_CONFIG_INVALID", message: expect.stringContaining("workspace") } },
     });
     for (const artifactRoot of ["linked-artifacts", "dangling/runs"]) {
       expect(await call("session_list", { artifactRoot })).toMatchObject({

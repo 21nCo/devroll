@@ -1,3 +1,4 @@
+import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { execFileSync } from "node:child_process";
 import dgram from "node:dgram";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -73,10 +74,8 @@ async function adminPortReleased(): Promise<boolean> {
 
 /** Stop the recorded owner, if any; resolves whether the admin port was released. */
 async function stopOwner(): Promise<boolean> {
-  let pid: number;
-  try { ({ pid } = JSON.parse(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")) as { pid: number }); }
-  catch { return await adminPortReleased(); }
-  try { process.kill(-pid, "SIGTERM"); } catch { try { process.kill(pid, "SIGTERM"); } catch { /* already exited */ } }
+  const owner = await readFile(path.join(stateDir, "proxy-owner.json"), "utf8").then((text) => JSON.parse(text) as { pid: number; birthSignature?: string }, () => undefined);
+  if (!await signalFixtureProcess(owner, "SIGTERM", true)) await signalFixtureProcess(owner, "SIGTERM");
   return await adminPortReleased();
 }
 

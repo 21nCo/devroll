@@ -25,7 +25,7 @@ export type FlowEventPositions = Partial<Record<CheckEventSink, EventPosition>>;
 const EVENT_RECORD_LIMIT = 1024 * 1024;
 const RETRY_INTERVAL_MS = 50;
 
-export function readFlowEvents(repoRoot: string, sink: string, start?: EventPosition) {
+function readFlowEvents(repoRoot: string, sink: string, start?: EventPosition) {
   return iterateEventSinkFamily(repoRoot, sink, {
     requireContainedFiles: true,
     allowMissingAnchor: true,

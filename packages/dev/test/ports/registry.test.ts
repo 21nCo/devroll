@@ -1,3 +1,4 @@
+import { stopChild } from "../../test-support/child-processes.mjs";
 import { execFile, spawn } from "node:child_process";
 import dgram from "node:dgram";
 import { mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
@@ -594,7 +595,7 @@ describe("FilePortRegistry", () => {
       await expect(withFileLock(heldLock, async () => "acquired", { staleMs: 1, timeoutMs: 300 })).rejects.toMatchObject({ code: "DEVFN_REGISTRY_LOCK_TIMEOUT" });
     } finally {
       if (saved === undefined) delete process.env.TZ; else process.env.TZ = saved;
-      try { process.kill(-unrelated.pid!, "SIGKILL"); } catch { /* already stopped */ }
+      await stopChild(unrelated);
       await rm(dir, { recursive: true, force: true });
     }
   });
@@ -636,7 +637,7 @@ describe("FilePortRegistry", () => {
       await expect(sibling(heldPort)).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT" });
     } finally {
       if (saved === undefined) delete process.env.TZ; else process.env.TZ = saved;
-      try { process.kill(-unrelated.pid!, "SIGKILL"); } catch { /* already stopped */ }
+      await stopChild(unrelated);
       await rm(dir, { recursive: true, force: true });
     }
   });

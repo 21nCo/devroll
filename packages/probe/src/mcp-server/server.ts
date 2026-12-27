@@ -205,6 +205,10 @@ export class ProbefnRuntime {
 
   public operationSignal(): AbortSignal | undefined { return this.requestSignal.getStore(); }
 
+  public withRequestSignal<T>(signal: AbortSignal | undefined, execute: () => Promise<T>): Promise<T> {
+    return signal ? this.requestSignal.run(signal, execute) : execute();
+  }
+
   public withTransport<T>(transport: RuntimeTransportContext, execute: () => Promise<T>): Promise<T> {
     return this.transportScope.run(transport, execute);
   }
@@ -231,6 +235,10 @@ export class ProbefnRuntime {
       const context = initial ? undefined : await this.resolveSessionContext(sessionId);
       const artifactRoot = initial?.artifactRoot ?? context!.scope.artifactRoot;
       const runId = initial?.runId ?? context!.session.runId;
+      if (initial) {
+        await this.verifyWorkspacePath({ filename: this.createScope(artifactRoot).sessionManager.getStatePath(sessionId), kind: 'file' });
+        await this.verifyWorkspacePath({ filename: path.posix.join(artifactRoot, 'runs', runId), kind: 'directory' });
+      }
       const lease = await SessionOwnership.acquire({ repoRoot: this.repoRoot, artifactRoot, sessionId, runId,
         ...(initial?.maxOwnershipSlots !== undefined ? { maxOwnershipSlots: initial.maxOwnershipSlots } : {}) });
       if (transport?.closed) { lease.release(); throw new Error('MCP transport closed during ownership acquisition.'); }
@@ -523,7 +531,7 @@ export class ProbefnRuntime {
   }
 
   public async callTool(name: string, args: unknown, signal?: AbortSignal): Promise<McpToolResponse> {
-    if (signal) return this.requestSignal.run(signal, () => this.callTool(name, args));
+    if (signal) return this.withRequestSignal(signal, () => this.callTool(name, args));
     const tool = this.listTools().find((candidate) => candidate.name === name);
     if (!tool) {
       return this.toToolResult(
@@ -559,6 +567,22 @@ export class ProbefnRuntime {
 
   public loadConfiguration(filename: string): Promise<ProbefnConfig> {
     return loadConfig(filename, { cwd: this.getRepoRoot() });
+  }
+
+  public loadBrowserFlow(filename: string): Promise<BrowserFlow> {
+    return loadFlow(this.repoRoot, filename);
+  }
+
+  public verifyNavigationUrl(url: string): Promise<string> {
+    return Promise.resolve(url);
+  }
+
+  protected verifyWorkspacePath(entry: { filename: string; kind: 'file' | 'directory' }): Promise<string> {
+    return Promise.resolve(entry.filename);
+  }
+
+  protected readSession(manager: SessionManager, sessionId: string): Promise<SessionState> {
+    return manager.read(sessionId);
   }
 
   public nowIso(): string {
@@ -610,7 +634,7 @@ export class ProbefnRuntime {
     for (const artifactRoot of candidateArtifactRoots) {
       const scope = this.createScope(artifactRoot);
       try {
-        const session = await scope.sessionManager.read(sessionId);
+        const session = await this.readSession(scope.sessionManager, sessionId);
         this.rememberSession(sessionId, artifactRoot);
         return {
           scope,
@@ -832,8 +856,8 @@ export async function serveMcpServer(options: ServeMcpServerOptions): Promise<vo
     const output = stdout instanceof Writable ? stdout : new Writable({
       write(chunk, _encoding, callback) { stdout.write(chunk, callback); },
     });
-    stderr.write(`probefn mcp stdio ready: ${toolNames.join(', ')}\n`);
-    await server.serveTransport(new StdioServerTransport(process.stdin, output), options.signal);
+    stderr.write(`devroll probe mcp stdio ready: ${toolNames.join(', ')}\n`);
+    await server.serveTransport(new StdioServerTransport(process.stdin, output), options.signal, process.stdin);
     return;
   }
 
@@ -844,9 +868,9 @@ export async function serveMcpServer(options: ServeMcpServerOptions): Promise<vo
       // One connection's cleanup failing (for example trace finalization over
       // the artifact cap) must not take down the shared server and its other
       // clients: report it and keep serving.
-      server.serveTransport(transport, options.signal).catch((error: unknown) => {
+      server.serveTransport(transport, options.signal, socket).catch((error: unknown) => {
         const envelope = toErrorEnvelope(error);
-        stderr.write(`probefn mcp tcp connection cleanup failed: ${envelope.ok ? String(error) : `${envelope.error.code} ${envelope.error.message}`}\n`);
+        stderr.write(`devroll probe mcp tcp connection cleanup failed: ${envelope.ok ? String(error) : `${envelope.error.code} ${envelope.error.message}`}\n`);
       });
     });
     listeningServer.once('error', reject);
@@ -854,7 +878,7 @@ export async function serveMcpServer(options: ServeMcpServerOptions): Promise<vo
   });
   const address = netServer.address() as AddressInfo;
   stderr.write(
-    `probefn mcp tcp ready on 127.0.0.1:${address.port}: ${toolNames.join(', ')}\n`,
+    `devroll probe mcp tcp ready on 127.0.0.1:${address.port}: ${toolNames.join(', ')}\n`,
   );
 
   await new Promise<void>((resolve) => {
@@ -883,7 +907,10 @@ export class ProbefnMcpServer {
     this.registry = this.createRegistry();
   }
 
-  private createRegistry(transport?: RuntimeTransportContext): McpFnRegistry {
+  private createRegistry(
+    dispatch: (signal: AbortSignal, execute: (signal: AbortSignal) => Promise<McpToolResponse>) => Promise<McpToolResponse>
+      = (signal, execute) => execute(signal),
+  ): McpFnRegistry {
     const registry = new McpFnRegistry();
     for (const tool of this.tools) {
       registry.register({
@@ -893,12 +920,10 @@ export class ProbefnMcpServer {
         annotations: { openWorldHint: false },
         metadata: { 'mcpfn/source': 'probefn' },
         handler: async (args, _context, extra) => {
-          const execute = () => this.runtime.callTool(tool.name, args, extra.signal);
-          return await (transport ? this.runtime.withTransport(transport, execute) : execute()) as unknown as CallToolResult;
+          return await dispatch(extra.signal, signal => this.runtime.callTool(tool.name, args, signal)) as unknown as CallToolResult;
         },
         handleInvalidArguments: async (args, _issues, _context, extra) => {
-          const execute = () => this.runtime.handleInvalidToolArguments(tool.name, args, extra.signal);
-          return await (transport ? this.runtime.withTransport(transport, execute) : execute()) as unknown as CallToolResult;
+          return await dispatch(extra.signal, signal => this.runtime.handleInvalidToolArguments(tool.name, args, signal)) as unknown as CallToolResult;
         },
       });
     }
@@ -912,44 +937,58 @@ export class ProbefnMcpServer {
   public async serveTransport(
     transport: Transport,
     signal?: AbortSignal,
+    input?: Readable,
   ): Promise<void> {
     const owner: RuntimeTransportContext = { closed: false };
+    const connection = new AbortController();
+    const active = new Set<Promise<McpToolResponse>>();
     const server = createMcpFnServer({
       info: MCP_SERVER_INFO,
-      registry: this.createRegistry(owner),
+      registry: this.createRegistry(async (request, execute) => {
+        const signal = AbortSignal.any([request, connection.signal]);
+        signal.throwIfAborted();
+        const call = this.runtime.withTransport(owner, () => execute(signal));
+        active.add(call);
+        try { return await call; }
+        finally { active.delete(call); }
+      }),
       transports: ['stdio'],
     });
-    await server.connect(transport);
-
-    let abortCleanup: (() => void) | undefined;
-    try { await new Promise<void>((resolve) => {
-      let closed = false;
-      const finish = () => {
-        if (closed) return;
-        closed = true;
-        if (signal && abortCleanup) {
-          signal.removeEventListener('abort', abortCleanup);
-        }
-        resolve();
-      };
-
-      const protocolClose = transport.onclose;
-      transport.onclose = () => {
-        protocolClose?.();
-        finish();
-      };
-
-      abortCleanup = () => {
-        void server.close().finally(finish);
-      };
-      if (signal) {
-        if (signal.aborted) {
-          abortCleanup();
-          return;
-        }
-        signal.addEventListener('abort', abortCleanup, { once: true });
-      }
-    }); } finally { await this.runtime.closeTransport(owner); }
+    let inputError: Error | undefined;
+    const disconnect = () => connection.abort(new Error('MCP connection closed.'));
+    const onError = (error: Error) => { inputError ??= error; disconnect(); };
+    const onClose = transport.onclose;
+    transport.onclose = () => { onClose?.(); disconnect(); };
+    const send = transport.send.bind(transport);
+    transport.send = (message, options) => connection.signal.aborted ? Promise.resolve() : send(message, options);
+    const disconnected = new Promise<void>(resolve => connection.signal.addEventListener('abort', () => resolve(), { once: true }));
+    input?.once('end', disconnect);
+    input?.once('close', disconnect);
+    input?.on('error', onError);
+    signal?.addEventListener('abort', disconnect, { once: true });
+    const failures: unknown[] = [];
+    try {
+      if (input?.errored) onError(input.errored);
+      else if (signal?.aborted || input?.readableEnded || input?.destroyed) disconnect();
+      if (!connection.signal.aborted) await server.connect(transport);
+      await disconnected;
+    } catch (error) {
+      failures.push(error);
+    } finally {
+      disconnect();
+      await Promise.allSettled(active);
+      try { await this.runtime.closeTransport(owner); }
+      catch (error) { failures.push(error); }
+      try { await server.close(); }
+      catch (error) { failures.push(error); }
+      input?.off('end', disconnect);
+      input?.off('close', disconnect);
+      input?.off('error', onError);
+      signal?.removeEventListener('abort', disconnect);
+    }
+    if (inputError) failures.unshift(inputError);
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, 'Probe MCP shutdown failed.');
   }
 
   public manifest(): McpFnManifest {
@@ -1336,9 +1375,9 @@ export async function openPage(
 ): Promise<ProbefnEnvelope<JsonValue>> {
   if (!runtime.isSessionOperation(input.sessionId)) return runtime.withSessionOperation(input.sessionId, () => openPage(runtime, input, settle), undefined, true);
   const { scope, session } = await runtime.resolveSessionContext(input.sessionId);
-  const targetUrl = session.resolvedUrl
+  const targetUrl = await runtime.verifyNavigationUrl(session.resolvedUrl
     ? new URL(input.url, session.resolvedUrl).toString()
-    : new URL(input.url).toString();
+    : new URL(input.url).toString());
 
   const playback = await runtime.withPlaybackSession(session, async ({ page, flushEvents }) => {
     const navigate = async () => { await page.goto(targetUrl, { waitUntil: 'load' }); };
@@ -1772,7 +1811,7 @@ export async function runFlow(
   runtime: ProbefnRuntime,
   input: { sessionId: string; file: string },
 ): Promise<ProbefnEnvelope<JsonValue>> {
-  const flow = await loadFlow(runtime.getRepoRoot(), input.file);
+  const flow = await runtime.loadBrowserFlow(input.file);
   return runtime.withSessionOperation(input.sessionId, () => runBrowserFlow(runtime, input, flow), undefined, true);
 }
 

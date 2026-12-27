@@ -593,7 +593,7 @@ function prerequisites(value: unknown): RuntimePrerequisite[] | undefined {
   });
 }
 
-/** A runtime name as a command selects it (see selectRuntime in @devfn/core): 1 to 24 of [a-z0-9-], alphanumeric at both ends. */
+/** A runtime name as a command selects it (see selectRuntime in the Dev runtime): 1 to 24 of [a-z0-9-], alphanumeric at both ends. */
 const RUNTIME_NAME_LENGTH = 24;
 const isRuntimeNameCharacter = (character: string): boolean => /^[a-z0-9-]$/.test(character);
 

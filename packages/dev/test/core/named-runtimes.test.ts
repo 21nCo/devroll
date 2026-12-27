@@ -1,3 +1,4 @@
+import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -341,7 +342,7 @@ http.createServer((_request, response) => { response.writeHead(200); response.en
 async function stopFixtureProxy(stateDir: string): Promise<void> {
   const owner = await readFile(path.join(stateDir, "proxy-owner.json"), "utf8").then((text) => JSON.parse(text) as { pid: number; birthSignature?: string }, () => undefined);
   if (!owner || await proxyOwnerStatus(owner) !== "active") return;
-  try { process.kill(owner.pid, "SIGTERM"); } catch { /* stopped */ }
+  await signalFixtureProcess(owner, "SIGTERM");
   for (let attempt = 0; attempt < 40 && await proxyOwnerStatus(owner) === "active"; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 50));
 }
 

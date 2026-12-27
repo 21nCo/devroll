@@ -1,3 +1,4 @@
+import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -52,7 +53,7 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const name of ["preview", "staging"]) {
     const state = await readTunnelState(stateDir, name).catch(() => undefined);
-    for (const record of [state?.connector, ...(state?.retired ?? [])]) if (record) { try { process.kill(-record.pid, "SIGKILL"); } catch { /* gone */ } }
+    for (const record of [state?.connector, ...(state?.retired ?? [])]) if (record) await signalFixtureProcess(record, "SIGKILL", true);
   }
   if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
   await rm(root, { recursive: true, force: true });
@@ -143,7 +144,7 @@ it("publishes the pre-start public URL after readiness and withdraws only its ow
 it.skipIf(process.platform === "win32")("withdraws, rather than relaunches, the routes of an owner with no lifecycle that may run once their connector exited", async () => {
   const tunnel = await registerPreview();
   await publishTunnelRoutes(tunnel, "other-worktree", [OTHER]);
-  process.kill(-(await readTunnelState(stateDir, "preview")).connector!.pid, "SIGKILL");
+  expect(await signalFixtureProcess((await readTunnelState(stateDir, "preview")).connector, "SIGKILL", true)).toBe(true);
   await stubLifecycleHost();
   const orchestrator = new DevFnOrchestrator(overrides);
   const started = await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true });
@@ -256,7 +257,7 @@ it.skipIf(process.platform === "win32")("republishes, on an explicit replacement
   const started = await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true });
   await expect(orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true })).resolves.toMatchObject({ alreadyRunning: true });
   const crashed = (await readTunnelState(stateDir, "preview")).connector!;
-  process.kill(-crashed.pid, "SIGKILL");
+  expect(await signalFixtureProcess(crashed, "SIGKILL", true)).toBe(true);
   expect(await orchestrator.up({ config, root, stateDir, profile: "share", allowPublic: true, replace: true })).toMatchObject({ state: "ready", tunnel: started.tunnel });
   const state = await readTunnelState(stateDir, "preview");
   expect(state.connector!.pid).not.toBe(crashed.pid);

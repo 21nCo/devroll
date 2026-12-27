@@ -43,5 +43,5 @@ export function commandResult(reportPath: string, report: ReviewReport | PanelRe
   const diffpanel = toDevrollVerdict(live.kind === "single"
     ? { ...common, kind: "single", report: live.report }
     : { ...common, kind: "panel", report: live.report });
-  return { ...result, diffpanel };
+  return diffpanel === undefined ? result : { ...result, diffpanel };
 }

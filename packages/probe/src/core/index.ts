@@ -1,4 +1,4 @@
-export const CORE_PACKAGE_NAME = '@probefn/core';
+export const CORE_PACKAGE_NAME = '@devroll/probe/core';
 
 export * from './auth-profiles.js';
 export * from './checkpoints.js';

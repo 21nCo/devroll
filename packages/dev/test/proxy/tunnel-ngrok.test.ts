@@ -1,3 +1,4 @@
+import { fixtureGroupMembers, signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -24,6 +25,12 @@ const B = `web-b-0123456789abcdef0123.${DOMAIN}`;
 const SECRETS = { DEVFN_FIXTURE_NGROK_AUTHTOKEN: "fixture-authtoken-value", DEVFN_FIXTURE_NGROK_API_KEY: "fixture-api-key-value" };
 // The source entry below corresponds to dist/proxy/tunnel/ngrok-connector.js.
 const CONNECTOR = [process.execPath, "--import", createRequire(import.meta.url).resolve("tsx"), fileURLToPath(new URL("../../src/proxy/tunnel/ngrok-connector.ts", import.meta.url))];
+const fixtureIdentities = fileURLToPath(new URL("../testing/liveness.cjs", import.meta.url));
+type FixtureIdentity = { pid: number; started?: string };
+const { stop: stopFixture } = createRequire(import.meta.url)(fixtureIdentities) as {
+  stop: (owner: FixtureIdentity) => string;
+};
+const readFixtureIdentity = async (file: string) => JSON.parse(await readFile(file, "utf8")) as FixtureIdentity;
 const posixIt = it.skipIf(process.platform === "win32");
 
 let dir: string;
@@ -31,7 +38,7 @@ beforeEach(async () => { dir = await realpath(await mkdtemp(path.join(os.tmpdir(
 afterEach(async () => {
   for (const name of ["share", "eph"]) {
     const state = await readTunnelState(path.join(dir, "state"), name).catch(() => undefined);
-    for (const record of [state?.connector, ...(state?.retired ?? [])]) if (record) { try { process.kill(-record.pid, "SIGKILL"); } catch { /* gone */ } }
+    for (const record of [state?.connector, ...(state?.retired ?? [])]) if (record) await signalFixtureProcess(record, "SIGKILL", true);
   }
   await rm(dir, { recursive: true, force: true });
 });
@@ -433,7 +440,7 @@ describe("ngrok connector lifecycle", () => {
 
       // A crashed connector is restarted only for owners that may still run.
       await publishTunnelRoutes(options, "owner-a", [A]);
-      process.kill(-(await readTunnelState(stateDir, "share")).connector!.pid, "SIGKILL");
+      expect(await signalFixtureProcess((await readTunnelState(stateDir, "share")).connector, "SIGKILL", true)).toBe(true);
       await new Promise((resolve) => setTimeout(resolve, 500));
       expect((await tunnelStatus(options)).connector).toBe("stopped");
       live.delete("owner-a");
@@ -546,7 +553,7 @@ describe("ngrok connector lifecycle", () => {
       // A recovery relaunch is read back the same way: B's crashed connector is not replaced by one pooled with a foreign agent.
       api.tunnels = [];
       api.endpoints = [];
-      process.kill(-before.pid, "SIGKILL");
+      expect(await signalFixtureProcess(before, "SIGKILL", true)).toBe(true);
       await new Promise((resolve) => setTimeout(resolve, 500));
       joinAfterLaunch(B, "/tunnels");
       await expect(recoverTunnel(options)).rejects.toMatchObject({ code: "DEVFN_TUNNEL_CONFLICT" });
@@ -644,7 +651,7 @@ describe("ngrok connector lifecycle", () => {
         const agent = JSON.parse(await readFile(tunnelPaths(stateDir, name).agent(launched.launchId!), "utf8")) as { pid: number };
         const initial = (await tunnelStatus(options)).urls[a];
         // The same agent reports its endpoint started again, as after a reconnect: a reserved one at its domain, an ephemeral one at a new URL.
-        process.kill(agent.pid, "SIGUSR2");
+        expect(await signalFixtureProcess(agent, "SIGUSR2")).toBe(true);
         if (endpoints === "reserved") {
           await new Promise((resolve) => setTimeout(resolve, 1_000));
           expect(await tunnelStatus(options)).toMatchObject({ connector: "running", pid: launched.pid, urls: { [a]: initial } });
@@ -687,7 +694,8 @@ describe("ngrok connector lifecycle", () => {
     const agent = JSON.parse(await readFile(tunnelPaths(stateDir, name).agent(record.launchId!), "utf8")) as { pid: number };
     const connector = Number(execFileSync("ps", ["-o", "ppid=", "-p", String(agent.pid)], { encoding: "utf8" }).trim());
     expect([record.pid, agent.pid]).not.toContain(connector);
-    process.kill(connector, "SIGKILL");
+    const owner = (await fixtureGroupMembers(record)).find(member => member.pid === connector);
+    expect(await signalFixtureProcess(owner, "SIGKILL")).toBe(true);
     await vi.waitFor(() => expect(processExists(record.pid)).toBe(false), { timeout: 5_000 });
     expect(processExists(agent.pid)).toBe(true);
     return agent.pid;
@@ -818,8 +826,8 @@ describe("ngrok connector lifecycle", () => {
     // The connector is killed outright right after spawning its agent, before it can record the agent's identity.
     const preload = path.join(dir, "kill-after-spawn.mjs");
     await writeFile(preload, `import { createRequire, syncBuiltinESMExports } from "node:module";\nimport { writeFileSync } from "node:fs";\n` +
-      `const childProcess = createRequire(import.meta.url)("node:child_process");\nconst spawn = childProcess.spawn;\n` +
-      `childProcess.spawn = (...args) => { const child = spawn(...args); writeFileSync(${JSON.stringify(path.join(dir, "gate.pid"))}, String(child.pid)); process.kill(process.pid, "SIGKILL"); return child; };\nsyncBuiltinESMExports();\n`);
+      `const childProcess = createRequire(import.meta.url)("node:child_process");\nconst spawn = childProcess.spawn;\nconst { fixture } = createRequire(import.meta.url)(${JSON.stringify(fixtureIdentities)});\n` +
+      `childProcess.spawn = (...args) => { const child = spawn(...args); writeFileSync(${JSON.stringify(path.join(dir, "gate.json"))}, JSON.stringify(fixture(child.pid))); process.kill(process.pid, "SIGKILL"); return child; };\nsyncBuiltinESMExports();\n`);
     const home = path.join(dir, "home");
     await mkdir(home);
     const readyPort = await new Promise<number>((resolve) => { const probe = net.createServer().listen(0, "127.0.0.1", () => { const { port } = probe.address() as net.AddressInfo; probe.close(() => resolve(port)); }); });
@@ -827,11 +835,11 @@ describe("ngrok connector lifecycle", () => {
     const child = spawn(node, [importFlag, tsx, "--import", pathToFileURL(preload).href, entry, configFile, String(readyPort), await writeFakeNgrok(dir, record), path.join(dir, "agent.json")],
       { env: { PATH: process.env.PATH, HOME: home, NGROK_AUTHTOKEN: SECRETS.DEVFN_FIXTURE_NGROK_AUTHTOKEN }, stdio: "ignore" });
     expect(await new Promise((resolve) => child.once("exit", (_code, signal) => resolve(signal)))).toBe("SIGKILL");
-    const gate = Number(await readFile(path.join(dir, "gate.pid"), "utf8"));
+    const gate = await readFixtureIdentity(path.join(dir, "gate.json"));
     try {
-      await vi.waitFor(() => expect(processExists(gate)).toBe(false), { timeout: 3_000 });
+      await vi.waitFor(() => expect(processExists(gate.pid)).toBe(false), { timeout: 3_000 });
       expect(await readdir(record)).toEqual([]);
-    } finally { try { process.kill(gate, "SIGKILL"); } catch { /* gone */ } }
+    } finally { stopFixture(gate); }
   });
 
   // Reads of the agent's process identity (ps on darwin, /proc on Linux) fail
@@ -852,7 +860,7 @@ describe("ngrok connector lifecycle", () => {
       `patched[promisify.custom] = (file, args, options) => file === "ps" && args.includes("lstart=") && inject(args.at(-1)) ? Promise.reject(new Error("injected identity read failure")) : execFile[promisify.custom](file, args, options);\n` +
       `childProcess.execFile = patched;\nconst readFile = fsPromises.readFile;\n` +
       `fsPromises.readFile = (file, ...rest) => { const match = /^\\/proc\\/(\\d+)\\/stat$/.exec(String(file)); return match && inject(match[1]) ? Promise.reject(new Error("injected identity read failure")) : readFile(file, ...rest); };\n` +
-      `const spawn = childProcess.spawn;\nchildProcess.spawn = (...args) => { const child = spawn(...args); writeFileSync(${JSON.stringify(path.join(dir, "gate.pid"))}, String(child.pid)); return child; };\nsyncBuiltinESMExports();\n`);
+      `const spawn = childProcess.spawn;\nconst { fixture } = require(${JSON.stringify(fixtureIdentities)});\nchildProcess.spawn = (...args) => { const child = spawn(...args); writeFileSync(${JSON.stringify(path.join(dir, "gate.json"))}, JSON.stringify(fixture(child.pid))); return child; };\nsyncBuiltinESMExports();\n`);
     const home = path.join(dir, "home");
     await mkdir(home);
     const readyPort = await new Promise<number>((resolve) => { const probe = net.createServer().listen(0, "127.0.0.1", () => { const { port } = probe.address() as net.AddressInfo; probe.close(() => resolve(port)); }); });
@@ -863,7 +871,7 @@ describe("ngrok connector lifecycle", () => {
     let stderr = "";
     child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
     const exited = new Promise<number | null>((resolve) => child.once("exit", resolve));
-    return { child, exited, record, readyPort, identityFile, stderr: () => stderr, injected: async () => (await readFile(injected, "utf8").catch(() => "")).length, gate: async () => Number(await readFile(path.join(dir, "gate.pid"), "utf8")) };
+    return { child, exited, record, readyPort, identityFile, stderr: () => stderr, injected: async () => (await readFile(injected, "utf8").catch(() => "")).length, gate: () => readFixtureIdentity(path.join(dir, "gate.json")) };
   }
 
   posixIt("retries a failed read of its agent's identity before the agent may start", { timeout: 60_000 }, async () => {
@@ -872,7 +880,7 @@ describe("ngrok connector lifecycle", () => {
       await vi.waitFor(async () => expect(await new Promise((resolve) => http.get({ host: "127.0.0.1", port: connector.readyPort, path: "/ready" }, (response) => { response.resume(); resolve(response.statusCode); }).on("error", () => resolve(0)))).toBe(200), { timeout: 20_000, interval: 100 });
       expect(await connector.injected()).toBe(1);
       const agent = JSON.parse(await readFile(connector.identityFile, "utf8")) as { pid: number };
-      expect(agent.pid).toBe(await connector.gate());
+      expect(agent.pid).toBe((await connector.gate()).pid);
       expect((await readdir(connector.record)).filter((name) => name.startsWith("agent-"))).toEqual([`agent-${agent.pid}.json`]);
     } finally {
       connector.child.kill("SIGTERM");
@@ -887,10 +895,10 @@ describe("ngrok connector lifecycle", () => {
       expect(await connector.exited).toBe(1);
       expect(connector.stderr()).toContain("The ngrok agent's process identity could not be read.");
       expect(await connector.injected()).toBe(10);
-      await vi.waitFor(() => expect(processExists(gate)).toBe(false), { timeout: 3_000 });
+      await vi.waitFor(() => expect(processExists(gate.pid)).toBe(false), { timeout: 3_000 });
       expect(await readdir(connector.record)).toEqual([]);
       await expect(readFile(connector.identityFile)).rejects.toMatchObject({ code: "ENOENT" });
-    } finally { try { process.kill(gate, "SIGKILL"); } catch { /* gone */ } }
+    } finally { stopFixture(gate); }
   });
 
   posixIt("stops its agent whenever the connector itself fails", { timeout: 60_000 }, async () => {
@@ -917,7 +925,8 @@ describe("ngrok connector lifecycle", () => {
       expect(code).toBe(1);
       await vi.waitFor(() => expect(processExists(agentPid)).toBe(false), { timeout: 3_000 });
       expect(stderr).toContain("DevFn ngrok connector failed: injected connector fault");
-    } finally { try { process.kill(agentPid, "SIGKILL"); } catch { /* gone */ } }
+    } finally { const agent = await readFile(path.join(dir, "agent.json"), "utf8").then((text) => JSON.parse(text) as { pid: number; birthSignature?: string }, () => undefined);
+      if (agent?.pid === agentPid) await signalFixtureProcess(agent, "SIGKILL"); }
   });
 });
 

@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { fixtureProcess, signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { spawn } from "node:child_process";
 import { access, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -445,18 +447,23 @@ describe("Caddy route rendering", () => {
     const { stateDir, cleanup } = await stubbedCaddyState("devfn-proxy-service-group-");
     // The leader starts a member of its own process group, prints its PID and exits.
     const leader = spawn(process.execPath, ["-e", `const member = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => undefined, 1000)"], { stdio: "ignore" });
-process.stdout.write(String(member.pid), () => setTimeout(() => process.exit(0), 300));`], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
-    let output = "";
-    leader.stdout.on("data", (chunk) => { output += String(chunk); });
-    // Only close, not exit, proves the leader's stdout was read.
+process.stdout.write(String(member.pid));
+process.stdin.once("data", () => process.exit(0));`], { detached: true, stdio: ["pipe", "pipe", "ignore"] });
+    type Owner = { pid: number; birthSignature?: string };
+    let memberOwner: Owner | undefined;
+    const leaderOwner = fixtureProcess(leader);
     const closed = new Promise((resolve) => leader.once("close", resolve));
     const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
     const plain = (id: string, targetPort: number) => ({ id, instanceId: id, hostname: `${id}.localhost`, targetHost: "127.0.0.1", targetPort, tls: "off" as const, updatedAt: "now" });
     // Every step after the spawn is protected, so a failure still kills the group and cleans up.
     try {
-      const birthSignature = (await processBirthSignature(leader.pid!))!;
-      await closed;
+      const [output] = await once(leader.stdout, "data") as [Buffer];
       const member = Number(output);
+      const birthSignature = (await leaderOwner)?.birthSignature;
+      expect(birthSignature).toBeTruthy();
+      memberOwner = { pid: member, birthSignature: await processBirthSignature(member) };
+      leader.stdin.end("exit");
+      await closed;
       expect(member).toBeGreaterThan(0);
       const service = { id: "relay:callback", instanceId: "relay", hostname: "auth.localhost", targetHost: "127.0.0.1", targetPort: 4101, tls: "off" as const, updatedAt: "now",
         serviceProcess: { pid: leader.pid!, birthSignature } };
@@ -466,12 +473,13 @@ process.stdout.write(String(member.pid), () => setTimeout(() => process.exit(0),
       await controller.removeInstance("a");
       expect(await controller.routes()).toEqual([service, plain("b", 4103)]);
       // Once the whole group is gone, the next transition drops the route.
-      process.kill(-leader.pid!, "SIGKILL");
+      expect(await signalFixtureProcess(memberOwner, "SIGKILL")).toBe(true);
       for (let attempt = 0; attempt < 100 && alive(member); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 20));
       await controller.removeInstance("b");
       expect(await controller.routes()).toEqual([]);
     } finally {
-      try { process.kill(-leader.pid!, "SIGKILL"); } catch { /* stopped */ }
+      await signalFixtureProcess(await leaderOwner, "SIGKILL", true);
+      await signalFixtureProcess(memberOwner, "SIGKILL");
       await cleanup();
     }
   });

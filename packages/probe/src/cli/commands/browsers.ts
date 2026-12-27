@@ -13,7 +13,7 @@ const INSTALLER_FLAGS = ['--with-deps', '--dry-run'];
  * Install the browser revision used by the Devroll browser runner.
  * Returns the installer's exit code.
  */
-export async function runBrowsersCommand(args: string[], { cwd, io }: { cwd: string; io: CliIo }): Promise<number> {
+export async function runBrowsersCommand(args: string[], { cwd, io, signal }: { cwd: string; io: CliIo; signal?: AbortSignal }): Promise<number> {
   if (args[0] !== 'install') {
     throw createProbefnError({
       code: 'E_CONFIG_INVALID',
@@ -42,12 +42,14 @@ export async function runBrowsersCommand(args: string[], { cwd, io }: { cwd: str
     });
   }
   const playwrightCli = resolvePlaywrightCli();
+  signal?.throwIfAborted();
   const child = spawn(process.execPath, [playwrightCli, 'install', ...flags, ...(browsers.length > 0 ? browsers : ['chromium'])], {
     cwd,
+    ...(signal ? { signal } : {}),
     stdio: ['inherit', io.stdout === process.stdout ? 'inherit' : 'pipe', io.stderr === process.stderr ? 'inherit' : 'pipe'],
   });
   const status = new Promise<number>((resolve, reject) => {
-    child.once('error', reject);
+    child.on('error', error => { if (!signal?.aborted || error.name !== 'AbortError') reject(error); });
     child.once('close', code => resolve(code ?? 1));
   });
   const [code] = await Promise.all([status, forwardOutput(child.stdout, io.stdout), forwardOutput(child.stderr, io.stderr)]);

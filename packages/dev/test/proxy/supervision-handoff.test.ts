@@ -90,7 +90,7 @@ async function activate(stateDir: string): Promise<number | undefined> {
   if (pid === undefined || pid === process.pid) return pid;
   const { birthSignature, startedAt } = (await readSupervisorRecord(stateDir))!;
   cleanups.push(async () => {
-    if (await matchesProcessIdentity(pid, birthSignature, startedAt)) process.kill(pid, "SIGKILL");
+    if (birthSignature && await matchesProcessIdentity(pid, birthSignature, startedAt)) process.kill(pid, "SIGKILL");
     await waitFor(async () => !await matchesProcessIdentity(pid, birthSignature, startedAt));
   });
   return pid;

@@ -1,3 +1,4 @@
+import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
@@ -59,7 +60,7 @@ async function stopFixtureProxy(stateDir: string): Promise<void> {
   if (!raw) return;
   const owner = JSON.parse(raw) as { pid: number; birthSignature?: string };
   if (await proxyOwnerStatus(owner) !== "active") return;
-  try { process.kill(owner.pid, "SIGTERM"); } catch { /* stopped */ }
+  await signalFixtureProcess(owner, "SIGTERM");
   for (let attempt = 0; attempt < 40 && await proxyOwnerStatus(owner) === "active"; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 50));
 }
 
@@ -130,7 +131,7 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("shuts down and rolls back one r
     } finally {
       for (const dir of [rootA, rootB]) await orchestrator.down({ config, root: dir, stateDir }).catch(() => undefined);
       const state = await readTunnelState(stateDir, "preview").catch(() => undefined);
-      for (const record of [state?.connector, ...(state?.retired ?? [])]) if (record) { try { process.kill(-record.pid, "SIGKILL"); } catch { /* gone */ } }
+      for (const record of [state?.connector, ...(state?.retired ?? [])]) if (record) await signalFixtureProcess(record, "SIGKILL", true);
       await stopFixtureProxy(stateDir);
       await rm(root, { recursive: true, force: true });
     }

@@ -228,6 +228,7 @@ describe("Diffpanel MCP tools", () => {
       report: { run: { status: "success" }, glance: { value: "Ready", tone: "ok" } },
     });
     expect(stored.request.items[2]).not.toHaveProperty("actions");
+    expect(stored.request.items[2]).not.toHaveProperty("report.parent");
     expect(await ok("get_decisions", { reviewId })).toMatchObject({
       decisions: { open: ["west"], decisions: [{ itemId: "east", actionId: "now" }] },
       reports: [{ itemId: "devroll-review" }],
@@ -279,7 +280,7 @@ describe("Diffpanel MCP tools", () => {
     expect(await ok("list_reviews")).toEqual({ reviews: [] });
   });
 
-  it("preserves bundle validation when the appended report has no parent", async () => {
+  it("appends the verdict under the bundle's main report", async () => {
     const request = withGitBasis();
     request.items.push({
       id: "main-report",
@@ -289,11 +290,17 @@ describe("Diffpanel MCP tools", () => {
       report: { source: "Test operator", blocks: [] },
     });
     request.bundle = { title: "Rollout bundle", main: "main-report" };
-    expect(await errorOf("publish_review", { request, devrollVerdict })).toMatchObject({
-      code: "invalid_request",
-      issues: [{ path: "$.items[3].report", rule: "Report is not reachable from bundle.main: it needs a parent" }],
+    await ok("publish_review", { request, devrollVerdict });
+    const response = await fetch(`${daemon.url}/api/reviews/${reviewId}`, {
+      headers: { authorization: `Bearer ${daemon.info.token}` },
     });
-    expect(await ok("list_reviews")).toEqual({ reviews: [] });
+    expect(response.status).toBe(200);
+    const stored = await response.json() as { request: ReviewRequest };
+    expect(stored.request.bundle).toEqual(request.bundle);
+    expect(stored.request.items).toEqual([
+      ...request.items,
+      expect.objectContaining({ id: "devroll-review", report: expect.objectContaining({ parent: "main-report" }) }),
+    ]);
   });
 
   it("reports progress on a decided item and fails with decision_changed after the owner changes it", async () => {
