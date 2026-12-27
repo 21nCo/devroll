@@ -16,6 +16,8 @@ const drive = vi.hoisted(() => ({
   beforeRelease: undefined as (() => Promise<void>) | undefined,
   /** The next lock is taken, and reported as a failure. */
   hidesNextLock: false,
+  /** The end of a path that cannot be read. */
+  unreadable: undefined as string | undefined,
 }));
 
 afterEach(() => {
@@ -23,6 +25,7 @@ afterEach(() => {
   drive.releases = true;
   drive.beforeRelease = undefined;
   drive.hidesNextLock = false;
+  drive.unreadable = undefined;
 });
 
 const noHardLinks = () => Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
@@ -37,6 +40,10 @@ vi.mock("node:fs/promises", async (original) => {
       if (!drive.hardLinks) throw noHardLinks();
       await fs.link(from, to);
     }) as typeof fs.link,
+    readFile: (async (path: string, ...rest: []) => {
+      if (drive.unreadable && String(path).endsWith(drive.unreadable)) throw Object.assign(new Error("no answer from the drive"), { code: "EIO" });
+      return fs.readFile(path, ...rest);
+    }) as typeof fs.readFile,
     rename: (async (from, to) => {
       if (!drive.releases && String(to).includes(".released.")) throw Object.assign(new Error("drive is busy"), { code: "EBUSY" });
       if (String(to).includes(".claim.released.")) {
@@ -421,6 +428,68 @@ describe("a second file that cannot be put in place", () => {
     });
     expect(await pair()).toEqual(["new", "new"]);
     expect(await names()).toEqual(["a.html", "a.json"]);
+  });
+
+  /** Does the rename of the file that ends with `suffix`, reports it as failed, and leaves that file unreadable. */
+  const unknownStep = (suffix: string): ExportFileSystem => ({
+    writeFile,
+    rename: (async (from, to) => {
+      await rename(from, to);
+      if (!String(to).endsWith(suffix)) return;
+      drive.unreadable = suffix;
+      throw Object.assign(new Error("no answer from the drive"), { code: "EIO" });
+    }) as typeof rename,
+  });
+
+  it.each([
+    { suffix: "/a.html", left: ["new", "old"] },
+    { suffix: "/a.json", left: ["new", "new"] },
+  ])("changes nothing more and names the copy of the earlier page when $suffix cannot be read after a failure", async ({ suffix, left }) => {
+    await writeExport(built("old"), directory);
+    const error = await writeExport(built("new"), directory, unknownStep(suffix)).catch((failure: unknown) => failure as Error);
+    drive.unreadable = undefined;
+    const [copy, ...rest] = await names();
+    expect(rest).toEqual(["a.html", "a.json"]);
+    expect(await readFile(join(directory, copy!), "utf8")).toBe("old");
+    expect((error as Error).message).toContain("no answer from the drive");
+    expect((error as Error).message).toContain(join(directory, copy!));
+    expect(await pair()).toEqual(left);
+  });
+
+  it("keeps the new page when the JSON file cannot be read after a failure and there was no earlier page", async () => {
+    await expect(writeExport(built("new"), directory, unknownStep("/a.json"))).rejects.toThrow("no answer from the drive");
+    drive.unreadable = undefined;
+    expect(await pair()).toEqual(["new", "new"]);
+    expect(await names()).toEqual(["a.html", "a.json"]);
+  });
+
+  it.each([true, false])("leaves the pair of another export alone when the folder was replaced between the steps (over an earlier export: %s)", async (earlier) => {
+    const folder = join(directory, "exports");
+    if (earlier) await writeExport(built("old"), folder);
+    const failed = writeExport(built("first"), folder, beforeSecondStep(async () => {
+      await rename(folder, join(directory, "unplugged"));
+      await writeExport(built("other"), folder);
+    }));
+    await expect(failed).rejects.toThrow("ENOENT");
+    expect(await readFile(join(folder, "a.html"), "utf8")).toBe("other");
+    expect(await readFile(join(folder, "a.json"), "utf8")).toBe("other");
+    expect(await names(folder)).toEqual(["a.html", "a.json"]);
+  }, 20_000);
+
+  it.each([true, false])("neither replaces nor removes a page that another export has written since (over an earlier export: %s)", async (earlier) => {
+    if (earlier) await writeExport(built("old"), directory);
+    const error = await writeExport(built("new"), directory, beforeSecondStep(async () => {
+      await writeFile(join(directory, "a.html"), "other");
+      throw new Error("disk full");
+    })).catch((failure: unknown) => failure as Error);
+    expect((error as Error).message).toContain("disk full");
+    expect(await readFile(join(directory, "a.html"), "utf8")).toBe("other");
+    const copies = (await names()).filter((name) => name.endsWith(".tmp"));
+    expect(copies).toHaveLength(earlier ? 1 : 0);
+    for (const copy of copies) {
+      expect(await readFile(join(directory, copy), "utf8")).toBe("old");
+      expect((error as Error).message).toContain(join(directory, copy));
+    }
   });
 
   it("reports the first error and keeps a copy of the earlier page when it cannot be put back", async () => {

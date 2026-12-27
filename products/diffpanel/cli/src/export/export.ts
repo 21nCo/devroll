@@ -125,10 +125,11 @@ export interface WrittenExport {
  * Writes both files into `directory` (made when missing). Each is written under a temporary name in the same folder and
  * renamed into place, so an earlier export of the same revision is never half written, and a failed write leaves no
  * temporary file behind. A lock per target name, held for the two renames only, keeps the pair of one export together
- * when another process exports the same target. When the second rename fails, the earlier page is put back, or the new
- * one is removed when there was none; an earlier page that cannot be put back stays in the folder under its temporary
- * name, so that it is not lost. The renames are still not one step: a process killed between them leaves the page
- * of one export beside the source of another until the next export replaces both.
+ * when another process exports the same target. When the second rename is known to have failed and the page is still the
+ * one written here, the earlier page is put back, or the new one is removed when there was none. In any doubt nothing more
+ * is changed. An earlier page that is not back at its path stays in the folder under its temporary name, which the error
+ * gives. The renames are still not one step: a process killed between them leaves the page of one export beside the source
+ * of another until the next export replaces both.
  */
 export async function writeExport(
   built: Pick<BuiltExport, "html" | "json" | "files">, directory: string, fs: ExportFileSystem = { writeFile, rename },
@@ -146,14 +147,20 @@ export async function writeExport(
     for (const { data, temporary } of entries) await fs.writeFile(temporary, data, { flag: "wx", mode: 0o600 });
     await withTargetLock(target, built.files.html, html!.temporary, async () => {
       const replaces = await copyIfPresent(html!.path, earlier);
-      await moveIntoPlace(html!, fs);
-      try {
-        await moveIntoPlace(json!, fs);
-      } catch (error) {
-        // The first error is the one to report, also when the page cannot be put back.
-        await (replaces ? fs.rename(earlier, html!.path) : rm(html!.path, { force: true })).catch(() => { keepEarlier = replaces; });
-        throw error;
+      const pageFailure = await moveIntoPlace(html!, fs);
+      const failure = pageFailure ?? await moveIntoPlace(json!, fs);
+      if (!failure) return;
+      const earlierPage = replaces ? await readFile(earlier).catch(() => undefined) : undefined;
+      let undone = false;
+      if (!pageFailure && failure.notMoved && await contentAt(html!.path, html!.data) === "same") {
+        // The first error is the one to report, also when this fails.
+        undone = await (replaces ? fs.rename(earlier, html!.path) : rm(html!.path, { force: true })).then(() => true, () => false);
       }
+      // The copy is only given up when the earlier page is known to be at its path.
+      keepEarlier = replaces && !undone && !(earlierPage && await contentAt(html!.path, earlierPage) === "same");
+      if (!keepEarlier) throw failure.error;
+      const reason = failure.error instanceof Error ? failure.error.message : String(failure.error);
+      throw new Error(`${reason}. The earlier page is kept as ${earlier}.`, { cause: failure.error });
     });
   } finally {
     const leftovers = entries.map(({ temporary }) => temporary);
@@ -169,26 +176,36 @@ function temporaryPath(directory: string, name: string): string {
 
 const READ_ATTEMPTS = 3;
 
-/** Renames a written file to its path. A drive can do that and still report a failure, so then the file there decides. */
-async function moveIntoPlace(file: { data: string; path: string; temporary: string }, fs: ExportFileSystem): Promise<void> {
+/**
+ * Renames a written file to its path; undefined when it is there. A drive can do that and still report a failure, so then
+ * the file there decides. `notMoved` is true only when the rename is known not to have happened: something else, or
+ * nothing, is at the path, and the written file is still under its temporary name. That also tells whether the folder is
+ * still the same one.
+ */
+async function moveIntoPlace(
+  { data, path, temporary }: { data: string; path: string; temporary: string }, fs: ExportFileSystem,
+): Promise<{ error: unknown; notMoved: boolean } | undefined> {
   try {
-    await fs.rename(file.temporary, file.path);
+    await fs.rename(temporary, path);
+    return undefined;
   } catch (error) {
-    if (!await holds(file.path, Buffer.from(file.data))) throw error;
+    const content = await contentAt(path, data);
+    if (content === "same") return undefined;
+    return { error, notMoved: content === "other" && await contentAt(temporary, data) === "same" };
   }
 }
 
-/** A file that stays unreadable is not the one just written, which this user can read. */
-async function holds(path: string, data: Buffer): Promise<boolean> {
+/** Compares the file at `path` with `data`. No file counts as "other"; one that stays unreadable is "unknown". */
+async function contentAt(path: string, data: string | Buffer): Promise<"same" | "other" | "unknown"> {
   for (let attempt = 1; attempt <= READ_ATTEMPTS; attempt += 1) {
     try {
-      return data.equals(await readFile(path));
+      return Buffer.from(data).equals(await readFile(path)) ? "same" : "other";
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "other";
       await delay(RELEASE_RETRY_MS);
     }
   }
-  return false;
+  return "unknown";
 }
 
 /** Copies `from` to the new file `to`; false when there is no `from`. */
