@@ -17,6 +17,7 @@ import { ReviewStore } from "@diffpanel/storage/reviews";
 import { extractBearerTokenFromHeader } from "@superfunctions/auth";
 import { readIntEnv } from "@superfunctions/config";
 import { rendererFrom, type ExportRenderer, type ExportServices } from "../export/export.js";
+import { librarySource } from "../export/screenshots.js";
 import { HostScanner } from "../host/editors.js";
 import { SettingsStore } from "../host/settings.js";
 import { LINEAR_KEY_VARIABLE, linearKeyFromEnvironment } from "../basis/linear-basis.js";
@@ -124,7 +125,7 @@ export async function startReviewDaemon({
     },
   };
   const exportServices: ExportServices = {
-    renderer, now, directory: join(home, "exports"),
+    renderer, now, directory: join(home, "exports"), screenshots: () => librarySource(home),
     onError: (error) => process.stderr.write(`diffpanel: submit export failed: ${String(error)}\n`),
   };
   let info: LocalDaemonInfo | undefined;
