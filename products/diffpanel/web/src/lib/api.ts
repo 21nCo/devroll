@@ -222,9 +222,24 @@ export function apiReviewSegment(reviewId: string): string {
   return reviewId === "." || reviewId === ".." ? `:${reviewId}` : encodeURIComponent(reviewId);
 }
 
-/** The address a browser downloads an export file from: the review at this revision, or one of its reports. */
-export function exportUrl(reviewId: string, revision: number, format: "html" | "json", reportId?: string): string {
-  const query = new URLSearchParams({ format, revision: String(revision), ...(reportId === undefined ? {} : { report: reportId }) });
+/** The longest encoded report ID a download address carries: Node limits the size of a request's headers. */
+const MAX_ENCODED_REPORT_ID = 2048;
+
+/**
+ * The address a browser downloads an export file from: the review at this revision, or one of its reports.
+ * `item` is the report's place in the revision, used in place of an ID that is too long. Files with the same `pair`
+ * come from one export.
+ */
+export function exportUrl(
+  reviewId: string, revision: number, format: "html" | "json", reportId?: string, { item, pair }: { item?: number; pair?: string } = {},
+): string {
+  const query = new URLSearchParams({ format, revision: String(revision) });
+  if (reportId !== undefined) {
+    const encodedLength = new URLSearchParams({ report: reportId }).toString().length - "report=".length;
+    if (item !== undefined && encodedLength > MAX_ENCODED_REPORT_ID) query.set("item", String(item));
+    else query.set("report", reportId);
+  }
+  if (pair !== undefined) query.set("pair", pair);
   return `/api/reviews/${apiReviewSegment(reviewId)}/export?${query}`;
 }
 
