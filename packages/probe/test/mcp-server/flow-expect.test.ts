@@ -135,6 +135,22 @@ it.each([
   expect(JSON.stringify([result.expected, result.actual])).not.toContain('orders');
 });
 
+it('keeps the readable result of an earlier try when the last one runs out of time', async () => {
+  let reads = 0;
+  const page = Object.assign(samplePage(), {
+    mainFrame: () => ({ _connection: { toImpl: () => ({ selectors: {
+      _parseSelector: () => ({ world: 'utility' }),
+      callOnSelector: () => ++reads === 1 ? Promise.resolve({ result: { value: null, formValues: [] } }) : new Promise(() => {}),
+    } }) } }),
+    locator: () => ({ count: async () => 2 }),
+  });
+  const result = await evaluateFlowCheck({ command: 'expect.count', selector: 'li.item', equals: 3, timeoutMs: 1_000 }, 0, {
+    page, signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+  });
+  expect(reads).toBe(2);
+  expect(result).toMatchObject({ passed: false, actual: 2, expected: { selector: 'li.item', equals: 3 } });
+});
+
 it('suppresses an excerpt containing a short control value after comparing it', async () => {
   const value = ['p', '1', 'n'].join('');
   const result = await evaluateFlowCheck({ command: 'expect.text', selector: 'main', contains: value }, 0, {

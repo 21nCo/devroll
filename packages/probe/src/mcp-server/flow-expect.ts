@@ -232,6 +232,8 @@ async function retryPageCheck(step: PageCheck, page: Page, signal: AbortSignal):
   const timeout = AbortSignal.timeout(step.timeoutMs ?? 5000);
   const stop = AbortSignal.any([signal, timeout]);
   let latest: BoundedObservation | undefined;
+  // A result with hidden text replaces a readable one only when it passes and the readable one did not.
+  const remember = (observation: BoundedObservation) => { if (!latest || observation.passed) latest = observation; };
   let finish!: () => void;
   const expired = new Promise<void>(resolve => { finish = resolve; });
   stop.addEventListener('abort', finish, { once: true });
@@ -239,7 +241,7 @@ async function retryPageCheck(step: PageCheck, page: Page, signal: AbortSignal):
   const urlPattern = step.command === 'expect.url' && step.matches !== undefined ? new RegExp(step.matches) : undefined;
   try {
     while (!stop.aborted) {
-      const result = await Promise.race([observePage(step, page, observation => { latest = observation; }, urlPattern), expired]);
+      const result = await Promise.race([observePage(step, page, remember, urlPattern), expired]);
       signal.throwIfAborted();
       if (!result || stop.aborted) break;
       latest = result;
