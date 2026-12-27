@@ -10,9 +10,7 @@ import { createReviewDecisions, isDecisionItem, type ReviewRequest } from "diffp
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startReviewDaemon } from "../serve/index.js";
 import { TINY_PNGS } from "../testing/tiny-pngs.js";
-import { exportOnSubmit } from "./backup.js";
 import { writeBundle, writeExport, type ExportRenderer } from "./export.js";
-import { librarySource } from "./screenshots.js";
 import { runExport } from "./export-command.js";
 import { clock, mondayBundle, otherReport, renderer, reportId } from "./fixture.js";
 
@@ -137,26 +135,6 @@ describe("diffpanel export over the image budget", () => {
     expect(second.form).toBe(zipFirst ? "file" : "bundle");
     expect((await readFile(first.paths.html)).equals(oldPage)).toBe(true);
     expect((await readFile(first.paths.json)).equals(oldSource)).toBe(true);
-  });
-
-  it("logs the same folder totals for an automatic export", async () => {
-    const existing = JSON.parse(await run({ json: true }));
-    const store = await ReviewStore.open(home);
-    const summaries: string[] = [];
-    try {
-      const { decisions } = (await store.getReview(request.reviewId))!;
-      await exportOnSubmit(store, {
-        renderer: large, now: clock(EXPORTED_AT), directory: existing.directory,
-        screenshots: () => librarySource(home), onSummary: (summary) => summaries.push(summary),
-      }, request.reviewId, 1, decisions);
-      const files = await names();
-      expect(files).toHaveLength(4);
-      const bytes = (await Promise.all(files.map((name) => stat(join(existing.directory, name)))))
-        .reduce((total, file) => total + file.size, 0);
-      expect(summaries).toEqual([`4 export files for this review (${bytes} bytes total).`]);
-    } finally {
-      await store.close();
-    }
   });
 });
 
@@ -390,6 +368,26 @@ describe("the daemon", () => {
   it("answers a save with the form and the count", async () => {
     const saved = await call("", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision: 1 }) });
     expect(await saved.json()).toMatchObject({ files: { html: `${request.reviewId}-r1 (1).zip`, json: `${request.reviewId}-r1 (1).zip.json` }, form: "bundle", screenshots: 2 });
+  });
+
+  it("writes the repeat ZIP totals from Submit to the daemon log", async () => {
+    const post = (action: string) => fetch(`${daemon.url}/api/reviews/${encodeURIComponent(request.reviewId)}/${action}`, {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${daemon.info.token}` },
+      body: JSON.stringify({ revision: 1 }), signal: AbortSignal.timeout(20_000),
+    });
+    const log = join(home, "daemon.log");
+    expect((await post("export")).status).toBe(200);
+    await expect(stat(log)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await post("accept-rest")).status).toBe(200);
+    const submitted = await post("submit");
+    expect(submitted.status).toBe(200);
+    expect(await submitted.json()).toMatchObject({ state: "submitted" });
+
+    const files = await names();
+    expect(files).toHaveLength(4);
+    const bytes = (await Promise.all(files.map((name) => stat(join(home, "exports", name)))))
+      .reduce((total, file) => total + file.size, 0);
+    expect(await readFile(log, "utf8")).toBe(`diffpanel: 4 export files for this review (${bytes} bytes total).\n`);
   });
 
   it("reports the saved HTML form when every referenced screenshot is missing", async () => {

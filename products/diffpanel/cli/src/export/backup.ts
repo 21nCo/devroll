@@ -134,7 +134,7 @@ export async function exportOnSubmit(
     const result = await exportAndNotify(snapshotTarget, exports, { reviewId, revision }, options);
     if (result && exports.onSummary) {
       const summary = await repeatZipSummary(result);
-      if (summary) exports.onSummary(summary);
+      if (summary) await exports.onSummary(summary);
     }
     return result?.cursor;
   } catch (error) {

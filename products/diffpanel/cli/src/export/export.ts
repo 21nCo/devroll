@@ -91,7 +91,7 @@ export interface ExportServices {
   /** Receives non-fatal automatic export errors (for example, a disk failure after Submit). */
   onError?: (error: unknown) => void;
   /** Logs the folder totals after a repeated automatic ZIP export. */
-  onSummary?: (summary: string) => void;
+  onSummary?: (summary: string) => void | Promise<void>;
 }
 
 export interface ExportRequest {

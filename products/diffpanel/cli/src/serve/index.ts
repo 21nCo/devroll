@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { constants, readFileSync } from "node:fs";
+import { mkdir, open, readFile, stat } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
@@ -127,7 +127,22 @@ export async function startReviewDaemon({
   const exportServices: ExportServices = {
     renderer, now, directory: join(home, "exports"), screenshots: () => librarySource(home),
     onError: (error) => process.stderr.write(`diffpanel: submit export failed: ${String(error)}\n`),
-    onSummary: (summary) => process.stderr.write(`diffpanel: ${summary}\n`),
+    async onSummary(summary) {
+      const line = `diffpanel: ${summary}\n`;
+      process.stderr.write(line);
+      try {
+        const log = await open(join(home, "daemon.log"),
+          constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+        try {
+          const file = await log.stat();
+          if (file.isFile() && file.nlink === 1) await log.writeFile(line);
+        } finally {
+          await log.close();
+        }
+      } catch {
+        // The summary is informational. An unavailable log must not affect a committed export.
+      }
+    },
   };
   let info: LocalDaemonInfo | undefined;
   let store: ReviewStore | undefined;
