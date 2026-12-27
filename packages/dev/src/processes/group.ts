@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -11,6 +12,7 @@ const MAX_ORPHAN_MEMBERS = 20;
 const ORPHAN_LIST_TIMEOUT_MS = 2_000;
 const PROCESS_ROW = /^\s*(?<pid>\d+)\s+(?<group>\d+)\s+(?<state>\S+)(?:\s+(?<details>.*))?$/;
 const DARWIN_PROCESS_DETAILS = /^(?<start>[A-Za-z]{3} [A-Za-z]{3} +\d{1,2} \d{2}:\d{2}:\d{2} \d{4})(?:\s+(?<program>.*))?$/;
+const MAX_PID = 2_147_483_647;
 
 /** Only a program name matching the recorded launch may be displayed. */
 export async function describeOrphanedGroup(owner: ProcessOwnerIdentity, executable?: string): Promise<OrphanedProcessGroup | undefined> {
@@ -78,8 +80,58 @@ export async function processGroupGone(owner: ProcessOwnerIdentity): Promise<boo
   return status === "exited" || status === "identity-mismatch";
 }
 
-/** Signal a group leader and its group (its process tree on Windows). */
-export async function signalProcessGroup(pid: number, force: boolean): Promise<void> {
+type GroupMember = { pid: number; birthSignature: string };
+
+/**
+ * Capture membership and birth in the same observation. Callers only use
+ * this snapshot if the leader still has its original identity afterwards.
+ */
+async function snapshotProcessGroupMembers(group: number): Promise<GroupMember[]> {
+  if (process.platform !== "darwin" && process.platform !== "linux") return [];
+  const darwin = process.platform === "darwin";
+  const { stdout } = await execFileAsync("/bin/ps", ["-Aww", "-o", darwin ? "pid=,pgid=,stat=,lstart=" : "pid=,pgid=,stat="], {
+    env: { LC_ALL: "C", TZ: "UTC0" }, timeout: ORPHAN_LIST_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024,
+  });
+  const members: GroupMember[] = [];
+  for (const line of stdout.trimEnd().split("\n")) {
+    const row = PROCESS_ROW.exec(line.trimEnd())?.groups;
+    if (!row || Number(row.group) !== group || /^[ZX]/.test(row.state)) continue;
+    const pid = Number(row.pid);
+    if (pid <= 1 || pid > MAX_PID || pid === group) continue;
+    if (darwin) {
+      const start = DARWIN_PROCESS_DETAILS.exec(row.details ?? "")?.groups?.start;
+      if (start) members.push({ pid, birthSignature: `darwin-utc:${start}` });
+    } else {
+      const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => undefined);
+      if (!stat?.includes(")")) continue;
+      const fields = stat.slice(stat.lastIndexOf(")") + 1).trim().split(/\s+/);
+      if (Number(fields[2]) === group && !/^[ZX]/.test(fields[0]) && /^\d+$/.test(fields[19] ?? "")) members.push({ pid, birthSignature: `linux:${fields[19]}` });
+    }
+  }
+  return members;
+}
+
+/** Signal only members whose identity can still be matched individually. */
+export async function forceProcessGroupMembers(members: readonly GroupMember[]): Promise<void> {
+  for (const member of members) {
+    if (await processIdentityStatus(member.pid, member.birthSignature) !== "running") continue;
+    try { process.kill(member.pid, "SIGKILL"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+  }
+}
+
+/** A finite wrapper can verify its own group until it exits. */
+export async function stopOwnProcessGroupMembers(): Promise<void> {
+  const members = await snapshotProcessGroupMembers(process.pid);
+  await forceProcessGroupMembers(members);
+  const deadline = Date.now() + 2_000;
+  for (const member of members) {
+    while (Date.now() < deadline && await processIdentityStatus(member.pid, member.birthSignature) === "running") await delay(50);
+  }
+}
+
+/** Signal a verified group leader and its group (its process tree on Windows). */
+async function signalProcessGroup(pid: number, force: boolean): Promise<void> {
   if (process.platform !== "win32") {
     try { process.kill(-pid, force ? "SIGKILL" : "SIGTERM"); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
@@ -91,7 +143,7 @@ export async function signalProcessGroup(pid: number, force: boolean): Promise<v
   await new Promise<void>((resolve, reject) => {
     const child = spawn(taskkill, ["/pid", String(pid), "/T", ...(force ? ["/F"] : [])], { stdio: "ignore", windowsHide: true });
     child.once("error", reject);
-    child.once("exit", (code) => code === 0 || !processExists(pid) ? resolve() : reject(new Error(`taskkill exited with ${code}`)));
+    child.once("exit", (code) => code === 0 ? resolve() : reject(new Error(`taskkill exited with ${code}`)));
   });
 }
 
@@ -106,35 +158,54 @@ export async function waitForProcessGroupExit(owner: ProcessOwnerIdentity, timeo
 
 /**
  * Stop a recorded group leader and everything in its group, resolving only
- * once nothing of it remains. Only a verified leader is signalled. Once it
- * was, its group ID cannot be reused while a member remains, so members that
- * outlive it are forced too; elsewhere only the verified leader is. A caller
- * that spawned the leader during its own run (ownGroup) knows its unreaped
- * child is that leader, and that the members of a leaderless group are what
- * it started.
+ * once nothing of it remains. A group signal requires a matching leader
+ * identity each time. If that leader exits, only previously identified
+ * members can be signalled. A live child handle can establish the startup
+ * identity for a caller that still owns its unreaped child.
  */
 export async function stopProcessGroup(owner: ProcessOwnerIdentity, label: string, timeoutMs: number, options: { ownGroup?: { leaderUnreaped: () => boolean } } = {}): Promise<void> {
-  const status = await processGroupStatus(owner.pid, owner.birthSignature, owner.startedAt);
-  if (status === "exited" || status === "identity-mismatch") return;
-  const leaderExited = await processIdentityStatus(owner.pid, owner.birthSignature, owner.startedAt) === "exited";
-  if (status === "unverified" && !(options.ownGroup && (leaderExited || options.ownGroup.leaderUnreaped()))) {
-    throw new ProcessError("DEVFN_PROCESS_IDENTITY_UNVERIFIED", leaderExited
-      ? `${label} (PID ${owner.pid}) exited, but processes remain in its process group ${owner.pid}; DevFn cannot verify they are its own and will not signal them.`
-      : `PID ${owner.pid} may still be ${label}, but its identity cannot be verified; DevFn will not signal it.`, { pid: owner.pid });
+  const { pid, startedAt } = owner;
+  if (!Number.isInteger(pid) || pid <= 1 || pid > MAX_PID) {
+    throw new ProcessError("DEVFN_PROCESS_IDENTITY_UNVERIFIED", `PID ${pid} is invalid for ${label}.`, { pid });
+  }
+  if (!owner.birthSignature && options.ownGroup?.leaderUnreaped()) {
+    const birthSignature = await processBirthSignature(pid);
+    if (birthSignature && options.ownGroup.leaderUnreaped()) owner = { ...owner, birthSignature };
+  }
+  if (await processGroupGone(owner)) return;
+  const unverified = (leaderExited: boolean) => new ProcessError("DEVFN_PROCESS_IDENTITY_UNVERIFIED", leaderExited
+    ? `${label} (PID ${pid}) exited, but processes remain in its process group ${pid}; DevFn cannot verify they are its own and will not signal them.`
+    : `PID ${pid} may still be ${label}, but its identity cannot be verified; the record is stale for signalling.`, { pid });
+  const { birthSignature } = owner;
+  const identity = () => processIdentityStatus(pid, birthSignature, startedAt);
+  const leader = await identity();
+  if (leader !== "running") {
+    if (await processGroupGone(owner)) return;
+    throw unverified(leader === "exited");
+  }
+  const members = await snapshotProcessGroupMembers(pid).catch(() => []);
+  // Re-read the leader immediately before the first signal and before using
+  // the snapshot as evidence that the members belonged to this group.
+  const verified = await identity();
+  if (verified !== "running") {
+    if (await processGroupGone(owner)) return;
+    throw unverified(verified === "exited");
   }
   try {
     // A graceful request can be refused (Windows console processes accept
     // only a forced taskkill); the wait and forced stop below decide.
-    try { await signalProcessGroup(owner.pid, false); }
-    catch (error) { if (process.platform !== "win32") throw error; }
+    try { await signalProcessGroup(pid, false); }
+    catch (error) {
+      if (process.platform !== "win32" || await identity() !== "running") throw error;
+    }
     if (await waitForProcessGroupExit(owner, timeoutMs)) return;
-    // Judge the group again right before forcing it. POSIX cannot signal a
-    // group atomically with that check; a group ID is not reused while any
-    // member remains, so only a group that empties in between is exposed.
-    const remaining = await processGroupStatus(owner.pid, owner.birthSignature, owner.startedAt);
-    if (remaining === "exited" || remaining === "identity-mismatch") return;
-    if (process.platform !== "win32" || await processIdentityStatus(owner.pid, owner.birthSignature, owner.startedAt) === "running" || options.ownGroup?.leaderUnreaped()) await signalProcessGroup(owner.pid, true);
+    const remaining = await identity();
+    if (remaining === "running") await signalProcessGroup(pid, true);
+    else if (remaining === "exited") await forceProcessGroupMembers(members);
+    else if (remaining === "identity-mismatch") return;
+    else throw unverified(false);
   } catch (error) {
+    if (error instanceof ProcessError) throw error;
     throw new ProcessError("DEVFN_PROCESS_STOP_FAILED", `Unable to stop ${label} (PID ${owner.pid}).`, { pid: owner.pid, cause: error instanceof Error ? error.message : String(error) });
   }
   if (!await waitForProcessGroupExit(owner, 5_000)) {

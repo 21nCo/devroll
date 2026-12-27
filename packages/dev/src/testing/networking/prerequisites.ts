@@ -31,7 +31,7 @@ export interface ProbeEnvironment {
   fetch: typeof fetch;
 }
 
-/** The DevFn proxy listener ports on a platform; on this host they equal @devfn/proxy proxyListenerPorts(). */
+/** The DevFn proxy listener ports on a platform; on this host they equal @devroll/dev/proxy proxyListenerPorts(). */
 export const listenerPorts = (platform: NodeJS.Platform): { httpPort: number; httpsPort: number } => platform === "darwin" ? { httpPort: 8080, httpsPort: 8443 } : { httpPort: 80, httpsPort: 443 };
 
 const ok = (id: PrerequisiteId, detail: string): PrerequisiteResult => ({ id, status: "satisfied", detail });

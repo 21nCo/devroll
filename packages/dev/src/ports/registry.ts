@@ -58,7 +58,7 @@ async function routedTargetPorts(stateDir: string, exceptInstanceId: string): Pr
 }
 
 function routedPortAction(instanceId: string): string {
-  return `Stop or restart instance ${instanceId} so its proxy routes no longer target this port (run devfn ports gc if no lifecycle of that instance remains), or change this service's port.`;
+  return `Stop or restart instance ${instanceId} so its proxy routes no longer target this port (run devroll dev ports gc if no lifecycle of that instance remains), or change this service's port.`;
 }
 
 // Caddy's admin origin check rejects fetch's browser-style request headers.
@@ -483,7 +483,7 @@ export class FilePortRegistry {
               const action = claimant !== input.instanceId
                 ? `Change this service's exact port or stop proxy instance ${claimant} before retrying.`
                 : claim.inherited
-                  ? "An interrupted or failed lifecycle of this instance still holds proxy routes or listener evidence; run devfn down, then retry."
+                  ? "An interrupted or failed lifecycle of this instance still holds proxy routes or listener evidence; run devroll down, then retry."
                   : "This profile also selects proxy routes; change the service's exact port before activating them.";
               throw new PortRegistryError("DEVFN_PORT_CONFLICT", `Exact port ${spec.preferred} for ${name} is claimed by proxy instance ${claimant}. ${action}`,
                 { service: name, port: spec.preferred, instanceId: claimant, action });

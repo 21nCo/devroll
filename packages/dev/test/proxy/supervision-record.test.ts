@@ -164,7 +164,7 @@ describe("supervisor record of its own end", () => {
 
   it.each([
     ["before", signalReason],
-    ["after", "Every route belongs to a service that has exited; the next devfn up starts Caddy again."],
+    ["after", "Every route belongs to a service that has exited; the next devroll up starts Caddy again."],
   ])("keeps the first stop cause when a signal arrives %s the no-routes decision", async (timing, reason) => {
     const stateDir = await stateDirectory();
     await writeRoutes(stateDir, [route]);

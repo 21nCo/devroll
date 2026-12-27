@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { clientListenerPorts, FilePortRegistry, parsePersistedProxyRoutes, withFileLock, withRoutingLock, type PersistedProxyRoute } from "../../ports/index.js";
+import { clientListenerPorts, FilePortRegistry, isProcessId, parsePersistedProxyRoutes, withFileLock, withRoutingLock, type PersistedProxyRoute } from "../../ports/index.js";
 import { processIdentityStatus } from "../../processes/index.js";
 
 import { resolveProxySettings } from "../index.js";
@@ -48,7 +48,7 @@ const invalid = (message: string) => new OAuthRelayError("DEVFN_OAUTH_RELAY_STAT
 /** The running relay process and the one public origin it answers for. */
 export interface OAuthRelayService {
   version: 1;
-  pid: number; birthSignature: string; startedAt: string; port: number;
+  pid: number; birthSignature?: string; startedAt: string; port: number;
   origin: string; hostname: string; domain: string; projectId: string; repositoryIdentity: string;
   /** The registry invocation that holds the relay's proxy listener claim. */
   invocationId: string;
@@ -119,8 +119,8 @@ async function readJson(file: string): Promise<unknown> {
 
 export function parseRelayService(value: unknown): OAuthRelayService {
   const record = value as Record<string, unknown> | null;
-  if (!record || typeof record !== "object" || record.version !== 1 || !Number.isSafeInteger(record.pid) || (record.pid as number) <= 0 ||
-    !text(record.birthSignature) || !iso(record.startedAt) || !Number.isInteger(record.port) || (record.port as number) < 1 || (record.port as number) > 65535 ||
+  if (!record || typeof record !== "object" || record.version !== 1 || !isProcessId(record.pid) ||
+    (record.birthSignature !== undefined && !text(record.birthSignature)) || !iso(record.startedAt) || !Number.isInteger(record.port) || (record.port as number) < 1 || (record.port as number) > 65535 ||
     !text(record.origin) || !text(record.hostname, 253) || !text(record.domain, 253) || !text(record.projectId) || !text(record.repositoryIdentity, 4096) ||
     !text(record.invocationId, 256)) {
     throw invalid("The OAuth relay service record is invalid.");
@@ -266,8 +266,12 @@ async function liveOwnerRoute(stateDir: string, ownerId: string, url: URL, owner
 /** The relay service, when its recorded process is verifiably this record's process. */
 export async function runningService(stateDir: string): Promise<OAuthRelayService> {
   const service = await readRelayService(stateDir);
-  if (!service) throw new OAuthRelayError("DEVFN_OAUTH_RELAY_UNAVAILABLE", "The DevFn OAuth relay is not running; run devfn oauth-relay start.");
-  if (await processIdentityStatus(service.pid, service.birthSignature) !== "running") throw new OAuthRelayError("DEVFN_OAUTH_RELAY_UNAVAILABLE", "The recorded DevFn OAuth relay is not running.");
+  if (!service) throw new OAuthRelayError("DEVFN_OAUTH_RELAY_UNAVAILABLE", "The DevFn OAuth relay is not running; run devroll dev oauth-relay start.");
+  const status = await processIdentityStatus(service.pid, service.birthSignature, service.startedAt);
+  if (status === "unverified") {
+    throw new OAuthRelayError("DEVFN_OAUTH_RELAY_UNAVAILABLE", `The OAuth relay record (PID ${service.pid}) is stale; its identity cannot be verified.`);
+  }
+  if (status !== "running") throw new OAuthRelayError("DEVFN_OAUTH_RELAY_UNAVAILABLE", "The recorded DevFn OAuth relay is not running.");
   return service;
 }
 

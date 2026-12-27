@@ -353,7 +353,7 @@ server.listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");\n`);
     for (const root of [primary, second]) {
       const refused = orchestrator.up({ config, root, stateDir });
       await expect(refused).rejects.toMatchObject({ code: "DEVFN_LOCAL_NAME_HELD", details: { hostname: "local.example.test", holder: await realpath(linked) } });
-      await expect(refused).rejects.toMatchObject({ message: expect.stringContaining(`devfn down --state-dir ${JSON.stringify(await realpath(stateDir))} in ${await realpath(linked)}, or start this one as a named runtime`) });
+      await expect(refused).rejects.toMatchObject({ message: expect.stringContaining(`devroll down --state-dir ${JSON.stringify(await realpath(stateDir))} in ${await realpath(linked)}, or start this one as a named runtime`) });
     }
     // A named runtime of another worktree still runs beside the holder on its generated alias.
     const named = await orchestrator.up({ config, root: second, stateDir, runtime: "review" });

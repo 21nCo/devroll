@@ -156,12 +156,12 @@ export async function ensurePlainNames(options: EnsurePlainNamesOptions): Promis
   return await ensureSetup({ ...options, app: validateAttachName(options.app).name });
 }
 
-/** `devfn setup`: ask again, whatever was answered before. */
+/** `devroll dev setup`: ask again, whatever was answered before. */
 export async function setUpPlainNames(options: Omit<SetupOptions, "again" | "app"> = {}): Promise<PlainNames> {
   return await ensureSetup({ ...options, again: true });
 }
 
-/** `devfn setup --dry-run`: the steps still missing, with their scripts. Changes nothing. */
+/** `devroll dev setup --dry-run`: the steps still missing, with their scripts. Changes nothing. */
 export async function planPlainNames(options: Pick<SetupOptions, "env" | "stateDir" | "system"> = {}): Promise<SetupPlan> {
   return await planSetup(options);
 }
@@ -686,7 +686,7 @@ async function attachRoute(options: AttachOptions): Promise<AttachHandle> {
       // 1. Reclaim any dead or cleanup-pending attach claims/routes first.
       const { claims } = await reclaimDeadAttachesLocked(stateDir, proxy, registry, false);
 
-      // 2. Check existing claims in local-names.json (both attach and devfn up --name).
+      // 2. Check existing claims in local-names.json (both attach and devroll up --name).
       const registryState = await registry.read();
       const keptClaims: StoredLocalNameClaim[] = [];
       let claimsPruned = false;
@@ -750,7 +750,7 @@ async function attachRoute(options: AttachOptions): Promise<AttachHandle> {
         if (!recorded || await registry.instanceMayRun(held.instanceId)) {
           const where = held.holder
             ? `the DevFn lifecycle in ${held.holder}${held.holderRuntime ? ` (runtime ${held.holderRuntime})` : ""}`
-            : `DevFn instance ${held.instanceId}${recorded ? "" : ", which has no lifecycle record; run devfn ports gc if it has ended"}`;
+            : `DevFn instance ${held.instanceId}${recorded ? "" : ", which has no lifecycle record; run devroll dev ports gc if it has ended"}`;
           throw new AttachError(
             "DEVFN_LOCAL_NAME_HELD",
             `${hostname} is held by ${where}.`,
@@ -764,19 +764,19 @@ async function attachRoute(options: AttachOptions): Promise<AttachHandle> {
         } else {
           throw new AttachError(
             "DEVFN_LOCAL_NAME_HELD",
-            `${hostname} is held by DevFn instance ${held.instanceId} with public routes; run devfn ports gc first.`,
+            `${hostname} is held by DevFn instance ${held.instanceId} with public routes; run devroll dev ports gc first.`,
             { hostname, holderInstanceId: held.instanceId, holderKind: "lifecycle" },
           );
         }
       }
 
-      // 3b. Refuse targeting a TCP port leased (planned while starting, or active) by a running DevFn lifecycle so `devfn restart` is never blocked by an attach route.
+      // 3b. Refuse targeting a TCP port leased (planned while starting, or active) by a running DevFn lifecycle so `devroll dev restart` is never blocked by an attach route.
       for (const allocation of registryState.allocations) {
         if ((allocation.state !== "active" && allocation.state !== "planned") || allocation.protocol !== "tcp" || allocation.port !== targetPort || allocation.instanceId === instanceId) continue;
         if (await registry.instanceMayRun(allocation.instanceId)) {
           throw new AttachError(
             "DEVFN_ATTACH_INVALID",
-            `Port ${targetPort} is leased by running DevFn lifecycle ${allocation.instanceId} (service ${allocation.service}); use devfn restart --name <name> in its checkout instead of devfn attach.`,
+            `Port ${targetPort} is leased by running DevFn lifecycle ${allocation.instanceId} (service ${allocation.service}); use devroll dev restart --name <name> in its checkout instead of devroll dev attach.`,
             { targetPort, holderInstanceId: allocation.instanceId, service: allocation.service },
           );
         }

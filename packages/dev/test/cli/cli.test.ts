@@ -110,6 +110,17 @@ async function withListenerTools<T>(action: () => Promise<T>): Promise<T> {
 interface CliResult { error?: { message: string }; state?: string; invocationId?: string; allocations?: Array<{ port: number }> }
 
 describe("devfn CLI", () => {
+  it.each([
+    [false, "Usage: devroll dev <command> [options]"],
+    [true, "Usage: devfn <command> [options]"],
+  ] as const)("selects the expected group help with legacyHelp=%s", async (legacyHelp, usage) => {
+    let stdout = "";
+    expect(await runCli(["attach", "--help", "--json"], {
+      legacyHelp, stdout: (text) => { stdout += text; },
+    })).toBe(0);
+    expect(JSON.parse(stdout)).toEqual({ ok: true, help: expect.stringContaining(usage) });
+  });
+
   it("prints its package version for --version", async () => {
     let output = "";
     const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };

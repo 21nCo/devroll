@@ -63,7 +63,7 @@ it("serves an exact name for one start, refuses it to another checkout naming th
 
   const refused = orchestrator.up({ config: base, root: other, stateDir, localNames: { app: "rhombus.localhost" } });
   await expect(refused).rejects.toMatchObject({ code: "DEVFN_LOCAL_NAME_HELD", details: { hostname: "rhombus.localhost", holder: await realpath(root) } });
-  await expect(refused).rejects.toThrow(`rhombus.localhost is held by the DevFn lifecycle in ${await realpath(root)}. Free it by running devfn down --state-dir ${JSON.stringify(await realpath(stateDir))} in ${await realpath(root)}`);
+  await expect(refused).rejects.toThrow(`rhombus.localhost is held by the DevFn lifecycle in ${await realpath(root)}. Free it by running devroll down --state-dir ${JSON.stringify(await realpath(stateDir))} in ${await realpath(root)}`);
   expect(await orchestrator.status({ config: base, root: other, probeRoutes: false })).toMatchObject({ state: "stopped" });
 
   // Without a name the other checkout still gets its unique worktree name.

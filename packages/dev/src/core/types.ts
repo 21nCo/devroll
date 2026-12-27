@@ -128,7 +128,7 @@ export interface UpOptions {
   /** Tasks to run on this start although their record would skip or block them. */
   rerunTasks?: string[];
   /**
-   * Exact `.localhost` names for local routes of this start (`devfn up --name`):
+   * Exact `.localhost` names for local routes of this start (`devroll up --name`):
    * route name to name, where the key "" stands for the profile's only local
    * route. They override the manifest's hostnames for this start only.
    */

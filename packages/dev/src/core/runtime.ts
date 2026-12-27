@@ -142,8 +142,8 @@ const RUNTIME_ID = /^[0-9a-f]{32}$/;
 
 /**
  * An entry DevFn creates in a state directory: this package's runtime-id, port registry, lifecycle locks and task journals,
- * the routing and proxy locks of @devfn/ports, the trust state of @devfn/config and the route, Caddy (also its candidate and
- * preflight configurations), certificate, domain, tunnel and OAuth relay state of @devfn/proxy, each file also as its temp
+ * the routing and proxy locks, the manifest trust state and the route, Caddy (also its candidate and
+ * preflight configurations), certificate, domain, tunnel and OAuth relay state, each file also as its temp
  * file and each lock also retired. Only these are held in a state directory that existed before DevFn used it.
  */
 const STATE_DIRECTORY_ENTRY = [

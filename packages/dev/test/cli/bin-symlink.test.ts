@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access, mkdtemp, rm, symlink } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,16 +9,21 @@ import { describe, expect, it } from "vitest";
 const run = promisify(execFile);
 const builtEntry = fileURLToPath(new URL("../../dist/cli/index.js", import.meta.url));
 
-// The test script builds first (turbo `test` depends on `build`), so dist exists.
-describe.skipIf(process.platform === "win32")("devfn bin entry point", () => {
-  it("runs when started through a symlinked bin, as npm links it", async () => {
-    await access(builtEntry);
+describe.skipIf(process.platform === "win32")("Dev executable entry point", () => {
+  it("runs through an executable symlink from outside the package and reads its own version", async () => {
+    const { name, version } = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
+    expect(name).toBe("@devroll/dev");
     const binDir = await mkdtemp(path.join(tmpdir(), "devfn-bin-"));
     try {
       const link = path.join(binDir, "devfn");
       await symlink(builtEntry, link);
-      const { stdout } = await run(process.execPath, [link, "--help"], { timeout: 30_000 });
-      expect(stdout).toContain("Usage: devfn <command> [options]");
+      const options = { cwd: binDir, timeout: 20_000 };
+      const help = await run(link, ["--help"], options);
+      expect(help.stdout).toContain("Usage: devfn <command> [options]");
+      expect(help.stderr).toBe("");
+      const result = await run(link, ["--version", "--json"], options);
+      expect(JSON.parse(result.stdout)).toEqual({ ok: true, version });
+      expect(result.stderr).toBe("");
     } finally {
       await rm(binDir, { recursive: true, force: true });
     }

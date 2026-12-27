@@ -456,7 +456,7 @@ it("releases a stopped runtime's output claim on a retried down when the first r
     releases.fail = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
     const failed = await orchestrator.down({ config, root: primary, stateDir, runtime: "a" });
     expect(failed.state).toBe("degraded");
-    expect(failed.cleanup?.errors.join(" ")).toMatch(/not released.*run devfn down again/);
+    expect(failed.cleanup?.errors.join(" ")).toMatch(/not released.*run devroll down again/);
     expect((await claimOf(a.instanceId)).targets).toHaveLength(1);
     await expect(assertEnvironmentOutputsAvailable(sibling, primary, b)).rejects.toMatchObject({ code: "DEVFN_RUNTIME_INVALID", message: expect.stringContaining("the runtime directory of runtime a") });
     // The retried down releases it; the files a wrote stay recorded as its own, and c's claim is untouched.

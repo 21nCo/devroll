@@ -59,14 +59,24 @@ const flushes = discard ? [] : [pipeRedacted(child.stdout!, process.stdout), pip
 // the wrapper never sends itself those. Whatever becomes of a signal it does
 // send itself, its exit code reports a command a signal ended as failed.
 const unmirrored = new Set<NodeJS.Signals>(["SIGPIPE", "SIGXFSZ", "SIGUSR1"]);
-const finish = (code: number | null, signal: NodeJS.Signals | null) => {
+let closed = false;
+const finish = async (code: number | null, signal: NodeJS.Signals | null) => {
+  if (closed) return;
+  closed = true;
+  if (Number.isInteger(drainMs) && drainMs >= 0 && process.platform !== "win32") {
+    // A finite launcher is still its own group leader here. The caller
+    // cannot prove ownership of leftover members once this wrapper exits.
+    try {
+      const { stopOwnProcessGroupMembers } = await import("./group.js");
+      await stopOwnProcessGroupMembers();
+    } catch { /* the caller checks whether the group is gone */ }
+  }
   if (!signal) { process.exitCode = code ?? 1; return; }
   process.exitCode = 128 + (constants.signals[signal] ?? 0);
   if (!unmirrored.has(signal)) process.kill(process.pid, signal);
 };
-let closed = false;
 child.once("error", (error) => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });
-child.once("close", (code, signal) => { closed = true; finish(code, signal); });
+child.once("close", (code, signal) => { void finish(code, signal); });
 // A process the command left behind can hold its output open after the
 // command exits. With a drain limit the wrapper then stops waiting for that
 // output and exits, so its caller can stop what remains of its group.
@@ -77,7 +87,7 @@ if (Number.isInteger(drainMs) && drainMs >= 0) {
       child.stdout?.destroy();
       child.stderr?.destroy();
       for (const flush of flushes) flush();
-      finish(code, signal);
+      void finish(code, signal);
     }, drainMs).unref();
   });
 }

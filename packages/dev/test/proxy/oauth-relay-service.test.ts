@@ -20,7 +20,7 @@ import { stopChild } from "../../test-support/child-processes.mjs";
 
 const DOMAIN = "dev.example.test";
 const loopback = (async () => [{ address: "127.0.0.1", family: 4 }]) as never;
-// The relay entry runs from source through tsx; the package build runs dist/oauth-relay/serve.js.
+// The source entry below corresponds to dist/proxy/oauth-relay/serve.js.
 const RELAY_COMMAND = [
   process.execPath,
   "--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href,
@@ -60,6 +60,35 @@ async function registeredState(): Promise<string> {
 
 const sibling: ProxyRoute = { id: "owner-a:app:0", instanceId: "owner-a", hostname: `app-a.${DOMAIN}`, targetHost: "127.0.0.1", targetPort: 41234, tls: "internal",
   updatedAt: "2026-01-01T00:00:00.000Z", registeredDomain: DOMAIN, projectId: "fixture", repositoryIdentity: "repo" };
+
+it("retains a legacy live relay without signalling its PID, then cleans up once it is gone", async () => {
+  const stateDir = await registeredState();
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: process.platform !== "win32", stdio: "ignore" });
+  await once(child, "spawn");
+  const pid = child.pid!;
+  const file = path.join(stateDir, "oauth-relay", "service.json");
+  const hostname = `auth.${DOMAIN}`;
+  const legacy = { version: 1, pid, startedAt: new Date().toISOString(), port: 41999, origin: `https://${hostname}`,
+    hostname, domain: DOMAIN, projectId: "fixture", repositoryIdentity: stateDir, invocationId: "test-relay" };
+  const proxy = fakeProxy([sibling]);
+  try {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify(legacy));
+    await expect(readRelayService(stateDir)).resolves.toEqual(legacy);
+    await expect(stopOAuthRelay(stateDir, proxy)).rejects.toMatchObject({
+      code: "DEVFN_OAUTH_RELAY_UNAVAILABLE", message: expect.stringContaining(`PID ${pid}`),
+    });
+    expect(processExists(pid)).toBe(true);
+    await expect(readRelayService(stateDir)).resolves.toEqual(legacy);
+    expect(proxy.routes).toEqual([sibling]);
+    await stopChild(child);
+    await expect(stopOAuthRelay(stateDir, proxy)).resolves.toEqual({ stopped: false, routeRemoved: false });
+    await expect(readRelayService(stateDir)).resolves.toBeUndefined();
+  } finally {
+    await stopChild(child);
+    await rm(file, { force: true });
+  }
+}, 30_000);
 
 it.skipIf(process.platform === "win32")("starts one relay, survives its crash without touching sibling routes, and stops it by verified identity", async () => {
   const stateDir = await registeredState();
@@ -489,7 +518,7 @@ spawn(process.argv[2], process.argv.slice(3), { stdio: "inherit" });
     command: [process.execPath, wrapper, ...RELAY_COMMAND] }).catch((caught: unknown) => caught);
   const service = (await readRelayService(stateDir))!;
   expect(error).toMatchObject({ code: "DEVFN_OAUTH_RELAY_UNAVAILABLE",
-    message: expect.stringMatching(new RegExp(`could not be committed.*did not stop.*PID ${service.pid}\\b.*record and listener claim.*devfn oauth-relay stop`)) });
+    message: expect.stringMatching(new RegExp(`could not be committed.*did not stop.*PID ${service.pid}\\b.*record and listener claim.*devroll dev oauth-relay stop`)) });
   expect(proxy.routes).toEqual([sibling]);
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
   expect((await registry.read()).invocations.filter((item) => item.instanceId === OAUTH_RELAY_OWNER_ID).map((item) => item.state)).toEqual(["ready"]);

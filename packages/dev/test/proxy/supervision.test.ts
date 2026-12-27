@@ -187,7 +187,7 @@ async function get(port: number, host: string): Promise<number> {
 }
 
 // Real Caddy on its own ports (no fixed admin port), so it runs beside a live DevFn Caddy.
-it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("brings routes back after Caddy is killed, without another devfn up", async () => {
+it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("brings routes back after Caddy is killed, without another devroll up", async () => {
   const stateDir = await stateDirectory();
   const ports = new Set<number>();
   while (ports.size < 3) ports.add(await freePort());

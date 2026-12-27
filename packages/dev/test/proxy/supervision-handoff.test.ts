@@ -5,7 +5,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { matchesProcessIdentity, processBirthSignature } from "../../src/processes/index.js";
-import { CADDY_LOG_MAX_BYTES, ensureProxySupervisor, readSupervisorRecord, type ProxySupervisorRecord, type SupervisorController } from "../../src/proxy/index.js";
+import { CADDY_LOG_MAX_BYTES, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, type ProxySupervisorRecord, type SupervisorController } from "../../src/proxy/index.js";
 import { logSupervisorLineSync, recordSupervisorCrashSync } from "../../src/proxy/supervision.js";
 
 import { route, stopChild, supervisionFixture, waitFor, writeRoutes } from "./supervision-fixture.js";
@@ -155,11 +155,31 @@ describe("supervisor handoff and terminal records", () => {
     expect(afterIdentityCheck).toBeUndefined();
   });
 
+  it("does not mark an earlier supervisor stopped just because it has this PID", async () => {
+    const stateDir = await stateDirectory();
+    const birthSignature = await processBirthSignature(process.pid);
+    expect(birthSignature).toBeDefined();
+    const startedAt = new Date().toISOString();
+    const legacy = { pid: process.pid, startedAt, updatedAt: startedAt, state: "watching", events: [] };
+    const file = path.join(stateDir, "proxy-supervisor.json");
+    await writeFile(file, JSON.stringify(legacy));
+    recordSupervisorCrashSync(stateDir, "test crash", birthSignature);
+    await expect(readSupervisorRecord(stateDir)).resolves.toEqual(legacy);
+    await expect(proxySupervisionStatus(stateDir)).resolves.toMatchObject({
+      supervisorPid: process.pid, reason: expect.stringContaining(`PID ${process.pid}) is stale`),
+    });
+    const reused = { ...legacy, birthSignature: `${birthSignature!.split(":")[0]}:test-earlier-process` };
+    await writeFile(file, JSON.stringify(reused));
+    recordSupervisorCrashSync(stateDir, "test crash", birthSignature);
+    await expect(readSupervisorRecord(stateDir)).resolves.toEqual(reused);
+    await expect(proxySupervisionStatus(stateDir)).resolves.toMatchObject({ supervisor: "not-running" });
+  });
+
   it("keeps a recorded crash when heartbeats and a restart are still in flight", async () => {
     const stateDir = await stateDirectory();
     const { abort, running, finish } = await supervisorMidRestart(stateDir, 1);
     await waitFor(async () => (await readSupervisorRecord(stateDir))?.heartbeatAt !== undefined);
-    recordSupervisorCrashSync(stateDir, "test crash");
+    recordSupervisorCrashSync(stateDir, "test crash", await processBirthSignature(process.pid));
     const crashed = await readSupervisorRecord(stateDir);
     expect(crashed).toMatchObject({ state: "stopped", reason: expect.stringContaining("Supervisor crashed: test crash") });
     // Many heartbeat intervals, then the restart's own state write.

@@ -489,14 +489,14 @@ async function endAbandonedClaims(stateDir: string, root: string, identity: Inst
         const free = !recentlyRefreshed(claim) && (await Promise.all(leases.map(async (lease) => await isPortAvailable(lease.port, lease.protocol, lease.host)))).every(Boolean);
         if (stopping && free) continue;
         const ports = leases.length ? ` and its ports (${leases.map((lease) => lease.port).join(", ")}) are free` : "";
-        throw new DevFnError("DEVFN_RUNTIME_NOT_READY", `Invocation ${claim.id} of ${describeInstance(identity)} has no live receipt and was started by an earlier DevFn release that did not record what it started. Stop anything it left running, then run devfn down, which ends it once it is no longer refreshed${ports}.`,
+        throw new DevFnError("DEVFN_RUNTIME_NOT_READY", `Invocation ${claim.id} of ${describeInstance(identity)} has no live receipt and was started by an earlier DevFn release that did not record what it started. Stop anything it left running, then run devroll down, which ends it once it is no longer refreshed${ports}.`,
           { runtime: runtimeOf(identity), invocationId: claim.id, ports: leases.map((lease) => lease.port) });
       }
       const pids = [...new Set((claim.owners ?? []).flatMap((owner) => owner.process ? [owner.process.pid] : []))];
       const containers = [...new Set((claim.owners ?? []).flatMap((owner) => owner.container ? [owner.container.id] : []))];
       const interrupted = (claim.launching ?? []).filter((name) => !resolved.includes(name));
       const owners = [...(pids.length ? [`process groups ${pids.join(", ")}`] : []), ...(containers.length ? [`containers ${containers.join(", ")}`] : []),
-        ...(interrupted.length ? [`the interrupted Compose launch of ${interrupted.join(", ")}${stopping ? "" : ", which devfn down ends"}`] : [])].join(" and ");
+        ...(interrupted.length ? [`the interrupted Compose launch of ${interrupted.join(", ")}${stopping ? "" : ", which devroll down ends"}`] : [])].join(" and ");
       throw new DevFnError("DEVFN_RUNTIME_NOT_READY", `Invocation ${claim.id} of ${describeInstance(identity)} has no live receipt, but what it started may still run${owners ? ` (${owners})` : ""}. Check that it belongs to this checkout and stop it, then retry.`,
         { runtime: runtimeOf(identity), invocationId: claim.id, ...(pids.length ? { pids } : {}), ...(containers.length ? { containers } : {}) });
     }
@@ -540,7 +540,7 @@ function assertReceiptOwner(receipt: LifecycleReceipt, identity: InstanceIdentit
   const conflicting = state.invocations.some((item) => item.id === receipt.invocationId &&
     (item.instanceId !== identity.instanceId || item.projectId !== identity.projectId));
   if (receipt.projectId !== identity.projectId || conflicting) {
-    throw new DevFnError("DEVFN_RUNTIME_INVALID", `The receipt and registry do not agree on ownership of ${describeInstance(identity)}. Inspect devfn status and devfn ports before retrying.`,
+    throw new DevFnError("DEVFN_RUNTIME_INVALID", `The receipt and registry do not agree on ownership of ${describeInstance(identity)}. Inspect devroll ps and devroll dev ports before retrying.`,
       { runtime: runtimeOf(identity), invocationId: receipt.invocationId });
   }
 }
@@ -989,7 +989,7 @@ async function recoverOrphanedInstance(stateDir: string, instanceId: string, pro
 /**
  * Before a start reserves anything, an exact `.localhost` name it asks for
  * must be free. Routes of a holder that can no longer run are reclaimed
- * first, as devfn ports gc would; a live holder refuses the start with a
+ * first, as devroll dev ports gc would; a live holder refuses the start with a
  * message naming where it runs and how to free the name.
  */
 async function claimLocalNames(stateDir: string, routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId: string, tunnelOverrides: TunnelOverrides): Promise<void> {
@@ -1014,7 +1014,7 @@ async function claimLocalNames(stateDir: string, routes: readonly Omit<ProxyRout
     const pidLabel = claimPid !== undefined ? ` pid ${claimPid}` : "";
     throw new DevFnError(
       "DEVFN_LOCAL_NAME_HELD",
-      `${held.hostname} is held by \`devfn attach\` process${pidLabel} (${held.instanceId}). Free it by stopping that process${otherNameHint(routes, held.hostname)}.`,
+      `${held.hostname} is held by \`devroll dev attach\` process${pidLabel} (${held.instanceId}). Free it by stopping that process${otherNameHint(routes, held.hostname)}.`,
       {
         hostname: held.hostname,
         holderInstanceId: held.instanceId,
@@ -1026,8 +1026,8 @@ async function claimLocalNames(stateDir: string, routes: readonly Omit<ProxyRout
   }
   const flags = `${held.holderRuntime ? ` --runtime ${held.holderRuntime}` : ""}${await stateDirFlag(stateDir)}`;
   const where = held.holder
-    ? `the DevFn lifecycle in ${held.holder}${held.holderRuntime ? ` (runtime ${held.holderRuntime})` : ""}. Free it by running devfn down${flags} in ${held.holder}`
-    : `DevFn instance ${held.instanceId}. Free it by stopping that lifecycle with devfn down${flags}`;
+    ? `the DevFn lifecycle in ${held.holder}${held.holderRuntime ? ` (runtime ${held.holderRuntime})` : ""}. Free it by running devroll down${flags} in ${held.holder}`
+    : `DevFn instance ${held.instanceId}. Free it by stopping that lifecycle with devroll down${flags}`;
   throw new DevFnError("DEVFN_LOCAL_NAME_HELD", `${held.hostname} is held by ${where}${otherNameHint(routes, held.hostname)}.`,
     { hostname: held.hostname, holderInstanceId: held.instanceId, ...(held.holder ? { holder: held.holder } : {}), ...(held.holderRuntime ? { holderRuntime: held.holderRuntime } : {}), ...(failures.length ? { reclaimFailures: failures } : {}) });
 }
@@ -1107,12 +1107,12 @@ async function claimLocalNamesLocked(registry: FilePortRegistry, stateDir: strin
       const pidLabel = attachPid !== undefined ? ` pid ${attachPid}` : "";
       throw new DevFnError(
         "DEVFN_LOCAL_NAME_HELD",
-        `${held.hostname} is held by \`devfn attach\` process${pidLabel} (${held.instanceId}). Free it by stopping that process${otherNameHint(routes, held.hostname)}.`,
+        `${held.hostname} is held by \`devroll dev attach\` process${pidLabel} (${held.instanceId}). Free it by stopping that process${otherNameHint(routes, held.hostname)}.`,
         { hostname: held.hostname, holderInstanceId: held.instanceId, holder: held.holder, holderKind: "attach", ...(attachPid !== undefined ? { holderPid: attachPid } : {}) },
       );
     }
     const flags = `${held.holderRuntime ? ` --runtime ${held.holderRuntime}` : ""}${await stateDirFlag(stateDir)}`;
-    throw new DevFnError("DEVFN_LOCAL_NAME_HELD", `${held.hostname} is held by the DevFn lifecycle in ${held.holder}${held.holderRuntime ? ` (runtime ${held.holderRuntime})` : ""}, which may still be starting. Free it by running devfn down${flags} in ${held.holder}${otherNameHint(routes, held.hostname)}.`,
+    throw new DevFnError("DEVFN_LOCAL_NAME_HELD", `${held.hostname} is held by the DevFn lifecycle in ${held.holder}${held.holderRuntime ? ` (runtime ${held.holderRuntime})` : ""}, which may still be starting. Free it by running devroll down${flags} in ${held.holder}${otherNameHint(routes, held.hostname)}.`,
       { hostname: held.hostname, holderInstanceId: held.instanceId, holder: held.holder, ...(held.holderRuntime ? { holderRuntime: held.holderRuntime } : {}) });
   }
   return async () => await writeLocalNameClaims(stateDir, [...pendingCleanup, ...others, ...wanted.map((route) => ({ hostname: route.hostname.toLowerCase(), instanceId, invocationId, holder: route.holder!, ...(route.holderRuntime ? { holderRuntime: route.holderRuntime } : {}) }))]);
@@ -1132,7 +1132,7 @@ async function stopVerifiedProcess(managed: ManagedProcess, supervisor: ProcessS
   const unverified = () => `Process ${managed.name} (PID ${managed.pid}) may still run but its identity cannot be verified; DevFn will not signal it.`;
   const status = await supervisor.status(managed);
   if (status === "stopped" || status === "identity-mismatch") return;
-  const repeatDown = "repeat this devfn down invocation with the same options";
+  const repeatDown = "repeat this devroll down invocation with the same options";
   try {
     await supervisor.stop(managed);
   } catch (error) {
@@ -1146,7 +1146,7 @@ async function stopVerifiedProcess(managed: ManagedProcess, supervisor: ProcessS
     const after = await supervisor.status(managed);
     if (after === "running" || after === "unverified") {
       if (after === "unverified") noteUnverified?.(managed, result.errors.length);
-      const down = isNamedRuntime(runtime) ? `devfn down --runtime ${runtime}` : "devfn down";
+      const down = isNamedRuntime(runtime) ? `devroll down --runtime ${runtime}` : "devroll down";
       const retry = noteUnverified ? repeatDown : `rerun ${down}`;
       result.errors.push(`${code === "DEVFN_PROCESS_IDENTITY_UNVERIFIED" && error instanceof Error ? error.message : unverified()} Stop what remains, then ${retry}.`);
     }
@@ -1183,7 +1183,7 @@ async function stopJournaledOwners(receipt: LifecycleReceipt, registry: FilePort
         await stopVerifiedProcess({ name: owner.node, pid: owner.process.pid, ...(owner.process.birthSignature ? { birthSignature: owner.process.birthSignature } : {}),
           command: [], cwd: receipt.root, logPath: "", startedAt: owner.process.recordedAt ?? "" }, supervisor, result, receipt.runtime, noteUnverified);
       } else if (owner.container && !listedContainers.has(owner.container.id) && await inspectContainerRunning(owner.container) !== false) {
-        result.errors.push(`Container ${owner.container.id} of ${owner.node} is journaled for invocation ${receipt.invocationId} but not in its receipt and may still run; stop it, then rerun devfn down.`);
+        result.errors.push(`Container ${owner.container.id} of ${owner.node} is journaled for invocation ${receipt.invocationId} but not in its receipt and may still run; stop it, then rerun devroll down.`);
       }
     } catch (error) { result.errors.push(error instanceof Error ? error.message : String(error)); }
   }
@@ -1263,7 +1263,7 @@ export class DevFnOrchestrator {
   private async reuseExisting(options: UpOptions, plan: LifecyclePlan, identity: InstanceIdentity, receipt: LifecycleReceipt, stateDir: string): Promise<UpResult> {
     assertPublicExposureConfirmed(options, plan);
     const details = { runtime: runtimeOf(identity), invocationId: receipt.invocationId };
-    const notReady = () => new DevFnError("DEVFN_RUNTIME_NOT_READY", `${describeInstance(identity)} could not be verified ready. Inspect it with devfn status, then use devfn down to recover it or devfn restart to replace it with the same runtime and state directory.`, details);
+    const notReady = () => new DevFnError("DEVFN_RUNTIME_NOT_READY", `${describeInstance(identity)} could not be verified ready. Inspect it with devroll ps, then use devroll down to recover it or devroll dev restart to replace it with the same runtime and state directory.`, details);
     const allocations = receipt.state === "ready" ? readyGeneration(receipt, await new FilePortRegistry(path.join(stateDir, "registry.json")).read()) : undefined;
     if (!allocations) throw notReady();
     const drift = () => new DevFnError("DEVFN_RUNTIME_DRIFT", `Startup inputs for ${describeInstance(identity)} have changed. Review them, then repeat this invocation with restart in place of up to apply the changes.`, details);
@@ -1282,7 +1282,7 @@ export class DevFnOrchestrator {
       throw notReady();
     }
     if (!await routesAnswer(options.config, receipt)) throw notReady();
-    if (options.rerunTasks?.length) throw new DevFnError("DEVFN_ALREADY_RUNNING", `${describeInstance(identity)} is already running. A task reruns on a start; replace this lifecycle with devfn restart ${options.rerunTasks.map((name) => `--rerun-task ${name}`).join(" ")}.`, details);
+    if (options.rerunTasks?.length) throw new DevFnError("DEVFN_ALREADY_RUNNING", `${describeInstance(identity)} is already running. A task reruns on a start; replace this lifecycle with devroll dev restart ${options.rerunTasks.map((name) => `--rerun-task ${name}`).join(" ")}.`, details);
     // Public URLs a shared connector restart reassigned are recorded; the lifecycle and every connector are kept.
     if (live.publicUrls && !sameUrls(live.publicUrls, receipt.publicUrls)) {
       receipt = { ...receipt, publicUrls: live.publicUrls, updatedAt: new Date().toISOString() };
@@ -1542,7 +1542,7 @@ export class DevFnOrchestrator {
           oldReady.state = "degraded";
           oldReady.updatedAt = new Date().toISOString();
           await writeReceipt(oldReady).catch(() => undefined);
-          throw new DevFnError("DEVFN_RUNTIME_INVALID", `Unable to stop the prior lifecycle for replacement${rollback ? `, and its ${rollback}` : ""}; run devfn down before retrying.`,
+          throw new DevFnError("DEVFN_RUNTIME_INVALID", `Unable to stop the prior lifecycle for replacement${rollback ? `, and its ${rollback}` : ""}; run devroll down before retrying.`,
             { cleanup: oldReady.cleanup, priorInvocationId: oldReady.invocationId, priorStopped: false, ...(activatedRoutes ? { routesRestored: !rollback } : {}) });
         }
       }
@@ -1631,7 +1631,7 @@ export class DevFnOrchestrator {
         };
         const abortFailure = startAbortCode(error) ? error as DevFnError : undefined;
         const fail = (code: DevFnError["code"], text: string, extra: Record<string, unknown>) => new DevFnError(abortFailure?.code ?? code,
-          abortFailure ? `${abortFailure.message} ${cleanup.errors.length || cleanup.publicOutstanding?.length ? `Rollback was incomplete (${[...cleanup.errors, ...(cleanup.publicOutstanding?.length ? [`public exposure may remain: ${cleanup.publicOutstanding.join(", ")}`] : [])].join("; ")}); run devfn down.` : "What it started was rolled back."}${oldReady ? " The prior runtime was already stopped and was not restarted." : ""}` : text, { ...(abortFailure?.details ?? {}), ...extra });
+          abortFailure ? `${abortFailure.message} ${cleanup.errors.length || cleanup.publicOutstanding?.length ? `Rollback was incomplete (${[...cleanup.errors, ...(cleanup.publicOutstanding?.length ? [`public exposure may remain: ${cleanup.publicOutstanding.join(", ")}`] : [])].join("; ")}); run devroll down.` : "What it started was rolled back."}${oldReady ? " The prior runtime was already stopped and was not restarted." : ""}` : text, { ...(abortFailure?.details ?? {}), ...extra });
         if (!receiptWritten && !oldReady && !cleanup.errors.length) {
           // Nothing started and no receipt recorded this start; its leases
           // and routes are released, and earlier state stays as it was.
@@ -1859,7 +1859,7 @@ export class DevFnOrchestrator {
         const selected = await withRoutingLock(stateDir, async () => {
           const current = await readReceipt(options.config, options.root, identity.instanceId, runtimeOf(identity));
           if (!current || current.state === "stopped" || current.invocationId !== receipt.invocationId) {
-            throw new DevFnError("DEVFN_RUNTIME_NOT_READY", `The receipt for ${describeInstance(identity)} changed before teardown. Inspect it with devfn status and retry.`);
+            throw new DevFnError("DEVFN_RUNTIME_NOT_READY", `The receipt for ${describeInstance(identity)} changed before teardown. Inspect it with devroll ps and retry.`);
           }
           assertReceiptStateDir(current, stateDir);
           const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
@@ -1901,7 +1901,7 @@ export class DevFnOrchestrator {
         await releaseEnvironmentOutputs(options.root, identity.instanceId);
         released = true;
       } catch (error) {
-        cleanup.errors.push(`Environment-output claim of ${describeInstance(identity)} was not released, so its files and runtime directory stay held; run devfn down again: ${error instanceof Error ? error.message : String(error)}`);
+        cleanup.errors.push(`Environment-output claim of ${describeInstance(identity)} was not released, so its files and runtime directory stay held; run devroll down again: ${error instanceof Error ? error.message : String(error)}`);
         receipt.state = "degraded";
       }
     }

@@ -389,7 +389,7 @@ describe("FilePortRegistry", () => {
       expect((await registry.read()).invocations.find((item) => item.id === "rollback")).toMatchObject({ state: "failed", proxyClaimRetained: true });
       await expect(registry.reserve({ projectId: "app", instanceId: "proxy", invocationId: "own-exact", profile: "default",
         requests: [{ name: "api", spec: { preferred: port, exact: true } }] })).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT",
-        details: { instanceId: "proxy", action: expect.stringContaining("devfn down") } });
+        details: { instanceId: "proxy", action: expect.stringContaining("devroll down") } });
       await rm(routeFile);
       expect((await sibling("after-routes-removed"))[0]).toMatchObject({ port, protocol: "udp" });
       expect((await registry.read()).invocations.filter((item) => item.proxyClaimRetained)).toEqual([]);

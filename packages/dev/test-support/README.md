@@ -1,15 +1,15 @@
-# DevFn test support
+# Devroll Dev test support
 
-Test-only helpers shared by the DevFn packages' Vitest suites. Nothing here ships: no
-package lists this folder in `files`, and the modules use Node built-ins only, so a
-package installed and tested on its own still loads them from the repository checkout.
+Test-only helpers shared by Devroll Dev’s eight module suites. The helpers live in
+`packages/dev/test-support` and stay in the repository checkout.
 
 ## Proxy ports
 
-The Vitest runs occupy the default loopback admin port and, on macOS, the default
+The Dev package's Vitest run occupies the default loopback admin port and, on macOS, the default
 HTTP and HTTPS ports. An existing listener can hold any of those ports instead.
-Proxy tests get a separate admin, HTTP and HTTPS port for each test file through
-`DEVFN_PROXY_ADMIN_PORT`, `DEVFN_PROXY_HTTP_PORT` and `DEVFN_PROXY_HTTPS_PORT`.
+The CLI, core, ports, proxy and testing suites get separate admin, HTTP and HTTPS ports
+for each test file through `DEVFN_PROXY_ADMIN_PORT`, `DEVFN_PROXY_HTTP_PORT` and
+`DEVFN_PROXY_HTTPS_PORT`.
 Fixtures that write a `proxy-owner.json` record include those ports when they
 represent a proxy started by the fixture. Older owner records imply defaults.
 
@@ -19,8 +19,8 @@ represent a proxy started by the fixture. Older owner records imply defaults.
 A DevFn wrapper detaches into its own session, so stopping the test runner's process
 group does not stop it. The guard uses run-specific markers, launch records and process listings.
 
-Each package's `vitest.config.ts` loads it as `globalSetup`, and `test/leak-guard.setup.ts`
-calls `guardTestFile` as a setup file.
+`packages/dev/vitest.config.ts` loads the run guard once as `globalSetup`. Each module’s
+`test/<module>/leak-guard.setup.ts` calls `guardTestFile` for each file.
 
 - The run gets its own temp root (`devfn-tests-*` in the original temp folder), and each
   test file a folder inside it. `TMPDIR`, `TMP` and `TEMP` point there, so DevFn and the
@@ -179,10 +179,10 @@ leftover. Otherwise a killed holder's lock would block every later run until it 
 enough to recover. A lock held by another run's process, or by a process still running, is
 never touched.
 
-withFileLock (`@devfn/ports`) lets any waiter take over a dead holder's lock once it is
+withFileLock (`@devroll/dev/ports`) lets any waiter take over a dead holder's lock once it is
 `staleMs` old, replacing its `owner.json` in place, and keeps other takers out only through
 its takeover markers (`owner.takeover.<record hash>.<generation>`, see `recoverLock` in
-`devfn/ports/src/lock.ts`). The guard follows the same protocol: it links the record's next
+`packages/dev/src/ports/lock.ts`). The guard follows the same protocol: it links the record's next
 marker itself, passing a generation only when its taker is dead, and while holding it moves
 the lock aside only if `owner.json` still shows the dead holder's record. A waiter can then
 neither take the lock over nor be moved away mid-takeover, whatever the lock's age. A lock
@@ -211,7 +211,7 @@ it("starts a runtime", async () => {
 });
 ```
 
-`devfn/testing/test/leak-guard.test.ts` runs small guarded projects that leak on purpose
+`packages/dev/test/testing/leak-guard.test.ts` runs small guarded projects that leak on purpose
 and checks that they fail and clean up their own leaks. It also checks that unmarked
 orphans that only name the checkout stay running until the fixture cleans them up.
 

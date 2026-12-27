@@ -58,9 +58,18 @@ interface ParsedArgs {
   timeoutSeconds?: number;
 }
 
-export interface CliOptions { cwd?: string; env?: NodeJS.ProcessEnv; stdout?: (text: string) => void; stderr?: (text: string) => void; signal?: AbortSignal }
+export interface CliOptions {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  stdout?: (text: string) => void;
+  stderr?: (text: string) => void;
+  /** The caller owns OS signal handling when this signal is supplied. */
+  signal?: AbortSignal;
+  /** Keep the original help for the compatibility executable. */
+  legacyHelp?: boolean;
+}
 
-const HELP = `DevFn — portable local development environments
+const LEGACY_HELP = `DevFn — portable local development environments
 
 Usage: devfn <command> [options]
 
@@ -122,6 +131,21 @@ Options:
   --dry-run            setup, forward-443: print the privileged script instead of running it
   --ephemeral          Register an ngrok binding whose URLs are assigned only after start
   --nonproduction      Confirm a tunnel binding uses a nonproduction account and domain
+`;
+
+const HELP = LEGACY_HELP
+  .replaceAll("DevFn", "Devroll")
+  .replace("Usage: devfn", "Usage: devroll dev")
+  .replace("Confirm devfn init writes", "Confirm devroll dev init writes") + `
+First-time setup:
+  1. Preview a manifest with devroll dev init.
+  2. Write it with devroll dev init --yes, review the file, then run devroll up --trust.
+  3. Run devroll dev setup for local HTTPS names.
+  4. Run devroll probe browsers install to install browser binaries.
+  5. Run devroll review init and set up Docker and the pinned test image for reviews.
+
+A worktree's default address contains a hash. For a single local route,
+devroll up --name shop serves https://shop.localhost.
 `;
 
 const TUNNEL_OPTIONS = { "--provider": "provider", "--domain": "domain", "--account-id": "accountId", "--zone-id": "zoneId", "--tunnel-id": "tunnelId", "--credentials-file": "credentialsFile",
@@ -212,10 +236,11 @@ function errorPayload(error: unknown): { code: string; message: string; details?
   return { code: "DEVFN_FAILED", message: String(error) };
 }
 
-async function trustedConfig(args: ParsedArgs, cwd: string, stateDir: string) {
+async function trustedConfig(args: ParsedArgs, cwd: string, stateDir: string, signal?: AbortSignal) {
   const manifest = await resolveDevFnManifestPath({ cwd, configPath: args.configPath });
+  signal?.throwIfAborted();
   if (args.trust) await trustProject(manifest.root, manifest.path, stateDir);
-  try { return await loadTrustedDevFnConfig({ cwd, configPath: manifest.path, stateDir }); }
+  try { return await loadTrustedDevFnConfig({ cwd, configPath: manifest.path, stateDir, signal }); }
   catch (error) {
     if (error instanceof DevFnConfigError) throw error;
     if (error instanceof Error && error.message.startsWith("DevFn manifest is not trusted:")) {
@@ -452,7 +477,8 @@ async function attachCommand(
     for (const [signal, handler] of setupSignalHandlers) process.removeListener(signal, handler);
     setupSignalHandlers.clear();
   };
-  for (const signal of START_SIGNALS) {
+  const processSignals = options.signal ? [] : START_SIGNALS;
+  for (const signal of processSignals) {
     const handler = () => {
       if (cancel.signal.aborted) {
         // A second signal forces immediate termination, matching `devfn up`.
@@ -532,7 +558,7 @@ async function attachCommand(
       // grace period, and never after a SIGTERM, which could cut a shutdown short. SIGTERM is always forwarded at once.
       const interactive = process.platform !== "win32" && Boolean(process.stdin.isTTY || process.stdout.isTTY || process.stderr.isTTY);
       const onChildAbort = () => forwardToChild(receivedSignal ?? "SIGTERM");
-      for (const signal of START_SIGNALS) {
+      for (const signal of processSignals) {
         const handler = () => {
           receivedSignal ??= signal;
           if (interactive && signal === "SIGINT") return;
@@ -889,6 +915,7 @@ async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, l
   const lifecycle = { config: loaded.config, root: loaded.root, stateDir, ...(args.runtime ? { runtime: args.runtime } : {}) };
   const start = async (replace: boolean) => {
     await reclaimDeadAttaches(stateDir, { env, ignoreUnreadable: true, ...(signal ? { signal } : {}) }).catch(() => undefined);
+    signal?.throwIfAborted();
     return await orchestrator.up({ ...lifecycle, profile: args.profile, allowPublic: args.allowPublic,
       ...(replace ? { replace } : {}), ...(args.rerunTasks.length ? { rerunTasks: args.rerunTasks } : {}), ...(Object.keys(args.localNames).length ? { localNames: args.localNames } : {}), ...(signal ? { signal } : {}) });
   };
@@ -1065,9 +1092,12 @@ function resultExitCode(command: string, result: { ok?: boolean; state?: string 
   return 0;
 }
 
-/** This package's manifest, found next to dist/ (or src/) whichever the module runs from. */
-function packageManifest(): { name: string; version: string } {
-  return JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { name: string; version: string };
+function packageVersion(): string {
+  const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { name?: string; version?: string };
+  if (manifest.name !== "@devroll/dev" || typeof manifest.version !== "string" || !manifest.version) {
+    throw new Error("Unable to determine the version from the @devroll/dev package manifest.");
+  }
+  return manifest.version;
 }
 
 export async function runCli(argv: readonly string[], options: CliOptions = {}): Promise<number> {
@@ -1097,8 +1127,8 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
       }
       selectRuntime(args.runtime);
     }
-    if (args.command === "version") { const { version } = packageManifest(); if (args.json) output.json({ ok: true, version }); else { const line = `${version}\n`; options.stdout ? options.stdout(line) : process.stdout.write(line); } return 0; }
-    if (args.command === "help") { if (args.json) output.json({ ok: true, help: HELP }); else options.stdout ? options.stdout(HELP) : process.stdout.write(HELP); return 0; }
+    if (args.command === "version") { const version = packageVersion(); if (args.json) output.json({ ok: true, version }); else { const line = `${version}\n`; options.stdout ? options.stdout(line) : process.stdout.write(line); } return 0; }
+    if (args.command === "help") { const help = options.legacyHelp ? LEGACY_HELP : HELP; if (args.json) output.json({ ok: true, help }); else options.stdout ? options.stdout(help) : process.stdout.write(help); return 0; }
     if (args.command === "init") {
       const result = await initCommand(args, cwd); if (args.json) output.json(result); else { if (!result.written) output.info(String(result.preview)); output.success(result.written ? `Created ${result.manifest}` : String(result.confirmationRequired)); } return 0;
     }
@@ -1121,8 +1151,8 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
       else output.error(`forward-443 ${args.positionals[0]} failed.`);
       return exitCode;
     }
-    const load = () => trustedConfig(args, cwd, stateDir);
     const cancellation = args.command === "up" || args.command === "restart" ? startCancellation(args, options.signal) : undefined;
+    const load = () => trustedConfig(args, cwd, stateDir, cancellation?.signal);
     try {
       cancellation?.signal.throwIfAborted();
       let result: unknown;
@@ -1133,6 +1163,7 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
         try {
           loaded = await load();
         } catch (error) {
+          cancellation?.signal.throwIfAborted();
           const noManifest = error instanceof DevFnConfigError && error.code === "DEVFN_CONFIG_NOT_FOUND" && args.configPath === undefined;
           if (!noManifest) throw error;
           if (args.command === "ports" && args.positionals[0] === "gc") {
@@ -1154,6 +1185,7 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
             throw error;
           }
         }
+        cancellation?.signal.throwIfAborted();
         if (loaded) result = await executeCommand(args, cwd, stateDir, loaded, env, cancellation?.signal);
       }
       renderResult(args, result, output, options);
@@ -1180,4 +1212,4 @@ async function isEntryPoint(): Promise<boolean> {
   }
 }
 
-if (await isEntryPoint()) process.exitCode = await runCli(process.argv.slice(2));
+if (await isEntryPoint()) process.exitCode = await runCli(process.argv.slice(2), { legacyHelp: true });

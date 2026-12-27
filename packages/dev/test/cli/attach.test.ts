@@ -257,6 +257,8 @@ describe("devfn attach CLI", () => {
 
     // Hold-until-interrupted mode via runCli with AbortSignal.
     const abort = new AbortController();
+    const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+    const listeners = signals.map((signal) => process.listeners(signal));
     let stdout = "";
     const running = runCli(["attach", "demo", "--port", String(upstreamPort), "--tls", "none", "--state-dir", stateDir], {
       cwd,
@@ -267,7 +269,9 @@ describe("devfn attach CLI", () => {
       },
       stderr: () => undefined,
     });
+    const attachedListeners = signals.map((signal) => process.listeners(signal));
     expect(await running).toBe(0);
+    expect(attachedListeners).toEqual(listeners);
     expect(stdout.trim()).toBe(`http://demo.localhost:${ports.httpPort}`);
     expect(JSON.parse(await readFile(path.join(stateDir, "local-names.json"), "utf8"))).toEqual({ version: 1, claims: [] });
   }, 30_000);

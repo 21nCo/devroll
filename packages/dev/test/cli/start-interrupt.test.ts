@@ -2,13 +2,15 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { runCli } from "../../src/cli/index.js";
 import { processExists } from "../../src/config/index.js";
 import { afterEach, expect, it } from "vitest";
 
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 
 const tempDir = temporaryDirectories(afterEach);
-const cli = path.join(path.resolve(import.meta.dirname, ".."), "dist", "index.js");
+const cli = fileURLToPath(new URL("../../dist/cli/index.js", import.meta.url));
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A process that records its PID and never serves its port, so readiness waits out its (long) deadline. */
@@ -62,6 +64,44 @@ async function receiptOf(cwd: string, stateDir: string, ...args: string[]): Prom
   const status = await run(cwd, stateDir, "status", ...args);
   return JSON.parse(await readFile(path.join(path.dirname(status.value.processes[0].logPath), "..", "receipt.json"), "utf8"));
 }
+
+it.each(["up", "restart"])("refuses a pre-aborted %s before recording trust", async (command) => {
+  const { cwd, stateDir } = await project(ready);
+  const signal = AbortSignal.abort(new Error("test cancellation"));
+  let stdout = "";
+  const exitCode = await runCli([command, "--trust", "--json", "--state-dir", stateDir], {
+    cwd, signal, stdout: (text) => { stdout += text; },
+  });
+  expect(exitCode).toBe(1);
+  expect(JSON.parse(stdout)).toMatchObject({ ok: false, error: { code: "DEVFN_START_INTERRUPTED" } });
+  await expect(readFile(path.join(stateDir, "trust.json"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.skipIf(process.platform === "win32")("rolls back on caller abort without adding process signal handlers", async () => {
+  const pidFile = path.join(tempDir("devfn-interrupt-pid-"), "pid");
+  const { cwd, stateDir } = await project(neverReady(pidFile));
+  const controller = new AbortController();
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  const getListeners = () => signals.map((signal) => process.listeners(signal));
+  const before = getListeners();
+  let stdout = "";
+  const running = runCli(["up", "--trust", "--json", "--state-dir", stateDir], {
+    cwd, signal: controller.signal, stdout: (text) => { stdout += text; },
+  });
+  let pid: number;
+  try {
+    expect(getListeners()).toEqual(before);
+    pid = await pidOf(pidFile);
+    expect(getListeners()).toEqual(before);
+  } finally {
+    controller.abort();
+    await running;
+  }
+  expect(await running).toBe(1);
+  expect(getListeners()).toEqual(before);
+  expect(JSON.parse(stdout)).toMatchObject({ ok: false, error: { code: "DEVFN_START_INTERRUPTED", details: { cleanup: { errors: [] } } } });
+  await expectCleanStart(cwd, stateDir, pid);
+}, 60_000);
 
 it.skipIf(process.platform === "win32").each(["SIGINT", "SIGTERM", "SIGHUP"] as const)("rolls back an up interrupted by %s during the readiness wait, and the next up starts at once", async (signal) => {
   const pidFile = path.join(tempDir("devfn-interrupt-pid-"), "pid");

@@ -2,7 +2,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, constants, mkdirSync, openSync, writeSync } from "node:fs";
-import { access, mkdtemp, open, readFile, realpath, rm, stat } from "node:fs/promises";
+import { access, lstat, mkdtemp, open, readFile, realpath, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +18,11 @@ import { harnessFile, ownedDirectory, ReceiptSlot, receiptRoot } from "./receipt
 import { networkingOutcomeGate, RECEIPT_CHECK, receiptProblems, redactSecrets, runExitCode, summarize, type NetworkingQualificationReceipt, type Provenance } from "./receipt.js";
 import { runScenarios, selectScenarios, type PrerequisiteResult, type RunOptions, type ScenarioResult } from "./runner.js";
 
-const USAGE = `Usage: devfn-networking-qualification <plan|run|gate> [options]
+const DEV_SOURCE_TREE = "packages/dev/src";
+const DEV_OUTPUT_TREE = "packages/dev/dist";
+const DEV_CLI_ENTRY = "cli/index.js";
+
+const USAGE = `Usage: node ${DEV_OUTPUT_TREE}/testing/networking/cli.js <plan|run|gate> [options]
 
   plan   Check prerequisites and list which selected scenarios could run here. Creates nothing.
   run    Execute the selected live scenarios and write a receipt; exits 0 only if every one passed.
@@ -29,7 +33,7 @@ Options:
   --row <n>              Select a deferred matrix row (repeatable)
   --approval <name>      Operator approval of nonproduction resources: a JSON file name in ~/.devfn-networking-qualification (names credential variables, never values)
   --browser-operator     A person or browser agent will complete provider sign-ins during the run
-  --devfn <file>         Built DevFn CLI entry (default: this checkout's packages/dev/dist/cli/index.js)
+  --devfn <file>         Built Devroll Dev CLI entry (default: this checkout's ${DEV_OUTPUT_TREE}/${DEV_CLI_ENTRY})
   --head <sha>           Exact commit under test: run needs it to be this clean, built checkout's HEAD (run, gate)
   --out <name>           Receipt file name, such as macos.json, in the harness receipt directory ~/.devfn-networking-qualification (run)
 `;
@@ -93,15 +97,16 @@ const git = async (cwd: string, args: readonly string[]): Promise<string> => {
 /**
  * Build outputs of a checkout older than their source: for every tracked
  * packages/dev/src/**.ts, its tsc output packages/dev/dist/**.js must
- * exist and be at least as new. Every DevFn package the CLI and harness load
- * is covered, not only their entry points.
+ * be a regular file at least as new. All Dev modules share this output tree.
  */
 export async function staleBuildOutputs(checkout: string): Promise<string[]> {
-  const sources = (await git(checkout, ["ls-files", "-z", "--", "packages/dev/src"])).split("\0").filter((file) => /^packages\/dev\/src\/.+\.ts$/.test(file) && !file.endsWith(".d.ts"));
-  const mtime = async (file: string) => await stat(path.join(checkout, file)).then((item) => item.mtimeMs, () => undefined);
+  const sources = (await git(checkout, ["ls-files", "-z", "--", DEV_SOURCE_TREE])).split("\0")
+    .filter((file) => file.startsWith(`${DEV_SOURCE_TREE}/`) && file.endsWith(".ts") && !file.endsWith(".d.ts"));
+  if (!sources.length) throw new Error(`No tracked TypeScript implementations in ${DEV_SOURCE_TREE}.`);
+  const mtime = async (file: string) => await lstat(path.join(checkout, file)).then((item) => item.isFile() ? item.mtimeMs : undefined, () => undefined);
   const stale: string[] = [];
   for (const file of sources) {
-    const output = file.replace(/\/src\/(.+)\.ts$/, "/dist/$1.js");
+    const output = `${DEV_OUTPUT_TREE}/${file.slice(DEV_SOURCE_TREE.length + 1, -3)}.js`;
     const [source, built] = [await mtime(file), await mtime(output)];
     if (source === undefined || built === undefined || built < source) stale.push(output);
   }
@@ -298,7 +303,7 @@ export function interruptOnSignals(slot: ReceiptSlot, runId: string, ledger: str
 
 async function attempt(command: "plan" | "run", values: ReturnType<typeof parse>["values"], harnessDirectory: string, slot?: ReceiptSlot): Promise<number> {
   const scenarios = selectScenarios({ scenarios: values.scenario, rows: values.row?.map(Number) });
-  const devfnCli = path.resolve(values.devfn ?? fileURLToPath(new URL("../../../dist/cli/index.js", import.meta.url)));
+  const devfnCli = path.resolve(values.devfn ?? fileURLToPath(new URL(`../../../dist/${DEV_CLI_ENTRY}`, import.meta.url)));
   const { approval, approvalError } = await loadApproval(values.approval, harnessDirectory);
   const prerequisites: PrerequisiteResult[] = await checkPrerequisites(hostProbeEnvironment({ devfnCli, approval, approvalError, browserOperator: values["browser-operator"] === true }),
     scenarios.flatMap((scenario) => scenario.prerequisites));
@@ -340,7 +345,10 @@ async function attempt(command: "plan" | "run", values: ReturnType<typeof parse>
       ...(approval ? { approval: { approvedBy: approval.approvedBy, expiresAt: approval.expiresAt } } : {}),
       prerequisites, scenarios: results, runResources: inventory.list("run"), interface: ENDPOINT_INTERFACE, limitations: [...HOST_LIMITATIONS, ...host.limitations], runErrors,
       summary: summarize(results) }, secrets),
-    reap: async () => { await host.reap(root, new Set()).catch(() => undefined); await host.reapCompose().catch(() => undefined); },
+    reap: async () => {
+      try { await host.reap(root, new Set()); }
+      finally { await host.reapCompose().catch(() => undefined); }
+    },
     removeRoot: async () => await rm(root, { recursive: true, force: true }) });
   const cleanup = outcome.clean ? "confirmed" : `incomplete; inspect ${root}`;
   if (outcome.code === 130) {

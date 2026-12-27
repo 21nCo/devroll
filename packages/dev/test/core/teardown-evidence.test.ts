@@ -73,7 +73,7 @@ async function withLifecycle(prefix: string, action: (fixture: { root: string; s
 
 const PROCESSES_ENTRY = new URL("../../dist/processes/index.js", import.meta.url).href;
 
-/** Start a gated launch from a CLI process that dies once the launch runs, as an interrupted devfn up would. */
+/** Start a gated launch from a CLI process that dies once the launch runs, as an interrupted devroll up would. */
 async function launchFromDyingCli(root: string): Promise<{ pid: number; birthSignature?: string }> {
   const launcherFile = path.join(root, "launcher.json");
   // The launched command keeps a child standing in for the Compose plugin.
@@ -109,7 +109,7 @@ it.skipIf(process.platform !== "darwin" && process.platform !== "linux")("report
         releasedPorts: false, errors: [expect.stringContaining("Fixture process stop failed.")],
         orphans: [{ orphan: { processGroup: wrapper.pid, members: [expect.objectContaining({ pid: application })] } }],
       } });
-      expect(stopped.cleanup?.errors[0]).toContain("repeat this devfn down invocation with the same options.");
+      expect(stopped.cleanup?.errors[0]).toContain("repeat this devroll down invocation with the same options.");
       expect(processExists(application)).toBe(true);
     } finally {
       stop.mockRestore();
@@ -163,7 +163,7 @@ it.skipIf(process.platform !== "darwin")("keeps an owner whose identity cannot b
     await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY" });
     await expect(orchestrator.up({ config, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_INVALID", details: { priorStopped: false } });
     expect(await readReceipt(config, root, instanceId)).toMatchObject({ invocationId: ready.invocationId, state: "degraded" });
-    // Long after down stopped refreshing, a sibling's `devfn ports` and
+    // Long after down stopped refreshing, a sibling's `devroll dev ports` and
     // `ports gc` keep the evidence and the routes.
     const aged = await registry.read();
     for (const item of [...aged.invocations, ...aged.allocations]) item.updatedAt = "2020-01-01T00:00:00.000Z";
@@ -418,7 +418,7 @@ it("removes the routes and ends the interrupted Compose launch of a lifecycle wh
     await writeFile(docker, "#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2\nexit 1\n", { mode: 0o700 });
 
     // What the launch created cannot be read yet: nothing is freed or reported stopped.
-    await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY", message: expect.stringContaining("devfn down") });
+    await expect(orchestrator.up({ config, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RUNTIME_NOT_READY", message: expect.stringContaining("devroll down") });
     await expect(orchestrator.down({ config, root, stateDir })).rejects.toThrow(/Compose service db/);
     expect(await routedInstances(stateDir)).toEqual([instanceId]);
     expect((await registry.read()).allocations.map((item) => item.state)).toEqual(["active"]);

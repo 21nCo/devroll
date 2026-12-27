@@ -148,7 +148,7 @@ export function renderInstallScript(options: ForwardOptions): string {
   const expected = `-> 127.0.0.1 port ${port}`;
   return fill(String.raw`set -eu
 PATH=/sbin:/usr/sbin:/bin:/usr/bin
-[ "$(uname -s)" = Darwin ] || { echo "devfn forward-443 supports macOS only" >&2; exit 1; }
+[ "$(uname -s)" = Darwin ] || { echo "devroll dev forward-443 supports macOS only" >&2; exit 1; }
 umask 022
 @@UNDO_FUNCTION@@
 snapshot() { pfctl -sn 2>/dev/null && pfctl -sr 2>/dev/null; }
@@ -164,7 +164,7 @@ if pfctl -sI -v -i lo0 2>/dev/null | grep -q '^lo0.*skip'; then
 fi
 before=$(snapshot) || { echo "Cannot read the pf ruleset; nothing was changed." >&2; exit 1; }
 lock=/var/run/devfn-forward-443.lock
-mkdir "$lock" 2>/dev/null || { echo "Another devfn forward-443 install or undo is running (remove $lock if none is)." >&2; exit 1; }
+mkdir "$lock" 2>/dev/null || { echo "Another devroll dev forward-443 install or undo is running (remove $lock if none is)." >&2; exit 1; }
 work=""
 armed=0
 # The lock is released last, after any rollback.
@@ -173,7 +173,7 @@ cleanup() {
   if [ -n "$work" ]; then rm -rf "$work" || echo "Note: could not remove $work." >&2; fi
   if [ "$armed" -eq 1 ]; then
     echo "Install did not finish; rolling back." >&2
-    devfn_undo || echo "WARNING: rollback was incomplete. Run: devfn forward-443 undo" >&2
+    devfn_undo || echo "WARNING: rollback was incomplete. Run: devroll dev forward-443 undo" >&2
   fi
   rmdir "$lock" 2>/dev/null || true
   exit "$status"
@@ -227,7 +227,7 @@ export function renderUndoScript(): string {
 PATH=/sbin:/usr/sbin:/bin:/usr/bin
 @@UNDO_FUNCTION@@
 lock=/var/run/devfn-forward-443.lock
-mkdir "$lock" 2>/dev/null || { echo "Another devfn forward-443 install or undo is running (remove $lock if none is)." >&2; exit 1; }
+mkdir "$lock" 2>/dev/null || { echo "Another devroll dev forward-443 install or undo is running (remove $lock if none is)." >&2; exit 1; }
 trap 'rmdir "$lock" 2>/dev/null' EXIT
 trap 'exit 1' INT TERM HUP
 devfn_undo || exit 1

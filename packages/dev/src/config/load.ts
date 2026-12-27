@@ -82,9 +82,12 @@ export async function loadDevFnConfig(options: { cwd?: string; configPath?: stri
   }
 }
 
-export async function loadTrustedDevFnConfig(options: { cwd?: string; configPath?: string; stateDir?: string } = {}): Promise<{ config: DevFnConfig; path: string; root: string }> {
+export async function loadTrustedDevFnConfig(options: { cwd?: string; configPath?: string; stateDir?: string; signal?: AbortSignal } = {}): Promise<{ config: DevFnConfig; path: string; root: string }> {
+  options.signal?.throwIfAborted();
   const resolved = await resolveDevFnManifestPath(options);
+  options.signal?.throwIfAborted();
   const snapshot = await readTrustedManifest(resolved.root, resolved.path, options.stateDir ?? defaultStateDir());
+  options.signal?.throwIfAborted();
   const source = snapshot.bytes.toString("utf8");
   if (resolved.path.endsWith(".json")) {
     try { return { config: validateDevFnConfig(JSON.parse(source)), path: resolved.path, root: resolved.root }; }
@@ -96,6 +99,7 @@ export async function loadTrustedDevFnConfig(options: { cwd?: string; configPath
   const { default: ts } = await import("typescript").catch((cause) => {
     throw new Error("Executable Dev manifests require TypeScript. Install it or use @devroll/cli.", { cause });
   });
+  options.signal?.throwIfAborted();
   if (hasExternalModuleSyntax(ts, source)) {
     throw new DevFnConfigError("DEVFN_CONFIG_INVALID", "Executable DevFn manifests must be self-contained; imports and require() are not permitted.");
   }

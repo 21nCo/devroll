@@ -40,7 +40,7 @@ export class OAuthRelayClient {
     const env = options.env ?? process.env;
     this.stateDir = options.stateDir || env[STATE_DIR_ENV] || (env.XDG_STATE_HOME ? path.join(env.XDG_STATE_HOME, "devfn") : path.join(os.homedir(), ".local", "state", "devfn"));
     const ownerId = options.ownerId ?? env.DEVFN_INSTANCE_ID;
-    if (!ownerId) throw new OAuthRelayError("DEVFN_OAUTH_RELAY_UNAVAILABLE", "No DevFn lifecycle owner is available; run inside devfn up or pass ownerId.");
+    if (!ownerId) throw new OAuthRelayError("DEVFN_OAUTH_RELAY_UNAVAILABLE", "No DevFn lifecycle owner is available; run inside devroll up or pass ownerId.");
     this.ownerId = ownerId;
   }
 

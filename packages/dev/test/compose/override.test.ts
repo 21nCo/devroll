@@ -47,7 +47,7 @@ function stubbed(run: NonNullable<ConstructorParameters<typeof ComposeController
 
 /**
  * Start a gated launch from a CLI process that dies once the launch runs, as
- * an interrupted devfn up would. The launched command keeps a child standing
+ * an interrupted devroll up would. The launched command keeps a child standing
  * in for the Compose plugin that can still create containers.
  */
 async function launchFromDyingCli(): Promise<{ pid: number; birthSignature?: string }> {

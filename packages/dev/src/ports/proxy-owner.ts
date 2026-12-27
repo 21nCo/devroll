@@ -4,6 +4,7 @@ import path from "node:path";
 import { processIdentityStatus } from "../processes/index.js";
 
 import { defaultProxySettings, parseRecordedProxySettings, requestedProxySettings, type ProxySettings } from "./proxy-settings.js";
+import { isProcessId } from "./proxy-state.js";
 
 /**
  * `ports` records the admin and listener ports DevFn started its Caddy with; an owner without it started with the platform defaults.
@@ -13,8 +14,7 @@ export interface ProxyOwner { pid: number; birthSignature?: string; startedAt?: 
 
 export function parseProxyOwner(value: string): ProxyOwner {
   const owner: unknown = JSON.parse(value);
-  if (!owner || typeof owner !== "object" || !Number.isSafeInteger((owner as ProxyOwner).pid) ||
-    (owner as ProxyOwner).pid <= 0 ||
+  if (!owner || typeof owner !== "object" || !isProcessId((owner as ProxyOwner).pid) ||
     ("birthSignature" in owner && (typeof owner.birthSignature !== "string" || owner.birthSignature.length === 0)) ||
     ("startedAt" in owner && typeof owner.startedAt !== "string") ||
     ("protocol" in owner && (!Number.isSafeInteger(owner.protocol) || (owner.protocol as number) < 1)) ||

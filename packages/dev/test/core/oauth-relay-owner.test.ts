@@ -30,7 +30,7 @@ const SERVER = "import { writeFileSync } from 'node:fs'; import { createServer }
   "writeFileSync(new URL('env.json', import.meta.url), JSON.stringify({ DEVFN_STATE_DIR, DEVFN_INSTANCE_ID })); " +
   "createServer((_request, response) => response.end('ready')).listen(Number(process.env.DEVFN_PORT_APP), '127.0.0.1');\n";
 
-it("binds a state for a lifecycle devfn up started, from its own environment and registry evidence, and refuses it once the lifecycle is down", async () => {
+it("binds a state for a lifecycle devroll up started, from its own environment and registry evidence, and refuses it once the lifecycle is down", async () => {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "devfn-relay-owner-")));
   const stateDir = path.join(root, "state");
   const toolsDir = path.join(root, "tools");
@@ -46,7 +46,7 @@ it("binds a state for a lifecycle devfn up started, from its own environment and
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
     const self = { pid: process.pid, birthSignature: (await processBirthSignature(process.pid))! };
     await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ ...self, ports: requestedProxySettings() }));
-    // The relay is this process, recorded as `devfn oauth-relay start` records it.
+    // The relay is this process, recorded as `devroll dev oauth-relay start` records it.
     await writeFile(path.join(stateDir, "oauth-relay", "service.json"), JSON.stringify({ version: 1, ...self, startedAt: new Date().toISOString(), port: 41001,
       origin: RELAY_ORIGIN, hostname: "auth.dev.example.test", domain: "dev.example.test", projectId: "fixture", repositoryIdentity: root, invocationId: "relay" }));
     const started = await orchestrator.up({ config, root, stateDir });

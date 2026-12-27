@@ -1,4 +1,4 @@
-// The DevFn test leak guard (devfn/test-support/leak-guard.mjs) fails a run that leaves a
+// The DevFn test leak guard (packages/dev/test-support/leak-guard.mjs) fails a run that leaves a
 // process or temp directory behind, and still removes them. Each case runs a small guarded
 // Vitest project in a child process and checks its exit, its report and what is left.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -1288,7 +1288,7 @@ test("hangs", async () => {
   // Where machineLockPath puts a lock for a nested run: in the outermost run's original temp folder.
   const machineLock = (name: string) => path.join(process.env[ORIGINAL_TEMP_VARIABLE] || tmpdir(), name);
 
-  // An owner record as withFileLock (@devfn/ports) writes it, taken from inside a guarded test.
+  // An owner record as withFileLock (@devroll/dev/ports) writes it, taken from inside a guarded test.
   const takeLock = (lock: string) => `const { machineLockPath } = await import(${JSON.stringify(locks)});
 const lock = machineLockPath(${JSON.stringify(lock)});
 mkdirSync(lock);
@@ -1541,7 +1541,7 @@ child.unref();
 process.stdout.write(String(child.pid));
 `);
 
-    // Resolve the import-only export from @devfn/testing with native ESM resolution.
+    // Resolve the compiled process supervisor with native ESM resolution.
     // The temporary project imports the resulting URL from outside this package.
     const supervisorEntry = execFileSync(process.execPath, [
       "--input-type=module", "--eval", 'process.stdout.write(import.meta.resolve("./dist/processes/index.js"))',

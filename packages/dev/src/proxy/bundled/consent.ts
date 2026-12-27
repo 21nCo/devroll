@@ -13,9 +13,9 @@ import { privilegedPlan, renderInstallScript } from "./forward-443.js";
 import { CADDY_VERSION, caddyPinFor, caddyRoot, findCaddy, hasProvisionedCaddy, provisionCaddy, provisionedCaddyPath, recordMayBind, type CaddyPin } from "./provision.js";
 
 /** How a user turns plain names on later. */
-export const SETUP_COMMAND = "npx @devfn/cli setup";
+export const SETUP_COMMAND = "devroll dev setup";
 /** How a macOS user installs the port 443 forward again, whether or not it can be checked. */
-export const FORWARD_COMMAND = "npx @devfn/cli forward-443 install";
+export const FORWARD_COMMAND = "devroll dev forward-443 install";
 const CA_NICKNAME = "DevFn local CA";
 const CA_PLACEHOLDER = "(the certificate of the local certificate authority, created before this step runs)";
 
@@ -121,14 +121,14 @@ export interface SetupPlan {
 }
 
 export interface SetupOptions {
-  /** The app asking, a validated `.localhost` label; omitted for `devfn setup`. */
+  /** The app asking, a validated `.localhost` label; omitted for `devroll dev setup`. */
   app?: string;
   /** Whether the app lets DevFn ask its user. Without a terminal DevFn never asks. */
   interactive?: boolean;
   env?: NodeJS.ProcessEnv;
   stateDir?: string;
   signal?: AbortSignal;
-  /** Ask although an earlier answer or failure is recorded (`devfn setup`). */
+  /** Ask although an earlier answer or failure is recorded (`devroll dev setup`). */
   again?: boolean;
   system?: Partial<SetupSystem>;
 }
@@ -234,7 +234,7 @@ async function planMac(setup: Context, { httpsPort }: ProxySettings, running: bo
   if ((target !== FORWARD_TARGET_PORT && target !== httpsPort) || await forwardIsBroken(setup, running)) {
     steps.push({
       id: "forward",
-      what: `Forward port 443 of this computer's loopback address to DevFn's port ${FORWARD_TARGET_PORT}, now and after each restart (devfn forward-443 undo removes it)`,
+      what: `Forward port 443 of this computer's loopback address to DevFn's port ${FORWARD_TARGET_PORT}, now and after each restart (devroll dev forward-443 undo removes it)`,
       why: "macOS lets only administrators use port 443, which is what leaves the port out of the address",
       script: renderInstallScript({ targetPort: FORWARD_TARGET_PORT, ipv6: await isPortAvailable(0, "tcp", "::1") }),
     });

@@ -4,7 +4,7 @@ import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
-import { parseProxyOwner, PortRegistryError, proxyOwnerStatus, type ProxyOwner, type ProxySettings } from "../ports/index.js";
+import { isProcessId, parseProxyOwner, PortRegistryError, proxyOwnerStatus, type ProxyOwner, type ProxySettings } from "../ports/index.js";
 import { processBirthSignature, processIdentityStatus } from "../processes/index.js";
 
 /** Caddy's stdout and stderr, and the supervisor's own lines, appended in the state directory. */
@@ -151,7 +151,7 @@ function lastCaddyLines(stateDir: string, count = 5): string[] {
 
 function parseSupervisorRecord(text: string): ProxySupervisorRecord | undefined {
   const value = JSON.parse(text) as ProxySupervisorRecord;
-  if (!value || typeof value !== "object" || !Number.isSafeInteger(value.pid) || !Array.isArray(value.events)) return undefined;
+  if (!value || typeof value !== "object" || !isProcessId(value.pid) || !Array.isArray(value.events)) return undefined;
   return value;
 }
 
@@ -159,10 +159,10 @@ export async function readSupervisorRecord(stateDir: string): Promise<ProxySuper
   try { return parseSupervisorRecord(await readFile(recordPath(stateDir), "utf8")); } catch { return undefined; }
 }
 
-function readOwnSupervisorRecord(stateDir: string): ProxySupervisorRecord | undefined {
+function readOwnSupervisorRecord(stateDir: string, birthSignature: string): ProxySupervisorRecord | undefined {
   try {
     const record = parseSupervisorRecord(readFileSync(recordPath(stateDir), "utf8"));
-    return record?.pid === process.pid ? record : undefined;
+    return record?.pid === process.pid && record.birthSignature === birthSignature ? record : undefined;
   } catch { return undefined; }
 }
 
@@ -184,15 +184,16 @@ function writeSupervisorRecord(stateDir: string, record: ProxySupervisorRecord):
 }
 
 /** Save a crash in the supervisor's own record so status can report the cause. */
-export function recordSupervisorCrashSync(stateDir: string, error: string): void {
+export function recordSupervisorCrashSync(stateDir: string, error: string, birthSignature: string | undefined): void {
+  if (!birthSignature) return;
   try {
-    const record = readOwnSupervisorRecord(stateDir);
+    const record = readOwnSupervisorRecord(stateDir, birthSignature);
     // Once stopped, a successor may publish its record at any time. The crash log still names this PID.
     if (!record || supervisionEnded(record)) return;
     writeSupervisorRecord(stateDir, {
       ...record,
       state: "stopped",
-      reason: `Supervisor crashed: ${error}. See caddy.log. Run devfn restart.`,
+      reason: `Supervisor crashed: ${error}. See caddy.log. Run devroll dev restart.`,
       updatedAt: new Date().toISOString(),
     });
   } catch { /* the crash record is best effort */ }
@@ -233,7 +234,7 @@ async function ps(fields: string, pid: number, signal?: AbortSignal): Promise<st
       signal?.removeEventListener("abort", kill);
       resolve(error ? undefined : stdout.trim().split("\n").at(-1)?.trim() || undefined);
     });
-    function kill() { child.kill("SIGKILL"); }
+    function kill() { if (child.pid && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); }
     if (signal?.aborted) kill();
     else signal?.addEventListener("abort", kill, { once: true });
   });
@@ -318,8 +319,11 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
     birthSignature = await processBirthSignature(child.pid);
     if (!birthSignature) await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  if (!birthSignature) {
-    try { child.kill("SIGTERM"); } catch { /* already exited */ }
+  if (!birthSignature || child.exitCode !== null || child.signalCode !== null) {
+    if (child.exitCode === null && child.signalCode === null) {
+      // This is the launcher just spawned above, with no published record.
+      try { child.kill("SIGTERM"); } catch { /* already exited */ }
+    }
     return undefined;
   }
   writeSupervisorRecord(directory, { pid: child.pid, birthSignature, startedAt, state: "watching", updatedAt: startedAt, launcher, events: previous?.events ?? [] });
@@ -336,17 +340,20 @@ export async function proxySupervisionStatus(stateDir: string): Promise<ProxySup
   const [owner, record] = await Promise.all([readOwner(stateDir), readSupervisorRecord(stateDir)]);
   const ownerStatus = owner ? await proxyOwnerStatus(owner) : undefined;
   const caddy = ownerStatus === undefined ? "none" : ownerStatus === "active" ? "running" : ownerStatus === "unverified" ? "unverified" : "down";
-  const alive = await supervisorAlive(record);
+  const supervisorStatus = record ? await processIdentityStatus(record.pid, record.birthSignature, record.startedAt) : "exited";
+  const alive = supervisorStatus === "running" || supervisorStatus === "unverified";
   const hourAgo = Date.now() - 60 * 60_000;
   // A supervisor that left no stop in its record was killed by a signal it cannot catch (SIGKILL), or its machine or session went down.
   const vanished = record && !alive && (record.state === "watching" || record.state === "restarting")
-    ? `Supervisor pid ${record.pid} is gone and recorded no stop (last seen ${lastSeen(record)}). It was most likely killed by SIGKILL, which no process can catch, or the machine went down; a crash entry with pid ${record.pid} in caddy.log would name the cause. Run devfn restart.` : undefined;
+    ? `Supervisor pid ${record.pid} is gone and recorded no stop (last seen ${lastSeen(record)}). It was most likely killed by SIGKILL, which no process can catch, or the machine went down; a crash entry with pid ${record.pid} in caddy.log would name the cause. Run devroll dev restart.` : undefined;
+  const stale = record && supervisorStatus === "unverified"
+    ? `Supervisor record (PID ${record.pid}) is stale for signalling; its identity cannot be verified.` : undefined;
   return {
     caddy, ...(owner ? { pid: owner.pid } : {}),
     // A supervisor that died without recording why reads as not running, never as still watching.
     supervisor: record && (alive || record.state === "gave-up" || record.state === "stopped") ? record.state : "not-running",
     ...(record && alive ? { supervisorPid: record.pid } : {}),
-    ...(vanished ? { reason: vanished } : record?.reason ? { reason: record.reason } : {}),
+    ...(stale ? { reason: stale } : vanished ? { reason: vanished } : record?.reason ? { reason: record.reason } : {}),
     recentRestarts: record?.events.filter((event) => event.restartedPid !== undefined && Date.parse(event.at) >= hourAgo).length ?? 0,
     exits: record?.events.slice(-5) ?? [],
     logPath: caddyLogPath(stateDir),
@@ -401,14 +408,16 @@ const IDENTITY_RECHECK_POLLS = 30;
  * for Caddy processes this supervisor started), the time and Caddy's last
  * log lines. Restarts back off exponentially; more than RESTART_LIMIT within
  * ten minutes stops supervision with state gave-up, so a crash loop shows in
- * devfn status instead of being hidden. Only restarts this supervisor made
+ * devroll ps instead of being hidden. Only restarts this supervisor made
  * count toward that limit. The supervisor exits when another supervisor
  * replaced its record, the state directory is gone, or no live route is left
- * (decided under the routing locks, so a concurrent devfn up either sees the
+ * (decided under the routing locks, so a concurrent devroll up either sees the
  * stop and starts a new supervisor or finds its routes seen here).
  */
 export async function runProxySupervisor(stateDir: string, options: SupervisorOptions): Promise<void> {
   stateDir = path.resolve(stateDir);
+  const selfBirth = await processBirthSignature(process.pid);
+  if (!selfBirth) return;
   const pollMs = options.pollMs ?? 1_000;
   const backoffBase = options.backoffBaseMs ?? BACKOFF_BASE_MS;
   const exits = new Map<number, { code: number | null; signal: string | null }>();
@@ -461,10 +470,10 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
   });
   const own = async (): Promise<ProxySupervisorRecord | undefined> => {
     const record = await readSupervisorRecord(stateDir);
-    return record?.pid === process.pid ? record : undefined;
+    return record?.pid === process.pid && record.birthSignature === selfBirth ? record : undefined;
   };
   const update = (change: Partial<ProxySupervisorRecord>, event?: ProxyExitEvent): boolean => {
-    const record = readOwnSupervisorRecord(stateDir);
+    const record = readOwnSupervisorRecord(stateDir, selfBirth);
     // A stop is final: work still in flight cannot return the record to watching, and a successor may be replacing it.
     if (!record || supervisionEnded(record)) return false;
     const events = !event ? record.events : outage && record.events.length ? [...record.events.slice(0, -1), event] : [...record.events, event];
@@ -480,7 +489,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
   const stopForAbort = (): void => {
     const reason = options.abortReason?.() ?? "Supervision was aborted.";
     // Within an outage the stop updates its event, which keeps the exit that started it.
-    const event = outage && failedAttempt ? readOwnSupervisorRecord(stateDir)?.events.at(-1) : undefined;
+    const event = outage && failedAttempt ? readOwnSupervisorRecord(stateDir, selfBirth)?.events.at(-1) : undefined;
     const exit = event ? { ...event, error: failedAttempt } : pendingExit && { ...pendingExit, lastLog: lastCaddyLines(stateDir) };
     if (update({ state: "stopped", reason }, exit)) logSupervisorLineSync(stateDir, "supervision stopped", { reason, ...(exit ? { exit } : {}) });
   };
@@ -496,12 +505,10 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
       try {
         const initialized = await controller.whileRoutingLocked(async () => {
           const previous = await readSupervisorRecord(stateDir);
-          if (previous?.pid === process.pid) return true;
+          if (previous?.pid === process.pid && previous.birthSignature === selfBirth) return true;
           if (previous && !supervisionEnded(previous) && await supervisorAlive(previous)) return false;
-          const birthSignature = await processBirthSignature(process.pid).catch(() => undefined);
-          if (!birthSignature) return false;
           const now = new Date().toISOString();
-          writeSupervisorRecord(stateDir, { pid: process.pid, birthSignature, startedAt: now, state: "watching", updatedAt: now, events: previous?.events ?? [] });
+          writeSupervisorRecord(stateDir, { pid: process.pid, birthSignature: selfBirth, startedAt: now, state: "watching", updatedAt: now, events: previous?.events ?? [] });
           return true;
         });
         if (!initialized) return;
@@ -519,7 +526,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
     const restarts: number[] = [];
     heartbeat = setInterval(() => {
       try {
-        const record = readOwnSupervisorRecord(stateDir);
+        const record = readOwnSupervisorRecord(stateDir, selfBirth);
         if (!record || supervisionEnded(record)) return;
         const now = new Date().toISOString();
         writeSupervisorRecord(stateDir, { ...record, heartbeatAt: now, updatedAt: now });
@@ -606,7 +613,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
       }
       while (restarts.length && restarts[0]! < goneAt - RESTART_WINDOW_MS) restarts.shift();
       if (restarts.length >= RESTART_LIMIT) {
-        const reason = `Caddy could not be kept running: ${restarts.length} restarts within ${RESTART_WINDOW_MS / 60_000} minutes; supervision stopped so the crash loop stays visible. Read ${caddyLogPath(stateDir)}, then run devfn restart.`;
+        const reason = `Caddy could not be kept running: ${restarts.length} restarts within ${RESTART_WINDOW_MS / 60_000} minutes; supervision stopped so the crash loop stays visible. Read ${caddyLogPath(stateDir)}, then run devroll dev restart.`;
         // Decided under the locks activation takes, so a Caddy a foreground command just started keeps its supervisor.
         let bySignal = false;
         const gaveUp = await locked(async () => {
@@ -631,11 +638,11 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
       if (options.signal?.aborted) return;
       if (!await own()) return;
       try {
-        // The no-routes stop is recorded under the same locks, so a devfn up that follows sees it and starts a new supervisor.
+        // The no-routes stop is recorded under the same locks, so a devroll up that follows sees it and starts a new supervisor.
         const result = await controller.restartIfStopped({ ...(lastPorts ? { ports: lastPorts } : {}), proceed: async () => !options.signal?.aborted && await own() !== undefined,
           // A signal that arrived while waiting for the locks is the reason the supervisor stops, so it is the one recorded.
           onNoRoutes: async () => options.signal?.aborted ? stopForAbort()
-            : await stopFor("Every route belongs to a service that has exited; the next devfn up starts Caddy again.",
+            : await stopFor("Every route belongs to a service that has exited; the next devroll up starts Caddy again.",
               { ...event, detail: `${event.detail} Every route belongs to a service that has exited, so Caddy was not started.` }) });
         if (result.outcome === "cancelled" || result.outcome === "no-routes") return;
         lastPid = result.pid;

@@ -22,7 +22,7 @@ const DOMAIN = "ngrok.example.test";
 const A = `web-a-0123456789abcdef0123.${DOMAIN}`;
 const B = `web-b-0123456789abcdef0123.${DOMAIN}`;
 const SECRETS = { DEVFN_FIXTURE_NGROK_AUTHTOKEN: "fixture-authtoken-value", DEVFN_FIXTURE_NGROK_API_KEY: "fixture-api-key-value" };
-// The connector entry runs from source through tsx; the package build runs dist/tunnel/ngrok-connector.js.
+// The source entry below corresponds to dist/proxy/tunnel/ngrok-connector.js.
 const CONNECTOR = [process.execPath, "--import", createRequire(import.meta.url).resolve("tsx"), fileURLToPath(new URL("../../src/proxy/tunnel/ngrok-connector.ts", import.meta.url))];
 const posixIt = it.skipIf(process.platform === "win32");
 
@@ -762,6 +762,15 @@ describe("ngrok connector lifecycle", () => {
         expect(await readFile(agentFile, "utf8")).toBe(malformed);
         expect(processExists(orphan)).toBe(true);
       }
+      const legacy = JSON.parse(original) as { birthSignature?: string };
+      delete legacy.birthSignature;
+      const legacyBytes = JSON.stringify(legacy);
+      await writeFile(agentFile, legacyBytes);
+      await expect(withdrawTunnelRoutes(options, "owner-a")).rejects.toMatchObject({
+        code: "DEVFN_TUNNEL_UNAVAILABLE", message: expect.stringContaining(`PID ${orphan}`),
+      });
+      expect(processExists(orphan)).toBe(true);
+      await expect(readFile(agentFile, "utf8")).resolves.toBe(legacyBytes);
       await writeFile(agentFile, original);
       expect(await withdrawTunnelRoutes(options, "owner-a")).toEqual({ withdrawn: [], outstanding: [] });
       expect(processExists(orphan)).toBe(false);

@@ -411,11 +411,17 @@ describe("build provenance", () => {
       const file = async (name: string, at: number) => { await mkdir(path.dirname(path.join(dir, name)), { recursive: true }); await writeFile(path.join(dir, name), "export {};\n"); await utimes(path.join(dir, name), at, at); };
       for (const name of ["packages/dev/src/cli/index.ts", "packages/dev/src/core/index.ts", "packages/dev/src/core/orchestrator.ts", "packages/dev/src/proxy/tunnel/service.ts", "packages/dev/src/core/types.d.ts"]) await file(name, 2_000);
       execFileSync("git", ["init", "-q"], { cwd: dir });
+      await expect(staleBuildOutputs(dir)).rejects.toThrow("No tracked TypeScript implementations in packages/dev/src");
       execFileSync("git", ["add", "."], { cwd: dir });
       for (const name of ["packages/dev/dist/cli/index.js", "packages/dev/dist/core/index.js", "packages/dev/dist/core/orchestrator.js", "packages/dev/dist/proxy/tunnel/service.js"]) await file(name, 3_000);
       expect(await staleBuildOutputs(dir)).toEqual([]);
       await file("packages/dev/dist/core/orchestrator.js", 1_000);
       await rm(path.join(dir, "packages/dev/dist/proxy/tunnel/service.js"));
+      expect(await staleBuildOutputs(dir)).toEqual(["packages/dev/dist/core/orchestrator.js", "packages/dev/dist/proxy/tunnel/service.js"]);
+      await mkdir(path.join(dir, "packages/dev/dist/proxy/tunnel/service.js"));
+      expect(await staleBuildOutputs(dir)).toEqual(["packages/dev/dist/core/orchestrator.js", "packages/dev/dist/proxy/tunnel/service.js"]);
+      await rm(path.join(dir, "packages/dev/dist/proxy/tunnel/service.js"), { recursive: true });
+      await symlink("../../cli/index.js", path.join(dir, "packages/dev/dist/proxy/tunnel/service.js"));
       expect(await staleBuildOutputs(dir)).toEqual(["packages/dev/dist/core/orchestrator.js", "packages/dev/dist/proxy/tunnel/service.js"]);
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
@@ -1318,6 +1324,69 @@ describe("live host cleanup handlers", () => {
     return { pid: child.pid!, stop: async () => { child.kill("SIGKILL"); await exited; } };
   }
 
+  it.each(["proxy-owner.json", "proxy-supervisor.json"])("stops %s only with a matching birth signature", async (file) => {
+    const { host, inventory } = await fixtureHost({ devfn: stopped });
+    const target = await survivor();
+    const entry = inventory.record("proxy", host.stateDir, "s");
+    const remove = async () => await host.handlers().remove(entry);
+    const record = async (birthSignature?: string) => await writeFile(path.join(host.stateDir, file), JSON.stringify({
+      pid: target.pid, birthSignature, startedAt: new Date().toISOString(), events: [],
+    }));
+    try {
+      const own = (await processBirthSignature(target.pid))!;
+      await record(foreignSignature(own));
+      await expect(remove()).rejects.toThrow(new RegExp(`Stale or unverified .*pid ${target.pid}.*not signalled`));
+      expect(process.kill(target.pid, 0)).toBe(true);
+      await record();
+      await expect(remove()).rejects.toThrow(new RegExp(`Stale or unverified .*pid ${target.pid}.*not signalled`));
+      expect(process.kill(target.pid, 0)).toBe(true);
+      await record(own);
+      await expect(remove()).resolves.toBeUndefined();
+      await expect(host.proxyRunning()).resolves.toBe(false);
+      await expect(remove()).resolves.toBeUndefined();
+    } finally { await target.stop(); }
+  });
+
+  it("reaps verified cwd processes and reports any reused PID or PID without a signature", async () => {
+    const matching = await survivor();
+    const reused = await survivor();
+    const missing = await survivor();
+    const { host } = await fixtureHost({ devfn: stopped, lsof: (root) => {
+      const listed = [matching, reused, missing].filter(({ pid }) => {
+        try { return process.kill(pid, 0); } catch { return false; }
+      });
+      return ["p1\nn/\n", ...listed.map(({ pid }) => `p${pid}\nn${root}/fixture\n`)].join("");
+    } });
+    const recordProcess = host.recordProcess.bind(host);
+    host.recordProcess = async (pid) => {
+      if (pid === missing.pid) return undefined;
+      const record = await recordProcess(pid);
+      return record && pid === reused.pid ? { ...record, birthSignature: foreignSignature(record.birthSignature) } : record;
+    };
+    try {
+      await expect(host.reap(host.options.root, new Set())).rejects.toThrow(`Termination unconfirmed for processes ${reused.pid}, ${missing.pid}`);
+      await expect(host.processesIn(host.options.root, new Set())).resolves.toEqual([reused.pid, missing.pid]);
+    } finally { await Promise.all([matching.stop(), reused.stop(), missing.stop()]); }
+  });
+
+  it("escalates against the original verified identity when SIGTERM leaves a process running", async () => {
+    const target = await survivor();
+    const { host } = await fixtureHost({ devfn: stopped, lsof: (root) => {
+      try { process.kill(target.pid, 0); return `p${target.pid}\nn${root}/fixture\n`; }
+      catch { return "p1\nn/\n"; }
+    } });
+    const record = vi.spyOn(host, "recordProcess");
+    const realKill = process.kill;
+    const kill = vi.spyOn(process, "kill").mockImplementation((pid, signal) =>
+      pid === target.pid && signal === "SIGTERM" ? true : realKill(pid, signal));
+    try {
+      await expect(host.reap(host.options.root, new Set())).resolves.toBeUndefined();
+      expect(record).toHaveBeenCalledExactlyOnceWith(target.pid);
+      expect(kill.mock.calls.filter(([pid, signal]) => pid === target.pid && signal !== 0))
+        .toEqual([[target.pid, "SIGTERM"], [target.pid, "SIGKILL"]]);
+    } finally { kill.mockRestore(); await target.stop(); }
+  }, 10_000);
+
   it("keeps a checkout that still runs processes for its read-back and reaps nothing before it", async () => {
     const { host, inventory, calls } = await fixtureHost({ devfn: stopped, lsof: (root) => `p4242\nn${root}/qabcdef12-app/sub\n` });
     const checkout = path.join(dir, "qabcdef12-app");
@@ -1532,7 +1601,8 @@ describe("live host cleanup handlers", () => {
       const own = await signature(reused.pid);
       await recordConnectors(host.stateDir, bound.name, { pid: reused.pid, metricsPort: 4101, birthSignature: foreignSignature(own) });
       const refused = await restartConnector(host, bound, cwd, async () => "https://web-x.preview.example.test/app/x");
-      expect(refused).toEqual({ killed: reused.pid, signalled: false, downAfterKill: false, meanwhile: { outcome: "indeterminate", detail: "not probed" }, running: false, served: false });
+      expect(refused).toEqual({ killed: reused.pid, signalled: false, downAfterKill: false,
+        meanwhile: { outcome: "indeterminate", detail: expect.stringContaining(`connector process ${reused.pid} was not signalled`) }, running: false, served: false });
       expect(RECOVERED.connectorRestarted(refused)).toBe(false);
       expect(process.kill(reused.pid, 0)).toBe(true);
       expect(calls).toEqual([]);
@@ -1859,11 +1929,14 @@ describe("live host cleanup handlers", () => {
     expect(await run(joined("first"), devfnOk({ state: "ready", instanceId: "other", processes: [{}, {}] }))).toBe(false);
   });
 
-  it("detects a crash only from a readable degraded status after signalling the web process it recorded, never a reused PID", async () => {
-    const run = async (status: Reply, forge = false) => {
+  it("detects a crash only from a readable degraded status after signalling the web process in the start receipt", async () => {
+    const run = async (status: Reply, identity: "matching" | "reused" | "legacy" = "matching") => {
       const target = await survivor();
+      const own = (await processBirthSignature(target.pid))!;
+      const birthSignature = identity === "matching" ? own : identity === "reused" ? foreignSignature(own) : undefined;
       const fixture = await scenarioHost({ pid: (name) => name === "crash" ? target.pid : undefined,
         up: async (name, cwd) => {
+          if (name === "crash") return devfnOk({ state: "ready", instanceId: "i1", processes: [{ name: "web", pid: target.pid, birthSignature }] });
           if (name !== "interrupted" || !readdirSync(cwd).some((file) => file.startsWith("hold-"))) return undefined;
           // Every process of the killed start records itself, then dies with it.
           const launched = [await survivor(), await survivor()];
@@ -1873,9 +1946,6 @@ describe("live host cleanup handlers", () => {
           return killedCommand;
         },
         status: (name) => name === "crash" ? status : name === "interrupted" ? { code: 2, stdout: JSON.stringify({ ok: false, state: "failed", instanceId: "i1" }), stderr: "" } : undefined });
-      const recordProcess = fixture.host.recordProcess.bind(fixture.host);
-      // A record whose birth identity is not the live process's stands for a PID another process reuses.
-      if (forge) fixture.host.recordProcess = async (pid) => { const own = await recordProcess(pid); return own && { ...own, birthSignature: foreignSignature(own.birthSignature) }; };
       try {
         const { observed } = await drive("recovery.crash", fixture);
         return { observed, alive: (() => { try { process.kill(target.pid, 0); return true; } catch { return false; } })() };
@@ -1890,9 +1960,11 @@ describe("live host cleanup handlers", () => {
     for (const unreadable of [{ code: 0, stdout: "not json", stderr: "" }, killedCommand, { code: 2, stdout: JSON.stringify({ ok: false, state: "degraded", instanceId: "other" }), stderr: "" }, devfnOk({ state: "stopped", instanceId: "i1" })]) {
       expect((await run(unreadable)).observed["crash-detected"].ok).toBe(false);
     }
-    const reused = await run(degraded, true);
-    expect(reused.alive).toBe(true);
-    expect(reused.observed["crash-detected"]).toMatchObject({ ok: false, detail: expect.stringContaining("not signalled") });
+    for (const kind of ["reused", "legacy"] as const) {
+      const refused = await run(degraded, kind);
+      expect(refused.alive).toBe(true);
+      expect(refused.observed["crash-detected"]).toMatchObject({ ok: false, detail: expect.stringContaining("not signalled") });
+    }
   }, 60_000);
 
   it("signals a recorded process only while it matches its recorded birth identity", async () => {
@@ -1902,6 +1974,7 @@ describe("live host cleanup handlers", () => {
       const recorded = (await host.recordProcess(target.pid))!;
       expect(recorded).toMatchObject({ pid: target.pid, birthSignature: expect.stringMatching(/^(linux|darwin-utc):/) });
       expect(await host.killRecorded({ ...recorded, birthSignature: foreignSignature(recorded.birthSignature) }, false)).toBe(false);
+      expect(await host.killRecorded({ pid: target.pid }, false)).toBe(false);
       expect(await host.killRecorded(undefined, false)).toBe(false);
       expect(process.kill(target.pid, 0)).toBe(true);
       expect(await host.killRecorded(recorded, false)).toBe(true);
@@ -2214,7 +2287,7 @@ describe("answer predicates", () => {
 });
 
 describe("opaque-owner endpoint interface", () => {
-  it("matches the @devfn/core resolver outputs and its owner label", () => {
+  it("matches the @devroll/dev/core resolver outputs and its owner label", () => {
     const config = validateDevFnConfig(hostFixture());
     const resolution = resolveEndpointTemplates({ config, plan: createPlan(config), ownerId: "owner/with spaces", ports: { web: 41000, api: 41001 } });
     expect(Object.keys(resolution).sort()).toEqual(["ownerId", ...ENDPOINT_INTERFACE.outputs].sort());

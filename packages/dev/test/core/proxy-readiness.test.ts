@@ -151,7 +151,7 @@ it("removes routes only for instances with conclusive no-lifecycle evidence", as
       async (port, protocol, host) => port === ports.orphan || await isPortAvailable(port, protocol, host));
     const sibling = () => siblingRegistry.reserve({ projectId: "app", instanceId: "sibling", invocationId: "sibling",
       profile: "default", requests: [{ name: "api", spec: { preferred: ports.orphan, exact: true } }] });
-    await expect(sibling()).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT", details: { instanceId: "orphan", action: expect.stringContaining("devfn ports gc") } });
+    await expect(sibling()).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT", details: { instanceId: "orphan", action: expect.stringContaining("devroll dev ports gc") } });
     // A lifecycle command of "running" holds its instance lock throughout.
     const recovered = await withFileLock(path.join(stateDir, "lifecycle-running.lock"), async () => await recoverOrphanedProxyRoutes(stateDir));
     expect(recovered).toEqual(["dead", "orphan"]);
@@ -267,7 +267,7 @@ for (const { kind, gated } of interruptions) {
       await abandon(stateDir, instanceId);
 
       const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
-      // An earlier `devfn ports` reconciles the expired lease on its occupied port.
+      // An earlier `devroll dev ports` reconciles the expired lease on its occupied port.
       await registry.reconcile();
       expect(await recoverOrphanedProxyRoutes(stateDir)).toEqual([]);
       await registry.gc();
@@ -299,7 +299,7 @@ it("recovers the routes of a ready lifecycle whose owner died after an earlier r
     const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
     await registry.reconcile();
     expect(await recoverOrphanedProxyRoutes(stateDir)).toEqual([]);
-    // The worktree's process dies with it; `devfn ports` and gc then collect its lease.
+    // The worktree's process dies with it; `devroll dev ports` and gc then collect its lease.
     await new ProcessSupervisor().stop(ready.processes[0]);
     await registry.reconcile();
     await registry.gc();

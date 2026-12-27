@@ -5,7 +5,8 @@ import path from "node:path";
 import tls from "node:tls";
 
 import { createPlan, domainAliases, resolveEndpointTemplates, resolveInstanceIdentity } from "../../core/index.js";
-import { processIdentityStatus, validateDevFnConfig, type ProcessIdentityStatus } from "../../config/index.js";
+import { validateDevFnConfig } from "../../config/index.js";
+import { processGroupStatus, processIdentityStatus, type ProcessIdentityStatus } from "../../processes/index.js";
 import { proxyListenerPorts, PUBLIC_ORIGIN_HEADER, PUBLIC_ORIGIN_PORT } from "../../proxy/index.js";
 import { CloudflareTunnelProvider, probePublicOrigin, readTunnelBindings, readTunnelState, type TunnelBinding } from "../../proxy/tunnel/index.js";
 
@@ -588,11 +589,13 @@ export async function restartConnector(host: LiveHost, bound: TunnelBinding, cwd
   const connector = (await readTunnelState(host.stateDir, bound.name)).connector;
   if (!connector) throw new Error(`binding ${bound.name} records no connector to restart`);
   const target = await url();
-  if (!await host.killRecorded(connector, true)) return { killed: connector.pid, signalled: false, downAfterKill: false, meanwhile: { outcome: "indeterminate", detail: "not probed" }, running: false, served: false };
-  for (let wait = 0; wait < 50 && alive(connector.pid); wait += 1) await host.wait(200);
+  if (!await host.killRecorded(connector, true)) return { killed: connector.pid, signalled: false, downAfterKill: false,
+    meanwhile: { outcome: "indeterminate", detail: `connector process ${connector.pid} was not signalled; its identity was stale, exited or unverified` }, running: false, served: false };
+  const gone = async () => ["exited", "identity-mismatch"].includes(await processGroupStatus(connector.pid, connector.birthSignature));
+  for (let wait = 0; wait < 50 && !await gone(); wait += 1) await host.wait(200);
   const stopped = (await host.must(cwd, ["tunnel", "status", bound.name])).tunnel as { connector?: string };
   // DevFn reports stopped only on death evidence; unverified or a missing answer is not down.
-  const downAfterKill = !alive(connector.pid) && stopped.connector === "stopped";
+  const downAfterKill = await gone() && stopped.connector === "stopped";
   const probe = async () => await host.publicOutcome(target, bound.provider, (answer) => answer.json?.marker === marker(cwd));
   let meanwhile = await probe();
   for (let attempt = 1; attempt < 6 && meanwhile.outcome === "indeterminate"; attempt += 1) { await host.wait(5_000); meanwhile = await probe(); }
@@ -717,10 +720,13 @@ export const INTERRUPTED = {
 
 const crash: LiveDriver = async (context, host) => await watchLifecycle(context, host, await sentinel(context, host), async () => {
   const cwd = await host.repository(context.scenario.id, "crash", hostFixture());
-  await start(context, host, cwd);
-  // The web process is recorded while DevFn reports its lifecycle ready, and signalled only while it still matches that record.
-  const target = await host.recordProcess((await host.seen(cwd, "web")).pid);
-  if (!await host.killRecorded(target, false)) context.expect("crash-detected", false, `web process ${String(target?.pid ?? "unrecorded")} not signalled: its identity was not verified`);
+  const receipt = await start(context, host, cwd);
+  // The start receipt binds the PID to its original birth identity. The
+  // fixture's seen file only reports a PID and cannot authorize a signal.
+  const target = Array.isArray(receipt.processes)
+    ? receipt.processes.find((item) => item?.name === "web" && Number.isSafeInteger(item.pid))
+    : undefined;
+  if (!await host.killRecorded(target, false)) context.expect("crash-detected", false, `web process ${String(target?.pid ?? "unrecorded")} not signalled: stale or unverified process identity`);
   await host.wait(500);
   // DevFn's detected crash: the ready lifecycle's process died, so its owner's status reads degraded (or failed).
   const status = await host.status(cwd);

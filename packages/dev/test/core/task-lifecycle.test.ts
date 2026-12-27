@@ -515,7 +515,7 @@ describe("finite setup tasks gate dependents (real local processes)", () => {
       await expect(env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir })).resolves.toMatchObject({ alreadyRunning: true });
       // An explicit rerun on a ready lifecycle names the replacement that runs it.
       await expect(env.orchestrator.up({ config: env.config, root: env.root, stateDir: env.stateDir, rerunTasks: ["migrate"] }))
-        .rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING", message: expect.stringContaining("devfn restart --rerun-task migrate") });
+        .rejects.toMatchObject({ code: "DEVFN_ALREADY_RUNNING", message: expect.stringContaining("devroll dev restart --rerun-task migrate") });
       expect(await env.runs()).toHaveLength(1);
     } finally { await env.cleanup(); }
   }, 60_000);

@@ -58,7 +58,7 @@ export function tunnelCapabilities(binding: TunnelBinding): TunnelCapabilities {
   }
   if (binding.ngrok.endpoints === "ephemeral") {
     gaps.push("Ephemeral URLs are assigned only after the connector starts and cannot satisfy pre-start references.",
-      "Every connector restart, including one for another worktree's publish or withdrawal on this binding, assigns new ephemeral URLs; devfn status and tunnel status report the current ones, and devfn up records them in the receipt. An endpoint the agent reassigns while it runs stops the connector, so its routes read as stopped until recovery relaunches it.",
+      "Every connector restart, including one for another worktree's publish or withdrawal on this binding, assigns new ephemeral URLs; devroll ps and devroll dev tunnel status report the current ones, and devroll up records them in the receipt. An endpoint the agent reassigns while it runs stops the connector, so its routes read as stopped until recovery relaunches it.",
       "Requests reach the application with the DevFn-internal origin name as Host, not the assigned public host.");
   }
   return { provider: "ngrok", urlTiming: urlTiming(binding), dns: "connector-only", gaps };
@@ -212,6 +212,13 @@ async function connectorStatus(paths: TunnelPaths, record: ConnectorRecord): Pro
   return agent === "exited" || agent === "identity-mismatch" ? status : "unverified";
 }
 
+async function unverifiedConnector(paths: TunnelPaths, record: ConnectorRecord): Promise<string> {
+  const { agent, status } = await recordedAgent(paths, record);
+  const staleAgent = status === "unverified" && agent ? ` Agent record (PID ${agent.pid}) is stale for signalling.` : "";
+  const condition = record.birthSignature ? "unverified" : "stale";
+  return `Tunnel connector record (PID ${record.pid}) is ${condition} for signalling.${staleAgent}`;
+}
+
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -231,7 +238,7 @@ async function stopOrphanAgent(paths: TunnelPaths, record: ConnectorRecord): Pro
   for (const signal of ["SIGTERM", "SIGKILL"] as const) {
     const current = await processIdentityStatus(agent.pid, agent.birthSignature, agent.startedAt);
     if (current === "exited" || current === "identity-mismatch") break;
-    if (current === "unverified") return `${label} may still run, but its identity cannot be verified`;
+    if (current === "unverified") return `${label} may still run, but its identity cannot be verified; the record is stale for signalling`;
     try { process.kill(agent.pid, signal); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") return `${label} could not be stopped (${message(error)})`; }
     for (const deadline = Date.now() + STOP_TIMEOUT_MS; Date.now() < deadline && await processIdentityStatus(agent.pid, agent.birthSignature, agent.startedAt) === "running";) await delay(50);
@@ -415,20 +422,26 @@ async function assertSoleConnector(ctx: Context, state: TunnelState): Promise<vo
   for (const record of [state.connector, ...state.retired]) {
     const status = record ? await connectorStatus(ctx.paths, record) : "exited";
     if (status === "unverified" || (status === "running" && record !== state.connector)) {
-      throw new TunnelError("DEVFN_TUNNEL_UNAVAILABLE", `A previous tunnel connector (PID ${record!.pid}) may still run; stop its process group before another connector starts.`);
+      const reason = status === "unverified" ? ` ${await unverifiedConnector(ctx.paths, record!)}` : "";
+      throw new TunnelError("DEVFN_TUNNEL_UNAVAILABLE", `A previous tunnel connector (PID ${record!.pid}) may still run; stop its process group before another connector starts.${reason}`);
     }
   }
 }
 
 /** Stop every retired connector; one that does not stop stays recorded. Configurations no recorded connector runs are removed. */
-async function stopRetired(ctx: Context, state: TunnelState): Promise<void> {
+async function stopRetired(ctx: Context, state: TunnelState): Promise<string[]> {
   const kept: ConnectorRecord[] = [];
-  for (const record of state.retired) if (await stopConnector(ctx.paths, record)) kept.push(record);
+  const errors: string[] = [];
+  for (const record of state.retired) {
+    const error = await stopConnector(ctx.paths, record);
+    if (error) { kept.push(record); errors.push(error); }
+  }
   if (kept.length !== state.retired.length) { state.retired = kept; await writeTunnelState(ctx.stateDir, state); }
   const paths = tunnelPaths(ctx.stateDir, ctx.binding.name);
   const records = [state.connector, ...state.retired].filter((item): item is ConnectorRecord => item !== undefined);
   const used = new Set(records.flatMap((item) => [path.basename(paths.config(item.configDigest)), ...(item.launchId ? [path.basename(paths.agent(item.launchId))] : [])]));
   for (const name of await readdir(paths.dir)) if (/^(connector-[a-f0-9]{64}\.yml|agent-[a-f0-9]{32}\.json)$/.test(name) && !used.has(name)) await rm(path.join(paths.dir, name), { force: true });
+  return errors;
 }
 
 /** Whether the recorded connector runs exactly the allowlist for hostnames; none runs for no hostnames. */
@@ -522,9 +535,10 @@ async function finishResidue(ctx: Context, state: TunnelState): Promise<string[]
     // An unverifiable connector stays recorded, so no other connector starts beside it.
     if (committed.length && status === "running") {
       await swapConnector(ctx, state, committed, undefined, true).catch((error: unknown) => { errors.push(`the running connector was kept for the other public routes (${message(error)})`); });
-    } else if (status !== "unverified") { state.retired.push(state.connector); delete state.connector; }
+    } else if (status === "unverified") errors.push(await unverifiedConnector(ctx.paths, state.connector));
+    else { state.retired.push(state.connector); delete state.connector; }
   }
-  await stopRetired(ctx, state);
+  errors.push(...await stopRetired(ctx, state));
   state.residue = state.residue.filter((item) => !residueDone(state, item));
   await writeTunnelState(ctx.stateDir, state);
   return errors;

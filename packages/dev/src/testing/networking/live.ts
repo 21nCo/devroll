@@ -8,10 +8,11 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { defaultStateDir, matchesProcessIdentity, processBirthSignature } from "../../config/index.js";
+import { defaultStateDir } from "../../config/index.js";
 import { resolveInstanceIdentity } from "../../core/index.js";
-import { parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, type PersistedProxyRoute } from "../../ports/index.js";
-import { proxyListenerPorts, PUBLIC_ORIGIN_HEADER, readRegisteredDomains, readSupervisorRecord } from "../../proxy/index.js";
+import { parsePersistedProxyRoutes, parseProxyOwner, type PersistedProxyRoute } from "../../ports/index.js";
+import { matchesProcessIdentity, processBirthSignature, processGroupStatus, processIdentityStatus, type ProcessIdentityStatus } from "../../processes/index.js";
+import { proxyListenerPorts, PROXY_SUPERVISOR_FILE, PUBLIC_ORIGIN_HEADER, readRegisteredDomains, readSupervisorRecord } from "../../proxy/index.js";
 import { readRelayService } from "../../proxy/oauth-relay/index.js";
 import { caddyInternalRoot, CloudflareTunnelProvider, ngrokMarker, ownershipMarker, readTunnelBindings, readTunnelState, tunnelCapabilities, type TunnelBinding } from "../../proxy/tunnel/index.js";
 
@@ -60,6 +61,10 @@ export function failedWith(result: CliResult | undefined, codes: readonly string
 
 /** A process the run observed as its own, with the birth identity read while it was known to be that process. */
 export interface RecordedProcess { pid: number; birthSignature: string; startedAt: string }
+type ProcessOwner = { pid: number; birthSignature?: string | undefined };
+type SignalResult = ProcessIdentityStatus | "signalled";
+
+const validPid = (pid: number): boolean => Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid;
 export interface Answer { status: number; body: string; headers: http.IncomingHttpHeaders; json?: Record<string, any> }
 
 /**
@@ -336,6 +341,8 @@ export class LiveHost {
   public readonly readBack: ProviderReadBack;
 
   private readonly stop = new AbortController();
+  /** A stale owner PID must not be adopted by the later cwd-based sweep. */
+  private readonly refusedProcesses = new Set<number>();
   /** Compose containers and networks of the run's own owners that a read-back found; reaped only after that read-back was recorded. */
   private readonly composeLeft = new Set<string>();
   /** The relay and connector processes, and the binding, a resource had when its removal began; its read-back confirms them gone. */
@@ -454,6 +461,32 @@ export class LiveHost {
     return birthSignature ? { pid, birthSignature, startedAt: new Date().toISOString() } : undefined;
   }
 
+  private async groupLeader(pid: number): Promise<boolean> {
+    if (!validPid(pid) || process.platform === "win32") return false;
+    const result = await this.exec("ps", ["-o", "pgid=", "-p", String(pid)], { timeoutMs: 2_000 });
+    return result.code === 0 && result.stdout.trim() === String(pid);
+  }
+
+  private async signalRecorded(recorded: ProcessOwner, signal: "SIGTERM" | "SIGKILL", group: boolean): Promise<SignalResult> {
+    const { pid, birthSignature } = recorded;
+    if (!validPid(pid) || typeof birthSignature !== "string" || !birthSignature) return "unverified";
+    // A timestamp cannot substitute for an exact birth signature when signalling.
+    if (group) {
+      const status = await processIdentityStatus(pid, birthSignature);
+      if (status !== "running") return status;
+      group = await this.groupLeader(pid);
+    }
+    for (const target of group ? [-pid, pid] : [pid]) {
+      const status = await processIdentityStatus(pid, birthSignature);
+      if (status !== "running") return status;
+      try { process.kill(target, signal); return "signalled"; }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") return "unverified";
+      }
+    }
+    return await processIdentityStatus(pid, birthSignature);
+  }
+
   /** Whether a recorded process still runs with its recorded birth identity; an exited, reused or unverifiable PID does not. */
   public async stillRecorded(recorded: RecordedProcess | undefined): Promise<boolean> {
     return recorded !== undefined && await matchesProcessIdentity(recorded.pid, recorded.birthSignature, recorded.startedAt);
@@ -464,12 +497,11 @@ export class LiveHost {
    * its current identity verifiably matches the record: an exited, reused or
    * unverifiable PID is never signalled. True when the signal was sent.
    */
-  public async killRecorded(recorded: RecordedProcess | undefined, group: boolean): Promise<boolean> {
-    if (!recorded || !await this.stillRecorded(recorded)) return false;
-    for (const target of group ? [-recorded.pid, recorded.pid] : [recorded.pid]) {
-      try { process.kill(target, "SIGKILL"); return true; } catch { /* the group is gone; try the leader */ }
-    }
-    return false;
+  public async killRecorded(recorded: ProcessOwner | undefined, group: boolean): Promise<boolean> {
+    if (!recorded) return false;
+    const result = await this.signalRecorded(recorded, "SIGKILL", group);
+    if (result !== "signalled" && result !== "exited") this.refusedProcesses.add(recorded.pid);
+    return result === "signalled";
   }
 
   /** devfn command that must succeed; its JSON result. */
@@ -773,24 +805,52 @@ export class LiveHost {
 
   /** Whether the Caddy DevFn started from the run state directory may still run. */
   public async proxyRunning(): Promise<boolean> {
-    const owner = await readFile(path.join(this.stateDir, "proxy-owner.json"), "utf8").then(parseProxyOwner, (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return undefined; throw error; });
-    return owner !== undefined && ["active", "unverified"].includes(await proxyOwnerStatus(owner));
+    const supervisor = await this.proxySupervisor();
+    const owner = await this.proxyOwner();
+    return (supervisor !== undefined && await this.processStillPresent(supervisor, false))
+      || (owner !== undefined && await this.processStillPresent(owner, true));
   }
 
-  /** Stop the run's own DevFn Caddy, verified by its recorded identity; DevFn keeps it running between lifecycles. */
-  private async stopProxy(): Promise<void> {
-    // The supervisor goes first, so it cannot start Caddy again once it stops.
+  private async proxyOwner() {
+    return await readFile(path.join(this.stateDir, "proxy-owner.json"), "utf8").then(parseProxyOwner, (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+  }
+
+  private async proxySupervisor() {
     const supervisor = await readSupervisorRecord(this.stateDir);
-    if (supervisor && await matchesProcessIdentity(supervisor.pid, supervisor.birthSignature, supervisor.startedAt)) {
-      try { process.kill(supervisor.pid, "SIGTERM"); } catch { /* already exited */ }
-      // A restart already under way finishes first (lock wait plus Caddy start), so Caddy is read only after the supervisor is gone.
-      for (let wait = 0; wait < 600 && await matchesProcessIdentity(supervisor.pid, supervisor.birthSignature, supervisor.startedAt); wait += 1) await new Promise((resolve) => setTimeout(resolve, 100));
-      if (await matchesProcessIdentity(supervisor.pid, supervisor.birthSignature, supervisor.startedAt)) throw new Error(`The DevFn Caddy supervisor (pid ${supervisor.pid}) did not exit after SIGTERM.`);
+    if (supervisor) return supervisor;
+    try { await lstat(path.join(this.stateDir, PROXY_SUPERVISOR_FILE)); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
     }
-    const owner = await readFile(path.join(this.stateDir, "proxy-owner.json"), "utf8").then(parseProxyOwner, () => undefined);
-    if (!owner || await proxyOwnerStatus(owner) !== "active") return;
-    try { process.kill(-owner.pid, "SIGTERM"); } catch { process.kill(owner.pid, "SIGTERM"); }
-    for (let wait = 0; wait < 50 && await proxyOwnerStatus(owner) === "active"; wait += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+    throw new Error("The DevFn Caddy supervisor record is unreadable.");
+  }
+
+  private async processStillPresent(owner: ProcessOwner, group: boolean): Promise<boolean> {
+    if (!validPid(owner.pid)) return true;
+    const status = group ? await processGroupStatus(owner.pid, owner.birthSignature) : await processIdentityStatus(owner.pid, owner.birthSignature);
+    return status !== "exited" && status !== "identity-mismatch";
+  }
+
+  private async stopProxyProcess(owner: ProcessOwner, label: string, group: boolean, waits: number): Promise<void> {
+    const result = await this.signalRecorded(owner, "SIGTERM", group);
+    if (result === "identity-mismatch" || result === "unverified" || result === "running") {
+      this.refusedProcesses.add(owner.pid);
+      throw new Error(`Stale or unverified ${label} record (pid ${owner.pid}); process not signalled.`);
+    }
+    for (let wait = 0; wait < waits && await this.processStillPresent(owner, group); wait += 1) await delay(100);
+    if (await this.processStillPresent(owner, group)) throw new Error(`${label} (pid ${owner.pid}) termination could not be confirmed.`);
+  }
+
+  /** Stop the supervisor first so it cannot restart Caddy during cleanup. */
+  private async stopProxy(): Promise<void> {
+    const supervisor = await this.proxySupervisor();
+    if (supervisor) await this.stopProxyProcess(supervisor, "DevFn Caddy supervisor", false, 600);
+    const owner = await this.proxyOwner();
+    if (owner) await this.stopProxyProcess(owner, "DevFn Caddy", true, 50);
   }
 
   /**
@@ -842,18 +902,45 @@ export class LiveHost {
       // Linux lsof marks a removed working directory with a " (deleted)" suffix.
       const name = line.slice(1).replace(/ \(deleted\)$/, "");
       if (line.startsWith("p")) pid = Number(line.slice(1));
-      else if (line.startsWith("n") && (name === dir || name.startsWith(`${dir}${path.sep}`)) && pid !== process.pid && !shared.has(pid) && !shared.has(groups.get(pid) ?? -1)) pids.add(pid);
+      else if (line.startsWith("n") && (name === dir || name.startsWith(`${dir}${path.sep}`)) && validPid(pid) && !shared.has(pid) && !shared.has(groups.get(pid) ?? -1)) pids.add(pid);
     }
     return [...pids];
   }
 
   /** Terminate, then kill, the processes left in dir outside shared groups. */
   public async reap(dir: string, shared: ReadonlySet<number>): Promise<void> {
+    const relative = path.relative(this.options.root, dir);
+    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error("Cannot reap outside the qualification run root.");
+    // Shared resources have their own stop path. Confirm their records are
+    // readable before discovering candidates by directory.
+    const excluded = new Set([...shared, ...this.refusedProcesses]);
+    const supervisor = await this.proxySupervisor();
+    const owner = await this.proxyOwner();
+    if (supervisor) excluded.add(supervisor.pid);
+    if (owner) excluded.add(owner.pid);
+    for (const item of this.removed.values()) for (const pid of item.pids) excluded.add(pid);
+    const pids = await this.processesIn(dir, excluded);
+    const records = await Promise.all(pids.map(async (pid) => ({ pid, birthSignature: (await this.recordProcess(pid))?.birthSignature })));
     for (const signal of ["SIGTERM", "SIGKILL"] as const) {
-      const pids = await this.processesIn(dir, shared);
-      if (!pids.length) return;
-      for (const pid of pids) { try { process.kill(pid, signal); } catch { /* already gone */ } }
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      if (!records.length) break;
+      // Confirm cwd after recording identities. Escalation uses the same
+      // records even if the listing now shows another process at the PID.
+      const present = new Set(await this.processesIn(dir, excluded));
+      let signalled = false;
+      for (const record of records) {
+        if (!present.has(record.pid)) continue;
+        const result = await this.signalRecorded(record, signal, false);
+        if (result === "signalled") signalled = true;
+        if (result === "identity-mismatch" || result === "unverified") this.refusedProcesses.add(record.pid);
+      }
+      for (const pid of this.refusedProcesses) excluded.add(pid);
+      if (signalled) await delay(2_000);
+    }
+    const remaining = await this.processesIn(dir, shared);
+    if (remaining.length) {
+      const stale = remaining.filter((pid) => this.refusedProcesses.has(pid));
+      const detail = stale.length ? ` Stale or unverified process records for PIDs ${stale.join(", ")}.` : "";
+      throw new Error(`Termination unconfirmed for processes ${remaining.join(", ")} in the qualification run directory.${detail}`);
     }
   }
 

@@ -141,7 +141,7 @@ export async function readClaims(root: string): Promise<Map<string, { claim: Out
     if (text === undefined) continue;
     const claim = parseClaim(text, instanceId);
     if (!claim) {
-      throw new DevFnError("DEVFN_RUNTIME_INVALID", `Environment-output claim ${path.join(directory, name)} is malformed, so DevFn cannot tell which files instance ${instanceId} owns; stop that runtime with devfn down, then remove the file.`,
+      throw new DevFnError("DEVFN_RUNTIME_INVALID", `Environment-output claim ${path.join(directory, name)} is malformed, so DevFn cannot tell which files instance ${instanceId} owns; stop that runtime with devroll down, then remove the file.`,
         { instanceId, claim: path.join(directory, name) });
     }
     claims.set(instanceId, { claim, text });
@@ -247,7 +247,7 @@ export async function taskAttribution(config: DevFnConfig, root: string, claims:
 }
 
 /** What an earlier release made for an instance whose receipt has no claim (its runtime directory's parents): the provenance every first claim of it starts from. */ const madeByRelease = (receipt: LifecycleReceipt | undefined, claim: OutputClaim | undefined): string[] => receipt && !claim ? [path.dirname(receipt.runtimeDir), path.dirname(path.dirname(receipt.runtimeDir))] : [];
-/** The trust state @devfn/config writes in a state directory: its record, the record's temp files and its lock. */
+/** Manifest trust state: the record, its temporary files and its lock. */
 const TRUST_STATE = /^trust\.(?:json(?:\..+\.tmp)?|lock)$/;
 
 /** A union of path lists, in first-seen order. */
@@ -485,7 +485,7 @@ const aliasRefusal = async (config: DevFnConfig, root: string, runtime: string, 
 /**
  * How to stop the owner of a receipt. A receipt this manifest cannot select
  * (another project ID, or a runtime name that does not derive its instance)
- * is named with what it records, since devfn down cannot reach it.
+ * is named with what it records, since devroll down cannot reach it.
  */
 async function ownerRemedy(config: DevFnConfig, root: string, instanceId: string, entry: { receipt: LifecycleReceipt; file: string } | undefined, runtime: string): Promise<string> {
   const flag = runtime === DEFAULT_RUNTIME ? "" : ` --runtime ${runtime}`;
@@ -493,8 +493,8 @@ async function ownerRemedy(config: DevFnConfig, root: string, instanceId: string
   const projectId = String(entry.receipt.projectId);
   const reachable = projectId === config.project.id &&
     await resolveInstanceIdentity(config.project.id, root, runtime).then((identity) => identity.instanceId === instanceId, () => false);
-  if (reachable) return `stop it with devfn down${flag} first`;
-  return `its receipt ${entry.file} records project ${JSON.stringify(projectId.slice(0, 64))} and runtime ${JSON.stringify(runtime.slice(0, 64))}, which this manifest cannot select; set project.id back to ${JSON.stringify(projectId.slice(0, 64))} and run devfn down${flag}, or, once nothing that receipt lists runs, remove it`;
+  if (reachable) return `stop it with devroll down${flag} first`;
+  return `its receipt ${entry.file} records project ${JSON.stringify(projectId.slice(0, 64))} and runtime ${JSON.stringify(runtime.slice(0, 64))}, which this manifest cannot select; set project.id back to ${JSON.stringify(projectId.slice(0, 64))} and run devroll down${flag}, or, once nothing that receipt lists runs, remove it`;
 }
 
 /**

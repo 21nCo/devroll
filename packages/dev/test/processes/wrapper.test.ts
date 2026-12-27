@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import ts from "typescript";
@@ -13,16 +13,17 @@ let dir: string;
 beforeAll(async () => {
   dir = await mkdtemp(path.join(tmpdir(), "devfn-wrapper-"));
   await writeFile(path.join(dir, "package.json"), '{ "type": "module" }');
-  for (const name of ["wrapper", "redaction"]) {
-    const source = await readFile(new URL(`../../src/processes/${name}.ts`, import.meta.url), "utf8");
+  await Promise.all(["config", "processes"].map((name) => mkdir(path.join(dir, name))));
+  for (const module of ["processes/wrapper", "processes/redaction", "processes/group", "processes/identity", "processes/types", "config/process-identity"]) {
+    const source = await readFile(new URL(`../../src/${module}.ts`, import.meta.url), "utf8");
     const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
-    await writeFile(path.join(dir, `${name}.js`), outputText);
+    await writeFile(path.join(dir, `${module}.js`), outputText);
   }
 });
 afterAll(async () => { await rm(dir, { recursive: true, force: true }); });
 
 async function runWrapped(script: string, environment: NodeJS.ProcessEnv): Promise<{ code: number | null; output: string }> {
-  const child = spawn(process.execPath, [path.join(dir, "wrapper.js")], {
+  const child = spawn(process.execPath, [path.join(dir, "processes", "wrapper.js")], {
     env: { ...process.env, ...environment, DEVFN_WRAPPED_COMMAND: JSON.stringify([process.execPath, "-e", script]), DEVFN_WRAPPER_DRAIN_MS: "500" },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });

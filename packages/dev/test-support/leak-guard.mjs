@@ -1767,7 +1767,7 @@ function recordedLocks(root) {
 
 /**
  * The locks, and released locks not yet removed (`<lock>.released.<token>`, as withFileLock in
- * @devfn/ports leaves one when killed between moving and removing it), that a process of this run
+ * @devroll/dev/ports leaves one when killed between moving and removing it), that a process of this run
  * holds: the owner record names a process that named that lock in this run and took it after
  * doing so. Anything else, such as a lock of another run or of a process that is still running
  * elsewhere, is not this run's.
@@ -1818,7 +1818,7 @@ function runningPids() {
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /**
- * withFileLock's takeover marker prefix for an owner record. @devfn/ports src/lock.ts
+ * withFileLock's takeover marker prefix for an owner record. packages/dev/src/ports/lock.ts
  * (recoverLock) is the source of truth for this format: a waiter taking over a dead holder's lock
  * links `owner.takeover.<first 32 hex digits of the record's SHA-256>.<generation>`, and links
  * generation n+1 only once the taker of n is dead, so only the newest taker of a record may be live.
@@ -1826,7 +1826,7 @@ const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
 const takeoverPrefix = (record) => `owner.takeover.${createHash("sha256").update(record).digest("hex").slice(0, 32)}.`;
 
 /**
- * A process's birth signature exactly as processBirthSignature (@devfn/config) reads it, so
+ * A process's birth signature exactly as processBirthSignature (@devroll/dev/processes) reads it, so
  * withFileLock can tell a reused process ID from the process that wrote a record. Undefined
  * when it cannot be read.
  */
@@ -1851,7 +1851,7 @@ function birthSignature(pid) {
 function takerDead(marker) {
   let owner;
   try { owner = JSON.parse(readFileSync(marker, "utf8")); } catch { return false; }
-  // Only a record withFileLock itself accepts (parseOwnerRecord in @devfn/ports src/lock.ts) can show its taker dead.
+  // Only a record withFileLock itself accepts (parseOwnerRecord in src/ports/lock.ts) can show its taker dead.
   if (typeof owner !== "object" || owner === null || Array.isArray(owner) || typeof owner.token !== "string" || owner.token === "") return false;
   if (!Number.isSafeInteger(owner.pid) || owner.pid <= 0 || typeof owner.createdAt !== "string" || Number.isNaN(Date.parse(owner.createdAt))) return false;
   if (owner.birthSignature !== undefined && typeof owner.birthSignature !== "string") return false;

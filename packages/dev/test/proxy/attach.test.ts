@@ -12,7 +12,7 @@ import { CaddyProxyController, type ProxyRoute } from "../../src/proxy/index.js"
 import { attach, AttachError, listAttachedNames, reclaimDeadAttaches, validateAttachName, validateAttachTarget } from "../../src/proxy/attach.js";
 import { cleanups, createProxyFixture, requestThroughProxy, spawnSleeper, startUpstreamServer, tempDir } from "./attach-fixture.js";
 
-describe("@devfn/proxy/attach", () => {
+describe("@devroll/dev/proxy/attach", () => {
   it("routes https://demo.localhost:<httpsPort> through the fixture proxy to the upstream and cleans up on release()", async () => {
     const fixture = await createProxyFixture("demo.localhost");
     const upstream = await startUpstreamServer("hello-attach");
@@ -569,7 +569,7 @@ describe("@devfn/proxy/attach", () => {
     expect(await reclaimDeadAttaches(fixture.stateDir)).toEqual([]);
     expect((await controller.routes()).map((item) => item.instanceId).sort()).toEqual(["attach-plain", "attach-service"]);
     // Nothing recorded the plain route's lifecycle, so its name counts as held.
-    await expect(attach({ name: "plain", port: upstream.port, stateDir: fixture.stateDir })).rejects.toMatchObject({ code: "DEVFN_LOCAL_NAME_HELD", message: expect.stringContaining("devfn ports gc") });
+    await expect(attach({ name: "plain", port: upstream.port, stateDir: fixture.stateDir })).rejects.toMatchObject({ code: "DEVFN_LOCAL_NAME_HELD", message: expect.stringContaining("devroll dev ports gc") });
     expect((await controller.routes()).map((item) => item.instanceId).sort()).toEqual(["attach-plain", "attach-service"]);
   });
 

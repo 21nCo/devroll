@@ -32,8 +32,9 @@ import { writePrivateJson } from "./state.js";
  * new URLs back, instead of the old URL being reported as current.
  */
 let agent: ChildProcess | undefined;
+const live = (child: ChildProcess) => child.pid !== undefined && child.exitCode === null && child.signalCode === null;
 // Synchronous, so it holds for every exit: fatal error, signal timeout or the agent's own exit (then a no-op).
-process.on("exit", () => { agent?.kill("SIGKILL"); });
+process.on("exit", () => { if (agent && live(agent)) agent.kill("SIGKILL"); });
 const fatal = (error: unknown) => {
   process.stderr.write(`DevFn ngrok connector failed: ${error instanceof Error ? error.message : String(error)}\n`);
   process.exit(1);
@@ -96,10 +97,10 @@ async function main(): Promise<void> {
   child.once("exit", (code) => { void rm(identityFile, { force: true }).finally(() => exit(code === 0 ? 0 : 1)); });
   // Until it is recorded the gate stays closed: failing here exits the connector, and the agent with it, before ngrok runs.
   const birthSignature = child.pid ? await startedProcessBirthSignature(child.pid) : undefined;
-  if (!child.pid || !birthSignature) throw new Error("The ngrok agent's process identity could not be read.");
+  if (!child.pid || !birthSignature || !live(child)) throw new Error("The ngrok agent's process identity could not be read.");
   await writePrivateJson(identityFile, { version: 1, pid: child.pid, birthSignature, startedAt: new Date().toISOString(), configFile: path.basename(configFile) });
   child.stdin?.end("start\n");
-  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.once(signal, () => { child.kill("SIGTERM"); setTimeout(() => exit(0), 2_000).unref(); });
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.once(signal, () => { if (live(child)) child.kill("SIGTERM"); setTimeout(() => exit(0), 2_000).unref(); });
 }
 
 main().catch(fatal);

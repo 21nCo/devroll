@@ -10,7 +10,7 @@ import { lookup } from "node:dns/promises";
 import { promisify } from "node:util";
 
 import { bindProbe, clientHttpsPort, connectionRefused, defaultProxySettings, effectiveProxySettings, forwardTargetPortFor, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, proxySettingsConflict, requestedProxySettings, sameProxySettings, scanListenerState, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type ProxyOwner, type ProxySettings } from "../ports/index.js";
-import { matchesProcessIdentity, processBirthSignature, processGroupStatus } from "../processes/index.js";
+import { matchesProcessIdentity, processGroupStatus, startedProcessBirthSignature, stopProcessGroup } from "../processes/index.js";
 import { domainContains, DomainError, ipv6LoopbackAvailable, readRegisteredDomains, verifyCertificate, verifyLocalDns } from "./domains.js";
 import { currentProxyBuild, describeProtocolMismatch, unsupportedProxy, type ProxyBuild } from "./bundled/compat.js";
 import { findCaddy } from "./bundled/provision.js";
@@ -1030,21 +1030,23 @@ export class CaddyProxyController implements SupervisorController {
         });
         const deadline = Date.now() + 10_000;
         let ready = false;
-        let birthSignature: string | undefined;
-        for (let attempt = 0; child.pid && attempt < 10 && !birthSignature; attempt += 1) {
-          birthSignature = await processBirthSignature(child.pid);
-          if (!birthSignature) await new Promise((resolve) => setTimeout(resolve, 20));
-        }
+        const childRunning = () => child.exitCode === null && child.signalCode === null;
+        const birth = child.pid && childRunning() ? await startedProcessBirthSignature(child.pid) : undefined;
+        const birthSignature = childRunning() ? birth : undefined;
         // A failed start returns only after this Caddy exited, so no listener
         // it may still hold (including HTTP/3 UDP) outlives the claim that the
         // caller releases next. Exit is observed on the child itself.
         const stopSpawnedChild = async (): Promise<boolean> => {
           if (!child.pid) return true;
+          if (birthSignature) {
+            return await stopProcessGroup({ pid: child.pid, birthSignature }, "Caddy", 5_000).then(() => true, () => false);
+          }
+          // No owner was recorded. Only this launch's still-live child
+          // handle can be used, including on the harder attempt.
           for (const [signal, waitMs] of [["SIGTERM", 5_000], ["SIGKILL", 2_000]] as const) {
+            if (!childRunning()) return true;
             try {
-              if (child.exitCode !== null || child.signalCode !== null) return true;
-              if (birthSignature && await matchesProcessIdentity(child.pid, birthSignature)) process.kill(process.platform === "win32" ? child.pid : -child.pid, signal);
-              else child.kill(signal);
+              child.kill(signal);
             } catch { /* already exited */ }
             let timer: NodeJS.Timeout | undefined;
             const exited = await Promise.race([childExited, new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), waitMs); })]);
@@ -1091,7 +1093,7 @@ export class CaddyProxyController implements SupervisorController {
           await discardJournal();
           const privileged = proxyListenerPortsFor(next.routes, settings).filter((port) => port < 1024);
           throw new ProxyError("DEVFN_PROXY_RELOAD_FAILED", `Unable to start the DevFn-owned Caddy proxy and confirm its listeners.${process.platform === "linux" && privileged.length
-            ? ` Binding ports ${privileged.join(" and ")} needs net.ipv4.ip_unprivileged_port_start at or below ${Math.min(...privileged)} or cap_net_bind_service on the Caddy binary; devfn setup can give it to DevFn's own copy.`
+            ? ` Binding ports ${privileged.join(" and ")} needs net.ipv4.ip_unprivileged_port_start at or below ${Math.min(...privileged)} or cap_net_bind_service on the Caddy binary; devroll dev setup can give it to DevFn's own copy.`
             : process.platform === "darwin" && privileged.length
               ? ` macOS does not let an unprivileged process bind loopback ports ${privileged.join(" and ")}; choose ports of 1024 or above with ${HTTP_PORT_ENV} and ${HTTPS_PORT_ENV}.` : ""}`);
         }

@@ -112,15 +112,15 @@ describe("first-run setup on macOS", () => {
     await serve({ hostname: "app.example.test", exposure: "public", publicDomain: "example.test" });
     expect(await ensure()).toEqual({ ready: true }); // A tunnel's origin is never served on 443.
     await serve({ hostname: "other.localhost" });
-    expect(await ensure()).toEqual({ ready: false, reason: "Port 443 does not reach DevFn's proxy. To set the forward up again, run: npx @devfn/cli forward-443 install" });
+    expect(await ensure()).toEqual({ ready: false, reason: "Port 443 does not reach DevFn's proxy. To set the forward up again, run: devroll dev forward-443 install" });
     expect(await setUpPlainNames({ interactive: true, ...options })).toEqual({ ready: true });
     expect(questions[1]).toMatch(/1\. Forward port 443/);
     expect(questions[1]).not.toContain("2. ");
   });
 
-  it("keeps a decline until devfn setup asks again", async () => {
+  it("keeps a decline until devroll dev setup asks again", async () => {
     const { ensure, questions, ran, record, options } = await createMachine("darwin", { answers: [false, true] });
-    const declined = { ready: false, reason: expect.stringContaining("npx @devfn/cli setup") };
+    const declined = { ready: false, reason: expect.stringContaining("devroll dev setup") };
     expect(await ensure()).toMatchObject(declined);
     expect(await ensure()).toMatchObject(declined);
     expect(questions).toHaveLength(1);

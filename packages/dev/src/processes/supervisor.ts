@@ -178,7 +178,7 @@ export class ProcessSupervisor {
       managed.readyAt = new Date().toISOString();
       return managed;
     } catch (error) {
-      await stopProcessGroup(managed, managed.name, input.spec.shutdownTimeoutMs ?? 10_000, { ownGroup: { leaderUnreaped: () => !exited() } }).catch(() => undefined);
+      await stopProcessGroup(managed, managed.name, input.spec.shutdownTimeoutMs ?? 10_000).catch(() => undefined);
       throw error;
     }
   }
@@ -205,7 +205,7 @@ export class ProcessSupervisor {
     // Once stopped, or past stopping, the wrapper no longer holds the caller's event loop open.
     // A stop failure never hides the command's own outcome; the caller reports both.
     const stop = async (): Promise<string | undefined> => {
-      try { await stopProcessGroup(managed, managed.name, input.shutdownTimeoutMs ?? 10_000, { ownGroup: { leaderUnreaped: () => !exited() } }); return undefined; }
+      try { await stopProcessGroup(managed, managed.name, input.shutdownTimeoutMs ?? 10_000); return undefined; }
       catch (error) { return errorMessage(error); }
       finally { child.unref(); }
     };
@@ -288,9 +288,12 @@ export class ProcessSupervisor {
     if (!child.pid) throw new ProcessError("DEVFN_PROCESS_START_FAILED", `Process ${input.name} did not receive a PID.`);
     child.unref();
     const birthSignature = await startedProcessBirthSignature(child.pid);
-    if (!birthSignature) {
+    if (!birthSignature || exited()) {
       if (child.connected) child.disconnect();
-      try { if (process.platform !== "win32") process.kill(-child.pid, "SIGTERM"); else child.kill(); } catch { /* process may already have exited */ }
+      // The gate never opened, so only the live launcher can need stopping.
+      if (!exited() && child.exitCode === null && child.signalCode === null) {
+        try { child.kill("SIGTERM"); } catch { /* process may already have exited */ }
+      }
       throw new ProcessError("DEVFN_PROCESS_START_FAILED", `Could not establish a birth identity for ${input.name}; refusing unmanaged supervision.`);
     }
     const managed: ManagedProcess = {

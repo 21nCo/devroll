@@ -45,10 +45,10 @@ export interface OAuthRelayStatus {
 
 const defaultCommand = (): string[] => [process.execPath, fileURLToPath(new URL("./serve.js", import.meta.url))];
 
-type ProcessIdentity = { pid: number; birthSignature?: string; recordedAt?: string };
+type ProcessIdentity = { pid: number; birthSignature?: string; recordedAt?: string; startedAt?: string };
 // The relay leads its own process group, and anything left in that group may
 // still serve its port, so a relay counts as gone only when its whole group is.
-const groupStatus = async (identity: ProcessIdentity) => await processGroupStatus(identity.pid, identity.birthSignature, identity.recordedAt);
+const groupStatus = async (identity: ProcessIdentity) => await processGroupStatus(identity.pid, identity.birthSignature, identity.recordedAt ?? identity.startedAt);
 const mayRun = (status: string) => status === "running" || status === "unverified";
 
 const registryOf = (stateDir: string) => new FilePortRegistry(path.join(stateDir, "registry.json"));
@@ -92,13 +92,13 @@ async function serviceStatus(stateDir: string, proxy: Pick<OAuthRelayProxy, "ins
 
 /**
  * Stop a relay's process group through its verified leader, as DevFn stops
- * every lifecycle group: members that outlive the leader are forced, and a
- * group without a verified leader is never signalled. Returns why it may
+ * every lifecycle group, verifying any surviving member before forcing it.
+ * A group without a verified leader is never signalled. Returns why it may
  * still run, or undefined once nothing of the group remains.
  */
 async function stopRelayProcess(identity: ProcessIdentity): Promise<string | undefined> {
   try {
-    await stopProcessGroup({ pid: identity.pid, birthSignature: identity.birthSignature, startedAt: identity.recordedAt }, "The DevFn OAuth relay", 5_000);
+    await stopProcessGroup({ pid: identity.pid, birthSignature: identity.birthSignature, startedAt: identity.recordedAt ?? identity.startedAt }, "The DevFn OAuth relay", 5_000);
     return undefined;
   } catch (error) {
     if (error instanceof ProcessError) return error.message;
@@ -107,6 +107,12 @@ async function stopRelayProcess(identity: ProcessIdentity): Promise<string | und
 }
 
 interface LaunchedRelay { pid: number; birthSignature: string; port: number; commit: () => void; abandon: () => void }
+
+class UnstoppedRelayLaunch extends OAuthRelayError {
+  constructor(readonly owner: ProcessIdentity, reason: string) {
+    super("DEVFN_OAUTH_RELAY_UNAVAILABLE", `The OAuth relay (PID ${owner.pid}) did not start and its stop could not be confirmed: ${reason}. Run devroll dev oauth-relay stop.`);
+  }
+}
 
 /**
  * Launch a relay process and wait for its listener. The relay keeps running
@@ -117,6 +123,8 @@ interface LaunchedRelay { pid: number; birthSignature: string; port: number; com
 async function launch(command: readonly string[], config: { stateDir: string; origin: string; port: number }): Promise<LaunchedRelay> {
   const nonce = randomBytes(16).toString("hex");
   const child = spawn(command[0], command.slice(1), { detached: process.platform !== "win32", stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+  const childRunning = () => child.exitCode === null && child.signalCode === null;
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
   child.stdin.once("error", () => undefined);
   child.stdin.write(`${JSON.stringify({ ...config, nonce })}\n`);
   let output = "";
@@ -135,11 +143,28 @@ async function launch(command: readonly string[], config: { stateDir: string; or
     child.once("error", () => { clearTimeout(timer); resolve(undefined); });
   });
   child.stdout.destroy();
-  const birthSignature = child.pid ? await processBirthSignature(child.pid) : undefined;
-  if (!ready || !child.pid || !birthSignature) {
+  const birth = child.pid && childRunning() ? await processBirthSignature(child.pid) : undefined;
+  const birthSignature = childRunning() ? birth : undefined;
+  if (!ready || !child.pid || !birthSignature || !childRunning()) {
     child.stdin.destroy();
-    if (child.pid && child.exitCode === null) {
-      try { process.kill(process.platform === "win32" ? child.pid : -child.pid, "SIGKILL"); } catch { /* exited */ }
+    if (child.pid) {
+      const owner = { pid: child.pid, ...(birthSignature ? { birthSignature } : {}), recordedAt: new Date().toISOString() };
+      if (birthSignature) {
+        const running = await stopRelayProcess(owner);
+        if (running) { child.unref(); throw new UnstoppedRelayLaunch(owner, running); }
+      } else {
+        // With no birth identity only the original child handle can be used.
+        if (childRunning()) {
+          try { child.kill("SIGKILL"); } catch { /* check exit below */ }
+          let timer: NodeJS.Timeout | undefined;
+          await Promise.race([exited, new Promise<void>((resolve) => { timer = setTimeout(resolve, 2_000); })]);
+          clearTimeout(timer);
+        }
+        if (await groupStatus(owner) !== "exited") {
+          child.unref();
+          throw new UnstoppedRelayLaunch(owner, "its process group is unverified");
+        }
+      }
     }
     throw new OAuthRelayError("DEVFN_OAUTH_RELAY_UNAVAILABLE", "The DevFn OAuth relay process did not start.");
   }
@@ -153,7 +178,7 @@ const relayRoutes = (state: RouteState) => [...state.committed, ...(state.pendin
 /** Whether a relay route reaches exactly the recorded relay: its hostname, its port and its process. */
 const routeServes = (route: ProxyRoute, service: OAuthRelayService) => route.id === OAUTH_RELAY_ROUTE_ID && route.hostname === service.hostname &&
   route.targetHost === "127.0.0.1" && route.targetPort === service.port &&
-  route.serviceProcess?.pid === service.pid && route.serviceProcess.birthSignature === service.birthSignature;
+  service.birthSignature !== undefined && route.serviceProcess?.pid === service.pid && route.serviceProcess.birthSignature === service.birthSignature;
 
 /**
  * Remove every relay route and confirm that neither committed nor pending
@@ -192,6 +217,7 @@ async function reconcileRelayRoute(stateDir: string, proxy: Pick<OAuthRelayProxy
 }
 
 function relayRoute(service: OAuthRelayService, tls: ProxyRoute["tls"], certificate: { certificateFile?: string; keyFile?: string }): Omit<ProxyRoute, "updatedAt"> {
+  if (!service.birthSignature) throw new OAuthRelayError("DEVFN_OAUTH_RELAY_UNAVAILABLE", `The relay owner record (PID ${service.pid}) is stale for signalling and routing.`);
   return { id: OAUTH_RELAY_ROUTE_ID, instanceId: OAUTH_RELAY_OWNER_ID, hostname: service.hostname, targetHost: "127.0.0.1", targetPort: service.port, tls,
     registeredDomain: service.domain, projectId: service.projectId, repositoryIdentity: service.repositoryIdentity, ...certificate,
     // Any later route transition drops this route once the relay is verified gone.
@@ -264,7 +290,10 @@ export async function startOAuthRelay(input: StartOAuthRelayInput): Promise<OAut
   await relayDirectory(input.stateDir);
   return await withFileLock(relayPaths(input.stateDir).serviceLock, async () => {
     const current = await serviceStatus(input.stateDir, proxy);
-    if (current.status === "unverified") throw new OAuthRelayError("DEVFN_OAUTH_RELAY_STATE_INVALID", "The recorded relay process cannot be verified; run devfn oauth-relay stop first.");
+    if (current.status === "unverified") {
+      const pid = current.service ? ` (PID ${current.service.pid})` : "";
+      throw new OAuthRelayError("DEVFN_OAUTH_RELAY_STATE_INVALID", `The recorded relay process${pid} cannot be verified; run devroll dev oauth-relay stop first.`);
+    }
     await reconcileRelayRoute(input.stateDir, proxy, current);
     if (current.status === "running") {
       const service = current.service!;
@@ -310,6 +339,10 @@ export async function startOAuthRelay(input: StartOAuthRelayInput): Promise<OAut
       requireActivated(await proxy.upsert([relayRoute(service, registration.tls, certificate)], OAUTH_RELAY_OWNER_ID), service);
     } catch (error) {
       started?.abandon();
+      if (error instanceof UnstoppedRelayLaunch) {
+        await registryOf(input.stateDir).recordOwners(invocationId, BACKEND_SERVICE, [{ process: error.owner }]);
+        throw error;
+      }
       // A failed activation can still have reloaded Caddy or journaled the
       // route; the proxy keeps the journal until a reload of the committed
       // routes confirms what Caddy serves. Any relay route, or unreadable
@@ -319,14 +352,14 @@ export async function startOAuthRelay(input: StartOAuthRelayInput): Promise<OAut
       if (service && routing) {
         try { await withdrawRelayRoute(proxy); }
         catch (cleanupError) {
-          throw new OAuthRelayError("DEVFN_OAUTH_RELAY_UNAVAILABLE", `The relay route could not be activated (${error instanceof Error ? error.message : String(error)}) and its removal could not be confirmed (${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}). The relay (PID ${service.pid}) keeps running with its record and listener claim; run devfn oauth-relay stop once the proxy is available.`);
+          throw new OAuthRelayError("DEVFN_OAUTH_RELAY_UNAVAILABLE", `The relay route could not be activated (${error instanceof Error ? error.message : String(error)}) and its removal could not be confirmed (${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}). The relay (PID ${service.pid}) keeps running with its record and listener claim; run devroll dev oauth-relay stop once the proxy is available.`);
         }
       }
       // No relay route remains, so the new relay's process, record and claim
       // go; a relay that does not stop keeps its record and claim for stop.
       const running = service ? await stopRelayProcess(service) : undefined;
       if (running) {
-        throw new OAuthRelayError("DEVFN_OAUTH_RELAY_UNAVAILABLE", `The relay could not be started (${error instanceof Error ? error.message : String(error)}) and its process did not stop (${running}). The relay (PID ${service!.pid}) keeps its record and listener claim and has no route; run devfn oauth-relay stop once it can be stopped.`);
+        throw new OAuthRelayError("DEVFN_OAUTH_RELAY_UNAVAILABLE", `The relay could not be started (${error instanceof Error ? error.message : String(error)}) and its process did not stop (${running}). The relay (PID ${service!.pid}) keeps its record and listener claim and has no route; run devroll dev oauth-relay stop once it can be stopped.`);
       }
       if (service) await rm(relayPaths(input.stateDir).service, { force: true });
       await registryOf(input.stateDir).release({ invocationId, errorCode: "DEVFN_START_FAILED" });

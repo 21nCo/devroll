@@ -28,9 +28,8 @@ export type GatedCommandRunner = (file: string, args: string[], options: GatedCo
 
 /**
  * Whether anything a gated launcher ran may still run, by the process group
- * rule: the launcher leads its own group on POSIX, so a member left after it
- * died is something it started, while a reused launcher PID proves its group
- * gone. "gone" is the only conclusive answer.
+ * rule: a reused launcher PID proves its group is gone, but a group with
+ * surviving members and no verified leader may still be running.
  */
 export async function gatedLauncherStatus(launcher: ProcessOwnerIdentity): Promise<"running" | "unverified" | "gone"> {
   const status = await processGroupStatus(launcher.pid, launcher.birthSignature);
@@ -106,12 +105,9 @@ export const runGatedCommand: GatedCommandRunner = async (file, args, options) =
     if (!birthSignature) await delay(20);
   }
   const launcher = { pid, ...(birthSignature ? { birthSignature } : {}) };
-  // This launcher is this process's child: its PID is not reused before it is
-  // reaped, and afterwards its group ID is not reused while a member remains,
-  // so what is left in that group is its own and may be stopped.
-  const stopOwnLauncher = async () => await stopProcessGroup(launcher, `The launcher for ${file}`, 10_000, { ownGroup: { leaderUnreaped: () => child.exitCode === null && child.signalCode === null } });
+  const stopOwnLauncher = async () => await stopProcessGroup(launcher, `The launcher for ${file}`, 10_000);
   try {
-    if (!birthSignature) throw new ProcessError("DEVFN_PROCESS_START_FAILED", `Could not establish a launcher identity for ${file}; refusing to run it unrecorded.`);
+    if (!birthSignature || child.exitCode !== null || child.signalCode !== null) throw new ProcessError("DEVFN_PROCESS_START_FAILED", `Could not establish a launcher identity for ${file}; refusing to run it unrecorded.`);
     await options.onLaunched(launcher);
     // Recording is asynchronous: a cancel that landed during it must not open the gate.
     if (options.signal?.aborted) throw Object.assign(new Error(`Command ${file} ${args.join(" ")} was aborted.`), { stdout: "", stderr: "", killed: true });

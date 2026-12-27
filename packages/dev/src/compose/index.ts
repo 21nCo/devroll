@@ -1870,7 +1870,7 @@ export class ComposeController {
     if (launch.launcher) {
       try { await stopGatedLauncher(launch.launcher); }
       catch (error) {
-        throw new ComposeError("DEVFN_COMPOSE_STOP_FAILED", `The interrupted launch of Compose service ${launch.name} (launcher process group ${launch.launcher.pid}) may still create or start containers; stop what remains of it, then rerun devfn down.`,
+        throw new ComposeError("DEVFN_COMPOSE_STOP_FAILED", `The interrupted launch of Compose service ${launch.name} (launcher process group ${launch.launcher.pid}) may still create or start containers; stop what remains of it, then rerun devroll down.`,
           { cause: error instanceof Error ? error.message : String(error) });
       }
     }
@@ -1890,7 +1890,7 @@ export class ComposeController {
       });
       await delay(this.launchSettleMs);
     }
-    throw new ComposeError("DEVFN_COMPOSE_STOP_FAILED", `Containers of the interrupted launch of Compose service ${launch.name} kept appearing or starting; stop what creates or starts them, then rerun devfn down.`);
+    throw new ComposeError("DEVFN_COMPOSE_STOP_FAILED", `Containers of the interrupted launch of Compose service ${launch.name} kept appearing or starting; stop what creates or starts them, then rerun devroll down.`);
   }
 
   private async launchContainers(launch: ComposeLaunch): Promise<Array<{ id: string; lifecycle: string; state: string }>> {

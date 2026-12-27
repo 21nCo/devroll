@@ -8,7 +8,7 @@ import { isPortAvailable } from "./listeners.js";
 
 const execFileAsync = promisify(execFile);
 
-/** Where `devfn forward-443 install` writes its packet-filter anchor (macOS). */
+/** Where `devroll dev forward-443 install` writes its packet-filter anchor (macOS). */
 export const FORWARD_ANCHOR_FILE = "/etc/pf.anchors/com.superfunctions.devfn";
 /** Overrides the anchor file location, on any platform, for tests and unusual installs. */
 export const FORWARD_ANCHOR_FILE_ENV = "DEVFN_FORWARD_ANCHOR_FILE";

@@ -81,7 +81,7 @@ export interface TunnelHostname { hostname: string; ownerId: string; publishedAt
  * withdrawal's narrowing replacement routes whose serving check failed: it
  * was promoted without readBack so the withdrawn names stop being routed.
  */
-export interface ConnectorRecord { pid: number; birthSignature: string; startedAt: string; configDigest: string; metricsPort: number; launchId?: string; hostnames: string[]; urls?: Record<string, string>; readBack?: true; unconfirmed?: string[] }
+export interface ConnectorRecord { pid: number; birthSignature?: string; startedAt: string; configDigest: string; metricsPort: number; launchId?: string; hostnames: string[]; urls?: Record<string, string>; readBack?: true; unconfirmed?: string[] }
 
 /**
  * An in-flight publish, written before any provider or connector mutation.
@@ -334,7 +334,7 @@ export const agentIdentityFile = (dir: string, launchId: string): string => path
 export const LAUNCH_ID = /^[a-f0-9]{32}$/;
 
 /** A recorded agent process and the connector configuration file it was started for. */
-export interface AgentIdentity { pid: number; birthSignature: string; startedAt: string; configFile: string }
+export interface AgentIdentity { pid: number; birthSignature?: string; startedAt: string; configFile: string }
 
 /**
  * A launch's agent identity record. Only an absent file means no agent was
@@ -351,9 +351,10 @@ export async function readAgentIdentity(file: string): Promise<AgentRecord> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { status: "absent" };
     return { status: "unreadable", reason: error instanceof SyntaxError ? "it is not valid JSON" : (error as NodeJS.ErrnoException).code ?? "it cannot be read" };
   }
-  if (!value || value.version !== 1 || !isProcessId(value.pid) || typeof value.birthSignature !== "string" || !canonicalBirthSignature(value.birthSignature) ||
+  if (!value || value.version !== 1 || !isProcessId(value.pid) ||
+    (value.birthSignature !== undefined && (typeof value.birthSignature !== "string" || !canonicalBirthSignature(value.birthSignature))) ||
     typeof value.startedAt !== "string" || typeof value.configFile !== "string") return { status: "unreadable", reason: "it is not a complete agent record" };
-  return { status: "recorded", agent: { pid: value.pid!, birthSignature: value.birthSignature, startedAt: value.startedAt, configFile: value.configFile } };
+  return { status: "recorded", agent: { pid: value.pid, ...(value.birthSignature ? { birthSignature: value.birthSignature } : {}), startedAt: value.startedAt, configFile: value.configFile } };
 }
 
 export function tunnelPaths(stateDir: string, name: string): { dir: string; state: string; lock: string; originCa: string; log: string; config: (digest: string) => string; agent: (launchId: string) => string } {
@@ -431,7 +432,8 @@ export function compareNames(a: string, b: string): number {
 const isNames = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === "string");
 const isConnector = (value: unknown): value is ConnectorRecord => {
   const item = value as Partial<ConnectorRecord> | undefined;
-  return Boolean(item) && isProcessId(item!.pid) && typeof item!.birthSignature === "string" && item!.birthSignature.length > 0 && canonicalBirthSignature(item!.birthSignature) &&
+  return Boolean(item) && isProcessId(item!.pid) &&
+    (item!.birthSignature === undefined || (typeof item!.birthSignature === "string" && item!.birthSignature.length > 0 && canonicalBirthSignature(item!.birthSignature))) &&
     typeof item!.startedAt === "string" && typeof item!.configDigest === "string" && /^[a-f0-9]{64}$/.test(item!.configDigest) &&
     Number.isInteger(item!.metricsPort) && item!.metricsPort! > 0 && item!.metricsPort! < 65536 && (item!.launchId === undefined || (typeof item!.launchId === "string" && LAUNCH_ID.test(item!.launchId))) && isNames(item!.hostnames) &&
     (item!.readBack === undefined || item!.readBack === true) &&
