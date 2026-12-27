@@ -178,6 +178,13 @@ the package's `dist`, a `resolve.alias`), or while a chunk imports the package
 at runtime (listed in `build.rollupOptions.external`). A file it cannot read
 fails too.
 
+## Full reloads
+
+When Vite asks for a full page reload while a comment is open in the bar, a draft waits in its tray or a comment is
+being sent, the plugin holds the reload and the bar shows **Update ready, reload**; the page reloads when you click it.
+Hot updates are not held. Holding is best effort: a reload that has already begun still happens. A held reload also
+skips the page's own `vite:beforeFullReload` listeners registered after the bar mounted.
+
 ## The daemon
 
 On the first page load, the plugin finds the project's daemon:
