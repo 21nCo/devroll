@@ -175,6 +175,62 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
     });
   });
 
+  it("bounds a stalled backlog count after finding feedback", async () => {
+    const daemon = await project.startDaemon();
+    await comment(daemon);
+    const agent = await project.connectAgent();
+    const first = await ok<{ cursor: string }>(agent, "list_feedback");
+    const feedback = await comment(daemon);
+    const listFeedback = DaemonClient.prototype.listFeedback;
+    const listings = vi.spyOn(DaemonClient.prototype, "listFeedback").mockImplementation(function (this: DaemonClient, query, signal) {
+      return query?.since ? listFeedback.call(this, query, signal) : stallUntilAborted(signal);
+    });
+    try {
+      const result = await agent.callTool({ name: "wait_for_feedback", arguments: { cursor: first.cursor, timeoutSeconds: 0 } }, undefined, {
+        timeout: 5_000,
+      });
+      expect(result.structuredContent).toMatchObject({
+        outcome: "feedback",
+        items: [{ id: feedback.id }],
+        events: [{ feedbackId: feedback.id, kind: "created" }],
+        cursor: expect.any(String) as string,
+        unacknowledged: null,
+      });
+    } finally {
+      listings.mockRestore();
+    }
+  });
+
+  it("leaves a user reply pending when its wait is cancelled after delivery is recorded", async () => {
+    const daemon = await project.startDaemon();
+    const feedback = await comment(daemon);
+    const agent = await project.connectAgent();
+    const first = await ok<{ cursor: string }>(agent, "list_feedback");
+    const thread = await userReply(daemon, feedback.id, "This reply still needs an answer");
+    const key = replyEventKey(thread.replies[0]!.id);
+    const listFeedback = DaemonClient.prototype.listFeedback;
+    const listings = vi.spyOn(DaemonClient.prototype, "listFeedback").mockImplementation(function (this: DaemonClient, query, signal) {
+      return query?.since ? listFeedback.call(this, query, signal) : stallUntilAborted(signal);
+    });
+    const controller = new AbortController();
+    try {
+      const waiting = agent.callTool({ name: "wait_for_feedback", arguments: { cursor: first.cursor, timeoutSeconds: 0 } }, undefined, {
+        signal: controller.signal,
+      });
+      const rejected = expect(waiting).rejects.toThrow();
+      const stored = new DaemonClient({ projectRoot: project.root });
+      await expect.poll(async () => (await stored.getFeedback(feedback.id)).delivery?.[key]?.deliveredTo).toBe("test-agent");
+      controller.abort();
+      await rejected;
+    } finally {
+      controller.abort();
+      listings.mockRestore();
+    }
+    await ok(agent, "acknowledge_feedback", { feedbackId: feedback.id });
+    expect(await ok(agent, "list_unacknowledged_feedback"))
+      .toMatchObject({ items: [{ id: feedback.id, pendingKeys: [key] }] });
+  });
+
   it("sends progress while reading the backlog after the event wait has timed out", async () => {
     const daemon = await project.startDaemon();
     await comment(daemon);
@@ -208,3 +264,11 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
     }
   });
 });
+
+function stallUntilAborted(signal?: AbortSignal): Promise<never> {
+  if (!signal) throw new Error("The backlog read did not receive a cancellation signal");
+  signal.throwIfAborted();
+  return new Promise((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
+  });
+}

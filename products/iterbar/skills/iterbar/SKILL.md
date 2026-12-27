@@ -84,18 +84,24 @@ step 1 and step 7 say.
    A listing without a cursor counts everything sent before it as seen, so at the start of a session check every item
    it returns, whatever its status, resolved and done ones included, using the replies each item carries.
    Call `list_unacknowledged_feedback` and use its `pendingKeys` to decide what still needs handling. An acknowledged
-   event needs no more work, including when it comes back in a poll or its thread is still open. Resume your own
-   unfinished `working` items separately. Among pending events, handle new feedback and answer any user reply that no later
-   agent reply answers, judged by what the replies say, not by who wrote last. A user may have replied after an
+   event needs no more work, including when it comes back in a poll or its thread is still open. Use `list_feedback`
+   to resume unfinished `working` items left by an interrupted session once you know no agent is still working on them.
+   Claiming acknowledges the original feedback, so these items may be absent from the pending list. A pending original
+   comment on a thread marked archived, done or resolved needs no code or status change. Clear its key with
+   `acknowledge_feedback` after handling any pending user replies you read. Handle other pending new feedback.
+   Among pending replies, answer any user reply that no later agent reply answers, judged by what the replies say,
+   not by who wrote last. A user may have replied after an
    earlier session read the thread and before it replied; that reply comes before the agent's, yet nobody has
    answered it. A user can also reply on a thread after it was resolved, and the reply leaves its status unchanged.
    Such a reply on a resolved or done thread reopens it: `set_status` `working` and handle it like new feedback. A
-   thread whose user replies are all answered needs nothing. For that check, call `get_feedback` only when you need an
+   thread whose user replies are all answered needs no further reply. When all the pending events you read on a
+   thread have been handled, use `acknowledge_feedback` if you have no reply or status change to make. For that
+   check, call `get_feedback` only when you need an
    item's detail, with `includeAttachments: false` unless you need its screenshot or evidence.
    To pick up what arrived while you worked, call `list_feedback` again without filters and with your latest
    `cursor`: its `events` say what arrived since that cursor (`created` items and `user_reply` answers), and the
    cursor it returns moves past them. Check `list_unacknowledged_feedback` for pending work when that poll reports a
-   positive count. Never take work from a filtered listing: it hands your cursor back unchanged,
+   positive or unknown count. Never take work from a filtered listing: it hands your cursor back unchanged,
    so the next wait returns its items again even after you have handled them.
 2. For each item, `get_feedback`. Use `target.sourceLocation` (project-relative `path:line:column`), the selector,
    the text excerpt, the screenshot and `activeVariants` to find exactly what the user meant. A comment applies to
@@ -137,10 +143,9 @@ before your change.
 ### Batches
 
 The user can collect several comments in the bar's draft tray and send them together. Every item of such a batch has
-the same `batchId` (items sent on their own have none). When a `created` event brings an item with a `batchId`, or the
-first listing of a session shows unfinished (`open` or `working`) items with one, work through that batch's unfinished
-items as one change instead of item by item; leave its items that are already done alone. A later user reply on one item of a batch is about
-that thread only: handle it like any reply, without reopening the rest of the batch.
+the same `batchId` (items sent on their own have none). When actionable original feedback is pending on a batch item,
+or you are resuming an interrupted batch, work through the batch as one change. A later user reply on one item of a
+batch is about that thread only: handle it like any reply, without reopening the rest of the batch.
 
 1. `get_batch` with that `batchId`, keeping `includeAttachments` at its default (`true`): look at the screenshots,
    since they show what the user saw. It returns every item of the batch in the order the user put them in the tray,
@@ -159,10 +164,13 @@ that thread only: handle it like any reply, without reopening the rest of the ba
    to that section. `get_slot_picks` counts a pick sent again in the same batch place as replaced by
    the newer copy, pick or not, and lists a replaced pick that is still open to be closed.
 
+   Use `list_unacknowledged_feedback` to choose the unfinished items: actionable comments with a pending original
+   `feedback:<id>` key, and unfinished `working` items you are resuming. Leave acknowledged `open` items alone.
+   In the rest of this step, unfinished items are the items you selected here.
    Then `set_status` `working` on every other unfinished item of the batch (leave items already done alone), each with
    `expectedStatus` the status `get_batch` gave it; one that fails with `status_changed` is read again first. An entry
    that is not a pick and has such a link is an earlier copy, even when the copy it names is a pick: act on the copy
-   it names (under that section, for a pick), and on this one reply that it was sent again and set it `resolved`. Judge the newest copy against the code as it is now:
+   it names if it also needs action (under that section, for a pick), and on this one reply that it was sent again and set it `resolved`. Judge the newest copy against the code as it is now:
    if the code already does what it asks (an earlier copy you finished may have done it), reply that it is done and
    set it `done`; otherwise make the change.
 3. Make the changes.

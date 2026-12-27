@@ -77,16 +77,21 @@ export class DeliveryMarks {
   async record(
     items: readonly Feedback[], cancelled: AbortSignal, limit = AbortSignal.timeout(DAEMON_REQUEST_TIMEOUT_MS),
   ): Promise<{ deliveryNotRecorded?: MarkFailure }> {
+    const result = await this.recordDelivery(items, AbortSignal.any([cancelled, limit]));
+    if (!cancelled.aborted) this.show(items);
+    return result;
+  }
+
+  /** Records delivery on disk. When other response work is pending, call show only once the entire result is ready. */
+  async recordDelivery(items: readonly Feedback[], signal: AbortSignal): Promise<{ deliveryNotRecorded?: MarkFailure }> {
     if (!items.length) return {};
-    let failure: MarkFailure | undefined;
     try {
       const received = items.flatMap((item) => feedbackEvents(item)).map(toRef);
-      await this.#client.markDelivered(received, this.#agent(), AbortSignal.any([cancelled, limit]));
+      await this.#client.markDelivered(received, this.#agent(), signal);
     } catch (error) {
-      failure = markFailure(error, "This result is complete; only the record that you received it was not stored.");
+      return { deliveryNotRecorded: markFailure(error, "This result is complete; only the record that you received it was not stored.") };
     }
-    if (!cancelled.aborted) this.show(items);
-    return failure ? { deliveryNotRecorded: failure } : {};
+    return {};
   }
 
   /** Acknowledges a thread without replying or setting its status. An unseen user reply stays pending. */

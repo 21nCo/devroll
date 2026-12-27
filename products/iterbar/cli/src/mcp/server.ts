@@ -24,12 +24,12 @@ is not running, tools fail with error code daemon_unavailable and you should ask
 Loop: start with list_feedback without filters, keep its cursor, and read list_unacknowledged_feedback for pending work.
 After that, for events arriving since your cursor, take new work only from list_feedback without filters and with
 your latest cursor or from wait_for_feedback with your latest cursor. Use the pending keys to decide which events
-still need handling, including earlier work your cursor already passed. For each item: get_feedback, set_status "working", change the code, read the thread again, reply with what
-you did, set_status "done" (or reply with a question and set_status "needs-info"). Always continue with the newest cursor, including one that a failed wait_for_feedback returns next to
-its error. An unfiltered list_feedback or any wait_for_feedback counts pending event keys in unacknowledged. Check
-list_unacknowledged_feedback when it is positive, including on a timeout. Items the user sent together from the bar's
-draft tray share a batchId: when pending items carry one, read the batch with get_batch and work through the pending
-items as one change, replying on and closing each of them.
+still need handling, including earlier work your cursor already passed. Follow the session rule below for pending
+events and interrupted work. Always continue with the newest cursor, including one that a failed wait_for_feedback
+returns next to its error. An unfiltered list_feedback or any wait_for_feedback counts pending event keys in unacknowledged. Check
+list_unacknowledged_feedback when it is positive or null, including on a timeout. Items the user sent together from the bar's
+draft tray share a batchId: when pending original feedback carries one, read the batch with get_batch and work through
+its actionable pending comments and interrupted work you are resuming as one change.
 A later user reply on one item of a batch concerns that thread only. A filtered list_feedback (status, kind, since or batchId) hands your cursor back unchanged, so use it only to look
 things up, never to pick up work.
 ${ANNOUNCE_RULE}

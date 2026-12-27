@@ -125,12 +125,17 @@ export const SESSION_RULE =
   "item it returns, whatever its status, resolved and done ones included, using the replies each item carries. " +
   "Call list_unacknowledged_feedback at startup and after a poll reports pending keys or an unknown count (null). Use its pendingKeys to " +
   "decide what still needs handling, even if an event was returned by a cursor poll or the thread is still open. " +
-  "Resume your own unfinished working items separately. Among pending events, handle new feedback and answer " +
-  "any user reply that no later agent reply answers, judged by what the " +
-  "replies say, not by who wrote last. Such a reply on a resolved or done thread reopens it: set_status working and " +
+  "Use list_feedback to resume unfinished working items left by an interrupted session after checking that no agent " +
+  "is still working on them. Claiming acknowledges the original feedback, so these items may be absent from the pending list. " +
+  "On an archived, done or resolved thread, a pending original-feedback key needs no code or status change. " +
+  "Clear it with acknowledge_feedback after handling any pending user replies you read. Handle other pending new feedback. " +
+  "Among pending replies, answer any user reply that no later agent reply answers, judged by what the replies say, " +
+  "not by who wrote last. " +
+  "Such a reply on a resolved or done thread reopens it: set_status working and " +
   "handle it like new feedback, except on a winner pick (a choose_variant item, or a comment get_slot_picks lists " +
   "as a pick), which a reply never reopens: answer it through get_slot_picks and the skill's collapse steps. For that check, call get_feedback only when you need an item's detail, with " +
-  "includeAttachments: false unless you need its screenshot or evidence. Right before you reply and set a thread " +
+  "includeAttachments: false unless you need its screenshot or evidence. For actionable feedback, read it first, " +
+  "set_status working with expectedStatus, then make the change. Right before you reply and set a thread " +
   "done or needs-info, read it again with get_feedback so your reply covers every user reply in it. Before you stop, " +
   "call list_feedback without filters and with your latest cursor once more. " +
   "Before you stop, list_unacknowledged_feedback must return an empty items list. Read and handle its pending events " +
@@ -321,11 +326,13 @@ export function registerTools(context: ToolContext): void {
       "how many it holds once all are sent, and complete says whether all have arrived. When complete is false and " +
       "lastArrivedAt is under a minute ago, wait_for_feedback with timeoutSeconds no longer than what is left of that " +
       "minute and call get_batch again; otherwise the rest was " +
-      "not sent (the user may have dropped a failed comment), so work on the items present. Work through the batch as one change: read all of it " +
-      "first, then set each unfinished item working, make the edits, reply on each of those items and set each one " +
-      "done. Leave items already done alone: a comment retried later arrives on its own. An entry with supersededBy " +
-      "is an earlier copy of a comment the user sent again (perhaps edited): act on the copy it names, and on this one " +
-      "reply that it was sent again and set it resolved. Judge the newest copy against the code as it is now: if the " +
+      "not sent (the user may have dropped a failed comment). Read the whole batch for context. Use " +
+      "list_unacknowledged_feedback to select only items whose original feedback is pending and actionable, plus " +
+      "unfinished working items you are resuming. Leave acknowledged open items alone and handle later user replies " +
+      "separately. Work through the selected items as one change: set them working, make the edits, reply and set " +
+      "each one done. A comment retried later arrives on its own. A selected entry with supersededBy " +
+      "is an earlier copy of a comment the user sent again (perhaps edited): reply that it was sent again and set it " +
+      "resolved. Act on the named copy only if it also needs action. Judge the newest copy against the code as it is now: if the " +
       "code already does what it asks, reply that it is done and set it done; otherwise make the change.",
     inputSchema: {
       batchId: idSchema.describe("The batch's id: the batchId of any item in it."),
@@ -538,19 +545,19 @@ export function registerTools(context: ToolContext): void {
           },
         }),
       }, async (result) => {
-        // The cursor listing can omit older threads. Count from a full listing with the normal daemon request budget,
-        // while delivery marks keep their shorter finishing budget. Neither read nor write determines the next cursor.
+        // The cursor listing can omit older threads. Give the optional count one poll allowance after the event wait.
+        const countTime = AbortSignal.any([ended, AbortSignal.timeout(MIN_WAIT_REQUEST_MS)]);
         const finishTime = AbortSignal.timeout(Math.min(Math.max(deadline - Date.now(), MIN_WAIT_REQUEST_MS), DAEMON_REQUEST_TIMEOUT_MS));
         const [backlog, delivery] = await Promise.all([
-          client.listFeedback({}, ended).then((items) => ({ unacknowledged: countUnacknowledged(items) }))
+          client.listFeedback({}, countTime).then((items) => ({ unacknowledged: countUnacknowledged(items) }))
             .catch(() => ({
               unacknowledged: null,
               unacknowledgedUnavailable: "The full feedback listing could not be read. Call list_unacknowledged_feedback to check pending work.",
             })),
-          marks.record(result.items, ended, finishTime),
+          marks.recordDelivery(result.items, AbortSignal.any([ended, finishTime])),
         ]);
         ended.throwIfAborted();
-        return success({
+        const response = success({
           outcome: result.outcome,
           items: result.items,
           events: describeEvents(result.events),
@@ -559,6 +566,8 @@ export function registerTools(context: ToolContext): void {
           ...(result.cursor ? { cursor: encodeCursor(result.cursor) } : {}),
           ...delivery,
         });
+        marks.show(result.items);
+        return response;
       });
     }, ended);
   });

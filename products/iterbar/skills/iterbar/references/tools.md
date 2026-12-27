@@ -68,9 +68,12 @@ A listing without a cursor counts everything sent before it as seen, so at the s
 returns, whatever its status, resolved and done ones included, using the replies each item carries. Call
 `list_unacknowledged_feedback` at startup and after a poll reports pending keys or an unknown count (`null`). Its `pendingKeys` tell you which
 events still need handling, including when the cursor returns an event again or an acknowledged thread is still
-open. Resume your own unfinished `working` items separately. Among pending events, handle new feedback and answer any
-user reply that no later agent reply answers, judged by what the replies say, not by
-who wrote last (a user can reply after you read a thread and before you reply, so their reply comes first and is still
+open. Use `list_feedback` to resume unfinished `working` items left by an interrupted session once you know no agent
+is still working on them. Claiming acknowledges the original feedback, so these items may be absent from the pending
+list. A pending original comment on a thread marked archived, done or resolved needs no code or status change. Clear
+its key with `acknowledge_feedback` after handling any pending user replies you read. Handle other pending new feedback.
+Among pending replies, answer any user reply that no later agent reply answers, judged by what the replies say, not
+by who wrote last (a user can reply after you read a thread and before you reply, so their reply comes first and is still
 unanswered; a user reply leaves the status as it was, so a resolved thread can hold one). Such a reply on a resolved or
 done thread reopens it: `set_status` `working` and handle it like new feedback, except on a winner pick (a
 `choose_variant` item, or a comment `get_slot_picks` lists as a pick), which a reply never reopens: answer it through
@@ -160,8 +163,10 @@ have arrived (`null` when no item gives a size; a comment stored twice counts on
 `wait_for_feedback` with a `timeoutSeconds` no longer than what is left of that minute, then `get_batch` again.
 Otherwise the rest will not come (the user may have dropped a comment that failed to send, or deleted one from the
 inbox, which `expectedCount` does not account for): work on the items present.
-Work only on unfinished items; one retried later arrives on its own and leaves the done ones alone. Fails with `not_found` when no item has that `batchId`. It is a lookup like a filtered `list_feedback`: it never moves
-your cursor.
+Read the whole batch for context. Use `list_unacknowledged_feedback` to work only on actionable items whose original
+feedback is pending, plus unfinished `working` items you are resuming. Leave acknowledged `open` items alone. Handle
+later user replies individually. Fails with `not_found` when no item has that `batchId`. It is a lookup like a filtered
+`list_feedback`: it never moves your cursor.
 
 ## `reply`
 
