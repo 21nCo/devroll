@@ -82,7 +82,7 @@ test("redacts unexpected values in every structured discriminator", () => {
 });
 
 test("handles absent collections and redacts malformed collection entries as free-form data", () => {
-  const { requirements, assessments, ...lensOutput } = fixture;
+  const lensOutput = Object.fromEntries(Object.entries(fixture).filter(([key]) => key !== "requirements" && key !== "assessments"));
   const credential = "fixture-credential";
   const output = redactHarnessOutput({
     ...lensOutput,

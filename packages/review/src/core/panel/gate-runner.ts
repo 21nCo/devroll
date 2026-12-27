@@ -123,7 +123,6 @@ function settleWithinGrace<T>(
   return new Promise(resolve => {
     let done = false;
     let grace: ReturnType<typeof setTimeout> | undefined;
-    let subscription: Disposable | undefined;
     const finish = (
       result:
         | { status: "resolved"; value: T }
@@ -137,7 +136,7 @@ function settleWithinGrace<T>(
       subscription?.[Symbol.dispose]();
       resolve(result);
     };
-    subscription = addAbortListener(signal, () => {
+    const subscription = addAbortListener(signal, () => {
       if (graceMs <= 0) finish({ status: "abandoned" });
       else grace = setTimeout(() => finish({ status: "abandoned" }), graceMs);
     });

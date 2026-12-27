@@ -164,7 +164,7 @@ it.each([null, undefined, { ...output, findings: undefined }])("writes an incomp
 });
 
 it("normalizes a lens payload without requirements or assessments", () => {
-  const { requirements: _requirements, assessments: _assessments, ...lensOutput } = output;
+  const lensOutput = Object.fromEntries(Object.entries(output).filter(([key]) => key !== "requirements" && key !== "assessments"));
   const normalized = normalizeHarnessOutput(lensOutput as HarnessOutput, {
     secrets: ["code"], aborted: false,
     payloadErrors: ({ findings, evidence, inspectedPaths, uninspected }) => validateLensPayload({ findings, evidence, inspectedPaths, uninspected }),

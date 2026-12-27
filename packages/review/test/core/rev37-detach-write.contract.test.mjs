@@ -224,7 +224,8 @@ test("only a completed slot run with stored output can be bound", async () => {
   for (const terminal of ["failed", "canceled", "quota_exhausted", "timed_out", "malformed", "void"]) {
     assert.deepEqual(await bindRequirementsArtifact(artifact, { ...context, slotRun: { ...context.slotRun, terminal } }, store), failure("slot-not-completed"));
   }
-  const { outputDigest: _outputDigest, ...unstored } = context.slotRun;
+  const unstored = { ...context.slotRun };
+  delete unstored.outputDigest;
   assert.deepEqual(await bindRequirementsArtifact(artifact, { ...context, slotRun: unstored }, store), failure("slot-output-missing"));
   assert.deepEqual(await bindRequirementsArtifact({ ...artifact, id: "review-report-other" }, context, store), failure("unavailable"));
 });

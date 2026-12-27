@@ -153,7 +153,7 @@ export const reviewfnCases: RedactionCase[] = [
     { source: family("redact-harness-output-enum-allowlist") }),
   reviewfn("family/untrusted-collections", "handles absent collections and redacts malformed collection entries as free-form data", "reviewfn.redactHarnessOutput", ["fixture-credential", "null"],
     { build: () => {
-      const { requirements: _requirements, assessments: _assessments, ...rest } = structured();
+      const rest = Object.fromEntries(Object.entries(structured()).filter(([key]) => key !== "requirements" && key !== "assessments"));
       return { ...rest, uninspected: { reason: "fixture-credential" }, evidence: ["fixture-credential", null, [{ "fixture-credential": "fixture-credential" }]] };
     } },
     ["fixture-credential"], [{ path: "terminal" }, { path: "inspectedPaths" }],

@@ -112,7 +112,7 @@ describe('artifact-only reports', () => {
           expect(actual.includes('Capture is partial.')).toBe(isPartial);
           expect(actual.includes('1 request with outcome unavailable.')).toBe(includeUnavailableOutcome);
         }
-        const { reportData: _data, ...metadata } = full;
+        const metadata = Object.fromEntries(Object.entries(full).filter(([key]) => key !== 'reportData'));
         expect(streamed).toEqual(metadata);
       }
     } finally { await rm(root, { recursive: true, force: true }); }

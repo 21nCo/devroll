@@ -301,6 +301,17 @@ async function seedFixtureRun(input: SeedFixtureRunInput): Promise<SeededRun> {
     artifactStore,
   });
 
+  const stopDevServer = async () => {
+    try { await devServerManager.stopSession(input.sessionId); }
+    catch (error) { if (!isProbefnError(error) || error.code !== 'E_SESSION_NOT_FOUND') throw error; }
+  };
+  const cleanup = async () => {
+    try {
+      try { if (browserRunner.hasSession(input.sessionId)) await browserRunner.stopSession(input.sessionId); }
+      finally { await stopDevServer(); }
+    } catch (error) { cleanupFailed = true; throw error; }
+  };
+
   try {
   const startedServer = await devServerManager.startSession({
     sessionId: input.sessionId,
@@ -407,13 +418,7 @@ async function seedFixtureRun(input: SeedFixtureRunInput): Promise<SeededRun> {
     checkpointId: checkpoint.checkpointId,
   };
   } finally {
-    try {
-      try { if (browserRunner.hasSession(input.sessionId)) await browserRunner.stopSession(input.sessionId); }
-      finally {
-        try { await devServerManager.stopSession(input.sessionId); }
-        catch (error) { if (!isProbefnError(error) || error.code !== 'E_SESSION_NOT_FOUND') throw error; }
-      }
-    } catch (error) { cleanupFailed = true; throw error; }
+    await cleanup();
   }
 }
 

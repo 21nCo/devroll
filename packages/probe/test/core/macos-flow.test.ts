@@ -4,9 +4,10 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { isProbefnError, type ErrorCode } from '../../src/contracts/errors.js';
+import { isProbefnError, type ErrorCode, type ProbefnError } from '../../src/contracts/errors.js';
 import { isMacosFlow, parseMacosFlow, type MacosFlow } from '../../src/contracts/flow.js';
 import { ArtifactStore } from '../../src/storage/index.js';
+import type { ReportJsonDocument } from '../../src/session-reporter/index.js';
 
 import { runMacosFlow, type MacosFlowResult } from '../../src/core/macos-flow.js';
 import { createFixtureRepository } from '../repository.js';
@@ -33,12 +34,22 @@ async function run(document: unknown, helperArgs: string[] = [], requestTimeoutM
 }
 
 async function failure(promise: Promise<MacosFlowResult>) {
-  try { await promise; } catch (error) { return error; }
+  try { await promise; }
+  catch (error) {
+    if (!isProbefnError(error)) throw error;
+    return error;
+  }
   throw new Error('expected the flow to fail');
 }
 
-async function readJson(relative: string) {
-  return JSON.parse(await readFile(path.resolve(projectRoot, relative), 'utf8')) as Record<string, any>;
+async function readJson<T = unknown>(relative: string): Promise<T> {
+  return JSON.parse(await readFile(path.resolve(projectRoot, relative), 'utf8')) as T;
+}
+
+function failureReportPath(error: ProbefnError): string {
+  const reportPath = error.details?.reportPath;
+  if (typeof reportPath !== 'string') throw new Error('expected an error report path');
+  return reportPath;
 }
 
 describe('macOS flow adapter', () => {
@@ -62,12 +73,12 @@ describe('macOS flow adapter', () => {
     ]);
     expect(result.steps[3]?.value).toBe('Hello, Ada!');
     expect(await readFile(path.resolve(projectRoot, result.steps[5]!.artifactPath!), 'utf8')).toContain('fake-png-bytes');
-    expect((await readJson(result.steps[6]!.artifactPath!)).role).toBe('AXApplication');
+    expect((await readJson<{ role: string }>(result.steps[6]!.artifactPath!)).role).toBe('AXApplication');
 
-    const report = await readJson(result.reportPath!);
+    const report = await readJson<ReportJsonDocument>(result.reportPath!);
     expect(result.reportPath).toBe(runPaths.reportJsonPath);
     expect(report.runMetadata.target).toEqual({ kind: 'macos-app', bundleId: 'dev.probefn.fixture' });
-    expect(report.eventIndex.actions.map((event: any) => event.payload.action)).toEqual([
+    expect(report.eventIndex.actions.map(event => event.payload.action)).toEqual([
       'launch', 'type', 'click', 'press', 'read', 'wait', 'screenshot', 'tree', 'quit',
     ]);
     // Typed text never reaches the log.
@@ -87,7 +98,7 @@ describe('macOS flow adapter', () => {
       repoRoot: projectRoot, artifactStore, flow: flow([{ command: 'app.quit' }]), sessionId: 'sess_other', runId: `run_${id}`,
       helperPath: process.execPath, helperArgs: [helperScript],
     }));
-    expect(isProbefnError(await again) && (await again as any).code).toBe('E_CONFIG_INVALID');
+    expect(isProbefnError(await again) && (await again).code).toBe('E_CONFIG_INVALID');
   });
 
   it('admits only one of two concurrent calls for the same run id', async () => {
@@ -108,18 +119,18 @@ describe('macOS flow adapter', () => {
       { command: 'app.wait', identifier: 'greeting-label', condition: 'valueEquals', expected: 'test-expected-secret', timeoutMs: 50 },
       { command: 'report.export' },
     ]));
-    const error = await failure(promise) as any;
+    const error = await failure(promise);
     expect(error.message).not.toContain('test-expected-secret');
-    expect(await readFile(path.resolve(projectRoot, error.details.reportPath), 'utf8')).not.toContain('test-expected-secret');
+    expect(await readFile(path.resolve(projectRoot, failureReportPath(error)), 'utf8')).not.toContain('test-expected-secret');
   });
 
   it('keeps typed text out of the diagnostics of a later step and keeps the attach flag', async () => {
     const { promise, artifactStore, id } = await run(flow([
       { command: 'app.type', text: 'test-typed-secret' }, { command: 'app.click', identifier: 'echo-button' }, { command: 'report.export' },
     ], { attach: true }));
-    const error = await failure(promise) as any;
+    const error = await failure(promise);
     expect(error.message).not.toContain('test-typed-secret');
-    expect(await readFile(path.resolve(projectRoot, error.details.reportPath), 'utf8')).not.toContain('test-typed-secret');
+    expect(await readFile(path.resolve(projectRoot, failureReportPath(error)), 'utf8')).not.toContain('test-typed-secret');
     expect(await readJson(artifactStore.getRunPaths(`run_${id}`).sessionManifestPath)).toMatchObject({ target: { attach: true } });
   });
 
@@ -137,7 +148,7 @@ describe('macOS flow adapter', () => {
 
   it('rejects an unsupported key or modifier and names the failing field', async () => {
     for (const step of [{ command: 'app.press', key: 'hyper' }, { command: 'app.press', key: 'a', modifiers: ['meta'] }]) {
-      const error = await failure(run(flow([step as any])).then(({ promise }) => promise)) as any;
+      const error = await failure(run({ ...flow([]), steps: [step] }).then(({ promise }) => promise));
       expect(error.code).toBe('E_CONFIG_INVALID');
       expect(error.message).toMatch(/steps\.0\.(key|modifiers\.0)/);
     }
@@ -157,10 +168,10 @@ describe('macOS flow adapter', () => {
     ]));
     const error = await failure(promise);
     expect(isProbefnError(error) && error.code).toBe<ErrorCode>('E_ACTION_SETTLE_TIMEOUT');
-    expect((error as any).details).toMatchObject({ failedStep: 0, helperCode: 'timeout' });
+    expect(error.details).toMatchObject({ failedStep: 0, helperCode: 'timeout' });
     expect(await readJson(artifactStore.getRunPaths(`run_${id}`).sessionManifestPath)).toMatchObject({ status: 'failed' });
-    const report = await readJson((error as any).details.reportPath);
-    expect(report.eventIndex.actions.at(-1).payload).toMatchObject({ action: 'wait', status: 'failed', errorCode: 'E_ACTION_SETTLE_TIMEOUT' });
+    const report = await readJson<ReportJsonDocument>(failureReportPath(error));
+    expect(report.eventIndex.actions.at(-1)?.payload).toMatchObject({ action: 'wait', status: 'failed', errorCode: 'E_ACTION_SETTLE_TIMEOUT' });
   });
 
   it('reports a helper that crashes mid-run and still finalizes the run', async () => {
@@ -170,44 +181,43 @@ describe('macOS flow adapter', () => {
     ]), ['--crash-on', 'read']);
     const error = await failure(promise);
     expect(isProbefnError(error) && error.code).toBe<ErrorCode>('E_MACOS_HELPER_CRASHED');
-    expect((error as any).details).toMatchObject({ failedStep: 1, request: 'read', exitCode: 3 });
-    expect((error as any).details.stderr).toBeUndefined();
+    expect(error.details).toMatchObject({ failedStep: 1, request: 'read', exitCode: 3 });
+    expect(error.details?.stderr).toBeUndefined();
     expect(await readJson(artifactStore.getRunPaths(`run_${id}`).sessionManifestPath)).toMatchObject({ status: 'failed' });
-    expect((error as any).details.reportPath).toBe(artifactStore.getRunPaths(`run_${id}`).reportJsonPath);
+    expect(error.details?.reportPath).toBe(artifactStore.getRunPaths(`run_${id}`).reportJsonPath);
   });
 
   it('fails the run with a named error for an unknown identifier', async () => {
     const { promise } = await run(flow([{ command: 'app.click', identifier: 'missing-button' }]));
     const error = await failure(promise);
     expect(isProbefnError(error) && error.code).toBe<ErrorCode>('E_ACTION_TARGET_NOT_FOUND');
-    expect((error as any).message).toContain("AXIdentifier 'missing-button'");
-    expect((error as any).details).toMatchObject({ helperCode: 'element_not_found', failedStep: 0 });
+    expect(error.message).toContain("AXIdentifier 'missing-button'");
+    expect(error.details).toMatchObject({ helperCode: 'element_not_found', failedStep: 0 });
   });
 
   it('never logs typed text, even when the helper echoes it in an error', async () => {
     const { promise } = await run(flow([{ command: 'app.type', identifier: 'leaky-field', text: 'test-typed-secret' }]));
     const error = await failure(promise);
-    expect((error as any).message).not.toContain('test-typed-secret');
-    expect(JSON.stringify((error as any).details)).not.toContain('test-typed-secret');
-    const details = (error as any).details;
-    const log = await readFile(path.resolve(projectRoot, `.artifacts/runs/${details.runId}/events/actions.ndjson`), 'utf8');
+    expect(error.message).not.toContain('test-typed-secret');
+    expect(JSON.stringify(error.details)).not.toContain('test-typed-secret');
+    const log = await readFile(path.resolve(projectRoot, `.artifacts/runs/${error.details?.runId}/events/actions.ndjson`), 'utf8');
     expect(log).not.toContain('test-typed-secret');
-    expect(await readFile(path.resolve(projectRoot, details.reportPath), 'utf8')).not.toContain('test-typed-secret');
+    expect(await readFile(path.resolve(projectRoot, failureReportPath(error)), 'utf8')).not.toContain('test-typed-secret');
   });
 
   it('keeps typed text out of a crash error that carries helper stderr', async () => {
     const { promise } = await run(flow([{ command: 'app.type', identifier: 'crashy-field', text: 'test-typed-secret' }]));
     const error = await failure(promise);
     expect(isProbefnError(error) && error.code).toBe<ErrorCode>('E_MACOS_HELPER_CRASHED');
-    expect(JSON.stringify({ message: (error as any).message, details: (error as any).details })).not.toContain('test-typed-secret');
-    expect((error as any).cause).toBeUndefined();
+    expect(JSON.stringify({ message: error.message, details: error.details })).not.toContain('test-typed-secret');
+    expect(error.cause).toBeUndefined();
   });
 
   it('times out a helper that stops answering', async () => {
     const { promise } = await run(flow([{ command: 'app.click', identifier: 'greet-button' }]), ['--hang-on', 'click'], 300);
     const error = await failure(promise);
     expect(isProbefnError(error) && error.code).toBe<ErrorCode>('E_MACOS_HELPER_TIMEOUT');
-    expect((error as any).details).toMatchObject({ request: 'click', timeoutMs: 300 });
+    expect(error.details).toMatchObject({ request: 'click', timeoutMs: 300 });
   });
 
   it('rejects a helper that breaks the line protocol or speaks another version', async () => {
@@ -227,7 +237,7 @@ describe('macOS flow adapter', () => {
 
     const missing = await failure((await run(flow([{ command: 'app.quit' }], { bundleId: 'dev.probefn.missing' }))).promise);
     expect(isProbefnError(missing) && missing.code).toBe<ErrorCode>('E_MACOS_ACTION_FAILED');
-    expect((missing as any).details).toMatchObject({ helperCode: 'app_not_found', failedStep: -1 });
+    expect(missing.details).toMatchObject({ helperCode: 'app_not_found', failedStep: -1 });
   });
 });
 

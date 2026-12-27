@@ -6,7 +6,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 
-import { createRunManifest, createSuccessEnvelope, type DeterministicSettings, type JsonObject } from '../../src/contracts/index.js';
+import { createRunManifest, createSuccessEnvelope, type DeterministicSettings, type JsonObject, type JsonValue } from '../../src/contracts/index.js';
 import { createCheckpoint, SessionManager } from '../../src/core/index.js';
 import { ArtifactStore } from '../../src/storage/index.js';
 
@@ -73,39 +73,44 @@ describe.sequential('mcp server', () => {
 
   it('exposes bounded event schemas and traverses a canonical MCP cursor', async () => {
     const listed = await client!.request('tools/list', {});
+    const tools = listed.result?.tools as Array<{
+      name: string;
+      description: string;
+      inputSchema: { properties: { limit: { maximum: number }; cursor: { maxLength: number } } };
+    }>;
     for (const name of ['probefn_page_get_console', 'probefn_page_get_network', 'probefn_page_get_page_errors']) {
-      const tool = (listed.result?.tools as any[]).find(tool => tool.name === name);
+      const tool = tools.find(tool => tool.name === name)!;
       expect(tool.description).toContain('Follow nextCursor until null');
       expect(tool.inputSchema.properties.limit.maximum).toBe(1000);
       expect(tool.inputSchema.properties.cursor.maxLength).toBe(8192);
       const invalid = await client!.request('tools/call', { name, arguments: { sessionId: 'sess_console_error', limit: 0 } });
-      expect((invalid.result?.structuredContent as any).error.code).toBe('E_MCP_INVALID_ARGS');
+      expect((invalid.result?.structuredContent as { error: { code: string } }).error.code).toBe('E_MCP_INVALID_ARGS');
     }
     const first = await client!.request('tools/call', { name: 'probefn_page_get_console', arguments: { sessionId: 'sess_console_error', limit: 1 } });
-    const data = (first.result?.structuredContent as any).data;
+    const data = (first.result?.structuredContent as { data: { events: JsonValue[]; nextCursor: string | null } }).data;
     expect(data.events).toHaveLength(1); expect(typeof data.nextCursor).toBe('string');
     const last = await client!.request('tools/call', { name: 'probefn_page_get_console', arguments: { sessionId: 'sess_console_error', cursor: data.nextCursor } });
-    expect((last.result?.structuredContent as any).data).toEqual({ events: [], provenance: [], nextCursor: null });
+    expect((last.result?.structuredContent as { data: JsonObject }).data).toEqual({ events: [], provenance: [], nextCursor: null });
     const wrong = await client!.request('tools/call', { name: 'probefn_page_get_network', arguments: { sessionId: 'sess_console_error', cursor: data.nextCursor } });
-    expect((wrong.result?.structuredContent as any).error.code).toBe('E_MCP_INVALID_ARGS');
+    expect((wrong.result?.structuredContent as { error: { code: string } }).error.code).toBe('E_MCP_INVALID_ARGS');
   });
 
   it('returns the network summary only in the full MCP report response', async () => {
     const args = { sessionId: 'sess_console_error', format: 'json' };
     const full = await client!.request('tools/call', { name: 'probefn_report_export', arguments: args });
-    const summary = (full.result?.structuredContent as any).data.networkSummary;
+    const summary = (full.result?.structuredContent as { data: { networkSummary: JsonObject } }).data.networkSummary;
     expect(summary).toEqual({
       total: null, failed: 0, interrupted: 0, httpErrors: 0, sinkPath: '.artifacts/runs/run_console_error/events/network.ndjson',
     });
 
     const response = await client!.request('tools/call', { name: 'probefn_report_export', arguments: { ...args, artifactOnly: true } });
-    const envelope = response.result?.structuredContent as any;
+    const envelope = response.result?.structuredContent as { ok: boolean; data: { reportPath: string } };
     expect(envelope.ok).toBe(true);
     expect(envelope.data.reportPath).toBe('.artifacts/runs/run_console_error/report.json');
     expect(envelope.data).not.toHaveProperty('eventIndex');
     expect(envelope.data).not.toHaveProperty('networkSummary');
     const invalid = await client!.request('tools/call', { name: 'probefn_report_export', arguments: { sessionId: 'sess_console_error', artifactOnly: 'yes' } });
-    expect((invalid.result?.structuredContent as any).error.code).toBe('E_MCP_INVALID_ARGS');
+    expect((invalid.result?.structuredContent as { error: { code: string } }).error.code).toBe('E_MCP_INVALID_ARGS');
   });
 
   it('returns the canonical console payload through MCP tool wrapping', async () => {

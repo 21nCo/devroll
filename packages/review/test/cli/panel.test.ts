@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, PANEL_CANCELED_REASON, PANEL_QUORUM_UNMET, PANEL_REPORT_COPY_NAMES, panelPolicyDigest, panelReportCanceled, parsePanelPolicy, type PanelPolicy, type PanelReport, type PanelSlot, type ReviewFnConfig } from "../../src/core/index.js";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, PANEL_CANCELED_REASON, PANEL_QUORUM_UNMET, PANEL_REPORT_COPY_NAMES, panelPolicyDigest, panelReportCanceled, parsePanelPolicy, type PanelPolicy, type PanelReport, type PanelSlot } from "../../src/core/index.js";
 import { GitHubAdvisoryPublisher, GitHubApi } from "../../src/github/index.js";
 import { FakeExecutionAdapter, FakePanelHarness, abortableDelay, slotOutput, type SlotBehavior } from "../../src/testing/index.js";
 
@@ -199,7 +199,7 @@ describe("reviewfn panel exit codes", () => {
   it("lets two repositories alternate on one absolute --output, every run exiting 0 and keeping its own pair", async () => {
     const output = await mkdtemp(path.join(tmpdir(), "reviewfn-cli-panel-shared-")); owned.push(output);
     const repositories: { root: string; base: string; head: string }[] = [];
-    for (const _ of [1, 2]) { await repository(panel([slot("one", 1)])); repositories.push({ root, base, head }); }
+    for (let index = 0; index < 2; index++) { await repository(panel([slot("one", 1)])); repositories.push({ root, base, head }); }
     for (const run of [...repositories, ...repositories]) {
       ({ root, base, head } = run);
       const result = await invoke(["--base", base, "--head", head, "--output", output, "--json"], codex());
@@ -353,7 +353,7 @@ describe("reviewfn panel exit codes", () => {
     const controller = new AbortController();
     // A harness whose preflight observes the abort and rejects, as a real adapter does when its probe is killed.
     class AbortedPreflight extends FakePanelHarness {
-      public override async preflight(_config: ReviewFnConfig): Promise<never> { controller.abort(); throw new Error("preflight probe was killed"); }
+      public override async preflight(): Promise<never> { controller.abort(); throw new Error("preflight probe was killed"); }
     }
     const harness = new AbortedPreflight({ id: "codex" });
     const result = await invoke(["--base", base, "--head", head], harness, { signal: controller.signal });

@@ -54,7 +54,7 @@ async function session(
   });
   const statePath = path.posix.join(artifactRoot, 'session-state', `${sessionId}.json`);
   await put(statePath, JSON.stringify(state));
-  const { artifacts: _artifacts, ...manifest } = state;
+  const manifest = Object.fromEntries(Object.entries(state).filter(([key]) => key !== 'artifacts'));
   await put(manifestPath, JSON.stringify(manifest));
   return { state, statePath, manifestPath, runRoot };
 }

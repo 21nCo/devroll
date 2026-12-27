@@ -9,7 +9,7 @@ import {
 import { createProbefnError, SCHEMA_VERSION, type BrowserEngine, type CheckpointManifest, type DeterministicSettings } from '../contracts/index.js';
 import { filterSensitiveExportData } from '../storage/index.js';
 
-import { parseBaselineKey, type BaselineKeyParts, type ColorScheme, type ViewportTag } from './baseline-key.js';
+import { parseBaselineKey, type ColorScheme, type ViewportTag } from './baseline-key.js';
 
 export const DEFAULT_BASELINE_ROOT = '.artifacts/baselines';
 

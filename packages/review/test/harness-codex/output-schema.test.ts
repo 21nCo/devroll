@@ -13,8 +13,8 @@ const input: HarnessInput = {
   testReceipts: [], prompt: "review",
 };
 
-function lensFinding(severity: string) {
-  return { fingerprint: "f1", severity, category: "correctness", title: "Off by one", trigger: "Empty input", impact: "Throws", direction: "Guard the empty case", anchor: null, evidenceIds: ["E1"], basis: "inferred", requirementIds: [], lifecycle: "new" };
+function lensFinding(severity: string, includeAnchor = true) {
+  return { fingerprint: "f1", severity, category: "correctness", title: "Off by one", trigger: "Empty input", impact: "Throws", direction: "Guard the empty case", ...(includeAnchor ? { anchor: null } : {}), evidenceIds: ["E1"], basis: "inferred", requirementIds: [], lifecycle: "new" };
 }
 function lensPayload(severity = "high") {
   return { findings: [lensFinding(severity)], evidence: [{ id: "E1", kind: "code", description: "loop bound", source: null, code: { commit: head, path: "src/index.ts", startLine: 3, endLine: null, symbol: null }, receiptId: null, artifactDigest: null, sourceExclusionReason: null }], inspectedPaths: ["src/index.ts"], uninspected: [] };
@@ -41,7 +41,7 @@ describe("CodexHarnessAdapter outputSchema", () => {
     expect(output.terminal).toBe("completed");
     expect(output.requirements).toEqual([]);
     expect(output.assessments).toEqual([]);
-    const { anchor: _nullAnchor, ...finding } = lensFinding("high");
+    const finding = lensFinding("high", false);
     expect(output.findings).toEqual([finding]);
     expect(output.evidence[0]).toEqual({ id: "E1", kind: "code", description: "loop bound", code: { commit: head, path: "src/index.ts", startLine: 3 } });
   });
@@ -68,7 +68,7 @@ describe("CodexHarnessAdapter outputSchema", () => {
     expect(seen.schema).toEqual(strictProviderSchema(custom));
     expect(output.error).toBeUndefined();
     expect(output.terminal).toBe("completed");
-    const { anchor: _nullAnchor, ...finding } = lensFinding("high");
+    const finding = lensFinding("high", false);
     expect(output.findings).toEqual([finding]);
     expect(output.evidence[0]).toEqual({ id: "E1", kind: "code", description: "loop bound", code: { commit: head, path: "src/index.ts", startLine: 3 } });
   });
@@ -140,7 +140,7 @@ describe("CodexHarnessAdapter outputSchema", () => {
   });
 
   it("accepts output that satisfies the caller schema as given, with optional properties omitted", async () => {
-    const { anchor: _anchor, ...finding } = lensFinding("high");
+    const finding = lensFinding("high", false);
     const output = await recordingAdapter({ findings: [finding], evidence: [{ id: "E1", kind: "code", description: "loop bound", code: { commit: head, path: "src/index.ts" } }], inspectedPaths: [], uninspected: [] }).adapter.run({ ...input, outputSchema: lensOutputSchema });
     expect(output.error).toBeUndefined();
     expect(output.terminal).toBe("completed");

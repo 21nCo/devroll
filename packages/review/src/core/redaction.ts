@@ -5,7 +5,7 @@ import type { CodeAnchor, HarnessOutput, NormalizedRunEvent, SourceReference } f
 
 const keyPattern = /(token|secret|password|authorization|api[-_]?key|cookie)/i;
 const credentialMarker = /\b(?:Bearer|token)/;
-const whitespaceAndValue = /\s+[A-Za-z0-9._~+\/-]{8,}/;
+const whitespaceAndValue = /\s+[A-Za-z0-9._~+/-]{8,}/;
 const textCredentialPattern = new RegExp(`(${credentialMarker.source})${whitespaceAndValue.source}`, "gi");
 const displayCredentialPattern = new RegExp(`${credentialMarker.source}(?=(${whitespaceAndValue.source}))`, "gi");
 // A scheme-prefixed value can contain spaces and multiple parameters. Hide the rest of the header line.
@@ -477,7 +477,8 @@ function maskRejectedReference(kind: ReferenceKind, raw: ReferenceRecord, redact
   if (kind === "source") {
     if (typeof raw.sourceId !== "string" || (raw.sourceId === redacted.sourceId && raw.anchor === redacted.anchor && raw.excerpt === redacted.excerpt)) return redacted;
     // Excerpts can verify independently of the line anchor, so remove the excerpt and invalidate the anchor.
-    const { excerpt: _excerpt, ...rest } = redacted;
+    const rest = { ...redacted };
+    delete rest.excerpt;
     return { ...rest, sourceId: maskedId(raw.sourceId, digest), anchor: "[REDACTED]" };
   }
   if (typeof raw.commit !== "string" || typeof raw.path !== "string" || (raw.commit === redacted.commit && raw.path === redacted.path && raw.symbol === redacted.symbol)) return redacted;

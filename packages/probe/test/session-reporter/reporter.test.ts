@@ -54,7 +54,7 @@ beforeAll(async () => {
         source: 'browser',
         type: 'console',
         level: 'error',
-        text: 'TypeError: Cannot read properties of undefined (reading \"plan\")',
+        text: 'TypeError: Cannot read properties of undefined (reading "plan")',
         pageUrl: 'http://127.0.0.1:4301/checkout',
       },
     ],
@@ -176,7 +176,8 @@ describe('session reporter', () => {
 
   it.each(['unregistered', 'missing', 'empty'] as const)('reports an unknown total when the network sink is %s', async (kind) => {
     const session = await createSessionManager().read('sess_trace');
-    const { networkSinkPath: _networkSinkPath, ...artifacts } = session.artifacts;
+    const artifacts = { ...session.artifacts };
+    delete artifacts.networkSinkPath;
     const root = session.artifactRoot;
     const networkSinkPath = {
       unregistered: undefined,
@@ -218,7 +219,7 @@ it('artifact-only export preserves checkpoint/analyzer metadata and trace behavi
       const streamed = await service.exportReportArtifact({ session, format });
       const after = await readFile(path.join(projectRoot, streamed.reportPath), 'utf8');
       expect(format === 'json' ? JSON.parse(after) : after).toEqual(format === 'json' ? JSON.parse(before) : before);
-      const { reportData: _data, ...metadata } = full;
+      const metadata = Object.fromEntries(Object.entries(full).filter(([key]) => key !== 'reportData'));
       expect(streamed).toEqual(metadata);
     }
   }

@@ -101,7 +101,7 @@ async function main(): Promise<void> {
       },
     });
 
-    let stdoutValue = '';
+    let stdoutValue: string;
     try {
       const resolution = await resolveSemanticTarget(startedBrowser.page, query);
       const payload = createSuccessEnvelope({
@@ -174,7 +174,7 @@ async function main(): Promise<void> {
       },
     });
 
-    let stdoutValue = '';
+    let stdoutValue: string;
     try {
       const actionResult = await performPageAction({
         repoRoot,
@@ -252,7 +252,7 @@ async function main(): Promise<void> {
     });
 
     const before = await captureEventDeltaBaseline(repoRoot, startedBrowser.sinkPaths);
-    let checkpoint: CreatedCheckpoint | null = null;
+    let checkpoint: CreatedCheckpoint | null;
     try {
       checkpoint = await createCheckpoint({
         repoRoot,

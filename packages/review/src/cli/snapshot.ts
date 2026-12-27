@@ -68,7 +68,7 @@ async function reviewRepository(root: string, signal?: AbortSignal): Promise<str
   if (/^(?:https|ssh|git):\/\//.test(remote)) {
     const url = URL.parse(remote);
     if (url?.hostname) return redactRepositoryRemote(url.toString());
-  } else if (/^(?:[^@\s/]+@)?[A-Za-z0-9.-]+:[A-Za-z0-9_.\/-]+$/.test(remote)) {
+  } else if (/^(?:[^@\s/]+@)?[A-Za-z0-9.-]+:[A-Za-z0-9_./-]+$/.test(remote)) {
     return redactRepositoryRemote(remote);
   }
   const common = (await reviewGit(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"], signal)).trim();

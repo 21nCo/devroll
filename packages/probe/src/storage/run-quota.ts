@@ -272,7 +272,7 @@ export class QuotaTransaction {
     const rollover = count >= (explicitPolicyCap ? Math.min(policy.maxEventsPerSink, this.maxEventsPerSink) : this.maxEventsPerSink);
     if (rollover) {
       if (policy.strategy === 'error') throw createProbefnError({ code: 'E_STORAGE_CAP_EXCEEDED', message: `Event cap exceeded for ${relativePath}.`, retryable: false });
-      index += 1; count = 0;
+      index += 1;
       relativePath = path.posix.join(relativeDirectory, filename(index));
       absolute = await this.prepare(relativePath);
       prefix = await this.eventPrefix(absolute, relativePath); count = prefix.count;

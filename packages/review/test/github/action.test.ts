@@ -56,7 +56,7 @@ const target=path.join(prefix,'node_modules/@devroll/cli/dist');fs.mkdirSync(tar
 fs.writeFileSync(path.join(target,'bin.js'),${JSON.stringify(entrypoint)});
 `);
     await chmod(executable, 0o700);
-    const hostile = `$(touch ${path.join(root, 'injected')}); \" literal`;
+    const hostile = `$(touch ${path.join(root, 'injected')}); " literal`;
     const output = path.join(root, "output");
     const env = {
       PATH: `${root}:${process.env.PATH}`, RUNNER_TEMP: runnerTemp,

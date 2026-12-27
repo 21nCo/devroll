@@ -73,7 +73,7 @@ it('detects truncation of a segment during iteration', async () => {
   const events = iterateEventSinkFamily(root, 'events.ndjson');
   await events.next();
   await truncate(path.join(root, 'events.ndjson'), 0);
-  await expect((async () => { for await (const _ of events) { /* drain */ } })())
+  await expect((async () => { while (!(await events.next()).done) { /* drain */ } })())
     .rejects.toMatchObject({ code: 'E_STORAGE_WRITE_FAILED' });
 });
 

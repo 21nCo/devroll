@@ -553,7 +553,8 @@ describe("panel claims are verified like 0.1 claims", () => {
     };
     const implemented = (report: ReviewReport) => { report.assessments[0].evidenceIds = ["T-E1"]; };
     const reproduced = (report: ReviewReport) => {
-      const { origins: _origins, disposition: _disposition, ruleIds: _ruleIds, confidence: _confidence, ...base } = finding("f-embedded", { severity: "low", basis: "reproduced", evidenceIds: ["T-E1"] });
+      const embedded = finding("f-embedded", { severity: "low", basis: "reproduced", evidenceIds: ["T-E1"] });
+      const base = Object.fromEntries(Object.entries(embedded).filter(([key]) => !["origins", "disposition", "ruleIds", "confidence"].includes(key)));
       report.findings.push(base as ReviewReport["findings"][number]);
     };
     const conflicts = [0, 1].map(index => `/requirementsReport/tests/${index}/id`);
@@ -897,7 +898,8 @@ describe("panel policy and slot identity", () => {
     expect(await messages(report)).toEqual([]);
     // Omitting modelVerified and model_unverified would make the second run a distinct identity that counts on its own.
     const distinct = structuredClone(report);
-    const { modelVerified: _dropped, ...claimed } = distinct.slotRuns[1].identity;
+    const claimed = { ...distinct.slotRuns[1].identity };
+    delete claimed.modelVerified;
     distinct.slotRuns[1] = { ...distinct.slotRuns[1], terminal: "completed", identity: claimed, limitations: ["sandbox_tree_verified_only"] };
     // The claimed verified run then counts first, and the unverified run of its executable and profile must collapse into it.
     expect(await messages(distinct)).toEqual([expect.stringMatching(/^\/slotRuns\/1\/identity\/modelVerified .*reports no model, so its run must record modelVerified false/), "/slotRuns/0/terminal Slot lens-a has the same identity as slot lens-b, which counts for its stage; it must be collapsed."]);
@@ -1079,7 +1081,8 @@ function* variants(value: unknown): Generator<{ path: string; value: unknown }> 
     } else if (node && typeof node === "object") {
       yield { path, node: { ...node, unexpected: 1 } };
       for (const key of Object.keys(node)) {
-        const { [key]: _removed, ...rest } = node as Record<string, unknown>;
+        const rest = { ...node } as Record<string, unknown>;
+        delete rest[key];
         yield { path, node: rest };
         yield* walk((node as Record<string, unknown>)[key], [...path, key]);
       }
@@ -1097,7 +1100,8 @@ function* variants(value: unknown): Generator<{ path: string; value: unknown }> 
 
 describe("JSON Schema and TypeScript validator agreement", () => {
   const panel = panelReport();
-  const lensOutput = { findings: [panel.findings[0]].map(({ origins: _o, confidence: _c, ruleIds: _r, verification: _v, disposition: _d, ...item }) => item), evidence: panel.evidence, inspectedPaths: ["src/value.ts"], uninspected: [{ scope: "docs", reason: "out of scope" }] };
+  const lensFinding = Object.fromEntries(Object.entries(panel.findings[0]).filter(([key]) => !["origins", "confidence", "ruleIds", "verification", "disposition"].includes(key)));
+  const lensOutput = { findings: [lensFinding], evidence: panel.evidence, inspectedPaths: ["src/value.ts"], uninspected: [{ scope: "docs", reason: "out of scope" }] };
   const documents: Array<[PanelStructure, unknown]> = [
     ["panelReport", panel], ["panelReport", { ...panelOnly(), slotRuns: [panel.slotRuns[2]], findings: [], clusters: [], coverage: "incomplete", coverageReasons: ["lens-c was void"] }], ["panelPolicy", { ...panelPolicy, maxConcurrentSlots: 4 }], ["slotIdentity", panel.slotRuns[0].identity],
     ["slotRun", panel.slotRuns[0]], ["slotRun", panel.slotRuns[2]], ["panelFinding", panel.findings[1]], ["panelFinding", panel.findings[2]], ["lensOutput", lensOutput],

@@ -682,7 +682,7 @@ describe("CliHarnessAdapter model reporting", () => {
   it.each([
     ["open to any property", { ...lensOutputSchema, additionalProperties: true }],
     ["open to string properties", { ...lensOutputSchema, additionalProperties: { type: "string" } }],
-    ["without additionalProperties", (({ additionalProperties: _open, ...rest }) => rest)(lensOutputSchema)],
+    ["without additionalProperties", Object.fromEntries(Object.entries(lensOutputSchema).filter(([key]) => key !== "additionalProperties"))],
   ])("declares the report to a CLI that emits only declared properties when the schema is %s", async (_name, outputSchema) => {
     const enforcing = (model: string) => profile({ modelReport: "json-path:model", capabilities: { structuredOutput: true, sandbox: "tree-verified-only" }, extra: ["--enforce-schema", "{schemaFile}", "--model-json", model] });
     expect(withModelReportField(outputSchema, "json-path:model")).toMatchObject({ properties: { model: { type: "string" } }, required: expect.arrayContaining(["model"]) });

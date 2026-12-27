@@ -369,14 +369,17 @@ export class PanelCoordinator {
       && await verifyConfiguredTests(request.config.execution.tests, prepared.tests, prepared.change.headCommit, this.dependencies.artifacts);
     const containerCleanupUnconfirmed = !testCleanupConfirmed(this.dependencies.execution, prepared.tests);
     const policyDigest = panelPolicyDigest(policy);
-    const { capturedAt: _capturedAt, ...identityChange } = prepared.change;
+    const identityChange = Object.fromEntries(Object.entries(prepared.change).filter(([key]) => key !== "capturedAt"));
     // The run identity binds everything that shapes a slot's prompt and harness configuration, including each slot's
     // lens (ID, version and instructions) and the adapter contract version it is configured with.
     const slotInputs = policy.slots.filter(slot => slot.stage !== "verifier").map(slot => {
       const lens = this.lenses.get(slot.lens)!;
       return { slotId: slot.id, lens: { id: lens.id, version: lens.version, instructionsDigest: digestJson(lens.instructions) }, harnessContractVersion: this.slotConfig(request.config, slot, request.panelPolicy.profiles).harness.version };
     });
-    const runId = digestJson({ kind: "reviewfn-panel", change: identityChange, contextDigest: prepared.context.digest, policy: request.policy, config: request.config, panelPolicyDigest: policyDigest, slots: slotInputs, tests: prepared.tests.map(({ startedAt, finishedAt, runtimeMs, ...receipt }) => receipt), promptVersion: PANEL_PROMPT_VERSION, ...(request.since === undefined ? {} : { since: request.since }) });
+    const tests = prepared.tests.map(receipt =>
+      Object.fromEntries(Object.entries(receipt).filter(([key]) => key !== "startedAt" && key !== "finishedAt" && key !== "runtimeMs"))
+    );
+    const runId = digestJson({ kind: "reviewfn-panel", change: identityChange, contextDigest: prepared.context.digest, policy: request.policy, config: request.config, panelPolicyDigest: policyDigest, slots: slotInputs, tests, promptVersion: PANEL_PROMPT_VERSION, ...(request.since === undefined ? {} : { since: request.since }) });
     const environment = this.dependencies.environment ?? process.env;
     const secrets = harnessSecrets([request.config.inference.credentialEnv, ...policy.slots.map(slot => slot.inference.credentialEnv)], environment);
     const slotIdDigest = createSlotIdDigest();
@@ -891,7 +894,6 @@ export class PanelCoordinator {
   private async assemble(input: { context: RunContext; records: SlotRecord[]; quorum: PanelQuorumStatus[]; requirementsReport: { report?: ReviewReport; reasons: string[] }; policyDigest: string; cleanupErrors: string[]; canceled: boolean; supersedes: string[] }): Promise<PanelRunResult | undefined> {
     const { context, records, quorum } = input;
     const { request, prepared } = context;
-    const now = this.dependencies.now ?? (() => new Date());
     const canceled = input.canceled || context.runSignal.aborted;
     const coverageReasons = [
       ...prepared.changeDetail.coverageReasons,

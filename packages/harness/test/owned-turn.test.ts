@@ -30,9 +30,9 @@ function fixture(platform: Platform = "linux") {
   const authorize = vi.fn(async () => {});
   const stop = vi.fn(async () => {});
   const handle: Prepared = { proof, authorize, stop, exited: exited.promise, drained: drained.promise };
-  const prepare = vi.fn(async (_spec: StartSpec) => handle);
-  const supports = vi.fn((_mode: "argv" | "stdin") => true);
-  const persistAndCheck = vi.fn(async (_proof: OwnerProof) => {});
+  const prepare = vi.fn<(spec: StartSpec) => Promise<Prepared>>(async () => handle);
+  const supports = vi.fn<OwnedOptions["owner"]["supports"]>(() => true);
+  const persistAndCheck = vi.fn<OwnedOptions["persistAndCheck"]>(async () => {});
   const controller = new AbortController();
   const options: OwnedOptions = {
     input: {

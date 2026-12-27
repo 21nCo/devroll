@@ -9,7 +9,7 @@ import { duplicatePanelGateIssues, panelGateStructureIssues } from "./gate-polic
 import { PANEL_CREDENTIAL_FINGERPRINT_PATTERN, PANEL_DIGEST_PATTERN, PANEL_ENV_NAME_PATTERN, PANEL_MODEL_REPORT_PATTERN, PANEL_NONBLANK_PATTERN, PANEL_PROFILE_NAME_PATTERN, PANEL_SLOT_ID_PATTERN, PANEL_TIMESTAMP_PATTERN, panelSchemaDefs } from "./schema.js";
 import { sameSlotIdentity, slotCollapseTargets } from "./slot-identity.js";
 import { HARNESS_PROFILE_PLACEHOLDERS, PANEL_DEFAULT_MAX_CONCURRENT_SLOTS } from "./types.js";
-import type { HarnessProfile, PanelFinding, PanelFindingOrigin, PanelPolicy, PanelReport, PanelReportIssueCode, PanelReportValidationResult, PanelSlot, PanelValidationCode, PanelValidationIssue, PanelValidationResult, SlotIdentity, SlotRun } from "./types.js";
+import type { HarnessProfile, PanelFinding, PanelFindingOrigin, PanelPolicy, PanelReport, PanelReportIssueCode, PanelReportValidationResult, PanelSlot, PanelValidationCode, PanelValidationIssue, PanelValidationResult, SlotRun } from "./types.js";
 
 export { sameSlotIdentity, slotCollapseTargets, slotIdentityKey } from "./slot-identity.js";
 

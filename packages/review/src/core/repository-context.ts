@@ -99,7 +99,8 @@ export class RepositoryMarkdownContextAdapter implements ContextAdapter {
 }
 
 export function finalizeContextManifest(input: Omit<ContextManifest, "digest">): ContextManifest {
-  return { ...input, digest: digestJson({ ...input, sources: input.sources.map(({ retrievedAt, updatedAt, ...source }) => source) }) };
+  const sources = input.sources.map(source => Object.fromEntries(Object.entries(source).filter(([key]) => key !== "retrievedAt" && key !== "updatedAt")));
+  return { ...input, digest: digestJson({ ...input, sources }) };
 }
 
 export function combineContextManifests(manifests: readonly Omit<ContextManifest, "digest">[], limits: ContextManifest["limits"]): ContextManifest {

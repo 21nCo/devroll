@@ -195,7 +195,7 @@ describe("ClaudeCodeHarnessAdapter results", () => {
 
   it("requires the repair attempt to report its own serving model", async () => {
     const repair = fixture("completed-review").split("\n").filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>)
-      .filter(event => event.type === "result").map(({ modelUsage: _omitted, ...event }) => event);
+      .filter(event => event.type === "result").map(event => Object.fromEntries(Object.entries(event).filter(([key]) => key !== "modelUsage")));
     const { adapter: harness, calls } = adapter([fixture("malformed-output"), repair.map(event => JSON.stringify(event)).join("\n")]);
     const output = await harness.run(baseInput);
     expect(calls).toHaveLength(2);

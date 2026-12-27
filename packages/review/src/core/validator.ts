@@ -16,7 +16,10 @@ export interface ValidationResult {
 function duplicates(values: readonly string[]): string[] {
   const seen = new Set<string>();
   const repeated = new Set<string>();
-  for (const value of values) seen.has(value) ? repeated.add(value) : seen.add(value);
+  for (const value of values) {
+    if (seen.has(value)) repeated.add(value);
+    else seen.add(value);
+  }
   return [...repeated];
 }
 

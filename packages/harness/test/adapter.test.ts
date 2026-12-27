@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { claudeCode } from "../src/claude-code.js";
 import { codex } from "../src/codex.js";
 import lineAgentDefault, { lineAgent } from "../src/example-adapter.js";
-import { agentAdapterProblems, defineAgentAdapter, isAgentKind, isSafeAgentMark, KNOWN_AGENT_KINDS, type AgentAdapter, type AgentDescription, type AgentKind } from "../src/index.js";
+import { agentAdapterProblems, defineAgentAdapter, isAgentKind, isSafeAgentMark, KNOWN_AGENT_KINDS, type AgentDescription, type AgentKind } from "../src/index.js";
 import { fakeCli, startSession, thrown } from "./helpers.js";
 
 const description: AgentDescription = lineAgent.description!;
@@ -76,7 +76,7 @@ describe("defineAgentAdapter", () => {
 
 describe("checking a value offered as an adapter", () => {
   it("accepts an adapter from before descriptions existed", () => {
-    const { description: _description, ...old } = lineAgent as AgentAdapter & { description?: AgentDescription };
+    const old = Object.fromEntries(Object.entries(lineAgent).filter(([key]) => key !== "description"));
     expect(agentAdapterProblems(old)).toEqual([]);
   });
 

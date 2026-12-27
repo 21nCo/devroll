@@ -234,8 +234,11 @@ export async function prepareReview(dependencies: SharedRunDependencies, request
 
 /** Content identity of a single-harness review: the same inputs give the same run ID across attempts. */
 export function reviewRunId(prepared: Pick<PreparedReview, "change" | "context" | "tests">, request: Pick<ReviewRunRequest, "policy" | "config" | "since">, harnessVersion: string): string {
-  const { capturedAt: _capturedAt, ...identityChange } = prepared.change;
-  return digestJson({ change: identityChange, contextDigest: prepared.context.digest, policy: request.policy, config: request.config, harnessVersion, tests: prepared.tests.map(({ startedAt, finishedAt, runtimeMs, ...receipt }) => receipt), promptVersion: REVIEW_PROMPT_VERSION, ...(request.since === undefined ? {} : { since: request.since }) });
+  const identityChange = Object.fromEntries(Object.entries(prepared.change).filter(([key]) => key !== "capturedAt"));
+  const tests = prepared.tests.map(receipt =>
+    Object.fromEntries(Object.entries(receipt).filter(([key]) => key !== "startedAt" && key !== "finishedAt" && key !== "runtimeMs"))
+  );
+  return digestJson({ change: identityChange, contextDigest: prepared.context.digest, policy: request.policy, config: request.config, harnessVersion, tests, promptVersion: REVIEW_PROMPT_VERSION, ...(request.since === undefined ? {} : { since: request.since }) });
 }
 
 /** Values to redact from harness output: credential-like environment values plus the named credential variables. */

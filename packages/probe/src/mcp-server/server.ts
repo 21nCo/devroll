@@ -46,9 +46,7 @@ import {
   type RunManifest,
   type CheckpointManifest,
   type BrowserEngine,
-  type DeterministicSettings,
   type ErrorCode,
-  type ErrorEnvelope,
   type JsonObject,
   type JsonValue,
   type ProbefnConfig,
@@ -406,6 +404,25 @@ export class ProbefnRuntime {
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
     let executionError: unknown;
+    const finalizePlayback = async () => {
+      signal?.removeEventListener('abort', abort);
+      try {
+        if (signal?.aborted) {
+          await this.closeSessionBrowser(session.sessionId);
+          await scope.sessionManager.markFailed(session.sessionId);
+        } else if (owner.browser) await this.flushSessionTrace(session.sessionId);
+      } catch (cleanupError) {
+        try { await this.closeSessionBrowser(session.sessionId, false); }
+        catch (closeError) {
+          throw new AggregateError([executionError, cleanupError, closeError].filter(Boolean), 'Resident playback cleanup failed.', { cause: closeError });
+        }
+        await scope.sessionManager.markFailed(session.sessionId);
+        if (executionError) {
+          throw new AggregateError([executionError, cleanupError], 'Resident playback and trace finalization failed.', { cause: cleanupError });
+        }
+        throw cleanupError;
+      }
+    };
     try {
       const started = await browser.started;
       signal?.throwIfAborted();
@@ -415,21 +432,7 @@ export class ProbefnRuntime {
       const auth = new AuthProfileStore({ repoRoot: this.repoRoot, artifactStore: scope.artifactStore });
       return { value, sinkPaths: started.sinkPaths, storageStatePath: await auth.writeSessionStorageState({ runId: session.runId, storageState: await started.page.context().storageState() }) };
     } catch (error) { executionError = error; throw error; }
-    finally {
-      signal?.removeEventListener('abort', abort);
-      try {
-        if (signal?.aborted) {
-          await this.closeSessionBrowser(session.sessionId);
-          await scope.sessionManager.markFailed(session.sessionId);
-        } else if (owner.browser) await this.flushSessionTrace(session.sessionId);
-      } catch (cleanupError) {
-        try { await this.closeSessionBrowser(session.sessionId, false); }
-        catch (closeError) { throw new AggregateError([executionError, cleanupError, closeError].filter(Boolean), 'Resident playback cleanup failed.'); }
-        await scope.sessionManager.markFailed(session.sessionId);
-        if (executionError) throw new AggregateError([executionError, cleanupError], 'Resident playback and trace finalization failed.');
-        throw cleanupError;
-      }
-    }
+    finally { await finalizePlayback(); }
   }
 
   private readonly playbackScope = new AsyncLocalStorage<{ sessionId: string; runId: string; runner: BrowserRunner; id: string; scope: SessionScope }>();
@@ -763,6 +766,22 @@ export class ProbefnRuntime {
     options.signal?.addEventListener('abort', abort, { once: true });
     if (options.signal?.aborted) abort();
     let executionError: unknown;
+    const finalizePlayback = async () => {
+      try {
+        // Join startup, including failures that retained scratch ownership, before releasing the native owner.
+        await (closing ?? startingBrowser.then(close, async () => {
+          if (browserRunner.hasSession(playbackSessionId)) await close();
+          else if (playbackOwner) delete playbackOwner.browser;
+        }));
+      } catch (cleanupError) {
+        const active = this.activeFlows.get(session.sessionId);
+        if (active && options.flow) active.cleanupError = cleanupError;
+        if (executionError) {
+          throw new AggregateError([executionError, cleanupError], 'Playback and browser cleanup failed', { cause: cleanupError });
+        }
+        throw cleanupError;
+      } finally { options.signal?.removeEventListener('abort', abort); }
+    };
     try {
       const startedBrowser = await startingBrowser;
       options.signal?.throwIfAborted();
@@ -785,21 +804,7 @@ export class ProbefnRuntime {
     } catch (error) {
       executionError = error;
       throw error;
-    } finally {
-      try {
-        // Join startup, including failures that retained scratch ownership, before releasing the native owner.
-        await (closing ?? startingBrowser.then(close, async () => {
-          if (browserRunner.hasSession(playbackSessionId)) await close();
-          else if (playbackOwner) delete playbackOwner.browser;
-        }));
-      }
-      catch (cleanupError) {
-        const active = this.activeFlows.get(session.sessionId);
-        if (active && options.flow) active.cleanupError = cleanupError;
-        if (executionError) throw new AggregateError([executionError, cleanupError], 'Playback and browser cleanup failed');
-        throw cleanupError;
-      } finally { options.signal?.removeEventListener('abort', abort); }
-    }
+    } finally { await finalizePlayback(); }
   }
 
   public toToolResult(envelope: ProbefnEnvelope<JsonValue>): McpToolResponse {

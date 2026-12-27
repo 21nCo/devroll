@@ -152,7 +152,7 @@ export class FileArtifactStore implements ArtifactStore {
       try { handle = await open(file, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600); break; }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        if (attempt === 99) throw new Error("Artifact store is busy; retry or clean a confirmed abandoned .retention.lock.");
+        if (attempt === 99) throw new Error("Artifact store is busy; retry or clean a confirmed abandoned .retention.lock.", { cause: error });
         await new Promise(resolve => setTimeout(resolve, 50));
       }
     }

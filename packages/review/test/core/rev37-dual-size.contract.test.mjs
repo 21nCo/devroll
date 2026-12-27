@@ -58,7 +58,7 @@ test("a report JSON would convert or drop values from is refused, not measured",
 
 test("an array is counted by its own items, whatever its methods and holes", () => {
   assertExact(report(value => { value.extra = Object.assign(["a".repeat(100), "b"], { keys: () => [][Symbol.iterator]() }); }));
-  assertExact(report((value, finding) => { value.coverageReasons = ["a", , "b"]; finding.evidenceIds = [, finding.evidenceIds[0]]; }));
+  assertExact(report((value, finding) => { value.coverageReasons = Object.assign(new Array(3), { 0: "a", 2: "b" }); finding.evidenceIds = Object.assign(new Array(2), { 1: finding.evidenceIds[0] }); }));
 });
 
 test("text that JSON would not show as an own value is refused before Markdown is rendered", t => {
@@ -74,7 +74,7 @@ test("text that JSON would not show as an own value is refused before Markdown i
     Object.defineProperty({}, "toJSON", { enumerable, get }),
     Object.defineProperty([], "toJSON", { enumerable, get }),
     Object.defineProperty([], 0, { enumerable, get }),
-    Object.setPrototypeOf([,], Object.assign(Object.create(Array.prototype), { 0: text })),
+    Object.setPrototypeOf(new Array(1), Object.assign(Object.create(Array.prototype), { 0: text })),
   ];
   if (JSON.rawJSON) values.push(JSON.rawJSON('"fixture"'));
   else t.diagnostic("this Node version has no JSON.rawJSON");
@@ -146,7 +146,7 @@ test("a Proxy behind an array's own toJSON value is refused before its traps run
     },
   });
   for (const prototype of [parent, Object.create(parent)]) {
-    const list = Object.setPrototypeOf(Object.assign([,], { toJSON: 1 }), prototype);
+    const list = Object.setPrototypeOf(Object.assign(new Array(1), { toJSON: 1 }), prototype);
     const value = report(whole => { whole.extra = list; });
     assert.throws(() => measurePanelReport(value), { name: "TypeError", message: /plain JSON data/ });
   }

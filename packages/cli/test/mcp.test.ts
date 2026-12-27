@@ -300,10 +300,10 @@ describe("unified MCP over stdio", () => {
     const exitOperation = deferred();
     const output: string[] = [];
     const actualCall = Runtime.prototype.callTool;
-    let runtime: ProbefnRuntime | undefined;
+    const activeRuntime: { value?: ProbefnRuntime } = {};
     vi.spyOn(Runtime.prototype, "callTool").mockImplementation(async function (this: ProbefnRuntime, name, args, signal) {
       if (name !== "probefn_page_open") return actualCall.call(this, name, args, signal);
-      runtime = this;
+      activeRuntime.value = this;
       entered.resolve();
       await untilAbort(signal!);
       aborted.resolve();
@@ -313,7 +313,7 @@ describe("unified MCP over stdio", () => {
     });
     const actualClose = Runtime.prototype.closeTransport;
     const close = vi.spyOn(Runtime.prototype, "closeTransport").mockImplementation(async function (this: ProbefnRuntime, owner) {
-      expect(this).toBe(runtime);
+      expect(this).toBe(activeRuntime.value);
       output.push("close owner");
       await actualClose.call(this, owner);
       expect(owner.closed).toBe(true);

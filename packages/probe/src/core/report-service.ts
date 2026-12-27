@@ -77,7 +77,7 @@ export class ReportService {
       built.report.eventIndex = { actions: [], console: [], pageErrors: [], network: [], devServerStdout: [], devServerStderr: [] };
       const metadata = filter(built.report);
       if (input.format === 'json') {
-        const { eventIndex: _events, ...rest } = redactSensitiveData(metadata).value;
+        const rest = Object.fromEntries(Object.entries(redactSensitiveData(metadata).value).filter(([key]) => key !== 'eventIndex'));
         await write(`},${JSON.stringify(rest).slice(1)}\n`);
       } else {
         await write(redactSensitiveData(renderReportMarkdown(metadata)).value);

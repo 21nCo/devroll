@@ -233,9 +233,9 @@ export class CaptureScratchRegistry {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || (cursor && !z.string().uuid().safeParse(cursor).success)) throw failed('Invalid capture scratch recovery page.');
     return this.owned(runId, async () => {
       const records = await this.quota.transaction(runId, path.posix.join(this.artifactRoot, 'runs', runId), async q => q.scratchPage(cursor, limit + 1).map(parse));
-      const page: CaptureScratchPage['records'] = records.slice(0, limit).map(record => ({ ...record, removed: false }));
-      for (const result of page) {
-        const { removed: _removed, error: _error, ...record } = result;
+      const page: CaptureScratchPage['records'] = [];
+      for (const record of records.slice(0, limit)) {
+        const result: CaptureScratchPage['records'][number] = { ...record, removed: false };
         if (record.runId !== runId) throw failed('Capture scratch recovery scope mismatch.');
         this.validateDestination(record);
         if (record.state === 'producing') { record.state = 'quarantined'; await this.save(record, 'producing'); }
@@ -255,6 +255,7 @@ export class CaptureScratchRegistry {
           }
         }
         result.state = record.state;
+        page.push(result);
       }
       return { records: page, nextCursor: records.length > limit ? page.at(-1)!.id : null };
     });

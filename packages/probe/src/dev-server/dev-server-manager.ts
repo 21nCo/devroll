@@ -174,7 +174,7 @@ export class DevServerManager {
             details: { ...error.details, manifestFinalized: false, processCleanupComplete: true, cleanupError: cleanupError.message },
             cause: new AggregateError([error, cleanupError], 'Run cap prevented startup and failed-manifest persistence') });
         }
-        throw new AggregateError([error, cleanupError], 'Session startup and cleanup failed');
+        throw new AggregateError([error, cleanupError], 'Session startup and cleanup failed', { cause: cleanupError });
       }
       throw error;
     } finally {
@@ -496,7 +496,7 @@ export class DevServerManager {
     try { await terminateChildProcessGroup(session, this.shutdownTimeoutMs); }
     catch (error) {
       try { await this.persistManifest(session); }
-      catch (writeError) { throw new AggregateError([error, writeError], 'Dev server cleanup and manifest persistence failed'); }
+      catch (writeError) { throw new AggregateError([error, writeError], 'Dev server cleanup and manifest persistence failed', { cause: writeError }); }
       throw error;
     }
     await session.exitMonitor;

@@ -1,7 +1,7 @@
 import type { CodeAnchor, Evidence } from "../types.js";
 import { code, escape, joinMarkdownLines } from "./markdown.js";
 import { slotCollapseTargets } from "./slot-identity.js";
-import { PANEL_CANCELED_REASON, type PanelFinding, type PanelFindingSeverity, type PanelReport, type PanelSlot, type SlotRun } from "./types.js";
+import { PANEL_CANCELED_REASON, type PanelFinding, type PanelFindingSeverity, type PanelReport, type SlotRun } from "./types.js";
 
 const SEVERITIES: readonly PanelFindingSeverity[] = ["critical", "high", "medium", "low"];
 const SEVERITY_TITLES: Readonly<Record<PanelFindingSeverity, string>> = { critical: "Critical (P0)", high: "High (P1)", medium: "Medium (P2)", low: "Low (P3)" };
@@ -131,7 +131,6 @@ export function renderPanelMarkdownReport(report: PanelReport): string {
 
 /** The lines of `renderPanelMarkdownReport`, one at a time, so a report can be measured without building the whole copy. */
 export function* panelMarkdownLines(report: PanelReport): Generator<string> {
-  const slots = new Map(report.slots.map(slot => [slot.id, slot]));
   const runs = new Map(report.slotRuns.map(run => [run.slotId, run]));
   // The collapse targets of every counting run, in policy order, once per report.
   const targets = slotCollapseTargets(report.slots.flatMap(slot => { const run = runs.get(slot.id); return run && ["completed", "collapsed"].includes(run.terminal) ? [{ ...run, stage: slot.stage }] : []; }));

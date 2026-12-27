@@ -15,7 +15,7 @@ DatabaseSync.prototype.exec = function (sql) {
   return originalExec.call(this, sql);
 };
 fsp.open = async (...args) => {
-  if (mode === 'race' && /console(?:-\d+)?\.ndjson$/.test(String(args[0])) && (Number(args[1]) & fs.constants.O_APPEND)) await fsp.appendFile(args[0], '{\"external\":true}\n');
+  if (mode === 'race' && /console(?:-\d+)?\.ndjson$/.test(String(args[0])) && (Number(args[1]) & fs.constants.O_APPEND)) await fsp.appendFile(args[0], '{"external":true}\n');
   const handle = await originalOpen(...args);
   if (/console(?:-\d+)?\.ndjson$/.test(String(args[0]))) {
     const write = handle.writeFile.bind(handle);

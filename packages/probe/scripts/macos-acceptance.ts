@@ -102,7 +102,7 @@ async function main() {
     const ids = { sessionId: `sess_${id}`, runId: `run_${id}` };
     let outcome: Outcome = 'passed';
     let ok = expect === 'passed';
-    let details: unknown = {};
+    let details: unknown;
     try {
       const result = await runMacosFlow({ repoRoot: repoRoot!, artifactStore, flow, helperPath, ...ids });
       details = { reportPath: result.reportPath, actionSinkPath: result.actionSinkPath, steps: result.steps.length };

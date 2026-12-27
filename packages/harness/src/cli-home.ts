@@ -66,7 +66,7 @@ function assertPlatform(platform: Platform): void {
 
 export function assertDirectory(platform: Platform, directory: string): void {
   assertPlatform(platform);
-  const absolute = platform === "win32" ? /^(?:[a-z]:[\\/]|\\\\[^\\/?\.][^\\/]*\\[^\\/]+)/i : /^\//;
+  const absolute = platform === "win32" ? /^(?:[a-z]:[\\/]|\\\\[^\\/?.][^\\/]*\\[^\\/]+)/i : /^\//;
   if (typeof directory !== "string" || directory.includes("\0") || !absolute.test(directory)) {
     throw new HarnessError("HARNESSFN_INVALID_OPTION", "An absolute CLI directory is required.");
   }
@@ -108,8 +108,10 @@ const METHODS = new Map([
   ["Amazon Bedrock API key", "bedrock-api-key"], ["Amazon Bedrock AWS access keys", "bedrock-access-keys"],
 ]);
 
+const controlCharacters = new RegExp(String.raw`[\x00-\x1f\x7f]+`, "g");
+
 function display(value: unknown): string | null {
-  return typeof value === "string" ? value.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 200) || null : null;
+  return typeof value === "string" ? value.replace(controlCharacters, " ").trim().slice(0, 200) || null : null;
 }
 
 /** Only an isolated probe can establish that a login belongs to a selected home. */

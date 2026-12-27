@@ -211,7 +211,7 @@ export class ComposioLinearContextAdapter implements ContextAdapter {
       if (records(payload).some(record => record.successful === false || (Array.isArray(record.errors) && record.errors.length))) throw new Error("Composio or Linear returned an error envelope.");
       return payload;
     }
-    catch (error) { throw new Error(`${slug} returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`); }
+    catch (error) { throw new Error(`${slug} returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
   }
 
   private fetchDocument(id: string, account: string, signal?: AbortSignal, includeContent = true): Promise<unknown> {

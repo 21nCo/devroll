@@ -15,7 +15,7 @@ export async function publicationLease(identity: string): Promise<() => Promise<
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     // Never steal a timed-out lease: a paused publisher might still resume and write.
-    throw new Error("Publication lease is held. Retry after the active publisher finishes; after a crash, an operator must verify the recorded process is dead before removing its lease.");
+    throw new Error("Publication lease is held. Retry after the active publisher finishes; after a crash, an operator must verify the recorded process is dead before removing its lease.", { cause: error });
   }
   const ticket = randomUUID();
   const owner = JSON.stringify({ pid: process.pid, ticket, createdAt: new Date().toISOString() });

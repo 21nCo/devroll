@@ -45,7 +45,7 @@ export function buildCliLaunch(input: LaunchInput): Launch {
   } else if (delivery !== "stdin" || !codex) invalidLaunch();
   if (typeof model !== "string") invalidLaunch();
   assertNoBypassArgs([cwd, model]);
-  if (model && !/^[a-zA-Z0-9][a-zA-Z0-9._:/@+\[\]-]{0,199}$/.test(model)) invalidLaunch();
+  if (model && !/^[a-zA-Z0-9][a-zA-Z0-9._:/@+[\]-]{0,199}$/.test(model)) invalidLaunch();
   const edit = permission === "edit";
   if (!codex && !edit && model.toLowerCase() === "haiku") invalidLaunch();
   const options = model ? ["--model", model] : [];

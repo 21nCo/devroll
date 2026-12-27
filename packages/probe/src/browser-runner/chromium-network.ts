@@ -39,8 +39,8 @@ type EventName =
   | 'Inspector.workerScriptLoaded'
   | 'Target.attachedToTarget' | 'Target.detachedFromTarget';
 // Extract the protocol types from Playwright's public session interface.
-declare const cdp: CDPSession;
-type EventPayload<Name extends EventName> = Parameters<Parameters<typeof cdp.addListener<Name>>[1]>[0];
+type EventListener<Name extends EventName> = (session: CDPSession) => typeof session.addListener<Name>;
+type EventPayload<Name extends EventName> = Parameters<Parameters<ReturnType<EventListener<Name>>>[1]>[0];
 
 interface TargetTransport {
   targetType: string;

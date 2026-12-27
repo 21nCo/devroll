@@ -23,7 +23,7 @@ async function fixture(code: string, run: (manager: DevServerManager, options: P
     await run(manager, { sessionId: 'session', runId: 'run', mode: 'mixed', browser: 'chromium', deterministic, devServer: { mode: 'spawn', name: 'web', command: `${quote(process.execPath)} ${quote(script)}`, cwd: '.', url: 'http://127.0.0.1:1', readyPattern: 'Local: (https?://\\S+)', timeoutMs: 200, envAllowlist: [] } }, root, store);
   } finally {
     const pid = await readFile(path.join(root, 'pid'), 'utf8').then(Number).catch(() => undefined);
-    if (pid) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+    if (pid) { try { process.kill(pid, 'SIGKILL'); } catch { /* The fixture may already have exited. */ } }
     await rm(root, { recursive: true, force: true });
   }
 }
@@ -121,7 +121,7 @@ setInterval(() => {}, 1000);`, async (manager, options, root) => {
         expect(gone(pid)).toBe(true);
       } finally {
         pid ??= await readFile(path.join(root, 'descendant.pid'), 'utf8').then(Number).catch(() => undefined);
-        if (pid) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+        if (pid) { try { process.kill(pid, 'SIGKILL'); } catch { /* The fixture may already have exited. */ } }
       }
     });
   });

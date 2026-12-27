@@ -2,7 +2,7 @@ import { mkdtemp, writeFile, appendFile, rm, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { readEventSinkPage, iterateEventSinkFamily, MAX_EVENT_PAGE_BYTES } from '../../src/storage/index.js';
+import { readEventSinkPage, iterateEventSinkFamily, MAX_EVENT_PAGE_BYTES, type EventPosition } from '../../src/storage/index.js';
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 async function fixture(value: string) { const root = await mkdtemp(path.join(tmpdir(), 'probe-page-')); roots.push(root); await writeFile(path.join(root, 'events.ndjson'), value); return root; }
@@ -73,7 +73,9 @@ it('defaults to100 and validates direct iterator guard ranges before reading', a
   expect((await readEventSinkPage(root, 'events.ndjson', { cursor: first.nextCursor! })).events).toHaveLength(1);
   const iterator = iterateEventSinkFamily(root, 'events.ndjson'); const position = (await iterator.next()).value!.nextPosition!; await iterator.return(undefined);
   for (const patch of [{ guardBytes: -1 }, { guardBytes: Number.MAX_SAFE_INTEGER }, { guardOffset: -1 }, { observedSize: 0 }, { modifiedAt: NaN }, { terminated: 'yes' }, { guardHash: 'bad' }]) {
-    const broken = iterateEventSinkFamily(root, 'events.ndjson', { start: { ...position, ...patch } as any });
+    // Deliberately pass invalid positions to exercise the runtime checks.
+    const start = { ...position, ...patch } as EventPosition;
+    const broken = iterateEventSinkFamily(root, 'events.ndjson', { start });
     await expect(broken.next()).rejects.toMatchObject({ code: 'E_MCP_INVALID_ARGS' });
   }
 });

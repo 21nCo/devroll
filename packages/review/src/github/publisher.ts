@@ -6,7 +6,7 @@ import { githubRepositoryIdentity } from "./git.js";
 
 interface PullRequestResponse { head: { sha: string } }
 interface Comment { id: number; body?: string; user?: { login: string } }
-interface CommentPage extends Array<Comment> {}
+type CommentPage = Comment[];
 interface CheckRun { id: number; external_id?: string }
 interface CheckRunsResponse { check_runs: CheckRun[] }
 

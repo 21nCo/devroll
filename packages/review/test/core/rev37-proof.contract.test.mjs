@@ -33,8 +33,10 @@ test("rejects replay, reordered or redaction-equivalent argv, and display receip
   const otherArgv = [...receipt.argv.slice(0, -1), "token fixture-other"];
   assert.deepEqual(display(otherArgv), display(receipt.argv));
 
-  const { attemptId: _expectedAttempt, ...runOnlyExpected } = expected;
-  const { attemptId: _receiptAttempt, ...runOnlyReceipt } = receipt;
+  const runOnlyExpected = { ...expected };
+  const runOnlyReceipt = { ...receipt };
+  delete runOnlyExpected.attemptId;
+  delete runOnlyReceipt.attemptId;
   assert.deepEqual(await verifyLiveGateReceipt(runOnlyExpected, runOnlyReceipt, store), {
     status: "failed", reason: "binding-mismatch",
   });

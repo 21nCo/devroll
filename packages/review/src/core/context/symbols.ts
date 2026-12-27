@@ -50,7 +50,8 @@ const SWIFT_HEAD_RANGES = "A-Za-z_\\u00A8\\u00AA\\u00AD\\u00AF\\u00B2-\\u00B5\\u
   + "\\u{10000}-\\u{1FFFD}\\u{20000}-\\u{2FFFD}\\u{30000}-\\u{3FFFD}\\u{40000}-\\u{4FFFD}\\u{50000}-\\u{5FFFD}\\u{60000}-\\u{6FFFD}"
   + "\\u{70000}-\\u{7FFFD}\\u{80000}-\\u{8FFFD}\\u{90000}-\\u{9FFFD}\\u{A0000}-\\u{AFFFD}\\u{B0000}-\\u{BFFFD}\\u{C0000}-\\u{CFFFD}"
   + "\\u{D0000}-\\u{DFFFD}\\u{E0000}-\\u{EFFFD}";
-const SWIFT_ID_PART = `[\\p{ID_Continue}\\u200C\\u200D${SWIFT_HEAD_RANGES}0-9\\u0300-\\u036F\\u1DC0-\\u1DFF\\u20D0-\\u20FF\\uFE20-\\uFE2F]`;
+// The head already includes U+200C and U+200D. Spell the added combining ranges separately.
+const SWIFT_ID_PART = `(?:[\\p{ID_Continue}${SWIFT_HEAD_RANGES}0-9]|[\\u0300-\\u036F\\u1DC0-\\u1DFF]|[\\u20D0-\\u20FF]|[\\uFE20-\\uFE2F])`;
 const SWIFT_ID = `[\\p{ID_Start}${SWIFT_HEAD_RANGES}]${SWIFT_ID_PART}*(?!${SWIFT_ID_PART})`;
 const GO_ID = "[\\p{L}_][\\p{L}\\p{Nd}_]*(?![\\p{L}\\p{Nd}_])";
 /** A Rust identifier, including a raw identifier such as `r#type`, which is how its references are written. */
@@ -290,7 +291,7 @@ const JS_IDENTIFIER_UNIT = new RegExp(`^${JS_ID_PART}$`, "u");
 const RUST_IDENTIFIER = new RegExp(RUST_ID, "uy");
 const SWIFT_IDENTIFIER = new RegExp(SWIFT_ID, "uy");
 /** A JSX tag or attribute name: identifiers joined by `.`, `-` or `:`. */
-const JSX_NAME = new RegExp(`[\\p{ID_Start}$_][\\p{ID_Continue}$\\u200C\\u200D.:-]*`, "uy");
+const JSX_NAME = new RegExp(`[\\p{ID_Start}$_](?:[\\p{ID_Continue}$.:-]|\\u200C|\\u200D)*`, "uy");
 const CLOSERS: Readonly<Record<string, string>> = Object.freeze({ "(": ")", "[": "]", "{": "}", "<": ">" });
 /** What can follow call type arguments, as in `make<string, number>()`; anything else makes `<` a comparison. */
 const TYPE_ARGUMENT_FOLLOWERS = "(`,;)]}";
