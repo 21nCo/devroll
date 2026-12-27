@@ -614,19 +614,28 @@ describe("reviewfn panel code references", () => {
 });
 
 describe("live panel gate", () => {
-  it.each([false, true])("gates a fully covered panel with both quorums and unconfirmed process cleanup = %s", async unconfirmed => {
+  it.each([
+    { moves: false, unconfirmed: false },
+    { moves: true, unconfirmed: false },
+    { moves: false, unconfirmed: true },
+  ])("gates a fully covered panel with full IDs, checkout moves = $moves and unconfirmed cleanup = $unconfirmed", async ({ moves, unconfirmed }) => {
     await repository(panel([slot("one", 1), slot("extra", 1), slot("two", 2)], { requirementsSlot: "one", quorum: { stage1: 1, stage2: 1 } }));
+    git(root, "commit", "--allow-empty", "-qm", "checkout");
+    expect(git(root, "rev-parse", "HEAD")).not.toBe(head);
     const categories = [...new Set([...DEFAULT_POLICY.requiredCategories, ...config.review.categories])];
     const requirements = categories.map((category, index) => ({
       id: `R${index + 1}`, statement: "Return the fixture value", sources: [{ sourceId: "repo:README.md", anchor: "L1" }],
       category, scope: "fixture", classification: "mandatory" as const, dependencies: [], extraction: { harness: "fixture", promptDigest: "test-prompt" },
     }));
     const harness = codex({
-      one: () => slotOutput({
-        requirements,
-        assessments: requirements.map(({ id }) => ({ requirementId: id, status: "implemented", reasoning: "Fixture evidence", evidenceIds: ["E1"], gaps: [], confidence: 1 })),
-        evidence: [{ id: "E1", kind: "code", description: "Fixture implementation", code: { commit: head, path: "src/value.ts", startLine: 1 } }],
-      }),
+      one: () => {
+        if (moves) git(root, "checkout", "--quiet", "--detach", head);
+        return slotOutput({
+          requirements,
+          assessments: requirements.map(({ id }) => ({ requirementId: id, status: "implemented", reasoning: "Fixture evidence", evidenceIds: ["E1"], gaps: [], confidence: 1 })),
+          evidence: [{ id: "E1", kind: "code", description: "Fixture implementation", code: { commit: head, path: "src/value.ts", startLine: 1 } }],
+        });
+      },
       extra: () => {
         if (unconfirmed) throw new ProcessCleanupError("Fixture cleanup could not be confirmed.");
         throw new Error("Fixture reviewer failed.");
@@ -634,10 +643,12 @@ describe("live panel gate", () => {
     });
     const result = await invoke(["--gate", "--base", base, "--head", head, "--json"], harness);
     const { report } = await stored();
-    expect(report).toMatchObject({ verdict: "ready", coverage: "complete" });
+    expect(report).toMatchObject({ verdict: "ready", coverage: "complete", change: { headCommit: head } });
     expect(report.slotRuns.filter(run => run.terminal === "completed").map(run => run.slotId)).toEqual(["one", "two"]);
     if (unconfirmed) {
       expect(result).toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("REVIEWFN_HARNESS_FAILED") });
+    } else if (moves) {
+      expect(result).toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("REVIEWFN_STALE_HEAD") });
     } else {
       expect(result).toMatchObject({ code: 0, stderr: "" });
       expect(JSON.parse(result.stdout)).toMatchObject({ gate: { passed: true, reason: "ready" } });

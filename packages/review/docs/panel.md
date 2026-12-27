@@ -26,14 +26,18 @@ Without `--json`, a finalized run prints Markdown. With it, the result includes 
 
 Local panel runs are advisory by default. Add `--gate` to require complete live coverage, both stage quorums, a validated `ready` verdict, and successful finalization. Delta-only coverage cannot pass the full-change gate.
 
-| Code | Meaning |
-| --- | --- |
-| 0 | The advisory run completed with coverage and quorum, or the live gate passed. |
-| 1 | Usage, invalid gate evidence, execution, storage, retention, or cleanup failure. |
-| 2 | Incomplete coverage or a stage missed its quorum. |
-| 3 | Preflight failure. Examples include a held report lock or a gated policy that requires unsupported gate commands or verifier slots. |
-| 4 | Canceled before report saving began. A canceled report, if retained, cannot be published. |
-| 5 | A complete, valid gated run returned `changes_requested` or `needs_verification`. |
+Single and panel gates require the original checkout's `HEAD` commit to resolve at the start and remain the same at finalization, even if `--head` is a different full commit ID.
+
+The panel and single review commands share the exit codes below. A single review's preflight failure exits 1 in both advisory and gated runs. Exit 3 is specific to panel preflight.
+
+| Code | `devroll review panel` | Single review (`devroll review --base … --head …`) |
+| --- | --- | --- |
+| 0 | Advisory run completed with full coverage and quorum, or the gate passed. | Advisory review completed, or the gate passed. |
+| 1 | Usage, invalid gate evidence, operational, execution, storage, retention, or cleanup failure. | The same failures, plus preflight failure or advisory cancellation. |
+| 2 | Incomplete coverage or unmet quorum. | Gated review with incomplete coverage. |
+| 3 | Panel preflight failure, including a held report lock or a gated policy that requires unsupported gate commands or verifier slots. | — |
+| 4 | Cancellation. A retained canceled report is ineligible for publication. | Gated cancellation. |
+| 5 | A complete, valid gated run returned `changes_requested` or `needs_verification`. | Same as panel. |
 
 ## Harness adapters
 

@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, DEFAULT_POLICY } from "../src/core/defaults.js";
+import * as executables from "../src/core/executable.js";
 import { loadPanelPolicy } from "../src/core/panel/policy.js";
-import { LEGACY_REVIEW_DIRECTORY as legacy, REVIEW_DIRECTORY as current, resolveReviewDirectory } from "../src/core/review-directory.js";
+import { LEGACY_REVIEW_DIRECTORY as legacy, REVIEW_DIRECTORY as current, resolveReviewDirectory, reviewGit } from "../src/core/review-directory.js";
 import { initializeConfiguration, initializePanelPolicy, PANEL_POLICY_TEMPLATE } from "../src/cli/config.js";
 import { runReviewCli } from "../src/cli/main.js";
 import { loadRunConfiguration, parseArguments } from "../src/cli/panel.js";
@@ -18,6 +19,42 @@ async function temporary() {
   roots.push(root);
   return root;
 }
+
+it.skipIf(process.platform === "win32")("waits for a canceled Git process to exit", async () => {
+  const root = await temporary();
+  const script = path.join(root, "git.mjs");
+  const state = path.join(root, "state");
+  await writeFile(script, `import { existsSync, writeFileSync } from "node:fs";
+process.once("SIGTERM", () => {
+  setInterval(() => { if (existsSync("release")) process.exit(0); }, 10);
+  writeFileSync("state", "stopping");
+});
+process.once("exit", () => writeFileSync("state", "exited"));
+writeFileSync("state", "ready");
+setTimeout(() => process.exit(1), 10_000);
+`);
+  const controller = new AbortController();
+  const executable = vi.spyOn(executables, "resolveTrustedExecutable").mockResolvedValue(process.execPath);
+  let settled = false;
+  const status = () => readFile(state, "utf8").catch(() => "");
+  const result = reviewGit(root, [script], controller.signal).catch((error: unknown) => error).then(async error => {
+    settled = true;
+    return { error, state: await status() };
+  });
+  try {
+    await expect.poll(status, { timeout: 4_000 }).toBe("ready");
+    controller.abort();
+    await expect.poll(status).toBe("stopping");
+    expect(settled).toBe(false);
+  } finally {
+    controller.abort();
+    executable.mockRestore();
+    await writeFile(path.join(root, "release"), "");
+    await result;
+    await expect.poll(status, { timeout: 6_000 }).toBe("exited");
+  }
+  expect(await result).toMatchObject({ error: { name: "AbortError", code: "ABORT_ERR" }, state: "exited" });
+});
 
 afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });

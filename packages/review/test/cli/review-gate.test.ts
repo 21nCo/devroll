@@ -177,8 +177,8 @@ it("does not use a ready report from an earlier invocation and buffers stdout th
   expect(first.exit).toBe(0);
   const reportPath = JSON.parse(first.stdout).report;
   expect((JSON.parse(await readFile(reportPath, "utf8")) as ReviewReport).verdict).toBe("ready");
-  vi.spyOn(CodexHarnessAdapter.prototype, "preflight").mockRejectedValueOnce(new Error("fixture preflight failed"));
-  expect(await invoke(argv)).toMatchObject({ exit: 1, stdout: "" });
+  vi.spyOn(CodexHarnessAdapter.prototype, "preflight").mockResolvedValueOnce({ ok: false, diagnostics: [] });
+  expect(await invoke(argv)).toMatchObject({ exit: 1, stdout: "", stderr: expect.stringContaining("REVIEWFN_PREFLIGHT_FAILED") });
   expect((JSON.parse(await readFile(reportPath, "utf8")) as ReviewReport).verdict).toBe("ready");
   expect(run).toHaveBeenCalledTimes(1);
   vi.spyOn(FileArtifactStore.prototype, "deleteExpired").mockResolvedValueOnce({ deleted: [], errors: ["retention fixture"] });
@@ -195,6 +195,31 @@ it("rejects a single gated run when a mutable local ref changes during review", 
   expect(await invoke(["--gate", "--base", base, "--head", "to-review"])).toMatchObject({
     exit: 1, stdout: "", stderr: expect.stringContaining("REVIEWFN_STALE_HEAD"),
   });
+});
+
+it.each([false, true])("checks the original checkout with full commit IDs when HEAD moves = %s", async moves => {
+  git("commit", "--allow-empty", "-qm", "checkout");
+  expect(git("rev-parse", "HEAD")).not.toBe(head);
+  vi.spyOn(CodexHarnessAdapter.prototype, "run").mockImplementation(async input => {
+    expect(input.change.headCommit).toBe(head);
+    if (moves) git("checkout", "--quiet", "--detach", head);
+    return completed(input);
+  });
+  const result = await invoke(["--gate", "--base", base, "--head", head, "--json"]);
+  if (moves) {
+    expect(result).toMatchObject({ exit: 1, stdout: "", stderr: expect.stringContaining("REVIEWFN_STALE_HEAD") });
+  } else {
+    expect(result.exit).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ gate: { passed: true, reason: "ready" } });
+  }
+});
+
+it("allows advisory review with an unborn checkout HEAD and refuses a passing gate", async () => {
+  git("symbolic-ref", "HEAD", "refs/heads/unborn");
+  vi.spyOn(CodexHarnessAdapter.prototype, "run").mockImplementation(async input => completed(input));
+  const argv = ["--base", base, "--head", head, "--json"];
+  expect((await invoke(argv)).exit).toBe(0);
+  expect(await invoke(["--gate", ...argv])).toMatchObject({ exit: 1, stdout: "", stderr: expect.stringContaining("REVIEWFN_STALE_HEAD") });
 });
 
 it("fails closed on container cleanup, preserving the advisory exit with a warning", async () => {

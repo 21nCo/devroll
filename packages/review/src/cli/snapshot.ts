@@ -20,6 +20,7 @@ export interface FrozenReview {
   base: string;
   head: string;
   since?: string;
+  checkoutHead: string | undefined;
   targetBranch: string;
   repository: string;
   refs: ReadonlyArray<{ ref: string; commit: string }>;
@@ -37,12 +38,13 @@ export async function freezeReview(root: string, refs: { base: string; head: str
     resolved.set(ref, pending);
     return pending;
   };
-  const [base, head, since, symbolicBase, repository] = await Promise.all([
+  const [base, head, since, symbolicBase, repository, checkoutHead] = await Promise.all([
     resolve(refs.base),
     resolve(refs.head),
     refs.since === undefined ? undefined : resolve(refs.since),
     refs.targetBranch === undefined ? git(["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", refs.base]) : "",
     reviewRepository(root, signal),
+    resolve("HEAD").catch(() => undefined),
   ]);
   if (since !== undefined) {
     const mergeBase = (await git(["merge-base", base, head])).trim();
@@ -53,7 +55,7 @@ export async function freezeReview(root: string, refs: { base: string; head: str
     if (reason) throw new ReviewFnError("REVIEWFN_SINCE_NOT_ANCESTOR", reason);
   }
   const targetBranch = refs.targetBranch ?? (symbolicBase.startsWith("refs/") ? symbolicBase.trim().replace(/^refs\/(heads|remotes)\//, "") : environment.GITHUB_BASE_REF ?? "unknown");
-  return { root, base, head, since, targetBranch, repository, refs: [
+  return { root, base, head, since, checkoutHead, targetBranch, repository, refs: [
     { ref: refs.base, commit: base }, { ref: refs.head, commit: head },
     ...(refs.since === undefined ? [] : [{ ref: refs.since, commit: since! }]),
   ] };
@@ -76,12 +78,15 @@ async function reviewRepository(root: string, signal?: AbortSignal): Promise<str
 }
 
 export async function reviewStillCurrent(frozen: FrozenReview, signal?: AbortSignal): Promise<boolean> {
+  if (frozen.checkoutHead === undefined) return false;
   try {
-    const [repository, ...commits] = await Promise.all([
+    const [repository, checkoutHead, ...commits] = await Promise.all([
       reviewRepository(frozen.root, signal),
+      resolveCommit(frozen.root, "HEAD", signal),
       ...frozen.refs.map(({ ref, commit }) => isCommitId(ref) && ref === commit ? commit : resolveCommit(frozen.root, ref, signal)),
     ]);
-    return repository === frozen.repository && frozen.refs.every(({ commit }, index) => commits[index] === commit);
+    return repository === frozen.repository && checkoutHead === frozen.checkoutHead
+      && frozen.refs.every(({ commit }, index) => commits[index] === commit);
   } catch {
     return false;
   }

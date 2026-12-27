@@ -1,31 +1,31 @@
-import { execFile } from "node:child_process";
 import { lstat } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 
 import { isCommitId } from "./change.js";
 import { ReviewFnError } from "./errors.js";
 import { resolveTrustedExecutable } from "./executable.js";
-import { isolatedGitEnvironment } from "./git-environment.js";
+import { runGit } from "./panel/git.js";
 
 export const REVIEW_DIRECTORY = ".devroll/review";
 export const LEGACY_REVIEW_DIRECTORY = ".reviewfn";
 export const REVIEW_FILES = ["config.json", "policy.json", "panel.json"] as const;
 export type ReviewDirectory = typeof REVIEW_DIRECTORY | typeof LEGACY_REVIEW_DIRECTORY;
 
-const exec = promisify(execFile);
-
-export async function reviewGit(root: string, args: string[], signal?: AbortSignal, maxBuffer = 1024 * 1024) {
+export async function reviewGit(root: string, args: string[], signal?: AbortSignal, maxOutputBytes = 1024 * 1024): Promise<string> {
   const git = await resolveTrustedExecutable("git");
-  const { stdout } = await exec(git, args, {
-    cwd: root, signal, maxBuffer, timeout: 120_000,
-    env: { ...isolatedGitEnvironment(), GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" },
+  const timeout = AbortSignal.timeout(120_000);
+  return runGit(git, args, {
+    cwd: root, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    maxOutputBytes, maxStderrBytes: maxOutputBytes,
+    env: { GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" },
   });
-  return stdout;
 }
 
 export async function resolveReviewCommit(root: string, ref: string, signal?: AbortSignal): Promise<string> {
-  const commit = (await reviewGit(root, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], signal)).trim();
+  const commit = (await reviewGit(root, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], signal).catch(error => {
+    if (typeof (error as { code?: unknown }).code !== "number") throw error;
+    throw new Error(`Cannot resolve ${JSON.stringify(ref)} to a commit: ${(error as Error).message}`, { cause: error });
+  })).trim();
   if (!isCommitId(commit)) throw new Error("Expected a full commit ID from Git.");
   return commit;
 }

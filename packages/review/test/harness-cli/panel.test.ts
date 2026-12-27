@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,28 +8,18 @@ import { FakeContextAdapter, FakeExecutionAdapter, FakeSourceControlAdapter, Mem
 
 import { AGENT, LAUNCH } from "./launcher.js";
 import { CliHarnessAdapter } from "../../src/harness-cli/index.js";
+import { panelRepository } from "../fixtures/panel-repository.js";
 
 const environment = { PATH: process.env.PATH, FIXTURE_KEY: "panel-fixture-credential" };
 const manifest = { version: 1 as const, sources: [], selection: { candidates: [], selected: [], rule: "none" }, limits: { maxSources: 10, maxBytes: 1000, maxDepth: 2 }, incompleteReasons: [] };
 const config = { ...DEFAULT_CONFIG, harness: { adapter: "codex", version: "1" }, context: [{ adapter: "fixture" }], execution: { ...DEFAULT_CONFIG.execution, adapter: "fake-execution" } };
-
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
-}
 
 let repo: string, base: string, head: string, workspaceRoot: string, states: string;
 beforeAll(async () => {
   repo = await mkdtemp(path.join(tmpdir(), "reviewfn-cli-panel-repo-"));
   workspaceRoot = await mkdtemp(path.join(tmpdir(), "reviewfn-cli-panel-run-"));
   states = await mkdtemp(path.join(tmpdir(), "reviewfn-cli-panel-state-"));
-  git(repo, "init", "--quiet");
-  await mkdir(path.join(repo, "src"));
-  await writeFile(path.join(repo, "src", "index.ts"), "export const value = 0;\n");
-  git(repo, "add", "--all"); git(repo, "commit", "--quiet", "-m", "base");
-  base = git(repo, "rev-parse", "HEAD");
-  await writeFile(path.join(repo, "src", "index.ts"), "export function parse(body) {\n  return body.length;\n}\n");
-  git(repo, "commit", "--quiet", "-am", "head");
-  head = git(repo, "rev-parse", "HEAD");
+  ({ base, head } = await panelRepository(repo));
 });
 afterAll(async () => { for (const directory of [repo, workspaceRoot, states]) await rm(directory, { recursive: true, force: true }); });
 

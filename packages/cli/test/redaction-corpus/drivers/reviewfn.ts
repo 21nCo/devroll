@@ -1,16 +1,15 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 
 import {
-  createSlotIdDigest, DEFAULT_CONFIG, DEFAULT_POLICY, lensOutputSchema, redactDisplayText, redactHarnessEvents, redactHarnessOutput,
-  verifyHarnessReferences, type CodeAnchor, type CommandRunner, type HarnessOutput, type KnownHarnessReferences, type NormalizedRunEvent,
-  type ReviewFnConfig, type SlotHarnessInput,
+  createSlotIdDigest, DEFAULT_POLICY, redactDisplayText, redactHarnessEvents, redactHarnessOutput,
+  verifyHarnessReferences, type CodeAnchor, type HarnessOutput, type KnownHarnessReferences, type NormalizedRunEvent,
 } from "@devroll/review/core";
 import { CliHarnessAdapter } from "@devroll/review/harness-cli";
 
 import { sourceReferenceChecker } from "../../../../review/src/core/context/source-references.js";
+import { transcriptFixture } from "../../../../review/test/harness-cli/fixtures/transcript.js";
 import { flatten, readPath, type Driver } from "../evaluate.js";
 
 const SOURCE_CONTEXT = JSON.parse(readFileSync(new URL("../../../../review/test/core/fixtures/rev37-source-context.json", import.meta.url), "utf8"));
@@ -156,28 +155,6 @@ function optionDetails(value: unknown, options: ReviewFnOptions): Record<string,
   };
 }
 
-/** The CLI adapter's configuration from `reviewfn/harness-cli/test/redaction.test.ts`, with a runner that returns `stdout`. */
-async function cliTranscript(stdout: string, credential: string): Promise<HarnessOutput> {
-  const runner: CommandRunner = async (_command, args) => args.includes("--version")
-    ? { code: 0, signal: null, stdout: "fake-cli version 1.2.3\n", stderr: "", timedOut: false, canceled: false }
-    : { code: 0, signal: null, stdout, stderr: "", timedOut: false, canceled: false };
-  const launch = [process.execPath, "fake-cli.mjs"];
-  const config: ReviewFnConfig = {
-    ...DEFAULT_CONFIG,
-    harness: { adapter: "cli", version: "1", executable: "/usr/bin/env", profile: "fake", profileDefinition: { argv: [...launch], promptVia: "stdin", outputVia: "stdout-last-json", envAllowlist: [], modelReport: "none", capabilities: { structuredOutput: false, sandbox: "tree-verified-only" }, versionArgv: [...launch, "--version"] } },
-    inference: { provider: "fixture", model: "fixture-model", auth: "api-key", credentialEnv: "REVIEW_AUTH" },
-  };
-  const input: SlotHarnessInput = {
-    runId: "run", workspace: tmpdir(),
-    change: { repositoryId: "repo", host: "local", targetBranch: "main", baseCommit: "a".repeat(40), headCommit: "b".repeat(40), mergeBaseCommit: "a".repeat(40), diffDigest: "c".repeat(64), changedPaths: ["src/index.ts"], capturedAt: "2026-01-01T00:00:00.000Z" },
-    context: { version: 1, sources: [], selection: { candidates: [], selected: [], rule: "none" }, limits: { maxSources: 1, maxBytes: 1, maxDepth: 1 }, incompleteReasons: [], digest: "d".repeat(64) },
-    policy: { ...DEFAULT_POLICY, limits: { ...DEFAULT_POLICY.limits, maxOutputBytes: 8_000_000, harnessTimeoutMs: 60_000 } },
-    configuration: config, testReceipts: [], prompt: "Review the change.", outputSchema: lensOutputSchema,
-  };
-  const output = await new CliHarnessAdapter({ environment: { PATH: process.env.PATH, REVIEW_AUTH: credential }, runner }).run(input);
-  return output as unknown as HarnessOutput;
-}
-
 /**
  * ReviewFn report redaction on dev: `reviewfn/core/src/redaction.ts` with REV-45 (typed slot evidence) and REV-46
  * (isolated gate output), and the CLI harness adapter's transcript redaction. `@superfunctions/reviewfn-core` 0.1.3
@@ -201,7 +178,8 @@ export const reviewfnDriver: Driver = {
       return { output: flatten(value), value };
     }
     if (testCase.entry === "reviewfn.cliTranscript") {
-      const output = await cliTranscript(input as string, secrets[0]!);
+      const { input: runInput, runner } = transcriptFixture(input as string, "/usr/bin/env", [process.execPath, "fake-cli.mjs"]);
+      const output = await new CliHarnessAdapter({ environment: { PATH: process.env.PATH, REVIEW_AUTH: secrets[0]! }, runner }).run(runInput);
       return { output: flatten(output.transcript), value: output, details: { terminal: output.terminal } };
     }
     if (options.slots) {
