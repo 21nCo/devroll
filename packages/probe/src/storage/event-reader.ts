@@ -2,7 +2,7 @@ import { open, readdir, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createProbefnError } from '../contracts/errors.js';
-import { assertContainedRegularFile, openContainedFile, readContainedDirectory } from './contained-read.js';
+import { assertContainedRegularFile, isMissingPath, openContainedFile, readContainedDirectory } from './contained-read.js';
 import { assertRepositoryRelativePath } from './manifest-writer.js';
 
 export interface StoredEvent {
@@ -15,6 +15,8 @@ export interface StoredEvent {
 export interface EventPosition { anchorIdentity?: string; anchorSize?: number; anchorModifiedAt?: number; relativePath: string; byteOffset: number; lineNumber: number; identity: string; terminated: boolean; observedSize: number; modifiedAt: number; guardOffset: number; guardBytes: number; guardHash: string; }
 export interface EventReadOptions {
   start?: EventPosition;
+  /** A sink is created on its first append. Allow an entirely absent family. */
+  allowMissingAnchor?: boolean;
   /** Bounds a single encoded NDJSON record, excluding its newline. Never truncates. */
   maxRecordBytes?: number;
   /** Require an owned tree below a canonical repoRoot and valid UTF-8 records. */
@@ -47,14 +49,29 @@ export async function* iterateEventSinkFamily(
   };
   const directoryPath = path.resolve(repoRoot, directory);
   const decoder = contained ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }) : undefined;
-  // Open the anchor before listing siblings: a missing anchor is never an empty sink.
-  const initial = await openSegment(relativePath);
+  // A missing anchor is empty only when the caller allows it and the family has no siblings.
+  const mayBeAbsent = options.allowMissingAnchor === true && !options.start;
+  const initial = await openSegment(relativePath).catch(error => {
+    if (mayBeAbsent && isMissingPath(error)) return undefined;
+    throw error;
+  });
   let siblings: Array<{ name: string; index: number }>;
   try {
-    siblings = (await (contained ? readContainedDirectory(repoRoot, directoryPath) : readdir(directoryPath)))
+    const entries = await (contained ? readContainedDirectory(repoRoot, directoryPath) : readdir(directoryPath))
+      .catch(error => {
+        if (!initial && isMissingPath(error)) return [];
+        throw error;
+      });
+    siblings = entries
       .map(name => ({ name, index: Number(pattern.exec(name)?.[1]) }))
       .filter(entry => Number.isSafeInteger(entry.index) && entry.index >= 2)
       .sort((left, right) => left.index - right.index);
+    if (!initial) {
+      if (siblings.length) throw createProbefnError({
+        code: 'E_STORAGE_WRITE_FAILED', message: 'Stored event sink is missing its first segment.', retryable: false,
+      });
+      return;
+    }
     for (const [offset, sibling] of siblings.entries()) {
       const expectedIndex = offset + 2;
       const expectedName = `${stem}-${String(expectedIndex).padStart(4, '0')}.ndjson`;
@@ -70,7 +87,7 @@ export async function* iterateEventSinkFamily(
   } catch (error) {
     throw missingSegmentError(error, relativePath);
   } finally {
-    await initial.close();
+    await initial?.close();
   }
   let resumed = !options.start || options.start.relativePath === relativePath;
   for (const sibling of siblings) {

@@ -264,6 +264,7 @@ describe.sequential('mcp server', () => {
                   'checkpoint.create',
                   'report.export',
                 ],
+                assertions: [],
                 checkpointId: 'chk_after-submit',
                 reportPath: '.artifacts/runs/run_console_error_flow/report.json',
                 redactedValues: 1,
@@ -286,6 +287,7 @@ describe.sequential('mcp server', () => {
             'checkpoint.create',
             'report.export',
           ],
+          assertions: [],
           checkpointId: 'chk_after-submit',
           reportPath: '.artifacts/runs/run_console_error_flow/report.json',
           redactedValues: 1,
@@ -370,7 +372,7 @@ class McpTestClient {
 
   public static async start(): Promise<McpTestClient> {
     const transport = new StdioClientTransport({
-      command: path.resolve(fixtureSourceRoot, '../node_modules/.bin/jiti'),
+      command: path.resolve(fixtureSourceRoot, 'node_modules/.bin/jiti'),
       args: [
         path.join(fixtureSourceRoot, 'src/cli/index.ts'),
         'mcp',

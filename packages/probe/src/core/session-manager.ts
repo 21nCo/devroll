@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { BrowserEngine, DeterministicSettings, SessionMode } from '../contracts/config.js';
 import { createProbefnError } from '../contracts/errors.js';
 import { persistedMacosTarget, type PersistedMacosTarget } from '../contracts/flow.js';
+import { FLOW_ASSERTION_SINK, type FlowAssertion } from '../contracts/flow-expect.js';
 import { SCHEMA_VERSION, type RunManifest } from '../contracts/manifests.js';
 import type { ReportJsonDocument } from '../session-reporter/index.js';
 import { ArtifactStore, assertArtifactIdentifier } from '../storage/index.js';
@@ -180,6 +181,11 @@ export class SessionManager {
         endedAt: patch.endedAt ?? this.now(),
       }),
     );
+  }
+
+  public async recordFlowAssertion(session: SessionState, assertion: FlowAssertion): Promise<void> {
+    const sink = this.artifactStore.createEventSink(session.runId, FLOW_ASSERTION_SINK, 'events');
+    await sink.append(assertion);
   }
 
   public async exportReport(

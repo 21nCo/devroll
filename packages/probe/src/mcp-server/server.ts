@@ -1,4 +1,5 @@
 import { streamPageVideo } from '../browser-runner/index.js';
+import { settleAction } from '../browser-runner/action-settlement.js';
 import { readEventSinkFamily, readEventSinkPage, type EventPageOptions, assertArtifactIdentifier, childArtifactIdentifier, MAX_ARTIFACT_IDENTIFIER_LENGTH } from '../storage/index.js';
 import { createServer, type Server as NetServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
@@ -6,7 +7,7 @@ import type { Readable, Writable } from 'node:stream';
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { lstat, readFile, realpath } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { z, type ZodType } from 'zod';
 import YAML from 'yaml';
@@ -34,6 +35,10 @@ import {
 } from '../browser-runner/index.js';
 import {
   createSuccessEnvelope,
+  createErrorEnvelope,
+  parseBrowserFlow,
+  type BrowserFlow,
+  type FlowAssertion,
   createProbefnError,
   ERROR_CODES,
   loadConfig,
@@ -72,6 +77,14 @@ import { getDesignTools } from './tools/design.js';
 import { getPageTools } from './tools/page.js';
 import { getReportTools } from './tools/report.js';
 import { getSessionTools } from './tools/session.js';
+import {
+  captureFlowEventPositions,
+  evaluateFlowCheck,
+  formatFailedFlowAssertion,
+  type CheckEventSink,
+  type FlowEventPositions,
+} from './flow-expect.js';
+import { isMissingPath } from '../storage/contained-read.js';
 
 const SERVER_VERSION = '0.0.0';
 const MCP_SERVER_INFO = {
@@ -137,24 +150,11 @@ interface PlaybackSessionResult<TValue> {
   storageStatePath: string;
 }
 
-interface FlowStep {
-  command: 'page.open' | 'page.act' | 'checkpoint.create' | 'report.export';
-  url?: string;
-  action?: 'click' | 'fill' | 'select' | 'hover' | 'press';
-  query?: string;
-  selector?: string;
-  value?: string;
-  key?: string;
-  name?: string;
-  includeTrace?: boolean;
-  includeStyles?: boolean;
-  format?: 'json' | 'markdown';
-}
-
-interface FlowDocument {
-  version: number;
-  steps: FlowStep[];
-}
+type PlaybackInput = {
+  page: Awaited<ReturnType<BrowserRunner['startSession']>>['page'];
+  sinkPaths: Awaited<ReturnType<BrowserRunner['startSession']>>['sinkPaths'];
+  flushEvents: () => Promise<void>;
+};
 
 interface FlowPlayback {
   sessionId: string;
@@ -384,11 +384,7 @@ export class ProbefnRuntime {
     finally { delete browser.closing; }
   }
 
-  private async withResidentPlayback<T>(session: SessionState, execute: (input: {
-    page: Awaited<ReturnType<BrowserRunner['startSession']>>['page'];
-    sinkPaths: Awaited<ReturnType<BrowserRunner['startSession']>>['sinkPaths'];
-    flushEvents: () => Promise<void>;
-  }) => Promise<T>, options: { flow?: boolean; signal?: AbortSignal; video?: boolean }, storageStatePath?: string): Promise<PlaybackSessionResult<T>> {
+  private async withResidentPlayback<T>(session: SessionState, execute: (input: PlaybackInput) => Promise<T>, options: { flow?: boolean; signal?: AbortSignal; video?: boolean }, storageStatePath?: string): Promise<PlaybackSessionResult<T>> {
     const owner = this.operationScope.getStore()!;
     if (options.video) throw createProbefnError({ code: 'E_CONFIG_INVALID', message: 'Video finalization closes its page; use an explicit ephemeral CLI capture instead of a resident session.', retryable: false });
     const scope = this.createScope(owner.artifactRoot);
@@ -454,7 +450,12 @@ export class ProbefnRuntime {
     return this.flowPlayback.getStore()?.sessionId === sessionId;
   }
 
-  public async withFlow<T>(session: SessionState, execute: () => Promise<T>, finalize: () => Promise<void>): Promise<T> {
+  public async withFlow<T>(
+    session: SessionState,
+    execute: (playback: PlaybackInput, signal: AbortSignal) => Promise<T>,
+    finalize: () => Promise<void>,
+    prepare?: (signal: AbortSignal) => Promise<void>,
+  ): Promise<T> {
     if (this.activeFlows.has(session.sessionId)) {
       throw createProbefnError({ code: 'E_SESSION_ALREADY_RUNNING', message: 'A flow already owns this session.', retryable: true });
     }
@@ -468,7 +469,14 @@ export class ProbefnRuntime {
     this.activeFlows.set(session.sessionId, { controller, done });
     try {
       controller.signal.throwIfAborted();
-      const result = await this.withPlaybackSession(session, execute, { flow: true, signal: controller.signal });
+      if (prepare) {
+        const resident = this.operationScope.getStore()?.browser;
+        if (resident) await (await resident.started).eventCapture.flush();
+        await prepare(controller.signal);
+        controller.signal.throwIfAborted();
+      }
+      const result = await this.withPlaybackSession(session,
+        playback => execute(playback, controller.signal), { flow: true, signal: controller.signal });
       controller.signal.throwIfAborted();
       await finalize();
       controller.signal.throwIfAborted();
@@ -661,11 +669,7 @@ export class ProbefnRuntime {
 
   public async withPlaybackSession<TValue>(
     session: SessionState,
-    execute: (input: {
-      page: Awaited<ReturnType<BrowserRunner['startSession']>>['page'];
-      sinkPaths: Awaited<ReturnType<BrowserRunner['startSession']>>['sinkPaths'];
-      flushEvents: () => Promise<void>;
-    }) => Promise<TValue>,
+    execute: (input: PlaybackInput) => Promise<TValue>,
     options: { video?: boolean; flow?: boolean; signal?: AbortSignal } = {},
   ): Promise<PlaybackSessionResult<TValue>> {
     if (this.isInFlow(session.sessionId)) return this.executePlaybackSession(session, execute, options);
@@ -679,11 +683,7 @@ export class ProbefnRuntime {
 
   private async executePlaybackSession<TValue>(
     session: SessionState,
-    execute: (input: {
-      page: Awaited<ReturnType<BrowserRunner['startSession']>>['page'];
-      sinkPaths: Awaited<ReturnType<BrowserRunner['startSession']>>['sinkPaths'];
-      flushEvents: () => Promise<void>;
-    }) => Promise<TValue>,
+    execute: (input: PlaybackInput) => Promise<TValue>,
     options: { video?: boolean; flow?: boolean; signal?: AbortSignal } = {},
   ): Promise<PlaybackSessionResult<TValue>> {
     if (!session.resolvedUrl) {
@@ -1311,19 +1311,25 @@ export async function openPage(
     sessionId: string;
     url: string;
   },
+  settle = false,
 ): Promise<ProbefnEnvelope<JsonValue>> {
-  if (!runtime.isSessionOperation(input.sessionId)) return runtime.withSessionOperation(input.sessionId, () => openPage(runtime, input), undefined, true);
+  if (!runtime.isSessionOperation(input.sessionId)) return runtime.withSessionOperation(input.sessionId, () => openPage(runtime, input, settle), undefined, true);
   const { scope, session } = await runtime.resolveSessionContext(input.sessionId);
   const targetUrl = session.resolvedUrl
     ? new URL(input.url, session.resolvedUrl).toString()
     : new URL(input.url).toString();
 
-  const playback = await runtime.withPlaybackSession(session, async ({ page }) => {
-    await page.goto(targetUrl, {
-      waitUntil: 'load',
-    });
-    if (session.deterministic.enabled) {
-      await page.waitForTimeout(session.deterministic.networkIdleMs);
+  const playback = await runtime.withPlaybackSession(session, async ({ page, flushEvents }) => {
+    const navigate = async () => { await page.goto(targetUrl, { waitUntil: 'load' }); };
+    if (settle) {
+      await settleAction(page, {
+        flushEvents,
+        networkIdleMs: session.deterministic.networkIdleMs,
+        settleTimeoutMs: Math.max(5000, session.deterministic.networkIdleMs + 1000),
+      }, navigate);
+    } else {
+      await navigate();
+      if (session.deterministic.enabled) await page.waitForTimeout(session.deterministic.networkIdleMs);
     }
 
     return page.url();
@@ -1689,6 +1695,7 @@ export async function exportSessionReport(
               }
             : {}),
           artifactReferences: exportedReport.reportData.artifactReferences as unknown as JsonValue,
+          ...(exportedReport.reportData.assertions ? { assertions: exportedReport.reportData.assertions } : {}),
         }
       : {}),
   }, exportedReport.warnings);
@@ -1744,44 +1751,68 @@ async function stopPersistedSpawnedDevServer(
 
 export async function runFlow(
   runtime: ProbefnRuntime,
-  input: {
-    sessionId: string;
-    file: string;
-  },
+  input: { sessionId: string; file: string },
 ): Promise<ProbefnEnvelope<JsonValue>> {
-  if (!runtime.isSessionOperation(input.sessionId)) return runtime.withSessionOperation(input.sessionId, () => runFlow(runtime, input), undefined, true);
   const flow = await loadFlow(runtime.getRepoRoot(), input.file);
+  return runtime.withSessionOperation(input.sessionId, () => runBrowserFlow(runtime, input, flow), undefined, true);
+}
+
+async function runBrowserFlow(
+  runtime: ProbefnRuntime,
+  input: { sessionId: string; file: string },
+  flow: BrowserFlow,
+): Promise<ProbefnEnvelope<JsonValue>> {
+  const { scope, session: initial } = await runtime.resolveSessionContext(input.sessionId);
   const executedSteps: string[] = [];
+  const traceCheckpoints: string[] = [];
+  const assertions: FlowAssertion[] = [];
+  let failed: FlowAssertion | undefined;
   let lastCheckpointId: string | null = null;
   let lastReportPath: string | null = null;
   let redactedValues = 0;
 
-  const initial = await runtime.resolveSessionContext(input.sessionId);
-  await runtime.withFlow(initial.session, async () => {
-    for (const step of flow.steps) {
+  const eventKinds = new Set<CheckEventSink>();
+  for (const step of flow.steps) {
+    if (step.command === 'expect.network') eventKinds.add('network');
+    if (step.command === 'expect.noConsoleErrors') {
+      eventKinds.add('console');
+      eventKinds.add('page-errors');
+    }
+  }
+  const sinks = Object.fromEntries([...eventKinds].map(kind => [
+    kind, scope.artifactStore.createEventSink(initial.runId, kind, 'events').getCurrentRelativePath(),
+  ])) as Partial<Record<CheckEventSink, string>>;
+  let repoRoot = runtime.getRepoRoot();
+  let flowStart: FlowEventPositions = {};
+
+  await runtime.withFlow(initial, async ({ page, sinkPaths, flushEvents }, signal) => {
+    const flushCheckedEvents = async () => {
+      await flushEvents();
+      signal.throwIfAborted();
+      await assertEventIntegrity(scope.artifactStore, initial.runId);
+    };
+    let previousStepStart: FlowEventPositions | undefined;
+    let stepWindowStart = flowStart;
+    for (const [stepIndex, step] of flow.steps.entries()) {
+      signal.throwIfAborted();
+      executedSteps.push(step.command);
+      const next = flow.steps[stepIndex + 1];
+      let thisStepStart: FlowEventPositions | undefined;
+      if (next?.command === 'expect.noConsoleErrors' && next.since === 'step') {
+        await flushCheckedEvents();
+        stepWindowStart = await captureFlowEventPositions(repoRoot, {
+          ...(sinks.console ? { console: sinks.console } : {}),
+          ...(sinks['page-errors'] ? { 'page-errors': sinks['page-errors'] } : {}),
+        }, signal, stepWindowStart);
+        thisStepStart = stepWindowStart;
+        signal.throwIfAborted();
+      }
+
       switch (step.command) {
         case 'page.open':
-          if (!step.url) {
-            throw createProbefnError({
-              code: 'E_CONFIG_INVALID',
-              message: 'Flow step page.open requires a url.',
-              retryable: false,
-            });
-          }
-          await openPage(runtime, {
-            sessionId: input.sessionId,
-            url: step.url,
-          });
-          executedSteps.push(step.command);
+          await openPage(runtime, { sessionId: input.sessionId, url: step.url }, eventKinds.size > 0);
           break;
-        case 'page.act': {
-          if (!step.action || (!step.query && !step.selector)) {
-            throw createProbefnError({
-              code: 'E_CONFIG_INVALID',
-              message: 'Flow step page.act requires action and query or selector.',
-              retryable: false,
-            });
-          }
+        case 'page.act':
           await actOnPage(runtime, {
             sessionId: input.sessionId,
             action: step.action,
@@ -1790,71 +1821,86 @@ export async function runFlow(
             ...(step.value !== undefined ? { value: step.value } : {}),
             ...(step.key !== undefined ? { key: step.key } : {}),
           });
-          executedSteps.push(step.command);
           break;
-        }
         case 'checkpoint.create': {
-          if (!step.name) {
-            throw createProbefnError({
-              code: 'E_CONFIG_INVALID',
-              message: 'Flow step checkpoint.create requires a name.',
-              retryable: false,
-            });
-          }
-          const checkpointEnvelope = await createCheckpointFromSession(runtime, {
+          const checkpoint = expectSuccess(await createCheckpointFromSession(runtime, {
             sessionId: input.sessionId,
             name: step.name,
             ...(step.includeTrace ? { includeTrace: true } : {}),
             ...(step.includeStyles ? { includeStyles: true } : {}),
-          });
-          const checkpointData = expectSuccess(checkpointEnvelope).data as {
-            checkpointId: string;
-          };
-          lastCheckpointId = checkpointData.checkpointId;
-          executedSteps.push(step.command);
+          })).data as { checkpointId: string };
+          lastCheckpointId = checkpoint.checkpointId;
+          if (step.includeTrace) traceCheckpoints.push(step.name);
           break;
         }
-        case 'report.export': {
-          // Export after browser close so the report references its finalized trace.
-          executedSteps.push(step.command);
+        case 'report.export':
+          // Export after trace finalization.
+          break;
+        default: {
+          const assertion = await evaluateFlowCheck(step, stepIndex, {
+            page, signal, repoRoot, sinks, flowStart, flushEvents: flushCheckedEvents,
+            ...(previousStepStart ? { previousStepStart } : {}),
+          });
+          signal.throwIfAborted();
+          if (!assertion.passed) {
+            const name = await unusedFailureCheckpointName(scope.artifactStore, repoRoot, initial.runId, stepIndex + 1);
+            signal.throwIfAborted();
+            const checkpoint = expectSuccess(await createCheckpointFromSession(runtime, { sessionId: input.sessionId, name }))
+              .data as { checkpointId: string };
+            lastCheckpointId = checkpoint.checkpointId;
+            assertion.evidence.checkpointId = lastCheckpointId;
+            failed = assertion;
+          }
+          await scope.sessionManager.recordFlowAssertion(initial, assertion);
+          assertions.push(assertion);
           break;
         }
-        default:
-          throw createProbefnError({
-            code: 'E_CONFIG_INVALID',
-            message: `Unsupported flow step ${(step as { command?: string }).command ?? '<none>'}.`,
-            retryable: false,
-          });
       }
+      if (failed) break;
+      previousStepStart = thisStepStart;
     }
-
+    if (assertions.length && !failed) {
+      await scope.sessionManager.markRunning(input.sessionId, { artifacts: sinkPaths });
+    }
   }, async () => {
-    const { scope, session } = await runtime.resolveSessionContext(input.sessionId);
+    const { session } = await runtime.resolveSessionContext(input.sessionId);
     const tracePath = session.artifacts.tracePath;
     if (!tracePath) throw createProbefnError({ code: 'E_CHECKPOINT_CAPTURE_FAILED', message: 'Flow trace was not finalized.', retryable: true });
-    const hash = createHash('sha256');
-    for await (const chunk of createReadStream(path.resolve(runtime.getRepoRoot(), tracePath))) hash.update(chunk);
-    const traceHash = hash.digest('hex');
-    for (const step of flow.steps) {
-      if (step.command === 'checkpoint.create' && step.includeTrace && step.name) {
-        const manifestPath = scope.artifactStore.getCheckpointPaths(session.runId, step.name).manifestPath;
-        const manifest = JSON.parse(await readFile(path.resolve(runtime.getRepoRoot(), manifestPath), 'utf8')) as CheckpointManifest;
+    if (traceCheckpoints.length) {
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(path.resolve(repoRoot, tracePath))) hash.update(chunk);
+      const traceHash = hash.digest('hex');
+      for (const name of traceCheckpoints) {
+        const manifestPath = scope.artifactStore.getCheckpointPaths(session.runId, name).manifestPath;
+        const manifest = JSON.parse(await readFile(path.resolve(repoRoot, manifestPath), 'utf8')) as CheckpointManifest;
         manifest.artifacts = [...manifest.artifacts.filter(artifact => artifact.kind !== 'trace'), { kind: 'trace', path: tracePath, sha256: traceHash }];
-        await scope.artifactStore.writeCheckpointManifest(session.runId, step.name, manifest);
+        await scope.artifactStore.writeCheckpointManifest(session.runId, name, manifest);
       }
     }
-    // Reports are run summaries: finalize them only after the replay artifact exists.
-    for (const step of flow.steps.filter(step => step.command === 'report.export')) {
+    for (const step of flow.steps) {
+      if (step.command !== 'report.export') continue;
       const format = step.format ?? 'json';
       const report = expectSuccess(await exportSessionReport(runtime, { sessionId: input.sessionId, format })).data as { reportPath: string };
       lastReportPath = report.reportPath;
-      redactedValues = countRedactedPlaceholders(await readFile(path.resolve(runtime.getRepoRoot(), report.reportPath), 'utf8'));
+      redactedValues = countRedactedPlaceholders(await readFile(path.resolve(repoRoot, report.reportPath), 'utf8'));
     }
+  }, eventKinds.size ? async signal => {
+    repoRoot = await realpath(repoRoot);
+    await assertEventIntegrity(scope.artifactStore, initial.runId);
+    flowStart = await captureFlowEventPositions(repoRoot, sinks, signal);
+  } : undefined);
+
+  if (failed) return createErrorEnvelope({
+    code: 'E_ASSERTION_FAILED',
+    message: formatFailedFlowAssertion(failed),
+    retryable: false,
+    details: { checkpointId: lastCheckpointId, reportPath: lastReportPath, assertions },
   });
   const { session } = await runtime.resolveSessionContext(input.sessionId);
   return createSuccessEnvelope({
     file: input.file,
     steps: executedSteps,
+    assertions,
     checkpointId: lastCheckpointId,
     reportPath: lastReportPath,
     redactedValues,
@@ -1866,7 +1912,25 @@ export async function runFlow(
   });
 }
 
-async function loadFlow(repoRoot: string, file: string): Promise<FlowDocument> {
+async function assertEventIntegrity(store: ArtifactStore, runId: string) {
+  const { failed } = await store.recoverEventWrites(runId);
+  if (failed) throw createProbefnError({ code: 'E_STORAGE_WRITE_FAILED', message: 'Flow event capture has a recorded write failure.' });
+}
+
+async function unusedFailureCheckpointName(store: ArtifactStore, repoRoot: string, runId: string, stepNumber: number): Promise<string> {
+  const base = `failure-step-${stepNumber}`;
+  for (let suffix = 1; ; suffix++) {
+    const name = suffix === 1 ? base : `${base}-${suffix}`;
+    const directory = store.getCheckpointPaths(runId, name).root;
+    try { await lstat(path.resolve(repoRoot, directory)); }
+    catch (error) {
+      if (isMissingPath(error)) return name;
+      throw error;
+    }
+  }
+}
+
+async function loadFlow(repoRoot: string, file: string): Promise<BrowserFlow> {
   if (path.isAbsolute(file) || file.startsWith('..')) {
     throw createProbefnError({
       code: 'E_CONFIG_INVALID',
@@ -1885,16 +1949,14 @@ async function loadFlow(repoRoot: string, file: string): Promise<FlowDocument> {
       retryable: false,
     });
   }
-  const parsed = YAML.parse(await readFile(absolutePath, 'utf8')) as FlowDocument;
-  if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.steps)) {
-    throw createProbefnError({
-      code: 'E_CONFIG_INVALID',
-      message: 'Flow file must contain version: 1 and a steps array.',
-      retryable: false,
-    });
+  const contents = await readFile(absolutePath, 'utf8');
+  let parsed: unknown;
+  try {
+    parsed = YAML.parse(contents);
+  } catch {
+    throw createProbefnError({ code: 'E_CONFIG_INVALID', message: 'Flow file is not valid YAML.', retryable: false });
   }
-
-  return parsed;
+  return parseBrowserFlow(parsed);
 }
 
 function expectSuccess(envelope: ProbefnEnvelope<JsonValue>) {

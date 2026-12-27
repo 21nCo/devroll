@@ -5,7 +5,13 @@ export function formatHumanError(envelope: ProbefnEnvelope<JsonValue>): string {
     return '';
   }
 
-  return `${envelope.error.code}: ${envelope.error.message}`;
+  const { code, message, details } = envelope.error;
+  const lines = [`${code}: ${message}`];
+  if (code === 'E_ASSERTION_FAILED') {
+    if (typeof details?.checkpointId === 'string') lines.push(`Checkpoint: ${details.checkpointId}`);
+    if (typeof details?.reportPath === 'string') lines.push(`Report: ${details.reportPath}`);
+  }
+  return lines.join('\n');
 }
 
 export async function writeHumanOutput(

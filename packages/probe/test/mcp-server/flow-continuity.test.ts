@@ -139,3 +139,61 @@ it('does not start a flow over an already owned standalone playback', async () =
     expect((await runFlow(f.runtime, { sessionId: 'flow', file: 'flow.json' })).ok).toBe(true);
   } finally { release(); await playback; await f.close(); }
 });
+
+it('cancels an assertion retry without publishing a failure checkpoint', async () => {
+  const f = await fixture();
+  const start = BrowserRunner.prototype.startSession;
+  const controller = new AbortController();
+  let sampling!: () => void;
+  const retrying = new Promise<void>(resolve => { sampling = resolve; });
+  let attempts = 0;
+  const spy = vi.spyOn(BrowserRunner.prototype, 'startSession').mockImplementation(async function (this: BrowserRunner, options) {
+    const session = await start.call(this, options);
+    const locator = session.page.locator.bind(session.page);
+    vi.spyOn(session.page, 'locator').mockImplementation((selector, options) => {
+      if (selector === '#never-present' && ++attempts === 2) sampling();
+      return locator(selector, options);
+    });
+    return session;
+  });
+  let pending: ReturnType<ProbefnRuntime['callTool']> | undefined;
+  try {
+    await f.steps([{ command: 'expect.visible', selector: '#never-present', timeoutMs: 60_000 }]);
+    pending = f.runtime.callTool('probefn_run_flow', { sessionId: 'flow', file: 'flow.json' }, controller.signal);
+    expect(await Promise.race([retrying.then(() => 'retrying'), pending.then(() => 'finished')])).toBe('retrying');
+    controller.abort(new Error('Test cancellation'));
+    expect(await pending).toMatchObject({ isError: true, structuredContent: { ok: false } });
+    await expect(f.json('.artifacts/runs/flow/checkpoints/failure-step-1/checkpoint.json')).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(f.json('.artifacts/runs/flow/events/assertions.ndjson')).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    controller.abort();
+    await pending;
+    spy.mockRestore();
+    await f.close();
+  }
+});
+
+it('returns the assertion failure envelope through the existing MCP flow tool', async () => {
+  const f = await fixture();
+  try {
+    await f.steps([{ command: 'expect.text', selector: '#absent', equals: 'Ready', timeoutMs: 250 }]);
+    const result = await f.runtime.callTool('probefn_run_flow', { sessionId: 'flow', file: 'flow.json' });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      ok: false,
+      warnings: [],
+      error: {
+        code: 'E_ASSERTION_FAILED',
+        message: 'Step 1 (expect.text) failed: expected #absent to equal "Ready", got no matching element.',
+        retryable: false,
+        details: {
+          checkpointId: 'chk_failure-step-1', reportPath: null,
+          assertions: [{ stepIndex: 0, actual: null, passed: false }],
+        },
+      },
+    });
+    expect(JSON.parse(result.content[0]!.text)).toEqual(result.structuredContent);
+  } finally {
+    await f.close();
+  }
+});

@@ -70,6 +70,23 @@ export function renderReportMarkdown(report: ReportJsonDocument): string {
     }
   }
 
+  if (report.assertions?.length) {
+    lines.push('', '## Assertions');
+    for (const assertion of report.assertions) {
+      // Indented code keeps captured text inert, including HTML and links.
+      lines.push(
+        '',
+        `    Step ${assertion.stepIndex + 1} (${JSON.stringify(assertion.command)}) ${assertion.passed ? 'passed' : 'failed'}`,
+        `    Expected: ${JSON.stringify(assertion.expected)}`,
+        `    Actual: ${JSON.stringify(assertion.actual)}`,
+      );
+      if (assertion.evidence.checkpointId) lines.push(`    Checkpoint: ${JSON.stringify(assertion.evidence.checkpointId)}`);
+      for (const { relativePath, lineNumber } of assertion.evidence.events ?? []) {
+        lines.push(`    Event: ${JSON.stringify(relativePath)}:${lineNumber}`);
+      }
+    }
+  }
+
   lines.push('', '## Checkpoints', '');
   if (report.checkpointIndex.length === 0) {
     lines.push('- None.');

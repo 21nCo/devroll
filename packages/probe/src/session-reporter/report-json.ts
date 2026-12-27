@@ -1,8 +1,11 @@
-import { iterateEventSinkFamily } from '../storage/index.js';
-import { access, readdir, readFile } from 'node:fs/promises';
+import { iterateEventSinkFamily, redactSensitiveData } from '../storage/index.js';
+import { access, readdir, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
+  createProbefnError,
+  FLOW_ASSERTION_SINK,
+  type FlowAssertion,
   NETWORK_CAPTURE_PARTIAL_EVENT_TYPE,
   NETWORK_REQUEST_EVENT_TYPE,
   SCHEMA_VERSION,
@@ -97,6 +100,7 @@ export interface ReportJsonDocument {
   schemaVersion: SchemaVersion;
   runMetadata: RunManifest;
   checkpointIndex: CheckpointIndexEntry[];
+  assertions?: FlowAssertion[];
   eventIndex: {
     actions: IndexedRuntimeEvent[];
     console: IndexedRuntimeEvent[];
@@ -153,6 +157,7 @@ export async function assembleReportJson(
   const runManifest = await readJson<RunManifest>(
     path.resolve(input.repoRoot, input.session.artifacts.manifestPath),
   );
+  const assertions = runManifest.target ? [] : await readAssertions(input.repoRoot, input.session.artifactRoot);
   const checkpointIndex = await readCheckpointIndex(input.repoRoot, input.session.artifactRoot);
   const designSummary = await collectDesignFindings(
     input.repoRoot,
@@ -256,6 +261,7 @@ export async function assembleReportJson(
       schemaVersion: SCHEMA_VERSION,
       runMetadata: runManifest,
       checkpointIndex,
+      ...(assertions.length ? { assertions } : {}),
       eventIndex: {
         actions,
         console: consoleEvents,
@@ -306,6 +312,7 @@ export async function assembleReportJson(
     includes: [
       'runMetadata',
       'checkpointIndex',
+      ...(assertions.length ? ['assertions'] : []),
       'networkSummary',
       'findings',
       'regressions',
@@ -313,6 +320,25 @@ export async function assembleReportJson(
       'artifactReferences',
     ],
   };
+}
+
+async function readAssertions(repoRoot: string, artifactRoot: string): Promise<FlowAssertion[]> {
+  const results: FlowAssertion[] = [];
+  const sink = path.posix.join(artifactRoot, 'events', `${FLOW_ASSERTION_SINK}.ndjson`);
+  for await (const record of iterateEventSinkFamily(await realpath(repoRoot), sink, {
+    requireContainedFiles: true,
+    allowMissingAnchor: true,
+    maxRecordBytes: 128 * 1024,
+  })) {
+    const assertion = record.payload as FlowAssertion;
+    if (!record.nextPosition?.terminated || !assertion || !Number.isSafeInteger(assertion.stepIndex)
+      || typeof assertion.command !== 'string' || typeof assertion.passed !== 'boolean'
+      || !assertion.expected || !Object.hasOwn(assertion, 'actual') || !assertion.evidence) {
+      throw createProbefnError({ code: 'E_STORAGE_WRITE_FAILED', message: 'A stored flow assertion is incomplete.' });
+    }
+    results.push(redactSensitiveData(assertion).value);
+  }
+  return results;
 }
 
 async function readCheckpointIndex(

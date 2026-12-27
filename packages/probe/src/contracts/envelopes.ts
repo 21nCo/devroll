@@ -27,6 +27,7 @@ export interface ErrorEnvelope {
   ok: false;
   schemaVersion: SchemaVersion;
   error: ErrorEnvelopeShape;
+  warnings?: string[];
 }
 
 export type ProbefnEnvelope<TData> = SuccessEnvelope<TData> | ErrorEnvelope;
@@ -48,5 +49,6 @@ export function createErrorEnvelope(error: ErrorEnvelopeShape): ErrorEnvelope {
     ok: false,
     schemaVersion: SCHEMA_VERSION,
     error,
+    ...(error.code === 'E_ASSERTION_FAILED' ? { warnings: [] } : {}),
   };
 }

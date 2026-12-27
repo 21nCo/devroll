@@ -224,6 +224,37 @@ it('artifact-only export preserves checkpoint/analyzer metadata and trace behavi
   }
 });
 
+it('exports stored checks in both full and artifact-only reports', async () => {
+  const sessionId = 'sess_assertions';
+  await seedSession({
+    sessionId, runId: 'run_assertions', url: 'http://127.0.0.1:4304/checks',
+    checkpointName: 'assertions', checkpointIdNow: '2026-04-16T04:43:00Z', includeTrace: true,
+  });
+  const manager = createSessionManager();
+  await manager.recordFlowAssertion(await manager.read(sessionId), {
+    stepIndex: 2,
+    command: 'expect.text',
+    expected: { selector: 'h1', equals: 'Ready' },
+    actual: '<img src="invalid">\n![image](invalid)',
+    passed: false,
+    evidence: { checkpointId: 'chk_failure-step-3' },
+  });
+  for (const format of ['json', 'markdown'] as const) {
+    const full = await manager.exportReport({ sessionId, format });
+    const before = await readFile(path.join(projectRoot, full.reportPath), 'utf8');
+    const artifact = await manager.exportReportArtifact({ sessionId, format });
+    const after = await readFile(path.join(projectRoot, artifact.reportPath), 'utf8');
+    expect(artifact.includes).toContain('assertions');
+    if (format === 'json') {
+      expect(JSON.parse(after).assertions).toEqual(JSON.parse(before).assertions);
+      expect(JSON.parse(after).assertions).toMatchObject([{ stepIndex: 2, actual: '<img src="invalid">\n![image](invalid)' }]);
+    } else {
+      expect(after).toContain('## Assertions');
+      expect(after).toContain(`    Actual: ${JSON.stringify('<img src="invalid">\n![image](invalid)')}`);
+    }
+  }
+});
+
 function createSessionManager(): SessionManager {
   const artifactStore = new ArtifactStore({
     repoRoot: projectRoot,
