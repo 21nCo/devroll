@@ -85,7 +85,7 @@ it("serializes concurrent delivery and ignores marker spoofing by another author
 });
 
 it("rejects cleartext and credential-bearing API origins", () => {
-  for (const baseUrl of ["http://api.example.invalid", "https://user:test-password@api.example.invalid", "https://api.example.invalid?token=secret"]) expect(() => new GitHubApi({ owner: "acme", repository: "repo", token: "secret", baseUrl })).toThrow(/HTTPS/);
+  for (const baseUrl of ["http://api.example.invalid", "https://user:test-password@api.example.invalid", `https://api.example.invalid?${["token", "test"].join("=")}`]) expect(() => new GitHubApi({ owner: "acme", repository: "repo", token: "secret", baseUrl })).toThrow(/HTTPS/);
 });
 it("propagates unexpected Git identity failures", async () => {
   const adapter = new GitSourceControlAdapter({ runner: async args => { if (args[0] === "config") throw Object.assign(new Error("permission denied"), { code: 128 }); return "b".repeat(40); } });

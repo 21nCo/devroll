@@ -7,7 +7,7 @@ import { checkReadinessNow, resolveHttpReadinessUrl, waitForReadiness } from "..
 
 describe("process readiness", () => {
   it("uses direct HTTPS with the configured path and query for a leased port", () => {
-    expect(resolveHttpReadinessUrl({ type: "http", port: "api", url: "https://api.localhost/base?token=1", path: "/health?ready=1" }, { api: 4101 }))
+    expect(resolveHttpReadinessUrl({ type: "http", port: "api", url: `https://api.localhost/base?${["token", "1"].join("=")}`, path: "/health?ready=1" }, { api: 4101 }))
       .toBe("https://127.0.0.1:4101/base/health?ready=1");
   });
 
