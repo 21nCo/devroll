@@ -8,7 +8,7 @@ import { Worker } from "node:worker_threads";
 export function screenshotWorker<Job extends object, Result>(workerPath: string): (job: Job) => Promise<Result | null> {
   let last: Promise<unknown> = Promise.resolve();
   return (job) => {
-    const result = last.then(() => runWorker<Result>(workerPath, job));
+    const result = last.then(() => runWorker<Result>(workerPath, job)).catch(() => null);
     last = result;
     return result;
   };

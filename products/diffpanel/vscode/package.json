@@ -208,6 +208,7 @@
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
+    "@diffpanel/web": "workspace:*",
     "@playwright/test": "1.58.2",
     "@types/node": "^22.15.30",
     "@types/react": "^19.1.6",

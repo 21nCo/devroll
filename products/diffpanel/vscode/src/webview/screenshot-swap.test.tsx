@@ -22,7 +22,22 @@ await vi.hoisted(async () => {
   await builtinEnvironments.jsdom.setup(globalThis, {});
 });
 
-const settings = vi.hoisted(() => ({ home: "" }));
+const settings = vi.hoisted(() => ({ home: "", failImageWorkerStart: false }));
+vi.mock(import("node:worker_threads"), async (importOriginal) => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    Worker: class extends original.Worker {
+      constructor(...args: ConstructorParameters<typeof original.Worker>) {
+        if (settings.failImageWorkerStart && String(args[0]).endsWith("read-worker.js")) {
+          settings.failImageWorkerStart = false;
+          throw new Error("Test worker could not start");
+        }
+        super(...args);
+      }
+    },
+  };
+});
 vi.mock("vscode", () => {
   const file = (fsPath: string) => ({ fsPath, toString: () => `file://${fsPath}` });
   return {
@@ -42,11 +57,13 @@ const png = (red: number) => {
 };
 const OUTSIDE = "fake bytes from outside the library";
 
-/** Runs in each worker thread before its own code: swaps the folder just before a file is opened, and logs later reads. */
+/** Instruments the worker's file opens and records reads after an open-time mismatch. */
 const swapBeforeOpen = `{
   const fs = require("node:fs");
-  const { openSync, readSync } = fs;
+  const { openSync, readlinkSync, readSync } = fs;
   const root = require("node:path").join(__dirname, "..", "..");
+  const comparisonMismatch = __filename.endsWith("/compare-worker.js") && fs.existsSync(root + "/comparison-mismatch");
+  let comparisonDescriptor;
   let swapped = false;
   fs.openSync = (path, ...rest) => {
     if (String(path).includes("sha256") && fs.existsSync(root + "/swap-on-open")) {
@@ -56,10 +73,22 @@ const swapBeforeOpen = `{
       }
       swapped = true;
     }
-    return openSync(path, ...rest);
+    const descriptor = openSync(path, ...rest);
+    if (comparisonMismatch && String(path).includes("sha256")) {
+      comparisonDescriptor = descriptor;
+      fs.writeFileSync(root + "/comparison-opened", "");
+    }
+    return descriptor;
+  };
+  fs.readlinkSync = (path, ...rest) => {
+    if (comparisonDescriptor !== undefined && path === "/proc/self/fd/" + comparisonDescriptor) {
+      // Model a directory change without redirecting the open away from the test image.
+      return Buffer.from(root + "/different-directory/image.png");
+    }
+    return readlinkSync(path, ...rest);
   };
   fs.readSync = (...args) => {
-    if (swapped) fs.appendFileSync(root + "/reads", "read ");
+    if (swapped || args[0] === comparisonDescriptor) fs.appendFileSync(root + "/reads", "read ");
     return readSync(...args);
   };
 }`;
@@ -88,6 +117,7 @@ afterAll(() => fs.rmSync(bundles, { recursive: true, force: true }));
 beforeEach(() => {
   root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "diffpanel-swap-")));
   settings.home = join(root, "home");
+  settings.failImageWorkerStart = false;
   fs.cpSync(bundles, join(root, "extension", "dist"), { recursive: true });
   messages = [];
   blobs = new Map();
@@ -226,3 +256,29 @@ describe.runIf(provesOpenFile()).each(uses)("the $use pictures", ({ use, selecto
     expectNothingFromOutside();
   }, 20_000);
 });
+
+it.runIf(process.platform === "linux")("keeps both pictures when the comparison opens a file with a different identity", async () => {
+  const before = png(10);
+  const after = png(200);
+  fs.writeFileSync(join(root, "comparison-mismatch"), "");
+  show([{ ...view, id: "one", before: put(before), after: put(after) }]);
+
+  await vi.waitFor(() => expect(messages).toContainEqual(expect.objectContaining({ type: "comparison" })), 10_000);
+  expect(fs.existsSync(join(root, "comparison-opened"))).toBe(true);
+  expect(fs.existsSync(join(root, "reads"))).toBe(false);
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Comparison unavailable"), 10_000);
+  const images = [...document.querySelectorAll<HTMLImageElement>(".shot-side img")];
+  expect(await Promise.all(images.map(shown))).toEqual([before, after].map((bytes) => bytes.toString("latin1")));
+  expectNothingFromOutside();
+}, 20_000);
+
+it.runIf(provesOpenFile())("shows a missing picture and reads the next picture after a worker start fails", async () => {
+  settings.failImageWorkerStart = true;
+  const stored = png(200);
+  show([{ ...view, id: "one", before: put(png(10)), after: put(stored) }]);
+
+  await vi.waitFor(() => expect(document.body.textContent).toContain("The before image is missing from the library"), 10_000);
+  expect(document.querySelector('[role="status"]')).toBeNull();
+  const images = [...document.querySelectorAll<HTMLImageElement>(".shot-side img")];
+  expect(await Promise.all(images.map(shown))).toEqual([stored.toString("latin1")]);
+}, 20_000);
