@@ -7,6 +7,7 @@ import tls from "node:tls";
 import { createPlan, domainAliases, resolveEndpointTemplates, resolveInstanceIdentity, type OAuthRelayStatus, type UpResult } from "../../core/index.js";
 import { validateDevFnConfig } from "../../config/index.js";
 import { processGroupStatus, processIdentityStatus, type ProcessIdentityStatus } from "../../processes/index.js";
+import { waitForProcessGroupExit } from "../../processes/group.js";
 import { proxyListenerPorts, PUBLIC_ORIGIN_HEADER, PUBLIC_ORIGIN_PORT } from "../../proxy/index.js";
 import { CloudflareTunnelProvider, probePublicOrigin, readTunnelBindings, readTunnelState, type TunnelBinding } from "../../proxy/tunnel/index.js";
 
@@ -726,8 +727,14 @@ const crash: LiveDriver = async (context, host) => await watchLifecycle(context,
   const target = Array.isArray(receipt.processes)
     ? receipt.processes.find((item) => item?.name === "web" && Number.isSafeInteger(item.pid))
     : undefined;
-  if (!await host.killRecorded(target, false)) context.expect("crash-detected", false, `web process ${String(target?.pid ?? "unrecorded")} not signalled: stale or unverified process identity`);
-  await host.wait(500);
+  if (!target || !await host.killRecorded(target, true)) {
+    context.expect("crash-detected", false, `web process ${String(target?.pid ?? "unrecorded")} not signalled: stale or unverified process identity`);
+    return;
+  }
+  if (!await waitForProcessGroupExit(target, 5_000)) {
+    context.expect("crash-detected", false, `web process group ${target.pid} did not exit`);
+    return;
+  }
   // DevFn's detected crash: the ready lifecycle's process died, so its owner's status reads degraded (or failed).
   const status = await host.status(cwd);
   const interrupted = await host.repository(context.scenario.id, "interrupted", hostFixture());

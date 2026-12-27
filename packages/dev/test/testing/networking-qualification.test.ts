@@ -18,6 +18,7 @@ import { proxyListenerPorts, PUBLIC_ORIGIN_HEADER } from "../../src/proxy/index.
 import { relayPaths } from "../../src/proxy/oauth-relay/index.js";
 import { ephemeralOriginDomain, ngrokMarker, readTunnelBindings, registerTunnelBinding, tunnelPaths, type TunnelBinding } from "../../src/proxy/tunnel/index.js";
 import { executeRun, main, staleBuildOutputs, type QualificationRun } from "../../src/testing/networking/cli.js";
+import { fixtureProcess, fixtureGroup, signalFixtureProcess, stopChild } from "../../test-support/child-processes.mjs";
 import { ReceiptSlot } from "../../src/testing/networking/receipt-store.js";
 import { loopbackListening } from "../../src/testing/networking/prerequisites.js";
 import {
@@ -1767,14 +1768,14 @@ describe("live host cleanup handlers", () => {
    * with the checkout's marker and its service's name. Answers per checkout
    * name override that.
    */
-  async function scenarioHost(answers: { up?: (name: string, cwd: string) => Promise<Reply | undefined>; status?: (name: string) => Reply | undefined; pid?: (name: string, service: string) => number | undefined;
-    request?: (url: URL) => Answer | undefined } = {}) {
+  async function scenarioHost(answers: { up?: (name: string, cwd: string, signal?: AbortSignal) => Promise<Reply | undefined>; status?: (name: string) => Reply | undefined; pid?: (name: string, service: string) => number | undefined;
+    ps?: string; request?: (url: URL) => Answer | undefined } = {}) {
     const name = (cwd?: string) => path.basename(cwd!).replace(/^qabcdef12-/, "");
-    const fixture = await fixtureHost({ devfn: {
+    const fixture = await fixtureHost({ ps: answers.ps, devfn: {
       "status --trust": { ok: true, state: "stopped", instanceId: "i1" },
       status: async (_signal?: AbortSignal, cwd?: string) => answers.status?.(name(cwd)) ?? devfnOk({ state: "ready", instanceId: "i1", processes: [{}, {}] }),
       up: async (_signal?: AbortSignal, cwd?: string) => {
-        const answer = await answers.up?.(name(cwd), cwd!);
+        const answer = await answers.up?.(name(cwd), cwd!, _signal);
         if (answer) return answer;
         for (const service of ["web", "api"]) await writeFile(path.join(cwd!, `seen-${service}.json`), JSON.stringify({ pid: answers.pid?.(name(cwd), service) ?? process.pid, env: {} }));
         return devfnOk({ state: "ready", instanceId: "i1", invocationId: "first" });
@@ -1933,27 +1934,56 @@ describe("live host cleanup handlers", () => {
     expect(await run(joined("first"), devfnOk({ state: "ready", instanceId: "other", processes: [{}, {}] }))).toBe(false);
   });
 
-  it("detects a crash only from a readable degraded status after signalling the web process in the start receipt", async () => {
+  it.skipIf(process.platform === "win32")("confirms the wrapper and listening web child are gone before checking degraded status", async () => {
     const run = async (status: Reply, identity: "matching" | "reused" | "legacy" = "matching") => {
-      const target = await survivor();
-      const own = (await processBirthSignature(target.pid))!;
-      const birthSignature = identity === "matching" ? own : identity === "reused" ? foreignSignature(own) : undefined;
-      const fixture = await scenarioHost({ pid: (name) => name === "crash" ? target.pid : undefined,
-        up: async (name, cwd) => {
-          if (name === "crash") return devfnOk({ state: "ready", instanceId: "i1", processes: [{ name: "web", pid: target.pid, birthSignature }] });
-          if (name !== "interrupted" || !readdirSync(cwd).some((file) => file.startsWith("hold-"))) return undefined;
-          // Every process of the killed start records itself, then dies with it.
-          const launched = [await survivor(), await survivor()];
-          for (const [index, service] of ["api", "web"].entries()) await writeFile(path.join(cwd, `seen-${service}.json`), JSON.stringify({ pid: launched[index].pid, env: {} }));
-          await new Promise((resolve) => setTimeout(resolve, 2_000));
-          for (const item of launched) await item.stop();
-          return killedCommand;
-        },
-        status: (name) => name === "crash" ? status : name === "interrupted" ? { code: 2, stdout: JSON.stringify({ ok: false, state: "failed", instanceId: "i1" }), stderr: "" } : undefined });
+      const script = `const server = require("node:net").createServer(socket => socket.end());
+        server.listen(0, "127.0.0.1", () => console.log(server.address().port));
+        setTimeout(() => server.close(), 15000).unref();`;
+      const target = spawn(process.execPath, ["--import", createRequire(import.meta.url).resolve("tsx"),
+        fileURLToPath(new URL("../../src/processes/wrapper.ts", import.meta.url))], {
+        detached: true, stdio: ["ignore", "pipe", "inherit", "ipc"],
+        env: { ...process.env, DEVFN_WRAPPED_COMMAND: JSON.stringify([process.execPath, "-e", script]), DEVFN_REDACT_KEYS: "[]" },
+      });
+      const owner = await fixtureProcess(target);
+      let group: Awaited<ReturnType<typeof fixtureGroup>> | undefined;
       try {
+        expect(owner?.birthSignature).toBeTruthy();
+        const ready = once(target.stdout!, "data", { signal: AbortSignal.timeout(5000) });
+        target.send("start");
+        const port = Number((await ready)[0]);
+        group = await fixtureGroup(owner);
+        expect(await loopbackListening(port)).toBe(true);
+        const own = owner!.birthSignature!;
+        const birthSignature = identity === "matching" ? own : identity === "reused" ? foreignSignature(own) : undefined;
+        const fixture = await scenarioHost({
+          ps: execFileSync("/bin/ps", ["-o", "pgid=", "-p", String(target.pid)], { encoding: "utf8" }),
+          up: async (name, cwd, signal) => {
+            if (name === "crash") return devfnOk({ state: "ready", instanceId: "i1", processes: [{ name: "web", pid: target.pid, birthSignature }] });
+            if (name !== "interrupted" || !readdirSync(cwd).some((file) => file.startsWith("hold-"))) return undefined;
+            const launched = [await survivor()];
+            try {
+              launched.push(await survivor());
+              for (const [index, service] of ["api", "web"].entries()) await writeFile(path.join(cwd, `seen-${service}.json`), JSON.stringify({ pid: launched[index].pid, env: {} }));
+              if (signal && !signal.aborted) await once(signal, "abort", { signal: AbortSignal.timeout(5000) });
+              return killedCommand;
+            } finally { await Promise.all(launched.map(item => item.stop())); }
+          },
+          status: (name) => name === "crash" ? status : name === "interrupted" ? { code: 2, stdout: JSON.stringify({ ok: false, state: "failed", instanceId: "i1" }), stderr: "" } : undefined,
+        });
+        const readStatus = fixture.host.status.bind(fixture.host);
+        fixture.host.status = async (cwd, ...args) => {
+          if (cwd.endsWith("-crash")) expect(await loopbackListening(port)).toBe(false);
+          return readStatus(cwd, ...args);
+        };
         const { observed } = await drive("recovery.crash", fixture);
-        return { observed, alive: (() => { try { process.kill(target.pid, 0); return true; } catch { return false; } })() };
-      } finally { await target.stop().catch(() => undefined); await rm(dir, { recursive: true, force: true }); }
+        expect(await loopbackListening(port)).toBe(identity !== "matching");
+        return { observed, alive: target.exitCode === null && target.signalCode === null };
+      } finally {
+        await signalFixtureProcess(owner, "SIGKILL", true);
+        await group?.stop();
+        await stopChild(target);
+        if (dir) await rm(dir, { recursive: true, force: true });
+      }
     };
     const degraded = { code: 2, stdout: JSON.stringify({ ok: false, state: "degraded", instanceId: "i1" }), stderr: "" };
     const passed = await run(degraded);

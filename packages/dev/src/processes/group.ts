@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -89,23 +89,35 @@ type GroupMember = { pid: number; birthSignature: string };
 async function snapshotProcessGroupMembers(group: number): Promise<GroupMember[]> {
   if (process.platform !== "darwin" && process.platform !== "linux") return [];
   const darwin = process.platform === "darwin";
-  const { stdout } = await execFileAsync("/bin/ps", ["-Aww", "-o", darwin ? "pid=,pgid=,stat=,lstart=" : "pid=,pgid=,stat="], {
+  const listing = execFileAsync("/bin/ps", ["-Aww", "-o", darwin ? "pid=,pgid=,stat=,lstart=" : "pid=,pgid=,stat="], {
     env: { LC_ALL: "C", TZ: "UTC0" }, timeout: ORPHAN_LIST_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024,
   });
-  const members: GroupMember[] = [];
-  for (const line of stdout.trimEnd().split("\n")) {
+  const rows = await listing.then(({ stdout }) => stdout.trimEnd().split("\n").map(line => {
     const row = PROCESS_ROW.exec(line.trimEnd())?.groups;
-    if (!row || Number(row.group) !== group || /^[ZX]/.test(row.state)) continue;
+    if (!row) throw new Error("Unexpected process listing format");
+    return row;
+  }), async (error: NodeJS.ErrnoException) => {
+    if (darwin || error.code !== "ENOENT") throw error;
+    // Minimal Linux images may have /proc but no ps.
+    return (await readdir("/proc")).filter(name => /^\d+$/.test(name)).map(pid => ({ pid }));
+  });
+  const members: GroupMember[] = [];
+  for (const row of rows) {
+    if ("group" in row && (Number(row.group) !== group || /^[ZX]/.test(row.state))) continue;
     const pid = Number(row.pid);
-    if (pid <= 1 || pid > MAX_PID || pid === group) continue;
+    if (pid <= 1 || pid > MAX_PID || pid === group || pid === listing.child.pid) continue;
     if (darwin) {
-      const start = DARWIN_PROCESS_DETAILS.exec(row.details ?? "")?.groups?.start;
-      if (start) members.push({ pid, birthSignature: `darwin-utc:${start}` });
+      const start = DARWIN_PROCESS_DETAILS.exec("details" in row ? row.details : "")?.groups?.start;
+      if (!start) throw new Error("Missing process start time");
+      members.push({ pid, birthSignature: `darwin-utc:${start}` });
     } else {
-      const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => undefined);
-      if (!stat?.includes(")")) continue;
+      const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT" && error.code !== "ESRCH") throw error;
+      });
+      if (stat === undefined) continue;
       const fields = stat.slice(stat.lastIndexOf(")") + 1).trim().split(/\s+/);
-      if (Number(fields[2]) === group && !/^[ZX]/.test(fields[0]) && /^\d+$/.test(fields[19] ?? "")) members.push({ pid, birthSignature: `linux:${fields[19]}` });
+      if (!stat.includes(")") || !/^\d+$/.test(fields[19] ?? "")) throw new Error("Missing process start time");
+      if (Number(fields[2]) === group && !/^[ZX]/.test(fields[0])) members.push({ pid, birthSignature: `linux:${fields[19]}` });
     }
   }
   return members;
@@ -120,13 +132,24 @@ export async function forceProcessGroupMembers(members: readonly GroupMember[]):
   }
 }
 
-/** A finite wrapper can verify its own group until it exits. */
-export async function stopOwnProcessGroupMembers(): Promise<void> {
-  const members = await snapshotProcessGroupMembers(process.pid);
-  await forceProcessGroupMembers(members);
-  const deadline = Date.now() + 2_000;
-  for (const member of members) {
-    while (Date.now() < deadline && await processIdentityStatus(member.pid, member.birthSignature) === "running") await delay(50);
+/** During a graceful stop only the caller knows the escalation deadline. */
+export async function drainOwnProcessGroup(stopping: () => boolean): Promise<void> {
+  for (;;) {
+    const members = await snapshotProcessGroupMembers(process.pid).catch(() => undefined);
+    if (members?.length === 0) return;
+    if (members && !stopping()) await forceProcessGroupMembers(members).catch(() => undefined);
+    await delay(50);
+  }
+}
+
+/** Losing the IPC owner must not abandon an active command or its descendants. */
+export async function stopDisconnectedGroup(birthSignature: string): Promise<void> {
+  for (;;) {
+    if (await processIdentityStatus(process.pid, birthSignature) === "running") {
+      await signalProcessGroup(process.pid, true);
+      return;
+    }
+    await delay(50);
   }
 }
 

@@ -7,9 +7,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { confirmGroupExit, signalOwnedGroup } from "../src/bounded-group.js";
 import { runProcessGroup } from "../src/bounded-process.js";
+import { ProcessCleanupError } from "../src/errors.js";
 
 vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
-vi.mock("@devroll/dev/processes", () => ({ processGroupStatus: vi.fn(), processIdentityStatus: vi.fn(), startedProcessBirthSignature: vi.fn() }));
+vi.mock("@devroll/dev/processes", () => ({ processGroupLeaderArgs: ["test-wrapper"], processGroupStatus: vi.fn(), processIdentityStatus: vi.fn(), startedProcessBirthSignature: vi.fn() }));
 
 const pid = 123;
 const child = { pid, exitCode: null, signalCode: null } as ChildProcess;
@@ -88,8 +89,21 @@ describe.skipIf(process.platform === "win32")("bounded command cleanup", () => {
     vi.mocked(processIdentityStatus).mockResolvedValueOnce("running");
     vi.spyOn(process, "kill").mockImplementation(() => { throw Object.assign(new Error("test-refusal"), { code: "EPERM" }); });
     leader.send.mockImplementationOnce(() => leader.emit("message", { code: 0, signal: null }));
-    await expect(runProcessGroup("test-cli", [], options)).rejects.toMatchObject({ code: "EPERM" });
+    const result = runProcessGroup("test-cli", [], options);
+    await expect(result).rejects.toBeInstanceOf(ProcessCleanupError);
+    await expect(result).rejects.toMatchObject({ cause: { code: "EPERM" } });
     expect(leader.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it("marks failure to confirm group exit as a cleanup error", async () => {
+    const leader = fixture(pid);
+    vi.mocked(startedProcessBirthSignature).mockResolvedValueOnce(birth);
+    vi.mocked(processGroupStatus).mockRejectedValueOnce(new Error("test-unconfirmed-exit"));
+    leader.send.mockImplementationOnce(() => {
+      leader.emit("exit", 0, null);
+      leader.emit("close", 0, null);
+    });
+    await expect(runProcessGroup("test-cli", [], options)).rejects.toBeInstanceOf(ProcessCleanupError);
   });
 
   it("does not launch a command when the leader identity is missing", async () => {

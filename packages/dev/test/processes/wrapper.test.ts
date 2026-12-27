@@ -1,9 +1,13 @@
-import { spawn } from "node:child_process";
+import { ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import ts from "typescript";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { processGroupGone, stopProcessGroup } from "../../src/processes/group.js";
+import { processExists } from "../../src/processes/identity.js";
+import { fixtureProcess, signalFixtureProcess, stopChild } from "../../test-support/child-processes.mjs";
 
 const CONTROL_KEYS = ["DEVFN_WRAPPED_COMMAND", "DEVFN_REDACT_KEYS", "DEVFN_WRAPPER_DRAIN_MS", "DEVFN_DISCARD_OUTPUT"];
 
@@ -21,6 +25,63 @@ beforeAll(async () => {
   }
 });
 afterAll(async () => { await rm(dir, { recursive: true, force: true }); });
+
+describe.skipIf(process.platform === "win32")("service wrapper shutdown", () => {
+  it.each(["late child", "failed listing"])("keeps a verified leader through escalation with a %s", async scenario => {
+    const late = scenario === "late child";
+    const record = path.join(dir, scenario);
+    const script = `
+      import { spawn } from "node:child_process";
+      import { writeFileSync } from "node:fs";
+      import { processBirthSignature } from "./processes/identity.js";
+      async function record(pid) {
+        writeFileSync(${JSON.stringify(record)}, JSON.stringify({ pid, birthSignature: await processBirthSignature(pid) }));
+      }
+      if (${late}) {
+        process.once("SIGTERM", async () => {
+          const helper = spawn("sleep", ["15"], { stdio: "ignore" });
+          await record(helper.pid);
+          process.exit(0);
+        });
+      } else {
+        process.on("SIGTERM", () => {});
+        await record(process.pid);
+      }
+      console.log("ready");
+      setTimeout(() => {}, 15000);
+    `;
+    const wrapper = spawn(process.execPath, ["processes/wrapper.js"], {
+      cwd: dir, detached: true, stdio: ["ignore", "pipe", "inherit", "ipc"],
+      env: { ...process.env, DEVFN_REDACT_KEYS: "[]", DEVFN_WRAPPED_COMMAND: JSON.stringify([process.execPath, "--input-type=module", "-e", script]) },
+    });
+    const owner = await fixtureProcess(wrapper);
+    const prototype = ChildProcess.prototype as ChildProcess & { spawn(options: { args: string[] }): number };
+    const original = prototype.spawn;
+    let injected = false;
+    const listing = vi.spyOn(prototype, "spawn").mockImplementation(function (this: ChildProcess, options) {
+      if (!late && !injected && options.args.includes("-Aww")) {
+        injected = true;
+        throw new Error("test listing failure");
+      }
+      return original.call(this, options);
+    });
+    try {
+      expect(owner?.birthSignature).toBeTruthy();
+      wrapper.send("start");
+      await once(wrapper.stdout!, "data", { signal: AbortSignal.timeout(5000) });
+      await stopProcessGroup(owner!, "test service", 500);
+      expect(injected).toBe(!late);
+      expect(await processGroupGone(owner!)).toBe(true);
+      expect(processExists(JSON.parse(await readFile(record, "utf8")).pid)).toBe(false);
+    } finally {
+      listing.mockRestore();
+      await signalFixtureProcess(owner, "SIGKILL", true);
+      const saved = await readFile(record, "utf8").catch(() => undefined);
+      if (saved) await signalFixtureProcess(JSON.parse(saved), "SIGKILL");
+      await stopChild(wrapper);
+    }
+  }, 15_000);
+});
 
 async function runWrapped(script: string, environment: NodeJS.ProcessEnv): Promise<{ code: number | null; output: string }> {
   const child = spawn(process.execPath, [path.join(dir, "processes", "wrapper.js")], {

@@ -49,6 +49,21 @@ ${code}`);
 }
 
 describe.skipIf(process.platform === 'win32')('POSIX spawned-process ownership', () => {
+  it('records the leader before the shell runs and removes its redirected background child on early exit', async () => {
+    await fixture("process.on('SIGTERM', () => {}); setTimeout(() => {}, 15000);", async (manager, options, root) => {
+      const command = `cp .artifacts/runs/run/session.json at-launch.json
+        ${options.devServer.command} >/dev/null 2>&1 &
+        while [ ! -s pid ]; do sleep 0.01; done
+        exit 0`;
+      await expect(manager.startSession({ ...options, devServer: { ...options.devServer, command, timeoutMs: 5000 } }))
+        .rejects.toMatchObject({ code: 'E_DEVSERVER_EXIT_EARLY' });
+      const child = Number(await readFile(path.join(root, 'pid'), 'utf8'));
+      const { devServer } = JSON.parse(await readFile(path.join(root, 'at-launch.json'), 'utf8'));
+      expect(devServer).toMatchObject({ pid: expect.any(Number), birthSignature: expect.any(String) });
+      expect(gone(child)).toBe(true);
+      expect(gone(devServer.pid)).toBe(true);
+    });
+  });
   it('does not accept a readiness URL printed by a failed server', async () => {
     await fixture("console.error(\"SyntaxError near console.log('Local: http://127.0.0.1:1');\"); process.exit(23);", async (manager, options, root) => {
       // Generous startup deadline: only the early exit may end this start, even on a loaded runner.
@@ -302,7 +317,7 @@ main().catch(error => {console.error(error); process.exitCode = 1;});`);
   });
   it('drains all stderr lines on early exit before reporting failure', async () => {
     await fixture("process.stderr.write(Array.from({length: 200}, (_,i) => 'failure '+i+' 😀').join('\\n')+'\\n', () => process.exit(23));", async (manager, options, root) => {
-      await expect(manager.startSession(options)).rejects.toMatchObject({ code: 'E_DEVSERVER_EXIT_EARLY' });
+      await expect(manager.startSession({ ...options, devServer: { ...options.devServer, timeoutMs: 5000 } })).rejects.toMatchObject({ code: 'E_DEVSERVER_EXIT_EARLY' });
       const events = (await readFile(path.join(root, '.artifacts/runs/run/devserver/stderr.ndjson'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
       expect(events).toHaveLength(200);
       expect(events[199].line).toBe('failure 199 😀');

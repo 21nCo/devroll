@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
-import { startedProcessBirthSignature } from '@devroll/dev/processes';
+import { processGroupLeaderArgs, startedProcessBirthSignature } from '@devroll/dev/processes';
 
 import type {
   BrowserEngine,
@@ -213,12 +213,11 @@ export class DevServerManager {
     }
     await terminateChildProcessGroup(session, this.shutdownTimeoutMs);
     await session.exitMonitor;
-    const integrity = await this.artifactStore.recoverEventWrites(session.runId);
-    if (options.failed || !session.ready || session.outputFailure || integrity.failed) session.manifest.status = 'failed';
-
-    session.manifest.status = session.manifest.status === 'failed' ? 'failed' : 'completed';
-    session.manifest.endedAt = this.now();
     try {
+      const integrity = await this.artifactStore.recoverEventWrites(session.runId);
+      if (options.failed || !session.ready || session.outputFailure || integrity.failed) session.manifest.status = 'failed';
+      session.manifest.status = session.manifest.status === 'failed' ? 'failed' : 'completed';
+      session.manifest.endedAt = this.now();
       await this.persistManifest(session);
     } catch (error) {
       // The process group has already exited: forget the session so nothing
@@ -328,16 +327,20 @@ export class DevServerManager {
     const stderrSink = this.artifactStore.createEventSink(session.runId, 'stderr', 'devserver');
     session.stdoutSinkPath = stdoutSink.getCurrentRelativePath();
     session.stderrSinkPath = stderrSink.getCurrentRelativePath();
+    await this.artifactStore.initializeEventSinkFiles(session.runId, [session.stdoutSinkPath, session.stderrSinkPath]);
+    session.startupAbort.signal.throwIfAborted();
 
-    const child = spawn(devServer.command, {
-      cwd: path.resolve(this.repoRoot, devServer.cwd ?? '.'),
-      shell: true,
-      detached: true,
-      env: createAllowedEnvironment(devServer.envAllowlist),
-    });
+    const cwd = path.resolve(this.repoRoot, devServer.cwd ?? '.');
+    const env = createAllowedEnvironment(devServer.envAllowlist);
+    const windows = process.platform === 'win32';
+    const child = windows
+      ? spawn(devServer.command, { cwd, shell: true, detached: true, env })
+      : spawn(process.execPath, processGroupLeaderArgs, { cwd, env: {}, detached: true, stdio: ['pipe', 'pipe', 'pipe', 'ipc'] });
     session.child = child;
     session.closed = new Promise<void>(resolve => child.once('close', () => resolve()));
     const pid = child.pid;
+    let commandExited = false;
+    if (!windows) child.once('message', () => { commandExited = true; });
     const identify = pid === undefined ? Promise.resolve(undefined) : startedProcessBirthSignature(pid).then(birthSignature => {
       if (!birthSignature || child.exitCode !== null || child.signalCode !== null) return undefined;
       Object.assign(session.manifest.devServer!, { pid, birthSignature });
@@ -350,7 +353,6 @@ export class DevServerManager {
     let rejectReady!: (error: unknown) => void;
     const readinessPromise = new Promise<string>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
     const cancelReadiness = () => rejectReady(session.startupAbort.signal.reason);
-    session.startupAbort.signal.addEventListener('abort', cancelReadiness, { once: true });
     let rejectOutputFailure!: (error: unknown) => void;
     const outputFailurePromise = new Promise<never>((_resolve, reject) => { rejectOutputFailure = reject; });
     const recordOutputFailure = (error: unknown) => { session.outputFailure ??= error; rejectOutputFailure(error); };
@@ -417,7 +419,7 @@ export class DevServerManager {
       // A banner (including source printed in a startup error) is not availability.
       while (true) {
         probeSignal.throwIfAborted();
-        if (child.exitCode !== null || child.signalCode !== null) {
+        if (commandExited || child.exitCode !== null || child.signalCode !== null) {
           throw createProbefnError({ code: 'E_DEVSERVER_EXIT_EARLY', message: 'Dev server exited before HTTP readiness.', retryable: true });
         }
         let available = false;
@@ -427,7 +429,7 @@ export class DevServerManager {
           available = response.ok;
         } catch { /* Retry under the original overall startup deadline. */ }
         probeSignal.throwIfAborted();
-        if (available && child.exitCode === null && child.signalCode === null) {
+        if (available && !commandExited && child.exitCode === null && child.signalCode === null) {
           httpReady = true;
           return url;
         }
@@ -464,6 +466,15 @@ export class DevServerManager {
     session.exitMonitor = exitPromise.then(() => undefined).catch(error => { if (settled) session.outputFailure ??= error; });
 
     try {
+      if (!windows && pid !== undefined) {
+        const birthSignature = await identify;
+        if (!birthSignature) throw staleDevServer(pid, 'the spawned process could not be identified');
+        await this.persistManifest(session);
+        session.startupAbort.signal.throwIfAborted();
+        child.send({ mode: 'service', command: '/bin/sh', args: ['-c', devServer.command], env, birthSignature },
+          error => { if (error) rejectReady(error); });
+      }
+      session.startupAbort.signal.addEventListener('abort', cancelReadiness, { once: true });
       const readyUrl = await Promise.race([
         outputFailurePromise,
         readinessPromise.then(url => { healthCheck = verifyReadiness(url); return healthCheck; }),

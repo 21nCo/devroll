@@ -18,6 +18,13 @@ export class HarnessError extends Error {
   }
 }
 
+export class ProcessCleanupError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "ProcessCleanupError";
+  }
+}
+
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }

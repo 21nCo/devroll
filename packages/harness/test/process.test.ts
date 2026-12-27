@@ -2,19 +2,19 @@ import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 
-import { processBirthSignature, stopProcessGroup } from "@devroll/dev/processes";
+import { startedProcessBirthSignature, stopProcessGroup } from "@devroll/dev/processes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runCommand, spawnAgentProcess } from "../src/process.js";
 
 vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
-vi.mock("@devroll/dev/processes", () => ({ processBirthSignature: vi.fn(), stopProcessGroup: vi.fn() }));
+vi.mock("@devroll/dev/processes", () => ({ processGroupLeaderArgs: ["test-wrapper"], startedProcessBirthSignature: vi.fn(), stopProcessGroup: vi.fn() }));
 
 const options = { command: "test-cli", args: [], cwd: "/test", env: {}, label: "test", stopTimeoutMs: 2_000, onLine: vi.fn() };
 
 function fixture() {
   const child = Object.assign(new EventEmitter(), {
-    pid: 123, exitCode: null as number | null, signalCode: null,
+    pid: 123, send: vi.fn(), exitCode: null as number | null, signalCode: null,
     stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(),
   });
   vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
@@ -26,7 +26,7 @@ afterEach(() => { vi.resetAllMocks(); });
 describe.skipIf(process.platform === "win32")("streaming process ownership", () => {
   it("passes the captured identity and waits for both cleanup and output", async () => {
     const child = fixture();
-    vi.mocked(processBirthSignature).mockResolvedValue("test-birth");
+    vi.mocked(startedProcessBirthSignature).mockResolvedValue("test-birth");
     const processGroup = spawnAgentProcess(options);
     const stop = processGroup.stop();
     expect(processGroup.stop()).toBe(stop);
@@ -51,7 +51,7 @@ describe.skipIf(process.platform === "win32")("streaming process ownership", () 
 
   it("discards a birth read that finished after reaping and surfaces unverified cleanup", async () => {
     const child = fixture();
-    vi.mocked(processBirthSignature).mockResolvedValue("test-reused");
+    vi.mocked(startedProcessBirthSignature).mockResolvedValue("test-reused");
     const failure = Object.assign(new Error("test-unverified"), { code: "DEVFN_PROCESS_IDENTITY_UNVERIFIED" });
     vi.mocked(stopProcessGroup).mockRejectedValue(failure);
     const group = spawnAgentProcess(options);
@@ -65,7 +65,7 @@ describe.skipIf(process.platform === "win32")("streaming process ownership", () 
 
   it("surfaces a refused probe stop without waiting forever for a live process", async () => {
     fixture();
-    vi.mocked(processBirthSignature).mockResolvedValue("test-birth");
+    vi.mocked(startedProcessBirthSignature).mockResolvedValue("test-birth");
     vi.mocked(stopProcessGroup).mockRejectedValue(new Error("test-unverified"));
     await expect(runCommand({ ...options, timeoutMs: 1 })).rejects.toThrow("test-unverified");
   });

@@ -1,10 +1,9 @@
 import { isUtf8 } from "node:buffer";
-import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { mkdtemp, rm, mkdir, writeFile, stat, open, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import type { Readable } from "node:stream";
+import { runCapturedProcessGroup } from "@devroll/harness/kit";
 import { isolatedGitEnvironment, sha256, redactRetainedLog, redactText, type ArtifactStore, type ExecutionAdapter, type LiveGateReceipt, type PreflightResult, type ReviewPolicy, type TestReceipt } from "../core/index.js";
 
 // This image is resolved to a digest before executing any repository command.
@@ -461,65 +460,31 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
 }
 
 export async function runProcess(command: string, args: string[], cwd: string, timeoutMs: number, maxOutputBytes: number, signal?: AbortSignal, { stderrPrefixBytes = 0, stdin }: { stderrPrefixBytes?: number; stdin?: number } = {}): Promise<ProcessResult> {
-  return new Promise<ProcessResult>((resolve, reject) => {
-    if (signal?.aborted) {
-      resolve({ exitCode: null, signal: null, stdout: "", stderr: "", outputBytes: 0, stdoutBytes: 0, timedOut: false, canceled: true, runtimeMs: 0, outputLimited: false });
-      return;
-    }
-    const started = Date.now();
-    const env = command === "git" ? { ...isolatedGitEnvironment(), GIT_NO_REPLACE_OBJECTS: "1" } : Object.fromEntries(["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "TMPDIR"].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
-    // Node's spawn types do not infer the fixed stdout and stderr pipes when stdin is a descriptor.
-    const child = spawn(command, args, { cwd, env, stdio: [stdin ?? "ignore", "pipe", "pipe"] }) as ChildProcessByStdio<null, Readable, Readable>;
-    const output = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
-    let bytes = 0;
-    let stdoutBytes = 0;
-    let timedOut = false, canceled = false, outputLimited = false;
-    let streamFailed = false;
-    const kill = () => {
-      if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    };
-    let drain: NodeJS.Timeout | undefined;
-    const timer = setTimeout(() => { timedOut = true; kill(); }, timeoutMs);
-    const abort = () => { canceled = true; kill(); };
-    signal?.addEventListener("abort", abort, { once: true });
-    if (signal?.aborted) abort();
-    const append = (target: "stdout" | "stderr", chunk: Buffer) => {
+  if (signal?.aborted) return { exitCode: null, signal: null, stdout: "", stderr: "", outputBytes: 0, stdoutBytes: 0, timedOut: false, canceled: true, runtimeMs: 0, outputLimited: false };
+  const started = Date.now();
+  const env = command === "git" ? { ...isolatedGitEnvironment(), GIT_NO_REPLACE_OBJECTS: "1" } : Object.fromEntries(["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "TMPDIR"].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
+  const output = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
+  let bytes = 0;
+  let stdoutBytes = 0;
+  let incompleteCapture = false;
+  const result = await runCapturedProcessGroup(command, args, { cwd, env, timeoutMs, maxOutputBytes, signal }, {
+    stdin: stdin ?? "ignore",
+    incomplete: () => { incompleteCapture = true; },
+    append(target, chunk) {
       const prefix = target === "stderr" ? Math.min(stderrPrefixBytes, chunk.length) : 0;
       stderrPrefixBytes -= prefix;
       bytes += chunk.length;
       if (target === "stdout") stdoutBytes += chunk.length;
       if (bytes > maxOutputBytes) {
-        // Retain the gate's launch record even if a stdout chunk exhausted the shared budget first.
+        // Retain the gate's launch record even if stdout exhausted the shared budget first.
         if (prefix) output.stderr.push(Buffer.from(chunk.subarray(0, prefix)));
-        outputLimited = true;
-        kill();
         return;
       }
       output[target].push(chunk);
-    };
-    for (const target of ["stdout", "stderr"] as const) {
-      child[target].on("data", (chunk: Buffer) => append(target, chunk));
-      child[target].once("error", () => { streamFailed = true; kill(); });
-    }
-    const cleanup = () => {
-      clearTimeout(timer);
-      clearTimeout(drain);
-      signal?.removeEventListener("abort", abort);
-    };
-    child.once("error", error => { cleanup(); reject(error); });
-    child.once("exit", () => {
-      // Only the still-live child is ours to signal. Bound pipes inherited by other processes.
-      drain = setTimeout(() => {
-        streamFailed = true;
-        child.stdout.destroy();
-        child.stderr.destroy();
-      }, 1_000);
-    });
-    child.once("close", (exitCode, exitSignal) => {
-      cleanup();
-      const stdout = Buffer.concat(output.stdout);
-      const stderr = Buffer.concat(output.stderr);
-      resolve({ exitCode: outputLimited ? null : exitCode, signal: exitSignal, stdout: stdout.toString(), stderr: stderr.toString(), outputBytes: bytes, stdoutBytes, incompleteCapture: streamFailed || !child.stdout.readableEnded || !child.stderr.readableEnded, invalidStdout: !isUtf8(stdout), invalidStderr: !isUtf8(stderr), timedOut, canceled, outputLimited, runtimeMs: Date.now() - started });
-    });
+    },
   });
+  const stdout = Buffer.concat(output.stdout);
+  const stderr = Buffer.concat(output.stderr);
+  const outputLimited = bytes > maxOutputBytes;
+  return { exitCode: outputLimited ? null : result.code, signal: result.signal, stdout: stdout.toString(), stderr: stderr.toString(), outputBytes: bytes, stdoutBytes, incompleteCapture, invalidStdout: !isUtf8(stdout), invalidStderr: !isUtf8(stderr), timedOut: result.timedOut, canceled: result.canceled, outputLimited, runtimeMs: Date.now() - started };
 }

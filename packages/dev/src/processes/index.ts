@@ -1,3 +1,7 @@
+import { fileURLToPath } from "node:url";
+
+export const processGroupLeaderArgs = [fileURLToPath(new URL("./wrapper.js", import.meta.url)), "--group"] as const;
+
 export { createProcessEnvironment, resolveAdapterCommand } from "./adapters.js";
 export { classifyProcessIdentity, matchesProcessIdentity, processBirthSignature, processExists, processGroupStatus, processIdentityStatus, startedProcessBirthSignature, type ProcessGroupStatus, type ProcessIdentityStatus } from "./identity.js";
 export { stopProcessGroup } from "./group.js";

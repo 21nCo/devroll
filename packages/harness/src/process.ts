@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 
-import { processBirthSignature, stopProcessGroup } from "@devroll/dev/processes";
+import { processGroupLeaderArgs, startedProcessBirthSignature, stopProcessGroup } from "@devroll/dev/processes";
 
 import { spawnEnvironment } from "./environment.js";
 import { assertNoBypassArgs, assertSupportedPlatform } from "./safety.js";
@@ -46,7 +46,7 @@ const STDERR_TAIL_CHARS = 4_000;
 const MAX_LINE_CHARS = 64 * 1024 * 1024;
 
 /**
- * Starts a program as the leader of its own process group, so the program and everything it starts can
+ * Starts a program under a dedicated group leader, so the program and everything it starts can
  * be stopped together, and reads its standard output line by line.
  */
 export function spawnAgentProcess(input: SpawnAgentProcessInput): AgentProcess {
@@ -54,17 +54,25 @@ export function spawnAgentProcess(input: SpawnAgentProcessInput): AgentProcess {
   const args = [...input.args];
   // Joined free text is one value even when the prompt quotes an option.
   assertNoBypassArgs(args.filter(arg => !arg.startsWith("--append-system-prompt=") && !arg.startsWith("--instructions=")));
-  const child = spawn(input.command, args, { cwd: input.cwd, env: spawnEnvironment(input.env), detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  const env = spawnEnvironment(input.env);
+  const child = spawn(process.execPath, processGroupLeaderArgs, { cwd: input.cwd, env: spawnEnvironment({}), detached: true, stdio: ["pipe", "pipe", "pipe", "ipc"] });
   const pid = child.pid;
   const leaderUnreaped = () => pid !== undefined && child.pid === pid && child.exitCode === null && child.signalCode === null;
   // A signature read after reaping might already describe somebody else's process.
-  const birth = pid === undefined ? undefined : processBirthSignature(pid).then(value => leaderUnreaped() ? value : undefined);
+  const birth = pid === undefined ? undefined : startedProcessBirthSignature(pid).then(value => leaderUnreaped() ? value : undefined);
   let cleanup: Promise<void> | undefined;
+  let cleanupFailed!: () => void;
   const stopGroup = () => cleanup ??= (async () => {
     if (pid === undefined) return;
     const birthSignature = await birth;
     await stopProcessGroup({ pid, birthSignature }, input.label, input.stopTimeoutMs, { ownGroup: { leaderUnreaped } });
-  })();
+  })().catch(error => {
+    if (child.connected) child.disconnect();
+    child.stdout!.destroy();
+    child.stderr!.destroy();
+    cleanupFailed();
+    throw error;
+  });
 
   const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
   let pending = "";
@@ -74,7 +82,7 @@ export function spawnAgentProcess(input: SpawnAgentProcessInput): AgentProcess {
     try { input.onLine(line); }
     catch { /* one unreadable line must not end the session */ }
   };
-  child.stdout.on("data", (chunk: Buffer) => {
+  child.stdout!.on("data", (chunk: Buffer) => {
     pending += decoders.stdout.write(chunk);
     let newline = pending.indexOf("\n");
     while (newline >= 0) {
@@ -84,27 +92,40 @@ export function spawnAgentProcess(input: SpawnAgentProcessInput): AgentProcess {
     }
     if (pending.length > MAX_LINE_CHARS) pending = "";
   });
-  child.stderr.on("data", (chunk: Buffer) => { stderr = (stderr + decoders.stderr.write(chunk)).slice(-STDERR_TAIL_CHARS); });
-  child.stdin.on("error", () => { /* the process may exit before it reads its input */ });
+  child.stderr!.on("data", (chunk: Buffer) => { stderr = (stderr + decoders.stderr.write(chunk)).slice(-STDERR_TAIL_CHARS); });
+  child.stdin!.on("error", () => { /* the process may exit before it reads its input */ });
 
+  let outcome: ProcessExit | undefined;
+  const finish = (exit: ProcessExit) => {
+    outcome ??= exit;
+    void stopGroup().catch(() => { /* exited and stop report this failure */ });
+  };
+  const failed = (error: Error) => finish({ code: null, signal: null, error });
   const started = new Promise<boolean>((resolve) => {
-    child.once("spawn", () => { resolve(true); });
-    child.once("error", () => { resolve(false); });
-  });
-  const closed = new Promise<ProcessExit>((resolve) => {
-    child.once("error", (error) => { if (child.pid === undefined) resolve({ code: null, signal: null, error }); });
-    // Whatever the leader started must not outlive it, and its open pipes would hold "close" back.
-    child.once("exit", () => {
-      void stopGroup().catch(() => {
-        // An unverified survivor may hold both pipes forever. Report failed cleanup, never a clean exit.
-        child.stdout.destroy();
-        child.stderr.destroy();
-      });
+    child.once("error", () => resolve(false));
+    child.once("exit", () => resolve(false));
+    child.once("error", failed);
+    child.on("message", (message: ProcessExit & { started?: boolean }) => {
+      if (message.started) return resolve(true);
+      if (message.error) return failed(Object.assign(new Error(message.error.message), message.error));
+      finish({ code: message.code, signal: message.signal, error: null });
     });
+  });
+  void birth?.then(birthSignature => {
+    if (cleanup || !leaderUnreaped()) return;
+    if (!birthSignature) return failed(new Error(`Cannot verify command group PID ${pid}.`));
+    child.send({ mode: "stream", command: input.command, args, env, birthSignature }, error => {
+      if (error && !cleanup) failed(error);
+    });
+  }).catch(failed);
+  const closed = new Promise<ProcessExit>((resolve) => {
+    // Explicit IPC disconnect need not emit close. Cleanup failure still settles exited.
+    cleanupFailed = () => resolve(outcome ?? { code: null, signal: null, error: null });
+    child.once("exit", (code, signal) => finish({ code, signal, error: null }));
     child.once("close", (code, signal) => {
       deliver(pending + decoders.stdout.end());
       pending = "";
-      resolve({ code, signal, error: null });
+      resolve(outcome ?? { code, signal, error: null });
     });
   });
 
@@ -116,10 +137,10 @@ export function spawnAgentProcess(input: SpawnAgentProcessInput): AgentProcess {
   const stop = () => stopping ??= stopGroup().then(async () => { await closed; });
 
   const write = (text: string, end: boolean): Promise<void> => new Promise((resolve, reject) => {
-    if (!child.stdin.writable) { reject(new Error(`${input.label} is not accepting input.`)); return; }
+    if (!child.stdin!.writable) { reject(new Error(`${input.label} is not accepting input.`)); return; }
     const done = (error?: Error | null) => { if (error) reject(error); else resolve(); };
-    if (end) child.stdin.end(text, done);
-    else child.stdin.write(text, done);
+    if (end) child.stdin!.end(text, done);
+    else child.stdin!.write(text, done);
   });
 
   return {

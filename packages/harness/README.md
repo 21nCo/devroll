@@ -225,7 +225,7 @@ await assertAdapterConformance(myAgent, {
 - The streaming adapters use literal arguments and piped input. They reject known permission bypass flags with `HARNESSFN_BYPASS_REFUSED`. Use absolute paths for the working directory, home and attachments.
 - Claude Code accepts one allow or deny decision per live request. Inspect the full input before allowing it. An allow response returns the original input. Withdrawn, ambiguous, reused and expired request IDs cannot be answered.
 - The streaming environment includes `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TERM`, `TMPDIR`, `TZ`, upper- and lowercase HTTP, HTTPS and NO proxy variables, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and the selected CLI home. Review every name you add with `envAllowlist`. The one-shot protocol has separate, stricter rules.
-- Each streaming CLI leads its own process group. Stops allow two seconds after SIGTERM by default. An unverified process or group is left untouched and cleanup failure is reported. Probes use a 15-second timeout per command.
+- Each streaming CLI runs under a private process group leader. Stops allow two seconds after SIGTERM by default. If the parent cannot verify ownership, it reports cleanup failure and disconnects. The leader then verifies and stops its own group. Probes use a 15-second timeout per command.
 
 ## Limits
 
