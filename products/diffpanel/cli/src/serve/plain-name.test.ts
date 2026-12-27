@@ -179,20 +179,28 @@ it("prints and opens the plain name, and releases it on serve --stop", async () 
 
 describe("only the library in the standard folder gets the plain name", () => {
   /** Serves the library in `folder`, and stops it once `check` is done. */
-  async function serveLibrary(folder: string, check: (port: number) => Promise<void>, variable = "DIFFPANEL_HOME") {
+  function serveLibrary(folder: string, check: (port: number) => Promise<void>, variable = "DIFFPANEL_HOME") {
+    const run = serveAndStop(folder, check, variable);
+    // When the test itself times out, the cleanup after it waits for this whole run, which also ends when the daemon
+    // does not stop. Every run has ended before the first failure is reported.
+    const earlier = serving;
+    serving = Promise.allSettled([earlier, run]).then(() => Promise.all([earlier, run])).then(() => undefined);
+    void serving.catch(() => undefined);
+    return run;
+  }
+
+  async function serveAndStop(folder: string, check: (port: number) => Promise<void>, variable: string) {
     vi.stubEnv(variable, folder);
     stdout = "";
     stderr = "";
     const running = serve({ port: "0" });
     void running.catch(() => undefined);
-    // When the test itself times out, the cleanup after it still waits for this daemon before it removes the folder.
-    serving = Promise.all([serving, running]).then(() => undefined);
-    void serving.catch(() => undefined);
     try {
       await vi.waitFor(() => expect(stdout).toContain("\n"), { timeout: 4_000 });
       await check((JSON.parse(await readFile(join(folder, "daemon.json"), "utf8")) as { port: number }).port);
     } finally {
-      await stopStartedDaemon(folder, running);
+      // Short enough that a run with a slow start ends within the time limit of the cleanup after the test.
+      await stopStartedDaemon(folder, running, 5_000);
       await running;
       vi.stubEnv(variable, undefined);
     }
@@ -449,7 +457,11 @@ it("reports the stop only once the name is released", async () => {
     stop = stopReviewDaemon(home).then((result) => { stopped = true; return result; });
     // The last line checks the result. Until then, a failed stop must not count as an unhandled rejection.
     void stop.catch(() => undefined);
-    await vi.waitFor(() => expect(fakes.release).toHaveBeenCalled(), { timeout: 4_000 });
+    // A stop that fails before the release is reported itself, not the release that never comes.
+    await Promise.race([
+      stop.then(() => new Promise<never>(() => undefined)),
+      vi.waitFor(() => expect(fakes.release).toHaveBeenCalled(), { timeout: 4_000 }),
+    ]);
     // Several polls of the stop, which reports success as soon as the daemon's lock is gone.
     await sleep(200);
     expect(stopped).toBe(false);
