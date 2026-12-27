@@ -1,7 +1,9 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { defaultDiffpanelHome } from "@diffpanel/storage";
 import * as vscode from "vscode";
+import { pathText } from "../../storage/src/assets/contained.js";
+import { isUnlinkedFile } from "./library-file.js";
 
 const REF_PATTERN = /^sha256:([0-9a-f]{64})$/;
 /** The file extensions the image library gives PNG, JPEG and WebP images. */
@@ -9,25 +11,31 @@ const EXTENSIONS = ["png", "jpg", "webp"];
 
 /**
  * The image library's folder, `<home>/assets`, in the home the CLI uses: the `diffpanel.home` setting, or the default
- * home. A relative home is read from `workingDirectory`, where the CLI runs.
+ * home. A relative home is read from `workingDirectory`, where the CLI runs. An unresolved home has no library.
  */
-export function screenshotLibrary(configuredHome: string, workingDirectory: string): string {
-  const home = resolve(workingDirectory, configuredHome.trim() || defaultDiffpanelHome());
-  return join(realPath(home) ?? home, "assets");
+export function screenshotLibrary(configuredHome: string, workingDirectory: string): string | null {
+  const home = realPath(resolve(workingDirectory, configuredHome.trim() || defaultDiffpanelHome()));
+  return home === null ? null : join(home, "assets");
 }
 
 /**
- * The webview URI of a stored image, or null when the ref is malformed or does not name a regular file inside the
- * library. A link anywhere below the home is refused, so the file served is always the one at the library's own path.
+ * The file of a stored image, or null when the ref is malformed or does not name a regular file inside the library. A
+ * link anywhere below the home is refused, so the file read is always the one at the library's own path.
  */
-export function screenshotUri(webview: Pick<vscode.Webview, "asWebviewUri">, library: string, ref: string): vscode.Uri | null {
+export function screenshotPath(library: string, ref: string): string | null {
   const hex = REF_PATTERN.exec(ref)?.[1];
   if (!hex) return null;
   for (const extension of EXTENSIONS) {
     const path = join(library, "sha256", hex.slice(0, 2), `${hex}.${extension}`);
-    if (isUnlinkedFile(path)) return webview.asWebviewUri(vscode.Uri.file(path));
+    if (isUnlinkedFile(path)) return path;
   }
   return null;
+}
+
+/** The webview URI of a stored image, or null when `screenshotPath` finds no file for the ref. */
+export function screenshotUri(webview: Pick<vscode.Webview, "asWebviewUri">, library: string, ref: string): vscode.Uri | null {
+  const path = screenshotPath(library, ref);
+  return path === null ? null : webview.asWebviewUri(vscode.Uri.file(path));
 }
 
 /** The webview URIs of the refs a webview asked for, by ref. Anything that does not resolve is left out. */
@@ -42,17 +50,10 @@ export function screenshotUris(webview: Pick<vscode.Webview, "asWebviewUri">, li
 
 function realPath(path: string): string | null {
   try {
-    return realpathSync(path);
+    if (process.platform !== "linux") return realpathSync(path);
+    // Linux pathnames can contain non-UTF-8 bytes. Refuse a name whose decoded form could identify another folder.
+    return pathText(realpathSync.native(path, { encoding: "buffer" }));
   } catch {
     return null;
-  }
-}
-
-/** Whether a regular file is at exactly this path, with no link on the way. */
-function isUnlinkedFile(path: string): boolean {
-  try {
-    return realpathSync(path) === path && lstatSync(path).isFile();
-  } catch {
-    return false;
   }
 }

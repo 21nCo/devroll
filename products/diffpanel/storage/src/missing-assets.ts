@@ -1,14 +1,10 @@
 import { access, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { isDecisionItem, type GeneratedReview, type ReviewRequest } from "diffpanel";
+import { isDecisionItem, type ReviewRequest } from "diffpanel";
 import { AssetStore } from "./assets/asset-store.js";
+import { collectBlockRefs, type ScreenshotRefLocation } from "./screenshot-refs.js";
 
-type ScreenshotsBlock = NonNullable<GeneratedReview["chapters"][number]["visuals"]>[number];
-
-export interface ScreenshotRefLocation {
-  readonly path: string;
-  readonly ref: string;
-}
+export { screenshotRefsInGeneratedReview, type ScreenshotRefLocation } from "./screenshot-refs.js";
 
 /** Raised when publishing a review whose screenshot refs are not all stored in the local image library. */
 export class MissingAssetError extends Error {
@@ -20,36 +16,12 @@ export class MissingAssetError extends Error {
   }
 }
 
-function collectBlockRefs(blocks: readonly { block: ScreenshotsBlock; prefix: string }[]): ScreenshotRefLocation[] {
-  const locations: ScreenshotRefLocation[] = [];
-  for (const { block, prefix } of blocks) {
-    block.shots.forEach((shot, shotIndex) => {
-      for (const side of ["before", "after"] as const) {
-        const ref = shot[side];
-        if (ref !== null) locations.push({ path: `${prefix}.shots[${shotIndex}].${side}`, ref });
-      }
-    });
-  }
-  return locations;
-}
-
 /** Every screenshot image ref in a diffpanel.review/1 request, with its JSON path. */
 export function screenshotRefsInRequest(request: ReviewRequest): ScreenshotRefLocation[] {
   return collectBlockRefs(
     request.items.flatMap((item, itemIndex) => (!isDecisionItem(item) ? [] :
       (item.evidence ?? []).flatMap((entry, entryIndex) => (entry.type !== "screenshots" ? [] :
         [{ block: entry, prefix: `$.items[${itemIndex}].evidence[${entryIndex}]` }])))),
-  );
-}
-
-/** Every screenshot image ref in a generated chapter review, with its JSON path. */
-export function screenshotRefsInGeneratedReview(review: GeneratedReview): ScreenshotRefLocation[] {
-  return collectBlockRefs(
-    review.chapters.flatMap((chapter, chapterIndex) =>
-      (chapter.visuals ?? []).map((block, visualIndex) => ({
-        block,
-        prefix: `$.chapters[${chapterIndex}].visuals[${visualIndex}]`,
-      }))),
   );
 }
 
