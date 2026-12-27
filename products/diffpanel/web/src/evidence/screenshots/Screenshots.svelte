@@ -163,8 +163,9 @@
                 {/each}
               </Tabs.List>
             </div>
-            <!-- One panel that follows the open tab, so the comparison keeps its place. Its controls are the tab stops. -->
-            <Tabs.Content unstyled class="tab-panel" value={String(at)} tabindex={-1}>{@render comparison(shot)}</Tabs.Content>
+            <!-- One panel that follows the open tab, so the comparison keeps its place. The comparison's controls are the tab stops;
+                 a panel without them, such as a new screen or a missing image, is one itself. -->
+            <Tabs.Content unstyled class="tab-panel" value={String(at)} tabindex={pair && !missing ? -1 : 0}>{@render comparison(shot)}</Tabs.Content>
           </Tabs.Root>
         {/key}
       {:else}
@@ -212,9 +213,9 @@
   .sides.capped :global(img) { max-height: var(--cap); }
   .body :global(:is(.tab-root, .tab-panel)) { display: grid; gap: 8px; min-width: 0; }
   .tabs { min-width: 0; }
-  /* The look of shell/Segments.svelte, with buttons that grow with a wrapped label. */
-  .tabs :global([role="tablist"]) { display: inline-flex; flex-wrap: wrap; justify-self: start; gap: 2px; padding: 2px; border: 1px solid var(--dp-border); border-radius: 8px; background: var(--dp-sunken); }
-  .tabs :global([role="tab"]) { min-height: 24px; padding: 0 9px; border: 0; border-radius: 6px; background: transparent; color: var(--dp-muted); font-size: var(--dp-text-xs); cursor: pointer; }
+  /* The look of shell/Segments.svelte, with buttons that grow with a wrapped label. A tab's corner follows the row's, less its 2px padding. */
+  .tabs :global([role="tablist"]) { display: inline-flex; flex-wrap: wrap; justify-self: start; gap: 2px; padding: 2px; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); background: var(--dp-sunken); }
+  .tabs :global([role="tab"]) { min-height: 24px; padding: 0 9px; border: 0; border-radius: var(--uifn-shape-tab-radius, calc(var(--dp-radius) - 2px)); background: transparent; color: var(--dp-muted); font-size: var(--dp-text-xs); cursor: pointer; }
   .tabs :global([role="tab"]:hover) { color: var(--dp-strong); }
   .tabs :global([role="tab"][aria-selected="true"]) { background: var(--dp-card); color: var(--dp-strong); box-shadow: 0 0 0 1px var(--dp-border); }
   .dot { display: inline-block; width: 6px; height: 6px; margin-left: 3px; border-radius: 50%; vertical-align: middle; background: var(--dp-accent); }

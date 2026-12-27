@@ -5,6 +5,7 @@ import type { Evidence } from "../evidence/model";
 import type { ScreenshotsEvidence } from "../evidence/screenshots/compare/pair";
 import type { Shot } from "../evidence/screenshots/library";
 import Screenshots from "../evidence/screenshots/Screenshots.svelte";
+import screenshotsSource from "../evidence/screenshots/Screenshots.svelte?raw";
 import type { DecisionClient, StoredReview } from "../lib/api";
 import ReviewScreen from "./ReviewScreen.svelte";
 
@@ -149,6 +150,48 @@ it("ties each tab to the panel it opens, and moves between tabs with the arrow k
   await fireEvent.keyDown(tabs[2]!, { key: "]" });
   await opened(0);
   expect(document.activeElement).toBe(tabs[0]);
+});
+
+it("reaches the open panel with Tab, also when it holds no control", async () => {
+  const uncompared: Shot = { ...broken, id: "uncompared", label: "Uncompared" };
+  const { container } = show([block("checkout", {
+    shots: [desktop, added, { ...added, id: "removed", label: "Removed", before: BEFORE, after: null }, uncompared, { ...broken, before: ref("d") }],
+  })]);
+  await mode("Slider");
+  const tabStops = () => [...container.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, [tabindex]")]
+    .filter((element) => element.tabIndex >= 0 && !element.matches(":disabled"));
+  const afterTab = (name: RegExp) => tabStops()[tabStops().indexOf(tab(name)) + 1];
+  const panel = () => screen.getByRole("tabpanel");
+  const bar = screen.getByRole("group", { name: /^Decision for/ });
+
+  // A comparison brings its own controls, so the panel adds no stop before them.
+  await waitFor(() => expect(tab(/^Desktop/).tabIndex).toBe(0));
+  expect(panel().tabIndex).toBe(-1);
+  expect(panel().contains(afterTab(/^Desktop/)!)).toBe(true);
+
+  await fireEvent.error(container.querySelector(`img[hidden][src="/api/assets/${encodeURIComponent(ref("d"))}"]`)!);
+  for (const [name, text] of [
+    [/^Settings/, "New screen"], [/^Removed/, "Screen removed"], [/^Uncompared/, "Comparison unavailable"],
+    [/^Tablet/, "The before image is missing from the library"],
+  ] as const) {
+    await fireEvent.click(tab(name));
+    expect(panel().contains(await screen.findByText(text))).toBe(true);
+    await waitFor(() => expect(tab(name).tabIndex).toBe(0));
+    expect(afterTab(name)).toBe(panel());
+    expect(panel().compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+
+  await fireEvent.click(tab(/^Desktop/));
+  await mode("Slider");
+  expect(panel().tabIndex).toBe(-1);
+});
+
+it("takes the corners of the tabs from the shape tokens", () => {
+  // The test page has no styles, so this reads the rules themselves.
+  const radius = (role: string) => screenshotsSource.split("\n").find((line) => line.includes(`.tabs :global([role="${role}"]) {`))
+    ?.match(/border-radius: ([^;]+);/)?.[1];
+  expect(radius("tablist")).toBe("var(--dp-radius)");
+  expect(radius("tab")).toMatch(/^var\(--uifn-shape-tab-radius, /);
 });
 
 it("keeps the divider and the mode while the viewport changes", async () => {
