@@ -44,7 +44,7 @@ describe("compare modes", () => {
   });
 
   it("starts the slider and the onion skin in the middle, and the toggle on the before image", () => {
-    expect(compare({ mode: "slider" })).toContain("clip-path:inset(-2px -2px -2px 50%)");
+    expect(compare({ mode: "slider" })).toContain(`clip-path:inset(${"calc(-1 * var(--uifn-border-width-strong)) ".repeat(3)}50%)`);
     expect(compare({ mode: "slider" })).toContain('aria-valuetext="50% before"');
     expect(compare({ mode: "onion" })).toContain("opacity:0.5");
     expect(compare({ mode: "toggle" })).toMatch(/visibility:hidden[^>]*><div[^>]*><img src="fake:after"/);

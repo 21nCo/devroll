@@ -104,7 +104,7 @@ details { margin-top: 8px; min-width: 0; }
 .shot-frame canvas, .shot-frame svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 .shot-frame path { fill: none; stroke: var(--vscode-errorForeground); stroke-width: var(--uifn-border-width-strong); }
 .shot-stack > .shot-divider { position: absolute; inset: 0; overflow: hidden; }
-.shot-divider:has(:focus-visible) { outline: var(--uifn-border-width-strong) solid var(--vscode-focusBorder); outline-offset: 2px; }
+.shot-divider:has(:focus-visible) { outline: var(--uifn-border-width-strong) solid var(--vscode-focusBorder); outline-offset: var(--uifn-border-width-strong); }
 .shot-divider span { position: absolute; inset-block: 0; width: var(--uifn-border-width-strong); margin-left: calc(var(--uifn-border-width-strong) / -2); background: var(--vscode-focusBorder); }
 /* The middle of a range's thumb stops half a thumb from each end, so the range is one thumb wider than the images. */
 .shot-divider input { position: absolute; top: 0; left: -12px; width: calc(100% + 24px); height: 100%; margin: 0; appearance: none; background: transparent; outline: 0; cursor: ew-resize; touch-action: pan-y; }
@@ -116,7 +116,7 @@ details { margin-top: 8px; min-width: 0; }
 .shot-side:has(img) { padding: 0; }
 .shot-side img { display: block; width: 100%; max-height: 420px; object-fit: contain; }
 .screenshots .shot-missing { color: var(--vscode-foreground); border-color: var(--vscode-inputValidation-warningBorder, var(--vscode-editorWarning-foreground)); background: var(--vscode-inputValidation-warningBackground); }
-.shot-strip { display: flex; align-items: stretch; gap: var(--uifn-space-2); min-width: 0; padding: 2px; overflow-x: auto; }
+.shot-strip { display: flex; align-items: stretch; gap: var(--uifn-space-2); min-width: 0; padding: var(--uifn-border-width-strong); overflow-x: auto; }
 .screenshots .shot-strip button { display: grid; align-content: start; justify-content: stretch; gap: var(--uifn-space-1); flex: none; width: 150px; max-width: 85%; margin: 0; padding: var(--uifn-space-1); }
 .shot-thumbnail { height: 56px; border-radius: 3px; overflow: hidden; background: var(--vscode-textCodeBlock-background); }
 .shot-thumbnail img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top left; }

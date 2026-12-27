@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readlinkSync, readSync, realpathSync } from "node:fs";
 import { basename, extname } from "node:path";
 import { MAX_ASSET_BYTES, tooLarge } from "../../storage/src/assets/format.js";
 
@@ -12,18 +12,38 @@ export function isUnlinkedFile(path: string): boolean {
   }
 }
 
-// A link put in the file's place is not followed, and a pipe put there does not wait for a writer.
-const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+// A pipe put in the file's place does not wait for a writer.
+const READ_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
+/** macOS: the open fails when any part of the path is a link. Node passes the flag on but has no name for it. */
+const O_NOFOLLOW_ANY = 0x20000000;
+
+/**
+ * Opens the file at exactly this path, or throws. A folder on the way can become a link at any moment, so a look at the
+ * path proves nothing about the file that was opened. The system has to say it about the open file itself: macOS refuses
+ * every link while it opens, and Linux names the file a descriptor has open. Node offers neither on Windows, so nothing
+ * is opened there.
+ */
+function openUnlinked(path: string): number {
+  if (process.platform === "darwin") return openSync(path, READ_FLAGS | O_NOFOLLOW_ANY);
+  if (process.platform !== "linux") throw new Error(`This system cannot tell whether ${path} is opened inside the image library.`);
+  const descriptor = openSync(path, READ_FLAGS | constants.O_NOFOLLOW);
+  try {
+    if (readlinkSync(`/proc/self/fd/${descriptor}`) !== path) throw changed(path);
+    return descriptor;
+  } catch (error) {
+    closeSync(descriptor);
+    throw error;
+  }
+}
 
 /**
  * Reads the image at a path that `screenshotPath` found earlier, never past the library's size limit. The path may lead
- * somewhere else by now, and a folder on the way can change at any moment, so no check of the path proves which file was
- * opened. The library names each image by the SHA-256 of its bytes: only bytes with that hash are the library's image,
- * and anything else that was read is refused.
+ * somewhere else by now, so nothing is read before the open file is known to be the one at this path. The library names
+ * each image by the SHA-256 of its bytes, and other bytes are refused.
  */
 export function readLibraryFile(path: string): Buffer {
   if (!isUnlinkedFile(path)) throw changed(path);
-  const descriptor = openSync(path, READ_FLAGS);
+  const descriptor = openUnlinked(path);
   try {
     const opened = fstatSync(descriptor);
     if (!opened.isFile()) throw changed(path);

@@ -5,8 +5,8 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readLibraryFile } from "./library-file.js";
 
-/** Run once each: just before a file is opened, and just after the next look at a path. */
-const during = vi.hoisted(() => ({ open: undefined as (() => void) | undefined, look: undefined as (() => void) | undefined }));
+/** `open` runs once, just before a file is opened. The counts are of files opened and of reads from them. */
+const during = vi.hoisted(() => ({ open: undefined as (() => void) | undefined, opens: 0, reads: 0 }));
 
 vi.mock("node:fs", async (original) => {
   const actual = await original<typeof import("node:fs")>();
@@ -16,17 +16,13 @@ vi.mock("node:fs", async (original) => {
       const change = during.open;
       during.open = undefined;
       change?.();
+      during.opens += 1;
       return actual.openSync(...args);
     },
-    lstatSync: (...args: Parameters<typeof actual.lstatSync>) => {
-      const found = actual.lstatSync(...args);
-      if (!during.open) {
-        const change = during.look;
-        during.look = undefined;
-        change?.();
-      }
-      return found;
-    },
+    readSync: ((...args: Parameters<typeof actual.readSync>) => {
+      during.reads += 1;
+      return actual.readSync(...args);
+    }) as typeof actual.readSync,
   };
 });
 
@@ -40,37 +36,45 @@ beforeEach(() => {
   path = join(root, "sha256", hex.slice(0, 2), `${hex}.png`);
   fs.mkdirSync(dirname(path), { recursive: true });
   fs.writeFileSync(path, image);
+  Object.assign(during, { open: undefined, opens: 0, reads: 0 });
 });
 
 afterEach(() => {
-  during.open = during.look = undefined;
+  vi.unstubAllGlobals();
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-it("reads the image that has the hash in its name", () => {
+// Only these systems can say which file is open.
+const provesPath = process.platform === "darwin" || process.platform === "linux";
+
+it.runIf(provesPath)("reads the image that has the hash in its name", () => {
   expect(readLibraryFile(path).equals(image)).toBe(true);
 });
 
-it("refuses other bytes under an image's name", () => {
+it.runIf(provesPath)("refuses other bytes under an image's name", () => {
   fs.writeFileSync(path, "fake image from elsewhere");
   expect(() => readLibraryFile(path)).toThrow("no longer the image file");
 });
 
-it("refuses a file from another folder that was in the way only while the image was opened", () => {
+it.runIf(provesPath)("reads nothing from a file in another folder that a link led to while it was opened", () => {
   const folder = dirname(path);
   const outside = join(root, "outside");
   fs.mkdirSync(outside);
-  fs.writeFileSync(join(outside, `${hex}.png`), "fake secret outside the library");
+  // The same bytes, so only where the file is can refuse it.
+  fs.writeFileSync(join(outside, `${hex}.png`), image);
   let swapped = false;
   during.open = () => {
     fs.renameSync(folder, `${folder}-aside`);
-    fs.symlinkSync(outside, folder, "junction");
+    fs.symlinkSync(outside, folder);
     swapped = true;
   };
-  during.look = () => {
-    fs.unlinkSync(folder);
-    fs.renameSync(`${folder}-aside`, folder);
-  };
-  expect(() => readLibraryFile(path)).toThrow("no longer the image file");
+  expect(() => readLibraryFile(path)).toThrow();
   expect(swapped).toBe(true);
+  expect(during.reads).toBe(0);
+});
+
+it("opens nothing on a system that cannot say which file is open", () => {
+  vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+  expect(() => readLibraryFile(path)).toThrow("cannot tell whether");
+  expect(during.opens).toBe(0);
 });

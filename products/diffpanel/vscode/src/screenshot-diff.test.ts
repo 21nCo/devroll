@@ -55,7 +55,8 @@ async function compared(beforeBytes: Buffer, afterBytes: Buffer) {
   return editor;
 }
 
-describe("comparing two stored images for the editor", () => {
+// Windows has no comparison: Node cannot say there which file is open.
+describe.skipIf(process.platform === "win32")("comparing two stored images for the editor", () => {
   it("counts a colour change in nearly see-through pixels, as the library does", async () => {
     // At this alpha a canvas keeps no difference between these reds.
     const diff = await compared(png(() => [0, 0, 0, 9]), png((x) => [x < 20 ? 9 : 0, 0, 0, 9]));
@@ -81,7 +82,7 @@ describe("comparing two stored images for the editor", () => {
   });
 });
 
-describe("an image that changed after its path was checked", () => {
+describe.skipIf(process.platform === "win32")("an image that changed after its path was checked", () => {
   const image = png(() => [1, 2, 3, 255]);
   let folder: string;
   let path: string;
@@ -94,7 +95,7 @@ describe("an image that changed after its path was checked", () => {
     expect(compareFiles(path, path).changedPixels).toBe(0);
   });
 
-  it.skipIf(process.platform === "win32")("is not read through a link in its place", () => {
+  it("is not read through a link in its place", () => {
     renameSync(path, join(home, "outside.png"));
     symlinkSync(join(home, "outside.png"), path);
     expect(() => compareFiles(path, path)).toThrow("no longer the image file");
@@ -102,11 +103,11 @@ describe("an image that changed after its path was checked", () => {
 
   it("is not read through a linked folder", () => {
     renameSync(dirname(path), join(folder, "elsewhere"));
-    symlinkSync(join(folder, "elsewhere"), dirname(path), "junction");
+    symlinkSync(join(folder, "elsewhere"), dirname(path));
     expect(() => compareFiles(path, path)).toThrow("no longer the image file");
   });
 
-  it.skipIf(process.platform === "win32")("is not read from a pipe in its place", () => {
+  it("is not read from a pipe in its place", () => {
     const source = join(folder, "source.png");
     renameSync(path, source);
     execFileSync("mkfifo", [path]);

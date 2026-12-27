@@ -19,6 +19,7 @@ describe("screenshot styles", () => {
       /^border-radius: (4|999|9999)px/,
       /^(border(-\w+)?|outline): [12]px/,
       /^(stroke-)?width: [12]px/,
+      /^(outline-offset|padding): 2px/,
       /^box-shadow:.* 1px/,
       /^font-size: 13px/,
     ];
@@ -40,6 +41,13 @@ describe("screenshot styles", () => {
       expect(declared).toEqual(Object.fromEntries(used.map((name) => [name, values[name]])));
     }
     expect(Object.keys(declared).filter((name) => name.includes("color"))).toEqual([]);
+  });
+
+  it("have a value for every token the component names itself", () => {
+    const component = readFileSync(new URL("./screenshots.tsx", import.meta.url), "utf8");
+    const named = [...component.matchAll(/var\((--uifn-[\w-]+)/g)].map(([, name]) => name!);
+    expect(named).toContain("--uifn-border-width-strong");
+    for (const name of named) expect(withUifnTokens(css)).toContain(`${name}: `);
   });
 
   it("fail the build for a token UiFn does not have", () => {

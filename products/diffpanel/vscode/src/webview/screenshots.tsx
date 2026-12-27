@@ -127,6 +127,9 @@ function Frame({ image, alt, diff, mask, boxes = false }: { image: PairImage; al
   </div>;
 }
 
+/** Room for the frame and the outlines of the changes around an image, which the slider must not cut off. */
+const OUTLINE_ROOM = "calc(-1 * var(--uifn-border-width-strong))";
+
 /** One before/after pair in one compare mode, under its summary line. */
 export function Comparison({ pair, mode, threshold, marked, onMark }: {
   pair: ComparedPair; mode: CompareMode; threshold?: number; marked: boolean; onMark: (marked: boolean) => void;
@@ -152,7 +155,7 @@ export function Comparison({ pair, mode, threshold, marked, onMark }: {
       <div className="shot-ends" aria-hidden="true"><span>Before</span><span>After</span></div>
       <div className="shot-stack">
         <div>{beforeFrame}</div>
-        <div style={{ clipPath: `inset(-2px -2px -2px ${position}%)` }}>{afterFrame}</div>
+        <div style={{ clipPath: `inset(${OUTLINE_ROOM} ${OUTLINE_ROOM} ${OUTLINE_ROOM} ${position}%)` }}>{afterFrame}</div>
         <div className="shot-divider">
           <span style={{ left: `${position}%` }} />
           <input type="range" min="0" max="100" step="0.5" value={position} onChange={(event) => setPosition(Number(event.target.value))} aria-label="Divider between before and after" aria-valuetext={`${Math.round(position)}% before`} />
