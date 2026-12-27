@@ -1,9 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { readLibraryFile } from "./library-file.js";
+import { provesOpenFile, readLibraryFile } from "./library-file.js";
 
 /** `open` runs once, just before a file is opened. The counts are of files opened and of reads from them. */
 const during = vi.hoisted(() => ({
@@ -53,8 +54,7 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-// Only these systems can say which file is open.
-const provesPath = process.platform === "darwin" || process.platform === "linux";
+const provesPath = provesOpenFile();
 
 it.runIf(provesPath)("reads the image that has the hash in its name", () => {
   expect(readLibraryFile(path).equals(image)).toBe(true);
@@ -79,6 +79,17 @@ it.runIf(provesPath)("reads nothing from a file in another folder that a link le
   };
   expect(() => readLibraryFile(path)).toThrow();
   expect(swapped).toBe(true);
+  expect(during.reads).toBe(0);
+});
+
+it.runIf(provesPath)("neither waits for nor reads a pipe that took the image's place while it was opened", () => {
+  during.open = () => {
+    fs.rmSync(path);
+    execFileSync("mkfifo", [path]);
+  };
+  // Nothing ever writes to the pipe, so an open that waits for a writer would not come back.
+  expect(() => readLibraryFile(path)).toThrow("no longer the image file");
+  expect(during.opens).toBe(1);
   expect(during.reads).toBe(0);
 });
 

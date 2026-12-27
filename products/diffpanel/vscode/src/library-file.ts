@@ -15,6 +15,9 @@ export function isUnlinkedFile(path: string): boolean {
   }
 }
 
+/** Whether this system can say which file is open. Where it can, a library file is read here and its path goes nowhere else. */
+export const provesOpenFile = (): boolean => process.platform === "darwin" || process.platform === "linux";
+
 // A pipe put in the file's place does not wait for a writer.
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
 /** macOS: the open fails when any part of the path is a link. Node passes the flag on but has no name for it. */
@@ -27,8 +30,8 @@ const O_NOFOLLOW_ANY = 0x20000000;
  * is opened there.
  */
 function openUnlinked(path: string): number {
+  if (!provesOpenFile()) throw new Error(`This system cannot tell whether ${path} is opened inside the image library.`);
   if (process.platform === "darwin") return openSync(path, READ_FLAGS | O_NOFOLLOW_ANY);
-  if (process.platform !== "linux") throw new Error(`This system cannot tell whether ${path} is opened inside the image library.`);
   const descriptor = openSync(path, READ_FLAGS | constants.O_NOFOLLOW);
   try {
     // Preserve pathname bytes that would otherwise decode to the replacement character.

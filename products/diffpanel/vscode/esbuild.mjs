@@ -26,11 +26,12 @@ const extension = {
   alias: { "@diffpanel/storage": fileURLToPath(new URL("../storage/src/paths.ts", import.meta.url)) },
 };
 
-// Compares screenshots with the library's own code. The bundle is CommonJS, where a module's address is its file name.
-const compareWorker = {
+// Read and compare screenshots with the library's own code. The bundles are CommonJS, where a module's address is its
+// file name.
+const screenshotWorkers = {
   ...shared,
-  entryPoints: ["src/compare-worker.ts"],
-  outfile: "dist/compare-worker.js",
+  entryPoints: ["src/read-worker.ts", "src/compare-worker.ts"],
+  outdir: "dist",
   format: "cjs",
   platform: "node",
   target: "node20",
@@ -54,9 +55,9 @@ await mkdir("dist", { recursive: true });
 await copyFile(join(dirname(createRequire(import.meta.url).resolve("@cwasm/webp")), "webp.wasm"), "dist/webp.wasm");
 
 if (watch) {
-  const contexts = await Promise.all([esbuild.context(extension), esbuild.context(compareWorker), esbuild.context(webview), esbuild.context(diagramEditor)]);
+  const contexts = await Promise.all([esbuild.context(extension), esbuild.context(screenshotWorkers), esbuild.context(webview), esbuild.context(diagramEditor)]);
   await Promise.all(contexts.map((context) => context.watch()));
   console.log("Watching Diffpanel extension and webview...");
 } else {
-  await Promise.all([esbuild.build(extension), esbuild.build(compareWorker), esbuild.build(webview), esbuild.build(diagramEditor)]);
+  await Promise.all([esbuild.build(extension), esbuild.build(screenshotWorkers), esbuild.build(webview), esbuild.build(diagramEditor)]);
 }

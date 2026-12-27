@@ -9,7 +9,7 @@ import type { ScreenshotDiff } from "../screenshot-diff.js";
 
 export type { ScreenshotsBlock };
 
-/** The webview addresses of library images by ref, and their comparisons. `settled` is false while an answer is on its way. */
+/** The addresses of library images by ref, and their comparisons. `settled` is false while an answer is on its way. */
 export interface LibraryImages {
   uris: Readonly<Record<string, string>>;
   settled: boolean;
@@ -25,10 +25,14 @@ export function imageRefs(review: GeneratedReview): string[] {
 }
 
 type LibraryAnswer =
-  | { type: "images"; images: Record<string, string> }
+  /** Each image by ref: itself, or its file address on Windows. `done` with the last ones of a request. */
+  | { type: "images"; request: number; images: Record<string, string | ArrayBuffer>; done: boolean }
   | { type: "comparison"; before: string; after: string; diff: ScreenshotDiff | null };
 
-/** Asks the extension for the address of every image in a review, again each time the review is sent. */
+/**
+ * Asks the extension for the images of a review, and each time the review is sent again for those still missing. An image
+ * that arrives gets a `blob:` address, released once the review shown no longer has it or the view goes.
+ */
 export function useLibraryImages(review: GeneratedReview | null | undefined, post: (message: object) => void): LibraryImages {
   const [images, setImages] = useState<Omit<LibraryImages, "compare">>({ uris: {}, settled: false });
   const comparisons = useRef(new Map<string, { answer: ReturnType<LibraryImages["compare"]>; settle: (diff: ScreenshotDiff | null) => void }>());
@@ -43,8 +47,13 @@ export function useLibraryImages(review: GeneratedReview | null | undefined, pos
     return answer;
     // `post` only posts a message, so any version of it will do.
   }, []);
-  // The extension answers in order, so only the last answer covers the review shown.
-  const waiting = useRef(0);
+  const held = useRef<Readonly<Record<string, string>>>({});
+  // Only the answers to the last request are for the review shown.
+  const request = useRef(0);
+  const hold = (uris: Record<string, string>, settled: boolean) => {
+    held.current = uris;
+    setImages({ uris, settled });
+  };
   useEffect(() => {
     const listener = ({ data }: MessageEvent<LibraryAnswer>) => {
       if (data.type === "comparison") {
@@ -53,23 +62,36 @@ export function useLibraryImages(review: GeneratedReview | null | undefined, pos
         comparisons.current.delete(key);
         return;
       }
-      if (data.type !== "images") return;
-      waiting.current = Math.max(0, waiting.current - 1);
-      const settled = waiting.current === 0;
-      setImages(({ uris }) => ({ uris: { ...uris, ...data.images }, settled }));
+      if (data.type !== "images" || data.request !== request.current) return;
+      const added = Object.entries(data.images).map(([ref, image]) => [ref, typeof image === "string" ? image : URL.createObjectURL(new Blob([image]))]);
+      hold({ ...held.current, ...Object.fromEntries(added) }, data.done);
     };
     window.addEventListener("message", listener);
-    return () => window.removeEventListener("message", listener);
+    return () => {
+      window.removeEventListener("message", listener);
+      Object.values(held.current).forEach(release);
+      held.current = {};
+    };
   }, []);
   useEffect(() => {
     const refs = review ? imageRefs(review) : [];
-    if (refs.length === 0) return;
-    waiting.current += 1;
-    setImages(({ uris }) => ({ uris, settled: false }));
-    post({ type: "resolveImages", refs });
+    const uris: Record<string, string> = {};
+    for (const [ref, uri] of Object.entries(held.current)) {
+      if (refs.includes(ref)) uris[ref] = uri; else release(uri);
+    }
+    const wanted = refs.filter((ref) => !uris[ref]);
+    // Random, so that an answer to this page's predecessor is not taken for one to this page.
+    request.current = Math.random();
+    hold(uris, wanted.length === 0);
+    if (wanted.length > 0) post({ type: "resolveImages", request: request.current, refs: wanted });
     // `post` only posts a message; a new function for it is no reason to ask again.
   }, [review]);
   return { ...images, compare };
+}
+
+/** Frees an image's bytes. A file address has none. */
+function release(uri: string): void {
+  if (uri.startsWith("blob:")) URL.revokeObjectURL(uri);
 }
 
 /** Each block by the change it goes under: the first of its changes in the list, so it shows once. */
@@ -102,19 +124,19 @@ async function comparedPair(label: string, before: string, after: string, compar
   };
 }
 
-function Choices<Id extends string>({ label, options, value, onPick }: {
-  label: string; options: readonly { id: Id; label: string }[]; value: Id; onPick: (id: Id) => void;
+function Choices<Id extends string>({ label, options, value, onPick, className = "shot-choices" }: {
+  label: string; options: readonly { id: Id; label: string; content?: React.ReactNode }[]; value: Id; onPick: (id: Id) => void; className?: string;
 }): React.JSX.Element {
   // An arrow key moves the group's tab stop to another choice, but this version leaves the focus behind.
   const followTabStop = ({ key, currentTarget }: React.KeyboardEvent<HTMLDivElement>) => {
     if (!/^(Arrow|Home$|End$)/.test(key)) return;
     requestAnimationFrame(() => currentTarget.querySelector<HTMLElement>('[role="radio"][tabindex="0"]')?.focus());
   };
-  return <SegmentGroup.Root onKeyDown={followTabStop} className="shot-choices" aria-label={label} orientation="horizontal" items={options.map((option) => ({ id: option.id, textValue: option.label }))} value={value} onValueChange={(next) => {
+  return <SegmentGroup.Root onKeyDown={followTabStop} className={className} aria-label={label} orientation="horizontal" items={options.map((option) => ({ id: option.id, textValue: option.label }))} value={value} onValueChange={(next) => {
     const picked = options.find(({ id }) => id === next);
     if (picked) onPick(picked.id);
   }}>
-    {options.map((option) => <SegmentGroup.Item key={option.id} value={option.id}>{option.label}</SegmentGroup.Item>)}
+    {options.map((option) => <SegmentGroup.Item key={option.id} value={option.id}>{option.content ?? option.label}</SegmentGroup.Item>)}
   </SegmentGroup.Root>;
 }
 
@@ -256,18 +278,18 @@ export function Screenshots({ block }: { block: ScreenshotsBlock }): React.JSX.E
         <SingleSide side="After" label={label} imageRef={after} uri={afterUri} missing={isMissing(after)} onFailure={() => fail(after)} />
       </div>
     </>}
-    {block.shots.length > 1 && <div className="shot-strip" role="group" aria-label="Viewports and themes">
-      {block.shots.map((view) => {
+    {block.shots.length > 1 && <Choices className="shot-strip" label="Viewports and themes" value={shot.id} onPick={setSelectedId}
+      options={block.shots.map((view) => {
         const lost = isMissing(view.before) || isMissing(view.after);
         const diff = compared[shotKey(view)];
         const status = lost ? "Missing" : !view.before ? "New" : !view.after ? "Removed" : diff && (isChanged(diff, block.threshold) ? "Changed" : "Same");
-        const thumbnail = [view.after, view.before].find((ref) => uriOf(ref)) ?? null;
-        return <button key={view.id} type="button" aria-pressed={view.id === shot.id} onClick={() => setSelectedId(view.id)}>
-          <span className="shot-thumbnail" aria-hidden="true">{thumbnail && <img key={thumbnail} src={uriOf(thumbnail)} alt="" loading="lazy" onError={() => fail(thumbnail)} />}</span>
+        const thumbnail = [view.after, view.before].find((ref) => ref && !isMissing(ref)) ?? null;
+        const address = uriOf(thumbnail);
+        return { id: view.id, label: view.label, content: <>
+          <span className="shot-thumbnail" aria-hidden="true">{address && <img key={thumbnail} src={address} alt="" loading="lazy" onError={() => fail(thumbnail)} />}</span>
           <span className="shot-name"><strong>{view.label}</strong>{status && <small className={lost ? "shot-missing" : undefined}>{status}</small>}</span>
           <span>{shotDetails(view)}</span>
-        </button>;
-      })}
-    </div>}
+        </> };
+      })} />}
   </section>;
 }

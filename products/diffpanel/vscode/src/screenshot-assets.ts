@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { defaultDiffpanelHome } from "@diffpanel/storage";
 import * as vscode from "vscode";
+import { pathText } from "../../storage/src/assets/contained.js";
 import { isUnlinkedFile } from "./library-file.js";
 
 const REF_PATTERN = /^sha256:([0-9a-f]{64})$/;
@@ -51,9 +52,7 @@ function realPath(path: string): string | null {
   try {
     if (process.platform !== "linux") return realpathSync(path);
     // Linux pathnames can contain non-UTF-8 bytes. Refuse a name whose decoded form could identify another folder.
-    const bytes = realpathSync.native(path, { encoding: "buffer" });
-    const text = bytes.toString("utf8");
-    return Buffer.from(text, "utf8").equals(bytes) ? text : null;
+    return pathText(realpathSync.native(path, { encoding: "buffer" }));
   } catch {
     return null;
   }

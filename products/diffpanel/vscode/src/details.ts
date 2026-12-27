@@ -2,8 +2,10 @@ import { join } from "node:path";
 import * as vscode from "vscode";
 import type { Chapter } from "diffpanel";
 import type { StoredRun } from "@diffpanel/storage";
-import { screenshotComparer } from "./compare-screenshots.js";
+import { provesOpenFile } from "./library-file.js";
 import { screenshotLibrary, screenshotPath, screenshotUris } from "./screenshot-assets.js";
+import type { ScreenshotDiff } from "./screenshot-diff.js";
+import { screenshotWorker } from "./screenshot-worker.js";
 
 export interface DetailsSelection {
   run: StoredRun;
@@ -14,14 +16,18 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
   private view: vscode.WebviewView | undefined;
   private selection: DetailsSelection | undefined;
   private library: string | null | undefined;
-  private readonly compare: ReturnType<typeof screenshotComparer>;
+  /** The page's last request for images. An earlier one is not answered any further. */
+  private imageRequest: unknown;
+  private readonly readImage: (job: { path: string }) => Promise<ArrayBuffer | null>;
+  private readonly compare: (job: { before: string; after: string }) => Promise<ScreenshotDiff | null>;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly onOpenItem: (runId: string, itemId: string) => Promise<void>,
     private readonly onOpenDiagram: (runId: string, chapterId?: string) => Promise<void>,
   ) {
-    this.compare = screenshotComparer(join(extensionUri.fsPath, "dist", "compare-worker.js"));
+    this.readImage = screenshotWorker(join(extensionUri.fsPath, "dist", "read-worker.js"));
+    this.compare = screenshotWorker(join(extensionUri.fsPath, "dist", "compare-worker.js"));
   }
 
   resolveWebviewView(view: vscode.WebviewView): void {
@@ -36,13 +42,10 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
       if (this.view === view) this.view = undefined;
     });
     view.webview.html = this.html(view.webview);
-    view.webview.onDidReceiveMessage((message: { type?: string; runId?: string; itemId?: string; chapterId?: string; refs?: unknown; before?: unknown; after?: unknown }) => {
+    view.webview.onDidReceiveMessage((message: { type?: string; runId?: string; itemId?: string; chapterId?: string; request?: unknown; refs?: unknown; before?: unknown; after?: unknown }) => {
       // The page asks for the selection once it listens, so one sent while it was loading is not lost.
       if (message.type === "ready") this.pushSelection();
-      if (message.type === "resolveImages") {
-        const images = this.library ? screenshotUris(view.webview, this.library, message.refs) : {};
-        void view.webview.postMessage({ type: "images", images });
-      }
+      if (message.type === "resolveImages") void this.sendImages(view, message.request, message.refs);
       if (message.type === "compareImages" && typeof message.before === "string" && typeof message.after === "string") {
         void this.sendComparison(view, message.before, message.after);
       }
@@ -66,10 +69,34 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
     this.pushSelection();
   }
 
+  /**
+   * Answers a request with the images themselves, one after the other. A path would be opened by the editor later, when a
+   * folder on the way can be a link to another place. Where the system cannot say which file is open, the page gets the
+   * file addresses instead. The last answer is `done`, and what it still lacks is missing.
+   */
+  private async sendImages(view: vscode.WebviewView, request: unknown, refs: unknown): Promise<void> {
+    const library = this.library;
+    this.imageRequest = request;
+    const send = (images: Record<string, string | ArrayBuffer>, done: boolean) => view.webview.postMessage({ type: "images", request, images, done });
+    if (library && provesOpenFile()) {
+      const isCurrent = () => this.view === view && this.imageRequest === request && this.library === library;
+      for (const ref of Array.isArray(refs) ? refs : []) {
+        const path = typeof ref === "string" ? screenshotPath(library, ref) : null;
+        const image = path === null ? null : await this.readImage({ path });
+        if (!isCurrent()) return;
+        if (image) await send({ [ref]: image }, false);
+        if (!isCurrent()) return;
+      }
+      void send({}, true);
+      return;
+    }
+    void send(library ? screenshotUris(view.webview, library, refs) : {}, true);
+  }
+
   /** Answers a pair of refs with their comparison, or with null when there is none. */
   private async sendComparison(view: vscode.WebviewView, before: string, after: string): Promise<void> {
     const [beforePath, afterPath] = [before, after].map((ref) => this.library ? screenshotPath(this.library, ref) : null);
-    const diff = beforePath && afterPath ? await this.compare(beforePath, afterPath) : null;
+    const diff = beforePath && afterPath ? await this.compare({ before: beforePath, after: afterPath }) : null;
     if (this.view === view) void view.webview.postMessage({ type: "comparison", before, after, diff });
   }
 
@@ -80,8 +107,8 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
   }
 
   /**
-   * Lets the webview load files from the extension's `dist` and the image library, and nothing else. The options are
-   * set again only when the library moved (the `diffpanel.home` setting changed), because setting them reloads the page.
+   * Lets the webview load files from the extension's `dist`, and from the image library only where it gets file addresses.
+   * When the library moves (the `diffpanel.home` setting changed), the page is loaded again and asks for its images anew.
    */
   private allowLibrary(webview: vscode.Webview): void {
     const library = screenshotLibrary(
@@ -89,10 +116,13 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
       vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? this.extensionUri.fsPath,
     );
     if (library === this.library) return;
+    const moved = this.library !== undefined;
     this.library = library;
     const localResourceRoots = [vscode.Uri.joinPath(this.extensionUri, "dist")];
-    if (library !== null) localResourceRoots.push(vscode.Uri.file(library));
+    if (library !== null && !provesOpenFile()) localResourceRoots.push(vscode.Uri.file(library));
     webview.options = { enableScripts: true, localResourceRoots };
+    // The same options again do not reload the page. A page with a new nonce does.
+    if (moved && provesOpenFile()) webview.html = this.html(webview);
   }
 
   private html(webview: vscode.Webview): string {
@@ -104,7 +134,7 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
         <head>
           <meta charset="UTF-8" />
           <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource}; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
+          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource}${provesOpenFile() ? " blob:" : ""}; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
           <link rel="stylesheet" href="${style}" />
           <title>Diffpanel Review Details</title>
         </head>

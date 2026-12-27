@@ -1,4 +1,3 @@
-import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -105,19 +104,6 @@ describe.skipIf(process.platform === "win32")("an image that changed after its p
     renameSync(dirname(path), join(folder, "elsewhere"));
     symlinkSync(join(folder, "elsewhere"), dirname(path));
     expect(() => compareFiles(path, path)).toThrow("no longer the image file");
-  });
-
-  it("is not read from a pipe in its place", () => {
-    const source = join(folder, "source.png");
-    renameSync(path, source);
-    execFileSync("mkfifo", [path]);
-    // Writes the image twice, so that reading the pipe would succeed instead of waiting forever.
-    const writer = spawn("sh", ["-c", 'cat "$1" > "$2"; sleep 0.2; cat "$1" > "$2"', "sh", source, path], { stdio: "ignore" });
-    try {
-      expect(() => compareFiles(path, path)).toThrow("no longer the image file");
-    } finally {
-      writer.kill("SIGKILL");
-    }
   });
 
   it("is refused by its size before it is read", () => {
