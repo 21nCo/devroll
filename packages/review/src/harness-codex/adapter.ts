@@ -76,7 +76,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
       ? await runContainer(container, defaultRunner, ["--rm", "--network=none", "--read-only", "--tmpfs=/tmp:rw,size=16777216,mode=1777", "reviewfn-codex:0.154.0", "--version"], options)
       : await this.runner(await this.executableFor(config), ["--version"], options);
     const result = await command().catch((error) => ({ code: null, signal: null, stdout: "", stderr: error instanceof Error ? error.message : String(error), timedOut: false, canceled: false }));
-    // The version check runs with the credential in its environment, and these texts reach the caller.
+    // Diagnostics carry redacted text only.
     const secrets = credential ? [this.environment[credential] ?? ""] : [];
     const version = { code: result.code, stdout: redactText(result.stdout, secrets), stderr: redactText(result.stderr, secrets) };
     if (version.code !== 0) diagnostics.push({ code: "REVIEWFN_CODEX_UNAVAILABLE", level: "error", message: `Codex executable is unavailable: ${version.stderr.trim() || `exit ${String(version.code)}`}.` });

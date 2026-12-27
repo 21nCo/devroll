@@ -2,7 +2,7 @@ import { access, lstat, realpath, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
 
-/** A configured harness executable. A relative path would resolve inside the repository under review. */
+/** A configured harness executable: an absolute path or a bare command name. */
 export function harnessExecutable(configured: string): string {
   if (!path.isAbsolute(configured) && /[\\/]/.test(configured)) throw new Error("harness.executable must be an absolute path or a bare command name, never a relative path.");
   return configured;
@@ -13,8 +13,7 @@ export interface ReviewLocations { repositoryRoot?: string; workspace?: string }
 
 /**
  * The harness program for a review. An absolute path is refused when it leads into the repository under review, its
- * workspace copy or the checkout that holds the working directory, because another commit could then replace the program
- * that runs with the credentials.
+ * workspace copy or the checkout that holds the working directory.
  */
 export async function reviewHarnessExecutable(configured: string, locations: ReviewLocations): Promise<string> {
   const executable = harnessExecutable(configured);
@@ -56,14 +55,13 @@ export function hostEnvironment(environment: NodeJS.ProcessEnv = process.env): N
   return searchPath === undefined ? environment : { ...environment, PATH: searchPath };
 }
 
-/** PATH without its relative entries, which would be searched in the checkout a harness runs in. */
+/** PATH without its relative entries. */
 export function absoluteSearchPath(searchPath: string | undefined): string | undefined {
   return searchPath?.split(path.delimiter).filter((directory) => path.isAbsolute(directory)).join(path.delimiter) || undefined;
 }
 
 /**
- * The program to launch for a command. Windows looks for a bare name in the working directory before PATH, and that
- * directory can be the checkout under review, so there the name is resolved to a trusted absolute path first.
+ * The program to launch for a command. On Windows a bare name is resolved to a trusted absolute path first.
  */
 export async function launchableCommand(command: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
   if (process.platform !== "win32" || path.isAbsolute(command)) return command;

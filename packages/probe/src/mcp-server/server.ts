@@ -593,7 +593,7 @@ export class ProbefnRuntime {
     return Promise.resolve(entry.filename);
   }
 
-  /** A login profile's files lie outside its run, so a session's own check does not cover them. */
+  /** Checks the path of a login profile, whose files lie outside the run. */
   public async verifyAuthProfile(store: AuthProfileStore, profileId: string): Promise<void> {
     await this.verifyWorkspacePath({ filename: store.getProfileStorageStatePath(profileId), kind: 'file' });
   }
