@@ -1,8 +1,10 @@
+import { lstat, readdir } from "node:fs/promises";
+import { basename, join } from "node:path";
 import type { ExportReadyPaths, ExportReadyScope } from "@diffpanel/storage/reviews";
 import type { ReviewDecisions } from "diffpanel";
 import {
-  buildExport, ExportError, writeExport,
-  type ExportFileNames, type ExportRequest, type ExportServices, type ExportSource,
+  buildExport, ExportError, writeBundle, writeExport,
+  type ExportFileNames, type ExportForm, type ExportRequest, type ExportServices, type ExportSource,
 } from "./export.js";
 
 export interface ExportNotificationTarget extends ExportSource {
@@ -15,11 +17,13 @@ export interface ExportNotificationTarget extends ExportSource {
   ): Promise<number>;
 }
 
-export interface CompletedExport {
+export interface CompletedExport extends ExportForm {
   revision: number;
   directory: string;
   files: ExportFileNames;
   paths: ExportFileNames;
+  reviewPrefix?: string;
+  missingAllScreenshots?: true;
   cursor?: number;
 }
 
@@ -48,8 +52,10 @@ export async function exportAndNotify(
     },
   };
   const build = async (wanted: ExportRequest) => {
-    const { html, ...rest } = await buildExport(source, exports.renderer, wanted, exports.now, exports.screenshots);
-    return { ...rest, html: await html() };
+    const { revision, json, files, page, incompleteScreenshots, reviewPrefix } = await buildExport(source, exports.renderer, wanted, exports.now, exports.screenshots);
+    const { name, data, ...form } = await page();
+    const missingAllScreenshots = form.screenshots === 0 && await incompleteScreenshots();
+    return { revision, json, files: { ...files, html: name }, html: data, form, missingAllScreenshots, reviewPrefix };
   };
   let built = await build(request);
   const publish = async (): Promise<CompletedExport | undefined> => {
@@ -61,7 +67,10 @@ export async function exportAndNotify(
       built = await build({ ...request, revision: built.revision });
       if (options.isSuperseded?.()) return undefined;
     }
-    const { directory, paths } = await writeExport(built, exports.directory);
+    const { html, json, files: proposed } = built;
+    const { directory, paths } = typeof html === "string"
+      ? await writeExport({ html, json, files: proposed }, exports.directory)
+      : await writeBundle({ html, json, files: proposed }, exports.directory);
     const cursor = await store.recordExportReady?.(
       request.reviewId,
       built.revision,
@@ -69,9 +78,32 @@ export async function exportAndNotify(
       paths,
       options.sourceSubmitSequence === undefined ? undefined : { sourceSubmitSequence: options.sourceSubmitSequence },
     );
-    return { revision: built.revision, directory, files: built.files, paths, cursor };
+    return {
+      revision: built.revision, directory, files: { html: basename(paths.html), json: basename(paths.json) }, paths,
+      cursor, reviewPrefix: built.reviewPrefix, ...built.form,
+      ...(built.missingAllScreenshots ? { missingAllScreenshots: true } : {}),
+    };
   };
   return options.serializePublish ? options.serializePublish(publish) : publish();
+}
+
+// After the exact review prefix: revision, optional report and pair number, then a file extension.
+// A review name that itself contains a revision marker ends in a hash, before its real revision.
+const EXPORT_SUFFIX = /^\d+(?:-[A-Za-z0-9._-]+(?:~[0-9a-f]{8})?)?(?: \(\d+\))?\.(?:html|json|zip(?:\.json)?)$/;
+
+/** Folder totals after another ZIP of the same review. The listing is only informational. */
+export async function repeatZipSummary({ form, directory, files, reviewPrefix }: CompletedExport): Promise<string | undefined> {
+  if (form !== "bundle" || !reviewPrefix) return undefined;
+  try {
+    const names = (await readdir(directory)).filter((name) => name.startsWith(reviewPrefix) && EXPORT_SUFFIX.test(name.slice(reviewPrefix.length)));
+    const entries = await Promise.all(names.map(async (name) => ({ name, file: await lstat(join(directory, name)) })));
+    const exports = entries.filter(({ file }) => file.isFile());
+    if (!exports.some(({ name }) => name !== files.html && name.endsWith(".zip"))) return undefined;
+    const bytes = exports.reduce((total, { file }) => total + file.size, 0);
+    return `${exports.length} export files for this review (${bytes} bytes total).`;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -100,6 +132,10 @@ export async function exportOnSubmit(
       recordExportReady: store.recordExportReady?.bind(store),
     };
     const result = await exportAndNotify(snapshotTarget, exports, { reviewId, revision }, options);
+    if (result && exports.onSummary) {
+      const summary = await repeatZipSummary(result);
+      if (summary) exports.onSummary(summary);
+    }
     return result?.cursor;
   } catch (error) {
     if (!(error instanceof ExportError && error.code === "renderer-missing")) exports.onError?.(error);

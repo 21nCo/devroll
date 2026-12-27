@@ -886,7 +886,7 @@
           {#if exporting && client.writeExport}
             <ExportSheet
               review={exporting.review}
-              client={{ writeExport: client.writeExport.bind(client) }}
+              client={{ writeExport: client.writeExport.bind(client), exportForm: client.exportForm?.bind(client) }}
               reportId={exporting.reportId}
               initial={exporting.initial}
               backup={shown.request.revision === exporting.review.request.revision ? (shown.backup ?? null) : (exporting.review.backup ?? null)}

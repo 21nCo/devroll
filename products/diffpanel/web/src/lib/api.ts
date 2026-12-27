@@ -1,4 +1,5 @@
 import type { ConfirmedDecision, ReportReceiptEvent, ReviewDecision, ReviewDecisions, ReviewRequest } from "diffpanel";
+import type { ExportForm } from "../export/model";
 import type { ReviewBasisCheck } from "../stale/model";
 
 /** Who archived a review: the owner, or the auto-archive pass. */
@@ -203,8 +204,15 @@ export interface ReportClient {
   applyReportChange(reviewId: string, revision: number, change: ReportChange): Promise<ReviewDecisions>;
 }
 
-/** What the daemon answers when it writes an export: where, under which names. */
-export interface ExportWritten {
+export type { ExportForm };
+
+export interface ExportFormPreview extends ExportForm {
+  /** Images or masks were missing at preview time and will be checked again for the download. */
+  incomplete?: boolean;
+}
+
+/** What the daemon answers when it writes an export: where, under which names, and the form of one that shows screenshots. */
+export interface ExportWritten extends Partial<ExportForm> {
   revision: number;
   /** The folder the two files are in. */
   directory: string;
@@ -215,6 +223,8 @@ export interface ExportWritten {
 export interface ExportClient {
   /** Writes the review's HTML and JSON export, or one report's, to the exports folder of the Diffpanel data directory. */
   writeExport(reviewId: string, revision: number, reportId?: string): Promise<ExportWritten>;
+  /** The form of the export at an address from `exportUrl` with the format "form". */
+  exportForm?(url: string, signal: AbortSignal): Promise<ExportFormPreview>;
 }
 
 /** The daemon's API path segment for a review ID: a raw colon marks the two dot-segment IDs. */
@@ -231,7 +241,7 @@ const MAX_ENCODED_REPORT_ID = 2048;
  * come from one export.
  */
 export function exportUrl(
-  reviewId: string, revision: number, format: "html" | "json", reportId?: string, { item, pair }: { item?: number; pair?: string } = {},
+  reviewId: string, revision: number, format: "html" | "json" | "form", reportId?: string, { item, pair }: { item?: number; pair?: string } = {},
 ): string {
   const query = new URLSearchParams({ format, revision: String(revision) });
   if (reportId !== undefined) {
@@ -334,6 +344,9 @@ export function createReviewClient(
     },
     async writeExport(reviewId, revision, reportId) {
       return await (await postReview(reviewId, "export", { revision, ...(reportId === undefined ? {} : { reportId }) })).json() as ExportWritten;
+    },
+    async exportForm(url, signal) {
+      return readJson<ExportFormPreview>(await fetcher(url, { headers: { accept: "application/json" }, cache: "no-store", signal }));
     },
     async requestRefresh(reviewId, revision, itemId) {
       await postReview(reviewId, "refresh", { revision, itemId });

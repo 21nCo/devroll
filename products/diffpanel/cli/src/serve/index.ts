@@ -127,6 +127,7 @@ export async function startReviewDaemon({
   const exportServices: ExportServices = {
     renderer, now, directory: join(home, "exports"), screenshots: () => librarySource(home),
     onError: (error) => process.stderr.write(`diffpanel: submit export failed: ${String(error)}\n`),
+    onSummary: (summary) => process.stderr.write(`diffpanel: ${summary}\n`),
   };
   let info: LocalDaemonInfo | undefined;
   let store: ReviewStore | undefined;

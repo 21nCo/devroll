@@ -1,9 +1,12 @@
 import { render } from "svelte/server";
 import { SCRIPT, STYLES } from "./assets";
+import { placeScreenshots, zipBundle } from "./bundle";
 import ExportView from "./ExportView.svelte";
-import { exportFiles, exportJson, exportScope, type ExportFiles, type ExportInput } from "./model";
+import { bundleFiles, exportFiles, exportJson, exportScope, type ExportFiles, type ExportForm, type ExportInput } from "./model";
 import { screenshotBlocks } from "./screenshots/model";
 import { screenshotScripts } from "./screenshots/scripts";
+
+export { exportReviewPrefix } from "./model";
 
 // The server-side entry of an HTML export (built by vite.export.config.ts): the same report renderer as the app, in
 // export mode, rendered to one self-contained page, and the JSON file that holds its source.
@@ -11,9 +14,11 @@ import { screenshotScripts } from "./screenshots/scripts";
 export type { ExportFiles, ExportInput };
 export { inlineScreenshots } from "./screenshots/inline";
 
-export interface ExportResult {
-  /** The page: styles, fonts and script inlined. */
+export interface ExportResult extends ExportForm {
+  /** The page: styles, fonts and script inlined, and the images too unless it is in a bundle. */
   html: string;
+  /** The ZIP file, when the images are over the budget. */
+  bundle?: Uint8Array;
   /** The source: the request, the decisions and the report receipts at export time. */
   json: string;
   /** The names to save them under. */
@@ -24,11 +29,14 @@ const escapeText = (text: string) => text.replace(/[&<>"']/g, (char) => `&#${cha
 
 export function renderExport(input: ExportInput): ExportResult {
   const scope = exportScope(input);
-  const files = exportFiles(input);
+  const { addresses, assets, ...form } = placeScreenshots(input.screenshots);
+  const bundled = form.form === "bundle";
+  const files = bundled ? bundleFiles(exportFiles(input)) : exportFiles(input);
+  const json = exportJson(input);
   const { head, body } = render(ExportView, {
-    props: { request: input.request, decisions: input.decisions, scope, exportedAt: input.exportedAt, files },
+    props: { request: input.request, decisions: input.decisions, scope, exportedAt: input.exportedAt, files, bundled },
   });
-  const viewer = screenshotBlocks(scope).length ? screenshotScripts(input.screenshots) : "";
+  const viewer = screenshotBlocks(scope).length ? screenshotScripts(addresses) : "";
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -46,5 +54,6 @@ ${viewer}<script>${SCRIPT}</script>
 </body>
 </html>
 `;
-  return { html, json: exportJson(input), files };
+  if (!bundled) return { html, json, files, ...form };
+  return { html, json, files, ...form, bundle: zipBundle(html, assets, input.exportedAt) };
 }

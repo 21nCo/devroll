@@ -11,12 +11,14 @@
   import { formatExportedAt, linkedElsewhere, type ExportFiles, type ExportScope } from "./model";
 
   // A review as one static page: the app's report renderer in export mode, so links between reports are in-page anchors.
-  let { request, decisions, scope, exportedAt, files }: {
+  let { request, decisions, scope, exportedAt, files, bundled = false }: {
     request: ReviewRequest;
     decisions: ReviewDecisions;
     scope: ExportScope;
     exportedAt: string;
     files: ExportFiles;
+    /** Whether the images are files in `assets/`, beside the page. */
+    bundled?: boolean;
   } = $props();
 
   const items = $derived(request.items);
@@ -52,7 +54,7 @@
         {/each}
       {/if}
     </nav>
-    <p class="xs muted foot">Exported <time datetime={exportedAt}>{formatExportedAt(exportedAt)}</time>. Source: <code>{files.json}</code>. This file opens without Diffpanel{single ? "" : ", and links between reports stay inside it"}.</p>
+    <p class="xs muted foot">Exported <time datetime={exportedAt}>{formatExportedAt(exportedAt)}</time>. Source: <code>{files.json}</code>. This file opens without Diffpanel{single ? "" : ", and links between reports stay inside it"}.{#if bundled}{" "}Its images are in the <code>assets</code> folder: keep both together.{/if}</p>
   </aside>
 
   <main>

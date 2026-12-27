@@ -12,7 +12,7 @@ import { createRouter, type HttpMethod, type Route } from "@superfunctions/http"
 import { checkBases } from "../basis/combine.js";
 import { exportAndNotify, exportOnSubmit } from "../export/backup.js";
 import { DownloadPairs } from "../export/download-pairs.js";
-import { buildExport, ExportError, type ExportServices } from "../export/export.js";
+import { buildExport, ExportError, type ExportScreenshotRead, type ExportServices } from "../export/export.js";
 import { freshnessOf, type ItemBasisCheck } from "../basis/git-basis.js";
 import { folderLookup, handleHostRoute, hostRoutes, type HostServices, type HostRoute } from "../host/api.js";
 import { assetRoutes, handleAssetRoute, isAssetRoute, type AssetRoute } from "./assets-route.js";
@@ -214,7 +214,8 @@ function reviewError(reason: string, message = reason): DaemonHttpError {
     case "review-not-found":
     case "series-not-found":
     case "unknown-item": return new DaemonHttpError(404, code, message);
-    case "renderer-missing": return new DaemonHttpError(500, code, message);
+    case "renderer-missing":
+    case "hard-links-unavailable": return new DaemonHttpError(500, code, message);
     case "invalid-revision":
     case "revision-conflict":
     case "review-submitted":
@@ -310,7 +311,7 @@ async function dispatch(
   }
   if (route === "download-export") {
     const format = url.searchParams.get("format");
-    if (format !== "html" && format !== "json") throw invalidRequest("format must be html or json");
+    if (format !== "html" && format !== "json" && format !== "form") throw invalidRequest("format must be html, json or form");
     const rawRevision = url.searchParams.get("revision");
     const asked = rawRevision === null ? undefined : searchInteger(rawRevision, "revision");
     const pairId = url.searchParams.get("pair");
@@ -319,30 +320,45 @@ async function dispatch(
     // A pair belongs to one revision, so "the latest" is settled before the pair is looked up.
     const revision = pairId === null ? asked : asked ?? (await store.getReview(reviewId))?.request.revision;
     const wanted = { reviewId, reportId, revision };
-    const build = () => buildExport(store, exports.renderer, wanted, exports.now, exports.screenshots);
-    const built = await (pairId === null || revision === undefined
-      ? build() : storeQueues(store).downloadPairs.get(pairId, { ...wanted, revision }, exports.now, build));
-    const data = Buffer.from(format === "html" ? await built.html() : built.json);
+    const { downloadPairs, pairScreenshots } = storeQueues(store);
+    const pair = pairId === null || revision === undefined ? undefined : { id: pairId, wanted: { ...wanted, revision } };
+    // Complete image reads can be shared with the first download. A preview with missing images must be read again.
+    const build = (download: boolean) => buildExport(store, exports.renderer, wanted, exports.now, exports.screenshots,
+      pair && ((read) => pairScreenshots.get(pair.id, pair.wanted, exports.now, read, ({ incomplete }) => !incomplete, download)));
+    const pairedDownload = () => pair ? downloadPairs.get(pair.id, pair.wanted, exports.now, () => build(true)) : build(true);
+    if (format === "form") {
+      // The follow-up form request at download time uses the very same export as the two file links.
+      const downloading = url.searchParams.get("download") === "1";
+      const built = await (downloading ? pairedDownload() : build(false));
+      const { form, screenshots, imageBytes } = await built.page();
+      const incomplete = !downloading && await built.incompleteScreenshots();
+      return sendJson(response, 200, { form, screenshots, imageBytes, ...(incomplete ? { incomplete } : {}) }, headers);
+    }
+    const built = await pairedDownload();
+    const page = format === "html" ? await built.page() : undefined;
+    const data = Buffer.from(page?.data ?? built.json);
     response.writeHead(200, {
       ...headers,
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
-      "content-type": format === "html" ? "text/html; charset=utf-8" : "application/json; charset=utf-8",
+      "content-type": !page ? "application/json; charset=utf-8" : page.form === "bundle" ? "application/zip" : "text/html; charset=utf-8",
       "content-length": data.byteLength,
       // A download is data, never a page that runs in the daemon's origin.
       "content-security-policy": "default-src 'none'; sandbox",
-      "content-disposition": `attachment; filename="${built.files[format]}"`,
+      "content-disposition": `attachment; filename="${page?.name ?? built.files.json}"`,
     });
     response.end(data);
     return;
   }
   if (route === "write-export") {
     const body = await readJson(request);
-    const { revision, directory, files, paths } = (await exportAndNotify(store, exports, {
+    const { revision, directory, files, paths, form, screenshots, imageBytes, missingAllScreenshots } = (await exportAndNotify(store, exports, {
       reviewId, reportId: body.reportId == null ? undefined : text(body.reportId, "reportId"),
       revision: body.revision === undefined ? undefined : integer(body.revision, "revision"),
     }, { serializePublish: (task) => serializedExport(store, reviewId, task) }))!;
-    return sendJson(response, 200, { revision, directory, files, paths }, headers);
+    return sendJson(response, 200, {
+      revision, directory, files, paths, ...(screenshots || missingAllScreenshots ? { form, screenshots, imageBytes } : {}),
+    }, headers);
   }
   if (request.method === "GET") {
     const rawRevision = url.searchParams.get("revision");
@@ -486,6 +502,8 @@ interface StoreQueueState {
   readonly exportQueues: Map<string, Promise<unknown>>;
   readonly latestSubmitExports: Map<string, { latest: number; active: number }>;
   readonly downloadPairs: DownloadPairs;
+  /** The images of the exports that an open Export sheet asks for. */
+  readonly pairScreenshots: DownloadPairs<ExportScreenshotRead>;
 }
 
 const queuesByStore = new WeakMap<ReviewStore, StoreQueueState>();
@@ -493,7 +511,7 @@ const queuesByStore = new WeakMap<ReviewStore, StoreQueueState>();
 function storeQueues(store: ReviewStore): StoreQueueState {
   let state = queuesByStore.get(store);
   if (!state) {
-    state = { queues: new Map(), exportQueues: new Map(), latestSubmitExports: new Map(), downloadPairs: new DownloadPairs() };
+    state = { queues: new Map(), exportQueues: new Map(), latestSubmitExports: new Map(), downloadPairs: new DownloadPairs(), pairScreenshots: new DownloadPairs() };
     queuesByStore.set(store, state);
   }
   return state;
