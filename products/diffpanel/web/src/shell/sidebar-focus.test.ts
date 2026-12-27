@@ -6,8 +6,12 @@ import monday from "../../../examples/reports/monday-bundle.json";
 import viteWeek from "../../../examples/reports/vite-week.json";
 import type { DecisionClient, ReviewClient, ReviewSummary, StoredReview } from "../lib/api";
 import { reviewPath } from "../lib/route";
+import { groupReviews } from "../lib/sidebar";
 import ReviewSidebar from "./ReviewSidebar.svelte";
 import Shell from "./Shell.svelte";
+
+// The real functions, with their calls counted.
+vi.mock("../lib/sidebar", { spy: true });
 
 // Synthetic reviews only: the repository is public.
 const NOW = new Date(2026, 11, 17, 12, 0);
@@ -100,6 +104,14 @@ describe("sidebar focus across a refresh", () => {
     focus(within(rail).getByRole("link", { name: "Sample moving, needs you" }));
     await refresh([summary("moving", submitted(at(11, 1)))]);
     expect(document.activeElement).toBe(within(rail).getByRole("link", { name: "Sample moving, submitted" }));
+  });
+
+  it("groups the reviews once for a refresh of the narrow rail", async () => {
+    vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: true }));
+    const refresh = sidebar([summary("moving")]);
+    vi.mocked(groupReviews).mockClear();
+    await refresh([summary("moving", submitted())]);
+    expect(groupReviews).toHaveBeenCalledTimes(1);
   });
 
   it("leaves the focus on the filter box", async () => {

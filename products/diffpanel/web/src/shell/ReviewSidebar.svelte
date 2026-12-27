@@ -73,11 +73,11 @@
   ]);
 
   // A refresh can draw the focused review again in another section, which drops its focus to the page. This reads the
-  // focus before the lists update, because the update is what loses it.
+  // focus before the lists update, because the update is what loses it. Both effects follow `all`, which the list and the
+  // rail share: reading `groups` or `rail` here would build the one that is not showing.
   let heldReview: string | null = null;
   $effect.pre(() => {
-    void groups;
-    void rail;
+    void all;
     heldReview = null;
     const held = document.activeElement;
     if (!held?.matches(".row, .railitem") || !sidebar.contains(held)) return;
@@ -86,8 +86,7 @@
   });
   // Right after the lists update, not a tick later: by then the shell gives focus on the page to its catch-up notice.
   $effect(() => {
-    void groups;
-    void rail;
+    void all;
     if (heldReview !== null) followReview(heldReview);
     heldReview = null;
   });
