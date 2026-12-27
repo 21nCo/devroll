@@ -38,7 +38,7 @@ describe("devroll front door", () => {
       }));
       const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
       const stateDir = path.join(cwd, "state");
-      for (const [name, command] of [["devroll", "ps"], ["devfn", "status"]]) {
+      for (const [name, command] of [["devroll", "ps"], ["devfn", "status"]] as const) {
         const entry = fileURLToPath(new URL("../bin/" + name + ".mjs", import.meta.url));
         const invoke = (...args: string[]) => spawnSync(process.execPath, [entry, ...args], {
           cwd: path.dirname(cwd),
