@@ -1,3 +1,4 @@
+import { signalFixtureProcess, stopChild } from "../../test-support/child-processes.mjs";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { access, chmod, link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
@@ -45,7 +46,7 @@ describe("named runtimes", () => {
     const primary = path.join(parent, "checkout");
     const second = path.join(parent, "second");
     const stateDir = path.join(parent, "state");
-    const children: number[] = [];
+    const children: Array<ReturnType<typeof spawn>> = [];
     await mkdir(primary);
     await execFileAsync("git", ["init", primary]);
     await writeFile(path.join(primary, ".gitignore"), ".devfn/\n.env.*\nhold\n");
@@ -115,7 +116,7 @@ describe("named runtimes", () => {
       // A crashed process degrades only its runtime, and its restart leaves the others alone.
       const restartedA = (await run(primary, "up", "--runtime", "a")).value;
       // The recorded process leads its group; the crash takes the whole group.
-      process.kill(-restartedA.processes[0].pid, "SIGKILL");
+      expect(await signalFixtureProcess(restartedA.processes[0], "SIGKILL", true)).toBe(true);
       await expect.poll(() => processExists(restartedA.processes[0].pid)).toBe(false);
       expect((await run(primary, "status", "--runtime", "a")).value).toMatchObject({ ok: false, state: "degraded" });
       expect((await run(primary, "status")).value).toMatchObject({ ok: true, state: "ready" });
@@ -134,7 +135,7 @@ describe("named runtimes", () => {
         const [root, stateDir] = process.argv.slice(1);
         const { config } = await loadTrustedDevFnConfig({ cwd: root, stateDir });
         await new DevFnOrchestrator().up({ config, root, stateDir, runtime: "c" });`, primary, stateDir], { cwd: packageDir, stdio: "ignore" });
-      children.push(child.pid!);
+      children.push(child);
       const receiptFile = path.join(primary, ".devfn", "receipts", `${c.instanceId}.json`);
       await expect.poll(async () => await readFile(receiptFile, "utf8").then((text) => (JSON.parse(text) as Receipt).processes.length, () => 0), { timeout: 20_000 }).toBe(1);
       const orphan = (JSON.parse(await readFile(receiptFile, "utf8")) as Receipt).processes[0].pid;
@@ -176,7 +177,7 @@ describe("named runtimes", () => {
       expect((await run(primary, "runtimes")).value.runtimes).toContainEqual(expect.objectContaining({ runtime: "c", instanceId: d.instanceId, attributed: false }));
       await rm(path.join(primary, ".devfn", "receipts", `${d.instanceId}.json`));
     } finally {
-      for (const pid of children) { try { process.kill(pid, "SIGKILL"); } catch { /* Already gone. */ } }
+      for (const child of children) await stopChild(child);
       await rm(path.join(primary, "hold"), { force: true });
       for (const [cwd, flags] of [...runtimes, [primary, ["--runtime", "c"]] as const]) await run(cwd, "down", ...flags).catch(() => undefined);
       await execFileAsync("git", ["-C", primary, "worktree", "remove", "--force", second]).catch(() => undefined);
@@ -539,7 +540,9 @@ describe("named runtimes", () => {
       expect((await stat(path.join(bDir, "runtime.env"))).nlink).toBe(1);
       expect(await bFiles()).toEqual(bBefore);
       expect((await run("down", "--runtime", "c")).value.state).toBe("stopped");
-      await rm(path.join(cDir, "runtime.env"));
+      // A clean stop removed c's runtime.env and left b's alone.
+      expect(await exists(path.join(cDir, "runtime.env"))).toBe(false);
+      expect(await bFiles()).toEqual(bBefore);
       await symlink(path.join(bDir, "runtime.env"), path.join(cDir, "runtime.env"));
       const envLinked = await run("up", "--runtime", "c");
       expect(envLinked.value.error).toMatchObject({ code: "DEVFN_RUNTIME_INVALID", message: expect.stringContaining(`symlink to ${await realpath(path.join(bDir, "runtime.env"))}`) });

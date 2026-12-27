@@ -967,7 +967,9 @@ async function defaultOutputToRemove(root: string, { config, receipt }: StoppedO
   const directory = path.dirname(target);
   if (![receipt.runtimeDir, bound.canonical, claim?.runtimeDirectory].some((location) => location === directory)) return;
   // An interrupted replacement can hold its planned directory and the directory of the receipt it replaced.
-  if (receipt.projectId !== config.project.id || bound.canonical !== directory || path.basename(directory) !== receipt.instanceId ||
+  // A link the project placed at the instance's directory gives it another name; the live claim then shows this instance wrote there.
+  if (receipt.projectId !== config.project.id || bound.canonical !== directory ||
+    (path.basename(directory) !== receipt.instanceId && claim?.runtimeDirectory !== directory) ||
     !within(directory, await realpath(root)) || (claim && claim.runtime !== runtime) ||
     (claim?.runtimeDirectory !== undefined && claim.runtimeDirectory !== directory && !claim.recorded?.includes(directory))) {
     throw new DevFnError("DEVFN_RUNTIME_INVALID", `Cannot remove ${target}: the recorded runtime directory no longer belongs to instance ${receipt.instanceId}.`);

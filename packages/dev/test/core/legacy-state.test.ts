@@ -12,7 +12,7 @@ import { unsupportedProxy } from "../../src/proxy/bundled/compat.js";
 it("attributes a legacy receipt, lease, local name and shared proxy using the old files", async () => {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "devfn-legacy-state-")));
   try {
-    const config = validateDevFnConfig({ version: 1, project: { id: "fixture" }, ports: { web: {} } });
+    const config = validateDevFnConfig({ version: 1, project: { id: "fixture" }, profiles: { default: {} }, ports: { web: {} } });
     const projectId = config.project.id;
     const { instanceId } = await resolveInstanceIdentity(projectId, root);
     const invocationId = "test-invocation";
