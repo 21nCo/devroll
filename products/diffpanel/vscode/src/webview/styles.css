@@ -107,9 +107,9 @@ details { margin-top: 8px; min-width: 0; }
 .shot-divider:has(:focus-visible) { outline: var(--uifn-border-width-strong) solid var(--vscode-focusBorder); outline-offset: var(--uifn-border-width-strong); }
 .shot-divider span { position: absolute; inset-block: 0; width: var(--uifn-border-width-strong); margin-left: calc(var(--uifn-border-width-strong) / -2); background: var(--vscode-focusBorder); }
 /* The middle of a range's thumb stops half a thumb from each end, so the range is one thumb wider than the images. */
-.shot-divider input { position: absolute; top: 0; left: -12px; width: calc(100% + 24px); height: 100%; margin: 0; appearance: none; background: transparent; outline: 0; cursor: ew-resize; touch-action: pan-y; }
+.shot-divider input { position: absolute; top: 0; left: calc(var(--uifn-space-6) / -2); width: calc(100% + var(--uifn-space-6)); height: 100%; margin: 0; appearance: none; background: transparent; outline: 0; cursor: ew-resize; touch-action: pan-y; }
 .shot-divider input::-webkit-slider-runnable-track { height: 100%; background: transparent; }
-.shot-divider input::-webkit-slider-thumb { appearance: none; width: 24px; height: 100%; background: transparent; }
+.shot-divider input::-webkit-slider-thumb { appearance: none; width: var(--uifn-space-6); height: 100%; background: transparent; }
 .shot-fade { display: flex; align-items: center; gap: var(--uifn-space-2); }
 .shot-fade input { flex: 0 1 240px; min-width: 0; margin: 0; accent-color: var(--vscode-focusBorder); }
 .shot-side { display: grid; align-content: center; justify-items: center; gap: 6px; min-height: 110px; padding: 10px; border: var(--uifn-border-width-default) solid var(--vscode-panel-border); border-radius: var(--uifn-radius-sm); background: var(--vscode-textCodeBlock-background); text-align: center; }

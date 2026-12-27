@@ -6,7 +6,10 @@ import { MAX_ASSET_BYTES, tooLarge } from "../../storage/src/assets/format.js";
 /** Whether a regular file is at exactly this path, with no link on the way. */
 export function isUnlinkedFile(path: string): boolean {
   try {
-    return realpathSync(path) === path && lstatSync(path).isFile();
+    const samePath = process.platform === "linux"
+      ? realpathSync.native(path, { encoding: "buffer" }).equals(Buffer.from(path))
+      : realpathSync(path) === path;
+    return samePath && lstatSync(path).isFile();
   } catch {
     return false;
   }
@@ -28,7 +31,9 @@ function openUnlinked(path: string): number {
   if (process.platform !== "linux") throw new Error(`This system cannot tell whether ${path} is opened inside the image library.`);
   const descriptor = openSync(path, READ_FLAGS | constants.O_NOFOLLOW);
   try {
-    if (readlinkSync(`/proc/self/fd/${descriptor}`) !== path) throw changed(path);
+    // Preserve pathname bytes that would otherwise decode to the replacement character.
+    const openedPath = readlinkSync(`/proc/self/fd/${descriptor}`, { encoding: "buffer" });
+    if (!openedPath.equals(Buffer.from(path))) throw changed(path);
     return descriptor;
   } catch (error) {
     closeSync(descriptor);

@@ -6,7 +6,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readLibraryFile } from "./library-file.js";
 
 /** `open` runs once, just before a file is opened. The counts are of files opened and of reads from them. */
-const during = vi.hoisted(() => ({ open: undefined as (() => void) | undefined, opens: 0, reads: 0 }));
+const during = vi.hoisted(() => ({
+  open: undefined as (() => void) | undefined,
+  descriptorPath: undefined as Buffer | undefined,
+  opens: 0,
+  reads: 0,
+}));
 
 vi.mock("node:fs", async (original) => {
   const actual = await original<typeof import("node:fs")>();
@@ -23,6 +28,10 @@ vi.mock("node:fs", async (original) => {
       during.reads += 1;
       return actual.readSync(...args);
     }) as typeof actual.readSync,
+    readlinkSync: ((filename: fs.PathLike, options?: { encoding: "buffer" }) => {
+      if (options) return during.descriptorPath ?? actual.readlinkSync(filename, options);
+      return during.descriptorPath?.toString("utf8") ?? actual.readlinkSync(filename);
+    }) as typeof actual.readlinkSync,
   };
 });
 
@@ -36,7 +45,7 @@ beforeEach(() => {
   path = join(root, "sha256", hex.slice(0, 2), `${hex}.png`);
   fs.mkdirSync(dirname(path), { recursive: true });
   fs.writeFileSync(path, image);
-  Object.assign(during, { open: undefined, opens: 0, reads: 0 });
+  Object.assign(during, { open: undefined, descriptorPath: undefined, opens: 0, reads: 0 });
 });
 
 afterEach(() => {
@@ -77,4 +86,21 @@ it("opens nothing on a system that cannot say which file is open", () => {
   vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
   expect(() => readLibraryFile(path)).toThrow("cannot tell whether");
   expect(during.opens).toBe(0);
+});
+
+it.runIf(process.platform === "linux")("rejects a non-UTF-8 descriptor pathname before any read", () => {
+  const filename = `${hex}.png`;
+  const expected = join(root, "library-\uFFFD", filename);
+  fs.mkdirSync(dirname(expected));
+  fs.writeFileSync(expected, image);
+  // Supply raw filesystem metadata at the descriptor check without redirecting the open.
+  during.descriptorPath = Buffer.concat([
+    Buffer.from(join(root, "library-")),
+    Buffer.from([0xff]),
+    Buffer.from(`/${filename}`),
+  ]);
+
+  expect(() => readLibraryFile(expected)).toThrow("no longer the image file");
+  expect(during.opens).toBe(1);
+  expect(during.reads).toBe(0);
 });

@@ -50,6 +50,15 @@ describe("screenshot styles", () => {
     for (const name of named) expect(withUifnTokens(css)).toContain(`${name}: `);
   });
 
+  it("derive the slider thumb width, track extension, and offset from one spacing token", () => {
+    const size = "var(--uifn-space-6)";
+    expect(rules.find(({ selector }) => selector === ".shot-divider input")?.declarations).toEqual(expect.arrayContaining([
+      `left: calc(${size} / -2)`,
+      `width: calc(100% + ${size})`,
+    ]));
+    expect(rules.find(({ selector }) => selector === ".shot-divider input::-webkit-slider-thumb")?.declarations).toContain(`width: ${size}`);
+  });
+
   it("fail the build for a token UiFn does not have", () => {
     expect(() => withUifnTokens("p { gap: var(--uifn-space-made-up); }")).toThrow("UiFn has no token --uifn-space-made-up");
   });
