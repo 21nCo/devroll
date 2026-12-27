@@ -58,14 +58,15 @@ describe("Devroll verdict report item", () => {
       summary: "Changes requested · complete coverage",
       report: {
         source: "Devroll",
-        run: { at: projection.createdAt, status: "held" },
+        run: { at: projection.createdAt, status: "success" },
         glance: { label: "Verdict", value: "Changes requested", tone: "danger" },
         blocks: [
+          { type: "list", style: "attention", items: [{ text: "The review asks for changes.", tone: "danger" }] },
           {
             type: "stats",
             items: [
               { label: "Coverage", value: "Complete" },
-              { label: "Head", value: head },
+              { label: "Commit", value: head.slice(0, 12) },
               { label: "Run", value: "test-run" },
             ],
           },
@@ -73,7 +74,10 @@ describe("Devroll verdict report item", () => {
             type: "table",
             title: "Findings",
             columns: [{ label: "Severity" }, { label: "Finding" }, { label: "Location" }],
-            rows: [{ cells: ["high", "Missing rollback", "src/start.ts:42"] }, { cells: ["info", title, ""] }],
+            rows: [
+              { cells: ["high", "Missing rollback", "src/start.ts:42"], tone: "danger" },
+              { cells: ["info", title, ""], tone: "neutral" },
+            ],
             note: "1 finding omitted.",
           },
         ],
@@ -82,23 +86,30 @@ describe("Devroll verdict report item", () => {
   });
 
   it.each([
-    { coverage: "complete", verdict: "ready", status: "success", tone: "ok" },
-    { coverage: "complete", verdict: "needs_verification", status: "held", tone: "warn" },
-    { coverage: "incomplete", verdict: "needs_verification", status: "partial", tone: "warn" },
-    { coverage: "complete", verdict: null, status: "partial", tone: "warn" },
-    { coverage: "incomplete", verdict: null, status: "partial", tone: "warn" },
-  ])("maps $coverage coverage with verdict $verdict to $status and $tone", ({ coverage, verdict, status, tone }) => {
-    expect(verdictItem({ ...projection, coverage, verdict }, request()).report).toMatchObject({
-      run: { status },
-      glance: { tone },
-    });
+    { coverage: "complete", verdict: "ready", status: "success", tone: "ok", attention: [] },
+    { coverage: "complete", verdict: "changes_requested", status: "success", tone: "danger", attention: ["The review asks for changes."] },
+    { coverage: "complete", verdict: "needs_verification", status: "success", tone: "warn", attention: ["The review could not confirm this change."] },
+    { coverage: "incomplete", verdict: "needs_verification", status: "partial", tone: "warn",
+      attention: ["The review could not confirm this change.", "The review did not cover the whole change."] },
+    { coverage: "complete", verdict: null, status: "partial", tone: "warn", attention: ["The review gave no verdict."] },
+    { coverage: "incomplete", verdict: null, status: "partial", tone: "warn",
+      attention: ["The review gave no verdict.", "The review did not cover the whole change."] },
+  ])("maps $coverage coverage with verdict $verdict to $status and $tone", ({ coverage, verdict, status, tone, attention }) => {
+    const { report } = verdictItem({ ...projection, coverage, verdict }, request());
+    expect(report).toMatchObject({ run: { status }, glance: { tone } });
+    expect(report.blocks.flatMap((block) => block.type === "list" ? block.items.map(({ text }) => text) : [])).toEqual(attention);
+  });
+
+  it("says so when the review reported no findings", () => {
+    const { report } = verdictItem({ ...projection, verdict: "ready", findings: [], omitted: 0 }, request());
+    expect(report.blocks.at(-1)).toEqual({ type: "text", text: "The review reported no findings." });
   });
 
   it("matches full hexadecimal IDs and normalized GitHub repository names", () => {
     const sha256 = "ab".repeat(32);
     const basis: Basis = [{ kind: "git", repo: "git@github.com:Octo/Widget.git", ref: "main", commit: sha256.toUpperCase() }];
     const item = verdictItem({ ...projection, head: sha256 }, request(basis));
-    expect(item.report.blocks[0]).toMatchObject({ items: expect.arrayContaining([{ label: "Head", value: sha256 }]) });
+    expect(item.id).toBe("devroll-review");
   });
 
   it("requires an exact match for opaque local repository IDs", () => {
@@ -161,7 +172,7 @@ describe("Devroll verdict report item", () => {
   it("accepts 20 findings with titles of 240 Unicode code points", () => {
     const title = "🔍".repeat(240);
     const findings = Array.from({ length: 20 }, () => ({ severity: "low", title }));
-    const table = verdictItem({ ...projection, findings }, request()).report.blocks[1];
+    const table = verdictItem({ ...projection, findings }, request()).report.blocks.at(-1);
     expect(table).toMatchObject({ rows: Array.from({ length: 20 }, () => ({ cells: ["low", title, ""] })) });
   });
 });

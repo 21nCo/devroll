@@ -61,11 +61,13 @@ const verdictSchema = z.strictObject({
 });
 
 const appearance = {
-  ready: { label: "Ready", status: "success", tone: "ok" },
-  changes_requested: { label: "Changes requested", status: "held", tone: "danger" },
-  needs_verification: { label: "Needs verification", status: "held", tone: "warn" },
-  absent: { label: "No verdict", status: "partial", tone: "warn" },
+  ready: { label: "Ready", tone: "ok", attention: undefined },
+  changes_requested: { label: "Changes requested", tone: "danger", attention: "The review asks for changes." },
+  needs_verification: { label: "Needs verification", tone: "warn", attention: "The review could not confirm this change." },
+  absent: { label: "No verdict", tone: "warn", attention: "The review gave no verdict." },
 } as const;
+
+const severityTone = { critical: "danger", high: "danger", medium: "warn", low: "neutral", info: "neutral" } as const;
 
 /** Build an informational report item against an already validated review request. */
 export function verdictItem(value: unknown, request: ReviewRequest): ReviewReportItem {
@@ -105,8 +107,12 @@ export function verdictItem(value: unknown, request: ReviewRequest): ReviewRepor
     throw new DiffpanelToolError("invalid_request", rule, { issues: [{ path: "$.devrollVerdict", rule }] });
   }
 
-  const { label, status, tone } = appearance[verdict ?? "absent"];
+  const { label, tone, attention } = appearance[verdict ?? "absent"];
   const incomplete = coverage === "incomplete";
+  const attentionItems = [
+    ...(attention ? [{ text: attention, tone }] : []),
+    ...(incomplete ? [{ text: "The review did not cover the whole change.", tone: "warn" as const }] : []),
+  ];
   return {
     id: "devroll-review",
     type: "report",
@@ -115,26 +121,29 @@ export function verdictItem(value: unknown, request: ReviewRequest): ReviewRepor
     report: {
       ...(request.bundle ? { parent: request.bundle.main } : {}),
       source: "Devroll",
-      run: { at: createdAt, status: incomplete ? "partial" : status },
+      // The run's status says whether the review ran to its end; the verdict is in the glance.
+      run: { at: createdAt, status: incomplete || verdict === null ? "partial" : "success" },
       glance: { label: "Verdict", value: label, tone: incomplete ? "warn" : tone },
       blocks: [
+        ...(attentionItems.length ? [{ type: "list" as const, style: "attention" as const, items: attentionItems }] : []),
         {
           type: "stats",
           items: [
             { label: "Coverage", value: incomplete ? "Incomplete" : "Complete" },
-            { label: "Head", value: head },
+            { label: "Commit", value: head.slice(0, 12) },
             { label: "Run", value: runId },
           ],
         },
-        {
+        findings.length || omitted ? {
           type: "table",
           title: "Findings",
           columns: [{ label: "Severity" }, { label: "Finding" }, { label: "Location" }],
           rows: findings.map(({ severity, title, path, line }) => ({
             cells: [severity, title, path === undefined ? "" : `${path}:${line}`],
+            tone: severityTone[severity],
           })),
           ...(omitted > 0 ? { note: `${omitted} ${omitted === 1 ? "finding" : "findings"} omitted.` } : {}),
-        },
+        } : { type: "text", text: "The review reported no findings." },
       ],
     },
   };
