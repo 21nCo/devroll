@@ -225,10 +225,11 @@ it("asks for no comment while the bar is locked, and asks again when a failed Su
   expect(changes).toEqual([]);
 });
 
-it("takes the spacing of the action buttons from the spacing tokens, with the same size without a theme", () => {
+it("takes the spacing and minimum height of the action buttons from the tokens, with the same size without a theme", () => {
   // The test page has no styles, so this reads the rules themselves.
   const value = (selector: string, property: string) => decisionBarSource
     .split(`\n  ${selector} {`)[1]?.split("}")[0]?.match(new RegExp(`[\\s;]${property}: ([^;]+);`))?.[1];
   expect(value(".act", "padding")).toBe("var(--uifn-space-1, 4px) var(--uifn-space-3, 12px)");
+  expect(value(".act", "min-height")).toBe("var(--uifn-control-size-sm, 32px)");
   expect(value(".label", "gap")).toBe("3px var(--uifn-space-2, 8px)");
 });

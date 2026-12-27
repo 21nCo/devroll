@@ -172,7 +172,7 @@
   .decide { display: grid; gap: 7px; }
   .buttons { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .act {
-    position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; max-width: 100%; padding: var(--uifn-space-1, 4px) var(--uifn-space-3, 12px);
+    position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: var(--uifn-control-size-sm, 32px); max-width: 100%; padding: var(--uifn-space-1, 4px) var(--uifn-space-3, 12px);
     border-radius: 7px; border: 1px solid var(--dp-border-strong); background: var(--dp-card); color: var(--dp-strong);
     font-size: var(--dp-text-sm); font-weight: 500; text-align: left; cursor: pointer; box-shadow: var(--dp-shadow-sm);
   }
