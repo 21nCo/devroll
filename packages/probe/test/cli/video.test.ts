@@ -2,8 +2,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { ProbefnRuntime } from '@probefn/mcp-server';
-import { runCheckpointCommand } from '../src/commands/checkpoint.js';
+import { ProbefnRuntime } from '../../src/mcp-server/index.js';
+import { runCheckpointCommand } from '../../src/cli/commands/checkpoint.js';
 
 it('propagates CLI and MCP requested video through actual Chromium playback', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'probefn-video-surfaces-'));

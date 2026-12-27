@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { classifySarifUri, SARIF_URI_CHARACTERS } from "../src/panel/sarif/uri.ts";
+import { classifySarifUri, SARIF_URI_CHARACTERS } from "../../src/core/panel/sarif/uri.js";
 
 const { root, cases, otherRoots, invalidRoots } = JSON.parse(readFileSync(new URL("./fixtures/rev37-uris.json", import.meta.url), "utf8"));
 

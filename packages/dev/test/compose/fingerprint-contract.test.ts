@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { createComposeEnvironment, effectiveComposeServiceNetworks, fingerprintComposeSource } from "../src/index.js";
-import { readComposeEnvDefinitions } from "../src/path-interpolation.js";
+import { createComposeEnvironment, effectiveComposeServiceNetworks, fingerprintComposeSource } from "../../src/compose/index.js";
+import { readComposeEnvDefinitions } from "../../src/compose/path-interpolation.js";
 
 const live = process.env.DEVFN_REAL_COMPOSE === "1";
 const composeVersion = live ? execFileSync("docker", ["compose", "version", "--short"], { encoding: "utf8" }).trim() : "";

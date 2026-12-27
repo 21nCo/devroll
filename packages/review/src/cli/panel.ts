@@ -4,13 +4,13 @@ import { devNull, tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { ComposioLinearContextAdapter } from "@superfunctions/reviewfn-context-composio";
+import { ComposioLinearContextAdapter } from "../context-composio/index.js";
 import {
   CODE_REFERENCES_ADAPTER_ID, CodeReferencesContextAdapter, codeReferencesOptions, effectiveRetention, FileArtifactStore, isPanelReport, isolatedGitEnvironment, loadPanelPolicy, PANEL_REPORT_COPY_NAMES, panelReportCanceled, panelStructureIssues, PanelCoordinator, RepositoryMarkdownContextAdapter, renderMarkdownReport, renderPanelMarkdownReport,
   ReviewFnError, safeDirectory, safeRead, validateConfig, validatePolicy,
   type ArtifactStore, type ContextAdapter, type ExecutionAdapter, type PanelHarnessAdapter, type PanelPolicy, type PanelReport, type ReviewFnConfig, type ReviewPolicy, type ReviewReport,
-} from "@superfunctions/reviewfn-core";
-import { GitSourceControlAdapter, redactRepositoryRemote } from "@superfunctions/reviewfn-github";
+} from "../core/index.js";
+import { GitSourceControlAdapter, redactRepositoryRemote } from "../github/index.js";
 
 import { loadConfig, loadPolicy, loadTrustedConfigFromBase, loadTrustedPolicyFromBase } from "./config.js";
 import { LocalIsolatedExecutionAdapter } from "./execution.js";
@@ -129,15 +129,21 @@ export const PANEL_EXIT_CODES = Object.freeze({
 
 /**
  * Supported harness adapters, by the `harness.adapter` a slot names: the package that provides it and the adapter class
- * it exports. Adapters are optional peer installs and are only ever loaded from this table, never from a module path.
+ * it exports. The built-in adapters are loaded only for slots that use them.
  */
 export const PANEL_HARNESS_PACKAGES: Readonly<Record<string, { packageName: string; exportName: string }>> = Object.freeze({
-  codex: Object.freeze({ packageName: "@superfunctions/reviewfn-harness-codex", exportName: "CodexHarnessAdapter" }),
-  "claude-code": Object.freeze({ packageName: "@superfunctions/reviewfn-harness-claude-code", exportName: "ClaudeCodeHarnessAdapter" }),
-  cli: Object.freeze({ packageName: "@superfunctions/reviewfn-harness-cli", exportName: "CliHarnessAdapter" }),
+  codex: Object.freeze({ packageName: "../harness-codex/index.js", exportName: "CodexHarnessAdapter" }),
+  "claude-code": Object.freeze({ packageName: "../harness-claude-code/index.js", exportName: "ClaudeCodeHarnessAdapter" }),
+  cli: Object.freeze({ packageName: "../harness-cli/index.js", exportName: "CliHarnessAdapter" }),
 });
 
-/** Loads one package from `PANEL_HARNESS_PACKAGES` by name; the dynamic `import()` by default. */
+const panelHarnessModules = new Map<string, () => Promise<unknown>>([
+  ["../harness-codex/index.js", () => import("../harness-codex/index.js")],
+  ["../harness-claude-code/index.js", () => import("../harness-claude-code/index.js")],
+  ["../harness-cli/index.js", () => import("../harness-cli/index.js")],
+]);
+
+/** Loads one of the fixed built-in adapters. */
 export type HarnessModuleImporter = (packageName: string) => Promise<unknown>;
 
 /** Options every harness adapter class receives from the CLI. */
@@ -165,7 +171,7 @@ function moduleNotFound(error: unknown, packageName: string): boolean {
  * for an adapter the table does not name, and `REVIEWFN_HARNESS_LOAD_FAILED` for a package that does not provide a
  * usable adapter. Verifier slots are not run by this release, so their adapters are not loaded.
  */
-export async function resolvePanelHarnesses(policy: PanelPolicy, config: ReviewFnConfig, importModule: HarnessModuleImporter = specifier => import(specifier), environment: NodeJS.ProcessEnv = process.env): Promise<ResolvedPanelHarnesses> {
+export async function resolvePanelHarnesses(policy: PanelPolicy, config: ReviewFnConfig, importModule: HarnessModuleImporter = async specifier => panelHarnessModules.get(specifier)!(), environment: NodeJS.ProcessEnv = process.env): Promise<ResolvedPanelHarnesses> {
   const bySlot = new Map<string, string[]>();
   for (const slot of policy.slots) if (slot.stage !== "verifier") bySlot.set(slot.harness.adapter, [...(bySlot.get(slot.harness.adapter) ?? []), slot.id]);
   const harnesses: PanelHarnessAdapter[] = [];
@@ -176,7 +182,7 @@ export async function resolvePanelHarnesses(policy: PanelPolicy, config: ReviewF
     let loaded: unknown;
     try { loaded = await importModule(entry.packageName); }
     catch (error) {
-      if (moduleNotFound(error, entry.packageName)) throw new ReviewFnError("REVIEWFN_HARNESS_NOT_INSTALLED", `Slot(s) ${slots.join(", ")} use the ${adapter} harness, but ${entry.packageName} is not installed. Install it next to @superfunctions/reviewfn-cli.`, { adapter, packageName: entry.packageName, slots });
+      if (moduleNotFound(error, entry.packageName)) throw new ReviewFnError("REVIEWFN_HARNESS_NOT_INSTALLED", `Slot(s) ${slots.join(", ")} use the ${adapter} harness, but ${entry.packageName} is missing. Reinstall @devroll/review.`, { adapter, packageName: entry.packageName, slots });
       throw new ReviewFnError("REVIEWFN_HARNESS_LOAD_FAILED", `${entry.packageName} could not be loaded: ${error instanceof Error ? error.message : String(error)}`, { adapter, packageName: entry.packageName });
     }
     const constructor = (loaded as Record<string, unknown> | undefined)?.[entry.exportName];

@@ -1,5 +1,5 @@
-import { streamPageVideo } from '@probefn/browser-runner';
-import { readEventSinkFamily, readEventSinkPage, type EventPageOptions, assertArtifactIdentifier, childArtifactIdentifier, MAX_ARTIFACT_IDENTIFIER_LENGTH } from '@probefn/storage';
+import { streamPageVideo } from '../browser-runner/index.js';
+import { readEventSinkFamily, readEventSinkPage, type EventPageOptions, assertArtifactIdentifier, childArtifactIdentifier, MAX_ARTIFACT_IDENTIFIER_LENGTH } from '../storage/index.js';
 import { createServer, type Server as NetServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import type { Readable, Writable } from 'node:stream';
@@ -24,14 +24,14 @@ import {
   auditDesignBundle,
   extractDesignTokenMap,
   loadCheckpointAuditBundle,
-} from '@probefn/analyzers';
+} from '../analyzers/index.js';
 import {
   BrowserRunner,
   captureLayoutMetadata,
   captureStylesMetadata,
   performPageAction,
   resolveSemanticTarget,
-} from '@probefn/browser-runner';
+} from '../browser-runner/index.js';
 import {
   createSuccessEnvelope,
   createProbefnError,
@@ -48,7 +48,7 @@ import {
   type JsonValue,
   type SessionMode,
   type ProbefnEnvelope,
-} from '@probefn/contracts';
+} from '../contracts/index.js';
 import {
   captureEventDeltaBaseline,
   AuthProfileStore,
@@ -58,10 +58,10 @@ import {
   SessionManager,
   type CreatedCheckpoint,
   type SessionState,
-} from '@probefn/core';
-import { DevServerManager } from '@probefn/dev-server';
-import { ArtifactStore, SessionOwnership, type StorageCaps } from '@probefn/storage';
-import { compareBaseline, DEFAULT_BASELINE_ROOT, recordBaseline } from '@probefn/visual-baselines';
+} from '../core/index.js';
+import { DevServerManager } from '../dev-server/index.js';
+import { ArtifactStore, SessionOwnership, type StorageCaps } from '../storage/index.js';
+import { compareBaseline, DEFAULT_BASELINE_ROOT, recordBaseline } from '../visual-baselines/index.js';
 
 export { strictObjectSchema } from './schema.js';
 import { getBaselineTools } from './tools/baseline.js';

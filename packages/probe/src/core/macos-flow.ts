@@ -2,12 +2,12 @@ import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
 
-import type { DeterministicSettings } from '@probefn/contracts/config';
-import { createProbefnError, isProbefnError, type ProbefnError } from '@probefn/contracts/errors';
-import { parseMacosFlow, persistedMacosTarget, type MacosFlow, type MacosFlowStep } from '@probefn/contracts/flow';
-import { createRunManifest } from '@probefn/contracts/manifests';
-import type { JsonObject } from '@probefn/contracts/envelopes';
-import { ArtifactStore, assertArtifactIdentifier } from '@probefn/storage';
+import type { DeterministicSettings } from '../contracts/config.js';
+import { createProbefnError, isProbefnError, type ProbefnError } from '../contracts/errors.js';
+import { parseMacosFlow, persistedMacosTarget, type MacosFlow, type MacosFlowStep } from '../contracts/flow.js';
+import { createRunManifest } from '../contracts/manifests.js';
+import type { JsonObject } from '../contracts/envelopes.js';
+import { ArtifactStore, assertArtifactIdentifier } from '../storage/index.js';
 
 import { MacosHelperClient } from './macos-helper-client.js';
 import { SessionManager } from './session-manager.js';

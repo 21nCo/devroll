@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
-import { resourceEnvironmentKeys, resourceToken, validateDevFnConfig, type DevFnConfig, type ResourceKind, type ResourceSpec, type ResourceTargetSpec } from "@devfn/config";
-import { composeProjectName, type ComposeServiceDnsNames } from "@devfn/compose";
+import { resourceEnvironmentKeys, resourceToken, validateDevFnConfig, type DevFnConfig, type ResourceKind, type ResourceSpec, type ResourceTargetSpec } from "../config/index.js";
+import { composeProjectName, type ComposeServiceDnsNames } from "../compose/index.js";
 
 import { DevFnError, type LifecyclePlan } from "./types.js";
 

@@ -5,8 +5,8 @@ import {
   createProbefnError,
   type JsonValue,
   type ProbefnEnvelope,
-} from '@probefn/contracts';
-import { auditDesign } from '@probefn/mcp-server';
+} from '../../contracts/index.js';
+import { auditDesign } from '../../mcp-server/index.js';
 
 import type { CliCommandContext, CliCommandResult } from '../index.js';
 

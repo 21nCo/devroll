@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, lensOutputSchema, type SlotHarnessInput } from "@superfunctions/reviewfn-core";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, lensOutputSchema, type SlotHarnessInput } from "../../src/core/index.js";
 
-import { ClaudeCodeHarnessAdapter } from "../src/index.js";
+import { ClaudeCodeHarnessAdapter } from "../../src/harness-claude-code/index.js";
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 

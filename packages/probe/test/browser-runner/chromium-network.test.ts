@@ -1,9 +1,9 @@
 import { EventEmitter } from 'node:events';
 import type { Page } from 'playwright';
-import { networkRequestEventSchema } from '@probefn/contracts';
+import { networkRequestEventSchema } from '../../src/contracts/index.js';
 import { expect, it, vi } from 'vitest';
 
-import { captureChromiumNetwork, captureTargetRequests } from '../src/chromium-network.js';
+import { captureChromiumNetwork, captureTargetRequests } from '../../src/browser-runner/chromium-network.js';
 
 function fakeTarget(targetType = 'page') {
   const events = new EventEmitter();

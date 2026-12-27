@@ -1,7 +1,7 @@
 // Owner acceptance run for the macOS backend (PROBE-33): drives a real app by accessibility identifier through the
 // packaged helper and keeps the evidence (report, action log, screenshots, helper version and architecture).
 //
-//   npx turbo run build --filter=@probefn/workspace...
+//   npx turbo run build --filter=@devroll/probe...
 //   sh macos-helper/fixture/build-app.sh && sh macos-helper/scripts/build.sh
 //   npm run test:macos-acceptance -- [--helper <path>] [--flow <file.json>] [--out <dir>]
 //
@@ -18,9 +18,9 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 // Everything comes from the package entry points, so error classes are the ones `runMacosFlow` throws.
-import { isProbefnError } from '@probefn/contracts/errors';
-import { MACOS_HELPER_PROTOCOL_VERSION, runMacosFlow } from '@probefn/core';
-import { ArtifactStore } from '@probefn/storage';
+import { isProbefnError } from '../src/contracts/errors.js';
+import { MACOS_HELPER_PROTOCOL_VERSION, runMacosFlow } from '../src/core/index.js';
+import { ArtifactStore } from '../src/storage/index.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { values } = parseArgs({ options: {
@@ -30,7 +30,7 @@ const { values } = parseArgs({ options: {
 const FIXTURE = 'dev.probefn.fixture';
 const ARTIFACT_ROOT = 'artifacts';
 const arch = process.arch;
-const helperPath = path.resolve(values.helper ?? path.join(root, 'bare', 'macos-helper', arch, 'probefn-macos-helper'));
+const helperPath = path.resolve(values.helper ?? path.join(root, 'macos-helper', arch, 'probefn-macos-helper'));
 const fixtureApp = path.join(root, 'macos-helper', 'fixture', 'ProbeFnFixture.app') // the build from build-app.sh, so the process name is known;
 const outDir = path.resolve(values.out ?? path.join(os.tmpdir(), `probefn-macos-acceptance-${Date.now()}`));
 for (const [label, file] of [['helper', helperPath], ['fixture app', fixtureApp]] as const) {

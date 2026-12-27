@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { link, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { processBirthSignature, processIdentityStatus } from "@devfn/processes";
+import { processBirthSignature, processIdentityStatus } from "../processes/index.js";
 
 import { isProcessId } from "./proxy-state.js";
 import { PortRegistryError } from "./types.js";

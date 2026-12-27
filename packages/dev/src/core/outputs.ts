@@ -3,8 +3,8 @@ import { constants } from "node:fs";
 import { link, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { processBirthSignature, processIdentityStatus, resolveContainedPath, type DevFnConfig } from "@devfn/config";
-import { withFileLock } from "@devfn/ports";
+import { processBirthSignature, processIdentityStatus, resolveContainedPath, type DevFnConfig } from "../config/index.js";
+import { withFileLock } from "../ports/index.js";
 
 import { DEFAULT_RUNTIME, isNamedRuntime, resolveInstanceIdentity } from "./identity.js";
 import { checkoutReceipts, devfnStateDirectories, isStateDirectoryEntry, runtimeDirectory, runtimeOutputPath } from "./runtime.js";

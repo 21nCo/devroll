@@ -5,11 +5,11 @@ import net from "node:net";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { allocateEphemeralPort, FilePortRegistry, probeForward, withRoutingLock } from "@devfn/ports";
-import { processBirthSignature, processExists } from "@devfn/processes";
+import { allocateEphemeralPort, FilePortRegistry, probeForward, withRoutingLock } from "../../src/ports/index.js";
+import { processBirthSignature, processExists } from "../../src/processes/index.js";
 import { stopChild } from "../../test-support/child-processes.mjs";
-import { CaddyProxyController, type ProxyRoute } from "../src/index.js";
-import { attach, AttachError, listAttachedNames, reclaimDeadAttaches, validateAttachName, validateAttachTarget } from "../src/attach.js";
+import { CaddyProxyController, type ProxyRoute } from "../../src/proxy/index.js";
+import { attach, AttachError, listAttachedNames, reclaimDeadAttaches, validateAttachName, validateAttachTarget } from "../../src/proxy/attach.js";
 import { cleanups, createProxyFixture, requestThroughProxy, spawnSleeper, startUpstreamServer, tempDir } from "./attach-fixture.js";
 
 describe("@devfn/proxy/attach", () => {
@@ -440,7 +440,7 @@ describe("@devfn/proxy/attach", () => {
   it.skipIf(process.platform === "win32")("releases all attached handles on SIGTERM and preserves host process.once signal listeners", async () => {
     const fixture = await createProxyFixture("web.localhost");
     const upstream = await startUpstreamServer();
-    const attachSourceUrl = new URL("../src/attach.ts", import.meta.url).href;
+    const attachSourceUrl = new URL("../../src/proxy/attach.ts", import.meta.url).href;
 
     // 1. Multiple handles in one process without host listeners: both released before re-raising SIGTERM.
     const holderScript = path.join(fixture.root, "multi-attach.mjs");

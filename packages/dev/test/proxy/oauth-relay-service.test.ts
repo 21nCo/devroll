@@ -8,12 +8,12 @@ import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { requestedProxySettings, allocateEphemeralPort, FilePortRegistry, forwardTargetPortFor, withFileLock } from "@devfn/ports";
-import { processBirthSignature, processExists, processGroupStatus, processIdentityStatus, type ProcessGroupStatus, type ProcessIdentityStatus } from "@devfn/processes";
-import { CaddyProxyController, proxyListenerPorts, registerDomain, type ProxyRoute } from "../src/index.js";
+import { requestedProxySettings, allocateEphemeralPort, FilePortRegistry, forwardTargetPortFor, withFileLock } from "../../src/ports/index.js";
+import { processBirthSignature, processExists, processGroupStatus, processIdentityStatus, type ProcessGroupStatus, type ProcessIdentityStatus } from "../../src/processes/index.js";
+import { CaddyProxyController, proxyListenerPorts, registerDomain, type ProxyRoute } from "../../src/proxy/index.js";
 import {
   OAUTH_RELAY_OWNER_ID, OAuthRelayClient, oauthRelayStatus, readRelayService, recoverOAuthRelayRoute, startOAuthRelay, stopOAuthRelay, type OAuthRelayProxy,
-} from "../src/oauth-relay/index.js";
+} from "../../src/proxy/oauth-relay/index.js";
 import { createFakeProvider, createOAuthClientApp, FixtureBrowser } from "./fixtures/oauth.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 import { stopChild } from "../../test-support/child-processes.mjs";
@@ -24,7 +24,7 @@ const loopback = (async () => [{ address: "127.0.0.1", family: 4 }]) as never;
 const RELAY_COMMAND = [
   process.execPath,
   "--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href,
-  fileURLToPath(new URL("../src/oauth-relay/serve.ts", import.meta.url)),
+  fileURLToPath(new URL("../../src/proxy/oauth-relay/serve.ts", import.meta.url)),
 ];
 
 /** Route state in memory, with the controller's per-owner replace semantics. */
@@ -584,9 +584,9 @@ it("leaves no unrecorded relay running when its starter is killed after the rela
   await writeFile(wrapper, `import { writeFileSync } from "node:fs";
 const end = process.stdout.end.bind(process.stdout);
 process.stdout.end = (...args) => { const result = end(...args); writeFileSync(${JSON.stringify(readyFile)}, String(process.pid)); return result; };
-await import(${JSON.stringify(new URL("../src/oauth-relay/serve.ts", import.meta.url).href)});
+await import(${JSON.stringify(new URL("../../src/proxy/oauth-relay/serve.ts", import.meta.url).href)});
 `);
-  await writeFile(starter, `import { startOAuthRelay } from ${JSON.stringify(new URL("../src/oauth-relay/index.ts", import.meta.url).href)};
+  await writeFile(starter, `import { startOAuthRelay } from ${JSON.stringify(new URL("../../src/proxy/oauth-relay/index.ts", import.meta.url).href)};
 const proxy = { upsert: async (routes) => routes, removeInstance: async () => undefined, instanceRouteState: async () => ({ committed: [] }), instanceRoutesLive: async () => false };
 await startOAuthRelay({ stateDir: ${JSON.stringify(stateDir)}, domain: ${JSON.stringify(DOMAIN)}, projectId: "fixture", repositoryIdentity: ${JSON.stringify(stateDir)}, proxy,
   command: ${JSON.stringify([...RELAY_COMMAND.slice(0, -1), wrapper])} });

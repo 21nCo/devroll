@@ -4,13 +4,13 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { trustProject, type DevFnConfig } from "@devfn/config";
-import { resolveInstanceIdentity, writeReceipt, type LifecycleReceipt } from "@devfn/core";
-import { FilePortRegistry } from "@devfn/ports";
-import { processExists, ProcessSupervisor } from "@devfn/processes";
+import { trustProject, type DevFnConfig } from "../../src/config/index.js";
+import { resolveInstanceIdentity, writeReceipt, type LifecycleReceipt } from "../../src/core/index.js";
+import { FilePortRegistry } from "../../src/ports/index.js";
+import { processExists, ProcessSupervisor } from "../../src/processes/index.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
-import { fixtureConfig, writeFixtureProject } from "../../testing/src/index.js";
-import { runCli } from "../src/index.js";
+import { fixtureConfig, writeFixtureProject } from "../../src/testing/index.js";
+import { runCli } from "../../src/cli/index.js";
 
 const tempDir = temporaryDirectories(afterEach);
 

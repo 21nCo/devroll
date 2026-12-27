@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { CADDY_VERSION, type CaddyPin } from "../src/bundled/provision.js";
+import { CADDY_VERSION, type CaddyPin } from "../../src/proxy/bundled/provision.js";
 import { cleanups, tempDir } from "./attach-fixture.js";
 
 const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");

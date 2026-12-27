@@ -3,9 +3,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
-import { processBirthSignature } from "@devfn/processes";
+import { processBirthSignature } from "../../src/processes/index.js";
 
-import { withFileLock } from "../src/index.js";
+import { withFileLock } from "../../src/ports/index.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 
 const tempDir = temporaryDirectories(afterEach);

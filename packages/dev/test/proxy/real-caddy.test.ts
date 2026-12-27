@@ -8,8 +8,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
-import { requestedProxySettings, isPortAvailable, withFileLock } from "@devfn/ports";
-import { CaddyProxyController, renderCaddyfile, type ProxyRoute } from "../src/index.js";
+import { requestedProxySettings, isPortAvailable, withFileLock } from "../../src/ports/index.js";
+import { CaddyProxyController, renderCaddyfile, type ProxyRoute } from "../../src/proxy/index.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 
 const withCaddyAdminPort = async <T>(action: () => Promise<T>): Promise<T> =>

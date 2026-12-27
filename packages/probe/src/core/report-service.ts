@@ -4,13 +4,13 @@ import {
   renderReportMarkdown,
   type ReportJsonDocument,
   type SessionStateLike,
-} from '@probefn/session-reporter';
+} from '../session-reporter/index.js';
 import {
   ArtifactStore,
   countRedactedPlaceholders,
   filterSensitiveExportData,
   redactSensitiveData,
-} from '@probefn/storage';
+} from '../storage/index.js';
 
 export interface ReportServiceOptions {
   repoRoot: string;

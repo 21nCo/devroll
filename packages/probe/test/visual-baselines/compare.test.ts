@@ -1,18 +1,18 @@
-import { createFixtureRepository } from '../../../test/repository.js';
+import { createFixtureRepository } from '../repository.js';
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { beforeAll, describe, expect, it } from 'vitest';
 
-import { BrowserRunner, captureLayoutMetadata, captureStylesMetadata } from '@probefn/browser-runner';
-import type { DeterministicSettings } from '@probefn/contracts/config';
-import { isProbefnError } from '@probefn/contracts/errors';
-import { captureEventDeltaBaseline, createCheckpoint, diffEventDeltaSummary, SessionManager } from '@probefn/core';
-import { DevServerManager } from '@probefn/dev-server';
-import { ArtifactStore } from '@probefn/storage';
+import { BrowserRunner, captureLayoutMetadata, captureStylesMetadata } from '../../src/browser-runner/index.js';
+import type { DeterministicSettings } from '../../src/contracts/config.js';
+import { isProbefnError } from '../../src/contracts/errors.js';
+import { captureEventDeltaBaseline, createCheckpoint, diffEventDeltaSummary, SessionManager } from '../../src/core/index.js';
+import { DevServerManager } from '../../src/dev-server/index.js';
+import { ArtifactStore } from '../../src/storage/index.js';
 
-import { compareBaseline, recordBaseline } from '../src/index.js';
+import { compareBaseline, recordBaseline } from '../../src/visual-baselines/index.js';
 
 const projectRoot = await createFixtureRepository();
 

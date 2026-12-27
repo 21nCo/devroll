@@ -1,3 +1,3 @@
-export { sha256 } from "../../../core/src/canonical.ts";
-export { isolatedGitEnvironment } from "../../../core/src/git-environment.ts";
-export { redactRetainedLog, redactText } from "../../../core/src/redaction.ts";
+export { sha256 } from "../../../src/core/canonical.js";
+export { isolatedGitEnvironment } from "../../../src/core/git-environment.js";
+export { redactRetainedLog, redactText } from "../../../src/core/redaction.js";

@@ -1,15 +1,13 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 
-vi.mock("@devfn/proxy", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@devfn/proxy")>();
+vi.mock("../../src/proxy/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/proxy/index.js")>();
   return {
     ...actual,
     CaddyProxyController: class extends actual.CaddyProxyController {
@@ -21,11 +19,11 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
   };
 });
 
-import { validateDevFnConfig } from "@devfn/config";
-import { requestedProxySettings, FilePortRegistry } from "@devfn/ports";
-import { gatedLauncherStatus, processBirthSignature, processExists, ProcessError, ProcessSupervisor } from "@devfn/processes";
-import { DevFnOrchestrator, readReceipt, recoverOrphanedProxyRoutes, resolveInstanceIdentity } from "../src/index.js";
-import { writeReceipt } from "../src/runtime.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
+import { requestedProxySettings, FilePortRegistry } from "../../src/ports/index.js";
+import { gatedLauncherStatus, processBirthSignature, processExists, ProcessError, ProcessSupervisor } from "../../src/processes/index.js";
+import { DevFnOrchestrator, readReceipt, recoverOrphanedProxyRoutes, resolveInstanceIdentity } from "../../src/core/index.js";
+import { writeReceipt } from "../../src/core/runtime.js";
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -73,15 +71,7 @@ async function withLifecycle(prefix: string, action: (fixture: { root: string; s
   }
 }
 
-/** The installed @devfn/processes entry, which the spawned helper CLIs load directly. */
-const PROCESSES_ENTRY = pathToFileURL(path.join(installedPackageDir("@devfn/processes"), "dist", "index.js")).href;
-
-/** Find a dependency's directory the way Node would look it up from this test. */
-function installedPackageDir(name: string): string {
-  const packageDir = createRequire(import.meta.url).resolve.paths(name)?.map((base) => path.join(base, name)).find((candidate) => existsSync(path.join(candidate, "package.json")));
-  if (!packageDir) throw new Error(`${name} is not installed.`);
-  return packageDir;
-}
+const PROCESSES_ENTRY = new URL("../../dist/processes/index.js", import.meta.url).href;
 
 /** Start a gated launch from a CLI process that dies once the launch runs, as an interrupted devfn up would. */
 async function launchFromDyingCli(root: string): Promise<{ pid: number; birthSignature?: string }> {

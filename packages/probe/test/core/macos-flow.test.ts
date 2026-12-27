@@ -4,12 +4,12 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { isProbefnError, type ErrorCode } from '@probefn/contracts/errors';
-import { isMacosFlow, parseMacosFlow, type MacosFlow } from '@probefn/contracts/flow';
-import { ArtifactStore } from '@probefn/storage';
+import { isProbefnError, type ErrorCode } from '../../src/contracts/errors.js';
+import { isMacosFlow, parseMacosFlow, type MacosFlow } from '../../src/contracts/flow.js';
+import { ArtifactStore } from '../../src/storage/index.js';
 
-import { runMacosFlow, type MacosFlowResult } from '../src/macos-flow.js';
-import { createFixtureRepository } from '../../../test/repository.js';
+import { runMacosFlow, type MacosFlowResult } from '../../src/core/macos-flow.js';
+import { createFixtureRepository } from '../repository.js';
 
 const projectRoot = await createFixtureRepository();
 const helperScript = fileURLToPath(new URL('./fixtures/fake-macos-helper.mjs', import.meta.url));

@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { chromium, firefox, webkit } from 'playwright';
 
-import type { BrowserEngine, DeterministicSettings } from '@probefn/contracts/config';
-import { createProbefnError, isProbefnError } from '@probefn/contracts/errors';
-import { ArtifactStore, assertArtifactIdentifier } from '@probefn/storage';
+import type { BrowserEngine, DeterministicSettings } from '../contracts/config.js';
+import { createProbefnError, isProbefnError } from '../contracts/errors.js';
+import { ArtifactStore, assertArtifactIdentifier } from '../storage/index.js';
 
 import { attachBrowserEventCapture, type BrowserEventCapture } from './event-capture.js';
 import { startTracing, stopTracing, TraceFinalizationError } from './trace.js';

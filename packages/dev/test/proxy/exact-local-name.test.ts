@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 
-import { CaddyProxyController, renderCaddyfile, type ProxyRoute } from "../src/index.js";
+import { CaddyProxyController, renderCaddyfile, type ProxyRoute } from "../../src/proxy/index.js";
 
 const holder = path.join(tmpdir(), "devfn-exact-name-holder");
 const route = (instanceId: string, hostname: string, extra: Partial<ProxyRoute> = {}): ProxyRoute => ({ id: `${instanceId}:app`, instanceId, hostname,

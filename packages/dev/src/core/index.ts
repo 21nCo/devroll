@@ -1,10 +1,10 @@
 export { DEFAULT_RUNTIME, domainAliases, isNamedRuntime, registeredRouteHostnames, resolveInstanceIdentity, selectRuntime } from "./identity.js";
-export { registerDomain, unregisterDomain, readRegisteredDomains, verifyLocalDns, type RegisteredDomain } from "@devfn/proxy";
-export { oauthRelayStatus, startOAuthRelay, stopOAuthRelay, type OAuthRelayStatus } from "@devfn/proxy/oauth-relay";
+export { registerDomain, unregisterDomain, readRegisteredDomains, verifyLocalDns, type RegisteredDomain } from "../proxy/index.js";
+export { oauthRelayStatus, startOAuthRelay, stopOAuthRelay, type OAuthRelayStatus } from "../proxy/oauth-relay/index.js";
 export { DevFnOrchestrator, hasRecordedProcessOwner, recoverOrphanedProxyRoutes, resolveAllocationUrls, selectOwnershipListeners, verifyOwnedLoopbackListeners, withLocalNames } from "./orchestrator.js";
 export { createPlan } from "./planner.js";
 export { lifecycleOwnerMayRun, planPublicUrls, withdrawLifecycleTunnel, type TunnelOverrides } from "./tunnel.js";
-export { ephemeralOriginDomain, readTunnelBindings, recoverTunnel, registerTunnelBinding, resolveTunnelBinding, tunnelCapabilities, tunnelStatus, unregisterTunnelBinding, type TunnelBinding, type TunnelBindingInput, type TunnelCapabilities } from "@devfn/proxy/tunnel";
+export { ephemeralOriginDomain, readTunnelBindings, recoverTunnel, registerTunnelBinding, resolveTunnelBinding, tunnelCapabilities, tunnelStatus, unregisterTunnelBinding, type TunnelBinding, type TunnelBindingInput, type TunnelCapabilities } from "../proxy/tunnel/index.js";
 export { localRouteHostname, resolveEndpointTemplates, resolveLocalHostname, type EndpointResolution, type EndpointResolutionInput, type ResolvedNodeStartup } from "./endpoints.js";
 export { planResources, type PlannedResource, type ResourcePlan, type ResourcePlanInput, type ResourceValue, type ResourceValueSource, type UnreachableResourceValue } from "./resources.js";
 export { listRuntimeReceipts, readReceipt, receiptPath, runtimeDirectory, runtimeOutputPath, writeEnvironmentOutputs, writeReceipt, type RuntimeSummary } from "./runtime.js";

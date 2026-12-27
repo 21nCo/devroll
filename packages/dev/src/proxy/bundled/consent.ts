@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 
-import { defaultStateDir, effectiveProxySettings, FORWARD_TARGET_PORT, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, probeForward, requestedProxySettings, withFileLock, type ProxySettings } from "@devfn/ports";
+import { defaultStateDir, effectiveProxySettings, FORWARD_TARGET_PORT, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, probeForward, requestedProxySettings, withFileLock, type ProxySettings } from "../../ports/index.js";
 
 import { describeProtocolMismatch, unsupportedProxy } from "./compat.js";
 import { privilegedPlan, renderInstallScript } from "./forward-443.js";

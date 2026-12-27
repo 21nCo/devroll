@@ -12,8 +12,8 @@ import {
   PANEL_VALIDATION_CODES, panelPolicySchema, parsePanelPolicy, prepareReview, SYMBOL_LINE_CHARACTER_LIMIT, validatePanelPolicy, validateReport,
   type CodeReferencesGitOptions,
   type ArtifactStore, type CodeReferenceMap, type ContextManifest, type ContextRequest, type PanelPolicy, type ReviewReport, type SymbolKind, type SymbolLanguage,
-} from "../src/index.js";
-import { GitOutputLimitError, runGit, type GitRunOptions } from "../src/panel/git.js";
+} from "../../src/core/index.js";
+import { GitOutputLimitError, runGit, type GitRunOptions } from "../../src/core/panel/git.js";
 
 const LIMITS: ContextManifest["limits"] = { maxSources: 10, maxBytes: 2_000_000, maxDepth: 4 };
 const roots: string[] = [];

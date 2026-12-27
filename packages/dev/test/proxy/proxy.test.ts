@@ -3,9 +3,9 @@ import { access, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } fro
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { requestedProxySettings, parsePersistedProxyRoutes, withFileLock } from "@devfn/ports";
-import { processBirthSignature } from "@devfn/processes";
-import { CaddyProxyController, proxyOwnerStatus, renderCaddyfile, UPSTREAM_DIAL_RETRY, UPSTREAM_MAX_CONNECTIONS, type ProxyRoute } from "../src/index.js";
+import { requestedProxySettings, parsePersistedProxyRoutes, withFileLock } from "../../src/ports/index.js";
+import { processBirthSignature } from "../../src/processes/index.js";
+import { CaddyProxyController, proxyOwnerStatus, renderCaddyfile, UPSTREAM_DIAL_RETRY, UPSTREAM_MAX_CONNECTIONS, type ProxyRoute } from "../../src/proxy/index.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 

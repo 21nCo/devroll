@@ -5,8 +5,8 @@ import { RunQuota, safeDirectory, safeFile } from './run-quota.js';
 import { open, rename, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 
-import { createProbefnError } from '@probefn/contracts/errors';
-import type { CheckpointManifest, RunManifest } from '@probefn/contracts/manifests';
+import { createProbefnError } from '../contracts/errors.js';
+import type { CheckpointManifest, RunManifest } from '../contracts/manifests.js';
 import { ArtifactCapTracker, DEFAULT_STORAGE_CAPS, type StorageCaps } from './caps.js';
 import { NdjsonEventSink, type EventSinkOptions } from './event-sink.js';
 import { assertArtifactIdentifier, assertRepositoryRelativePath, writeAtomicFile } from './manifest-writer.js';

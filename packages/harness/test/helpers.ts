@@ -1,4 +1,4 @@
-import { processExists } from "@devfn/processes";
+import { processExists } from "@devroll/dev/processes";
 import { afterEach } from "vitest";
 
 import { createAgentSession, type AgentAdapter, type AgentKind, type AgentSession, type CreateAgentSessionOptions } from "../src/index.js";

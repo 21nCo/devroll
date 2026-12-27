@@ -1,30 +1,20 @@
 import { execFile, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { pathToFileURL } from "node:url";
-import { checkReadinessNow, gatedLauncherStatus, processBirthSignature, runGatedCommand } from "@devfn/processes";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { checkReadinessNow, gatedLauncherStatus, processBirthSignature, runGatedCommand } from "../../src/processes/index.js";
 import { afterEach, describe, expect, it } from "vitest";
-import { ComposeController, composeProjectName, type ComposeLaunch, createComposeEnvironment, createComposeReadinessEnvironment, effectiveComposeServiceNetworks, fingerprintComposeSource, renderComposeOverride, type ManagedComposeService } from "../src/index.js";
-import { assertComposeSourceGraphBounded } from "../src/source-files.js";
+import { ComposeController, composeProjectName, type ComposeLaunch, createComposeEnvironment, createComposeReadinessEnvironment, effectiveComposeServiceNetworks, fingerprintComposeSource, renderComposeOverride, type ManagedComposeService } from "../../src/compose/index.js";
+import { assertComposeSourceGraphBounded } from "../../src/compose/source-files.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 
 // Removed after each test, whether it passes, fails or times out.
 const tempDir = temporaryDirectories(afterEach);
 
 const execFileAsync = promisify(execFile);
-/** The installed @devfn/processes build, which the spawned helper processes load directly. */
-const PROCESSES_DIST = installedPackageDist("@devfn/processes");
-
-/** Find a dependency's build directory the way Node would look it up from this test. */
-function installedPackageDist(name: string): string {
-  const packageDir = createRequire(import.meta.url).resolve.paths(name)?.map((base) => path.join(base, name)).find((candidate) => existsSync(path.join(candidate, "package.json")));
-  if (!packageDir) throw new Error(`${name} is not installed.`);
-  return path.join(packageDir, "dist");
-}
+const PROCESSES_DIST = fileURLToPath(new URL("../../dist/processes/", import.meta.url));
 const MOCK_COMPOSE_HASH = "a".repeat(64);
 // No such process or group exists, so it never signals anything real.
 const ABSENT_LAUNCHER = { pid: 2_147_483_646 };

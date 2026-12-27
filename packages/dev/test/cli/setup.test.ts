@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
-import { runCli } from "../src/index.js";
+import { runCli } from "../../src/cli/index.js";
 
 const tempDir = temporaryDirectories(afterEach);
 

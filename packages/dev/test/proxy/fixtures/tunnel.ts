@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { compareNames, ephemeralOriginDomain, type CloudflareTunnelBinding, type NgrokTunnelBinding, type PublicOrigin, type TunnelBinding, type TunnelProvider } from "../../src/tunnel/index.js";
+import { compareNames, ephemeralOriginDomain, type CloudflareTunnelBinding, type NgrokTunnelBinding, type PublicOrigin, type TunnelBinding, type TunnelProvider } from "../../../src/proxy/tunnel/index.js";
 
 /**
  * A connector stand-in: answers GET /ready on its metrics port until stopped,

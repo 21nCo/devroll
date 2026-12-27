@@ -2,8 +2,8 @@ import path from 'node:path';
 
 import type { BrowserContext } from 'playwright';
 
-import { createProbefnError, isProbefnError, ProbefnError } from '@probefn/contracts/errors';
-import type { ArtifactStore } from '@probefn/storage';
+import { createProbefnError, isProbefnError, ProbefnError } from '../contracts/errors.js';
+import type { ArtifactStore } from '../storage/index.js';
 
 /** Preserves admitted artifacts and exact scratch ownership when finalization fails. */
 export class TraceFinalizationError extends ProbefnError {

@@ -4,10 +4,10 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FilePortRegistry, isPortAvailable } from "@devfn/ports";
-import { processBirthSignature, processExists, validateDevFnConfig } from "@devfn/config";
-import { DevFnOrchestrator, readReceipt, resolveInstanceIdentity, writeReceipt } from "@devfn/core";
-import { runCli } from "../src/index.js";
+import { FilePortRegistry, isPortAvailable } from "../../src/ports/index.js";
+import { processBirthSignature, processExists, validateDevFnConfig } from "../../src/config/index.js";
+import { DevFnOrchestrator, readReceipt, resolveInstanceIdentity, writeReceipt } from "../../src/core/index.js";
+import { runCli } from "../../src/cli/index.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 
 // Removed after each test, whether it passes, fails or times out.
@@ -49,8 +49,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...actual, constants, lstat, open, default: { ...actual, constants, lstat, open } };
 });
 
-vi.mock("@devfn/config", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@devfn/config")>();
+vi.mock("../../src/config/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/config/index.js")>();
   const resolveContainedPath: typeof actual.resolveContainedPath = async (...args) => {
     const resolved = await actual.resolveContainedPath(...args);
     await fsHook.fire("resolveContainedPath", resolved);
@@ -112,7 +112,7 @@ interface CliResult { error?: { message: string }; state?: string; invocationId?
 describe("devfn CLI", () => {
   it("prints its package version for --version", async () => {
     let output = "";
-    const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+    const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
     expect(await runCli(["--version"], { stdout: (text) => { output += text; }, stderr: () => undefined })).toBe(0);
     expect(output).toBe(`${manifest.version}\n`);
     let json = "";

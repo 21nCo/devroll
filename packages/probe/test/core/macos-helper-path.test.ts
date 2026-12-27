@@ -2,9 +2,9 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { isProbefnError } from '@probefn/contracts/errors';
+import { isProbefnError } from '../../src/contracts/errors.js';
 
-import { resolveMacosHelperPath } from '../src/macos-helper-path.js';
+import { resolveMacosHelperPath } from '../../src/core/macos-helper-path.js';
 
 const root = path.resolve('/test-package');
 const present = () => true;
@@ -17,19 +17,14 @@ describe('resolveMacosHelperPath', () => {
       .toBe(path.join(root, 'macos-helper', 'x64', 'probefn-macos-helper'));
   });
 
-  it('falls back from the package root to probefn/bare when running from the source tree', () => {
-    const seen: string[] = [];
-    const found = resolveMacosHelperPath({
-      arch: 'arm64', platform: 'darwin', override: '',
-      fileExists: file => { seen.push(file); return file.includes(`${path.sep}bare${path.sep}`); },
-    });
-    expect(found).toBe(path.resolve(import.meta.dirname, '..', '..', '..', 'bare', 'macos-helper', 'arm64', 'probefn-macos-helper'));
-    expect(seen).toHaveLength(2);
+  it('resolves the staged helper from the package root when running from source', () => {
+    const found = resolveMacosHelperPath({ arch: 'arm64', platform: 'darwin', override: '', fileExists: present });
+    expect(found).toBe(path.join(path.resolve(import.meta.dirname, '../..'), 'macos-helper', 'arm64', 'probefn-macos-helper'));
   });
 
   it('keeps an installed or bundled package inside its own directory', () => {
     const seen: string[] = [];
-    const installed = path.resolve('/test-project/node_modules/probefn');
+    const installed = path.resolve('/test-project/node_modules/@devroll/probe');
     expect(() => resolveMacosHelperPath({
       moduleRoot: installed, arch: 'arm64', platform: 'darwin', override: '',
       fileExists: file => { seen.push(file); return false; },

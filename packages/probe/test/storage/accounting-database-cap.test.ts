@@ -7,8 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { RunQuota } from '../src/run-quota.js';
-import { ArtifactStore } from '../src/artifact-store.js';
+import { RunQuota } from '../../src/storage/run-quota.js';
+import { ArtifactStore } from '../../src/storage/artifact-store.js';
 
 describe('accounting database pager cap', () => {
   it('bounds real database growth, rolls back FULL, and persists the minimum across reopen', async () => {
@@ -48,7 +48,7 @@ describe('accounting database pager cap', () => {
     const root=await mkdtemp(path.join(os.tmpdir(),'probefn-accounting-process-'));
     try {
       await new RunQuota(root,'.artifacts',1024,65536).transaction('seed','.artifacts/unused',async()=>undefined);
-      const source=fileURLToPath(new URL('../src/run-quota.ts',import.meta.url));
+      const source=fileURLToPath(new URL('../../src/storage/run-quota.ts',import.meta.url));
       const worker=path.join(root,'worker.ts');
       await writeFile(worker, `import {RunQuota} from ${JSON.stringify(source)};
 const quota=new RunQuota(${JSON.stringify(root)},'.artifacts',1024,Number(process.argv[3]));

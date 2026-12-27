@@ -4,13 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { validateDevFnConfig } from "@devfn/config";
-import { allocateEphemeralPort } from "@devfn/ports";
-import { ProcessSupervisor } from "@devfn/processes";
-import { proxyListenerPorts, proxyOwnerStatus } from "@devfn/proxy";
+import { validateDevFnConfig } from "../../src/config/index.js";
+import { allocateEphemeralPort } from "../../src/ports/index.js";
+import { ProcessSupervisor } from "../../src/processes/index.js";
+import { proxyListenerPorts, proxyOwnerStatus } from "../../src/proxy/index.js";
 import { describe, expect, it } from "vitest";
 
-import { DevFnOrchestrator, readReceipt, resolveInstanceIdentity, resolveLocalHostname, writeReceipt } from "../src/index.js";
+import { DevFnOrchestrator, readReceipt, resolveInstanceIdentity, resolveLocalHostname, writeReceipt } from "../../src/core/index.js";
 
 const restorePath = (value: string | undefined) => { if (value === undefined) delete process.env.PATH; else process.env.PATH = value; };
 const execFileAsync = promisify(execFile);

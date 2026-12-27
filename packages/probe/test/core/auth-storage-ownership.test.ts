@@ -2,8 +2,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { expect, it } from 'vitest';
-import { ArtifactStore, SessionOwnership } from '@probefn/storage';
-import { AuthProfileStore } from '../src/auth-profiles.js';
+import { ArtifactStore, SessionOwnership } from '../../src/storage/index.js';
+import { AuthProfileStore } from '../../src/core/auth-profiles.js';
 
 it('fences both auth-session imports and writes while preserving explicit owner access', async () => {
   const repoRoot = await mkdtemp(path.join(os.tmpdir(), 'probe-auth-writer-'));

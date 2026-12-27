@@ -5,8 +5,8 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { isolatedGitEnvironment } from "@superfunctions/reviewfn-core";
-import { GitSourceControlAdapter } from "../src/index.js";
+import { isolatedGitEnvironment } from "../../src/core/index.js";
+import { GitSourceControlAdapter } from "../../src/github/index.js";
 
 it("captures a diff larger than the old 50 MiB subprocess buffer", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "reviewfn-large-diff-"));

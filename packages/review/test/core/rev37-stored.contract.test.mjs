@@ -4,16 +4,16 @@ import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import { test } from "node:test";
 
-import { sha256 } from "../src/canonical.ts";
-import { verifyLiveGateReceipt } from "../src/panel/gate-proof.ts";
+import { sha256 } from "../../src/core/canonical.js";
+import { verifyLiveGateReceipt } from "../../src/core/panel/gate-proof.js";
 import { completedGateReceipt, memoryArtifactStore, memoryGateProofFixture } from "./fixtures/rev37-gate-proof.mjs";
 
 register("./fixtures/rev37-source-loader.mjs", import.meta.url);
-const { DEFAULT_POLICY } = await import("../src/defaults.ts");
-const { verifyAndDeriveGateReceipt } = await import("../src/panel/gate-receipt.ts");
-const { replayPanelGates } = await import("../src/panel/gate-replay.ts");
-const { runPanelGates } = await import("../src/panel/gate-runner.ts");
-const { classifyExitCodeGateResult } = await import("../src/panel/gates.ts");
+const { DEFAULT_POLICY } = await import("../../src/core/defaults.js");
+const { verifyAndDeriveGateReceipt } = await import("../../src/core/panel/gate-receipt.js");
+const { replayPanelGates } = await import("../../src/core/panel/gate-replay.js");
+const { runPanelGates } = await import("../../src/core/panel/gate-runner.js");
+const { classifyExitCodeGateResult } = await import("../../src/core/panel/gates.js");
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/rev37-exit-gates.json", import.meta.url), "utf8"));
 const [types, contracts, audit] = fixture.gates;

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Read-only diagnostic for "a direct connection to the forward-443 target port hangs" (DevFn, macOS).
 # It changes no pf rule, loads or reloads nothing, and edits no file. Run it as root, yourself:
-#   sudo sh devfn/cli/scripts/diagnose-forward-443.sh [port]   (default 8445, the forward target; pass 8443 for a forward installed by an earlier release)
+#   sudo sh packages/dev/scripts/cli/diagnose-forward-443.sh [port]   (default 8445, the forward target; pass 8443 for a forward installed by an earlier release)
 # It needs a listener on the port (a running DevFn preview, or `nc -l 127.0.0.1 <port>` in another terminal).
 # Paste the whole output into the follow-up issue.
 set -u

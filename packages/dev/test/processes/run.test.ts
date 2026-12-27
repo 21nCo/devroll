@@ -6,21 +6,19 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { processExists } from "@devfn/config";
+import { processExists } from "../../src/config/index.js";
 
-import type { runGatedCommand as GatedRunner } from "../src/gated.js";
-import type { ProcessSupervisor as Supervisor } from "../src/supervisor.js";
+import type { runGatedCommand as GatedRunner } from "../../src/processes/gated.js";
+import type { ProcessSupervisor as Supervisor } from "../../src/processes/supervisor.js";
 import { guardDirectory } from "../../test-support/leak-guard.mjs";
 
-const packageDir = fileURLToPath(new URL("..", import.meta.url));
+const packageDir = fileURLToPath(new URL("../..", import.meta.url));
 const exists = async (file: string) => await stat(file).then(() => true, () => false);
 // A zombie (an exited process its parent, or a container PID 1, never reaped) counts as gone.
 const alive = (pid: number) => processExists(pid);
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// A run launches the compiled wrapper next to the supervisor, which the
-// package's own build may not provide yet, so its sources are transpiled
-// next to each other, where @devfn/config still resolves.
+// Transpile the process driver and its sibling configuration modules for the child.
 let dir: string;
 let ProcessSupervisor: typeof Supervisor;
 let runGatedCommand: typeof GatedRunner;
@@ -30,13 +28,17 @@ beforeAll(async () => {
   // Outside the temp folder, so the leak guard is told to watch it.
   guardDirectory(dir);
   await writeFile(path.join(dir, "package.json"), '{ "type": "module" }');
-  for (const name of await readdir(path.join(packageDir, "src"))) {
-    const source = await readFile(path.join(packageDir, "src", name), "utf8");
-    const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
-    await writeFile(path.join(dir, name.replace(/\.ts$/, ".js")), outputText);
+  for (const module of ["processes", "config"]) {
+    await mkdir(path.join(dir, module));
+    for (const name of await readdir(path.join(packageDir, "src", module))) {
+      if (!name.endsWith(".ts")) continue;
+      const source = await readFile(path.join(packageDir, "src", module, name), "utf8");
+      const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
+      await writeFile(path.join(dir, module, name.replace(/\.ts$/, ".js")), outputText);
+    }
   }
-  ({ ProcessSupervisor } = await import(/* @vite-ignore */ pathToFileURL(path.join(dir, "supervisor.js")).href) as { ProcessSupervisor: typeof Supervisor });
-  ({ runGatedCommand } = await import(/* @vite-ignore */ pathToFileURL(path.join(dir, "gated.js")).href) as { runGatedCommand: typeof GatedRunner });
+  ({ ProcessSupervisor } = await import(/* @vite-ignore */ pathToFileURL(path.join(dir, "processes", "supervisor.js")).href) as { ProcessSupervisor: typeof Supervisor });
+  ({ runGatedCommand } = await import(/* @vite-ignore */ pathToFileURL(path.join(dir, "processes", "gated.js")).href) as { runGatedCommand: typeof GatedRunner });
 });
 afterAll(async () => { await rm(dir, { recursive: true, force: true }); });
 

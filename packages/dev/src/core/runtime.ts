@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chmod, link, lstat, mkdir, open, readdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { resolveContainedPath, type DevFnConfig, type EnvironmentOutput } from "@devfn/config";
+import { resolveContainedPath, type DevFnConfig, type EnvironmentOutput } from "../config/index.js";
 import { DEFAULT_RUNTIME, isNamedRuntime, resolveInstanceIdentity } from "./identity.js";
 import { DevFnError, type LifecycleReceipt } from "./types.js";
 

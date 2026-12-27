@@ -1,7 +1,7 @@
 import path from "node:path";
-import { DEFAULT_POLICY } from "../../../core/src/defaults.ts";
-import { memoryArtifactStore } from "../../../core/test/fixtures/rev37-gate-proof.mjs";
-import { added } from "../../../core/test/fixtures/rev37-gates.mjs";
+import { DEFAULT_POLICY } from "../../../src/core/defaults.js";
+import { memoryArtifactStore } from "../../core/fixtures/rev37-gate-proof.mjs";
+import { added } from "../../core/fixtures/rev37-gates.mjs";
 
 const reviewedBlob = "a".repeat(40);
 const image = `sha256:${"a".repeat(64)}`;

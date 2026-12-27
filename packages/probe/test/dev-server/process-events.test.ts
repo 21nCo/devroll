@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createLineProcessor } from '../src/process-events.js';
+import { createLineProcessor } from '../../src/dev-server/process-events.js';
 
 describe('process output ownership', () => {
   it('drains concurrent pushes in order, including UTF-8 split across chunks', async () => {

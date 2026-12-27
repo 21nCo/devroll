@@ -3,10 +3,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { chromium } from 'playwright';
-import { ArtifactStore } from '@probefn/storage';
-import { SessionManager, AuthProfileStore } from '../src/index.js';
-import { BrowserRunner } from '@probefn/browser-runner';
-import { DevServerManager } from '@probefn/dev-server';
+import { ArtifactStore } from '../../src/storage/index.js';
+import { SessionManager, AuthProfileStore } from '../../src/core/index.js';
+import { BrowserRunner } from '../../src/browser-runner/index.js';
+import { DevServerManager } from '../../src/dev-server/index.js';
 
 const deterministic = { enabled: true, viewport: { width: 800, height: 600 }, locale: 'en-US', timezone: 'UTC',
   colorScheme: 'light' as const, reducedMotion: 'reduce' as const, animationPolicy: 'freeze' as const, networkIdleMs: 10 };

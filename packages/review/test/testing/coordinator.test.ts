@@ -1,7 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, ReviewCoordinator, assembleReviewReport, harnessAuthDiagnostics, normalizeHarnessOutput, normalizeReviewOutput, prepareReview, validateLensPayload, validateReport, type ContextManifest, type HarnessOutput } from "@superfunctions/reviewfn-core";
-import { FakeContextAdapter, FakeExecutionAdapter, FakeHarnessAdapter, FakePublisher, FakeSourceControlAdapter, MemoryArtifactStore } from "../src/index.js";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, ReviewCoordinator, assembleReviewReport, harnessAuthDiagnostics, normalizeHarnessOutput, normalizeReviewOutput, prepareReview, validateLensPayload, validateReport, type ContextManifest, type HarnessOutput } from "../../src/core/index.js";
+import { FakeContextAdapter, FakeExecutionAdapter, FakeHarnessAdapter, FakePublisher, FakeSourceControlAdapter, MemoryArtifactStore } from "../../src/testing/index.js";
 
 const manifest = { version: 1 as const, sources: [{ id: "issue:1", type: "issue" as const, retrievedAt: "2026-01-01T00:00:00.000Z", digest: "d".repeat(64), status: "available" as const, content: "must return value" }], selection: { candidates: ["ISS-1"], selected: ["issue:1"], rule: "explicit" }, limits: { maxSources: 10, maxBytes: 1000, maxDepth: 2 }, incompleteReasons: [] };
 const output: HarnessOutput = {

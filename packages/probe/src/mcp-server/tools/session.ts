@@ -1,8 +1,8 @@
 import { strictObjectSchema } from '../schema.js';
 import { z } from 'zod';
-import { MAX_ARTIFACT_IDENTIFIER_LENGTH } from '@probefn/storage';
+import { MAX_ARTIFACT_IDENTIFIER_LENGTH } from '../../storage/index.js';
 
-import type { JsonObject } from '@probefn/contracts';
+import type { JsonObject } from '../../contracts/index.js';
 
 import {
   defineTool,

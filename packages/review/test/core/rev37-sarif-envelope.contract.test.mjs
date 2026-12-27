@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { readSarifEnvelope, SARIF_ALTERNATIVES, SARIF_DEFINITIONS, SARIF_LIMITS } from "../src/panel/sarif/read.ts";
+import { readSarifEnvelope, SARIF_ALTERNATIVES, SARIF_DEFINITIONS, SARIF_LIMITS } from "../../src/core/panel/sarif/read.js";
 
 const bytes = readFileSync(new URL("./fixtures/rev37-sarif.json", import.meta.url));
 const text = bytes.toString("utf8");

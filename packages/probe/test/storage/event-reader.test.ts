@@ -1,12 +1,12 @@
-import { createRunManifest, type DeterministicSettings } from '@probefn/contracts';
-import { buildReportJson } from '../../session-reporter/src/report-json.js';
+import { createRunManifest, type DeterministicSettings } from '../../src/contracts/index.js';
+import { buildReportJson } from '../../src/session-reporter/report-json.js';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { ArtifactCapTracker, ArtifactStore, NdjsonEventSink, readEventSinkFamily } from '../src/index.js';
-import { captureEventDeltaBaseline } from '@probefn/core';
-import { ProbefnRuntime } from '../../mcp-server/src/server.js';
+import { ArtifactCapTracker, ArtifactStore, NdjsonEventSink, readEventSinkFamily } from '../../src/storage/index.js';
+import { captureEventDeltaBaseline } from '../../src/core/index.js';
+import { ProbefnRuntime } from '../../src/mcp-server/server.js';
 
 it('reads every rolled event through storage, deltas and MCP in numeric order', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'probe-rollover-'));

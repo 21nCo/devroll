@@ -1,8 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 
-import type { ErrorCode } from '@probefn/contracts/errors';
-import { createProbefnError } from '@probefn/contracts/errors';
-import type { JsonObject } from '@probefn/contracts/envelopes';
+import type { ErrorCode } from '../contracts/errors.js';
+import { createProbefnError } from '../contracts/errors.js';
+import type { JsonObject } from '../contracts/envelopes.js';
 
 /** Helper protocol version this client speaks (macos-helper/PROTOCOL.md). */
 export const MACOS_HELPER_PROTOCOL_VERSION = 1;

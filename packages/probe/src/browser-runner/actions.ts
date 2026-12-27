@@ -1,8 +1,8 @@
 import type { Locator, Page } from 'playwright';
 
-import { createProbefnError } from '@probefn/contracts/errors';
-import type { EventDeltaBaseline, EventDeltaSummary } from '@probefn/core';
-import { captureEventDeltaBaseline, diffEventDeltaSummary } from '@probefn/core';
+import { createProbefnError } from '../contracts/errors.js';
+import type { EventDeltaBaseline, EventDeltaSummary } from '../core/index.js';
+import { captureEventDeltaBaseline, diffEventDeltaSummary } from '../core/index.js';
 
 import { settleAction, validateActionSettlement, type ActionSettlementOptions } from './action-settlement.js';
 import { confirmDomInteractable } from './confirmation.js';

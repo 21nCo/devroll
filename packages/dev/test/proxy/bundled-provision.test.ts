@@ -3,8 +3,8 @@ import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { caddyPinFor, caddyRoot, findCaddy, provisionCaddy, provisionedCaddyPath, recordMayBind } from "../src/bundled/provision.js";
-import { CaddyProxyController } from "../src/index.js";
+import { caddyPinFor, caddyRoot, findCaddy, provisionCaddy, provisionedCaddyPath, recordMayBind } from "../../src/proxy/bundled/provision.js";
+import { CaddyProxyController } from "../../src/proxy/index.js";
 import { tempDir } from "./attach-fixture.js";
 import { createHome, createReleaseServer, installSystemCaddy, RELEASE_PATH } from "./bundled-fixture.js";
 

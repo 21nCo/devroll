@@ -4,10 +4,10 @@ import { lookup } from "node:dns/promises";
 import path from "node:path";
 import tls from "node:tls";
 
-import { createPlan, domainAliases, resolveEndpointTemplates, resolveInstanceIdentity } from "@devfn/core";
-import { processIdentityStatus, validateDevFnConfig, type ProcessIdentityStatus } from "@devfn/config";
-import { proxyListenerPorts, PUBLIC_ORIGIN_HEADER, PUBLIC_ORIGIN_PORT } from "@devfn/proxy";
-import { CloudflareTunnelProvider, probePublicOrigin, readTunnelBindings, readTunnelState, type TunnelBinding } from "@devfn/proxy/tunnel";
+import { createPlan, domainAliases, resolveEndpointTemplates, resolveInstanceIdentity } from "../../core/index.js";
+import { processIdentityStatus, validateDevFnConfig, type ProcessIdentityStatus } from "../../config/index.js";
+import { proxyListenerPorts, PUBLIC_ORIGIN_HEADER, PUBLIC_ORIGIN_PORT } from "../../proxy/index.js";
+import { CloudflareTunnelProvider, probePublicOrigin, readTunnelBindings, readTunnelState, type TunnelBinding } from "../../proxy/tunnel/index.js";
 
 import { OAUTH_CALLBACK_PATH, type QualificationApproval } from "./approval.js";
 import { edgeRefused, failedWith, QUALIFICATION_PROJECT_ID, SHIPPED_ERRORS, type Answer, type LiveHost, type OwnedStatus, type ProviderReadBack, type PublicOutcome, type RecordedProcess } from "./live.js";
@@ -402,7 +402,7 @@ const registeredDomain = (approval: QualificationApproval | undefined): LiveDriv
 const googleOAuth = (approval: QualificationApproval | undefined): LiveDriver => async (context, host) => {
   const domain = approval!.domain!;
   const oauth = approval!.oauth!;
-  const primary = await host.repository(context.scenario.id, "oauth", oauthFixture(domain, oauth), { "oauth.mjs": oauthApp(import.meta.resolve("@devfn/proxy/oauth-relay")) });
+  const primary = await host.repository(context.scenario.id, "oauth", oauthFixture(domain, oauth), { "oauth.mjs": oauthApp(import.meta.resolve("../../proxy/oauth-relay/index.js")) });
   context.inventory.record("registered-domain", domain, context.scenario.id, { cwd: primary });
   await host.must(primary, ["domains", "register", domain, "--tls", "internal"]);
   context.inventory.record("oauth-relay", domain, context.scenario.id, { cwd: primary });

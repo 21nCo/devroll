@@ -1,7 +1,7 @@
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { createProbefnError, type CheckpointManifest, type RunManifest } from '@probefn/contracts';
+import { createProbefnError, type CheckpointManifest, type RunManifest } from '../contracts/index.js';
 
 import { analyzeAlignment } from './design/alignment.js';
 import { analyzeClippingFallback } from './design/clipping.js';

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { isVerifiedGateProof, verifyLiveGateReceipt } from "../src/panel/gate-proof.ts";
-import { redactText } from "../src/redaction.ts";
+import { isVerifiedGateProof, verifyLiveGateReceipt } from "../../src/core/panel/gate-proof.js";
+import { redactText } from "../../src/core/redaction.js";
 import { memoryGateProofFixture as fixture } from "./fixtures/rev37-gate-proof.mjs";
 
 test("only a completed exact execution with retained logs produces a live proof", async () => {

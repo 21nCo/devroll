@@ -4,20 +4,20 @@ import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import { test } from "node:test";
 
-import { sha256 } from "../src/canonical.ts";
+import { sha256 } from "../../src/core/canonical.js";
 import { completedGateReceipt, memoryArtifactStore } from "./fixtures/rev37-gate-proof.mjs";
 import { trusted as policyFixtures } from "./fixtures/rev37-gates.mjs";
 
 register("./fixtures/rev37-source-loader.mjs", import.meta.url);
-const { checkDisplayGateReceipt } = await import("../src/panel/gate-receipt.ts");
+const { checkDisplayGateReceipt } = await import("../../src/core/panel/gate-receipt.js");
 const {
   classifyExitCodeGateResult,
   gateCoverageReason,
   gateEvidenceId,
   gateReceiptId,
-} = await import("../src/panel/gates.ts");
-const { runPanelGates } = await import("../src/panel/gate-runner.ts");
-const { redactArgv, redactDisplayText } = await import("../src/redaction.ts");
+} = await import("../../src/core/panel/gates.js");
+const { runPanelGates } = await import("../../src/core/panel/gate-runner.js");
+const { redactArgv, redactDisplayText } = await import("../../src/core/redaction.js");
 
 const exitFixture = JSON.parse(
   readFileSync(new URL("./fixtures/rev37-exit-gates.json", import.meta.url), "utf8"),

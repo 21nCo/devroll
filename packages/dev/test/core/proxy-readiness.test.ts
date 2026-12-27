@@ -7,8 +7,8 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 
 const listeners = vi.hoisted(() => ({ accepting: true }));
-vi.mock("@devfn/proxy", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@devfn/proxy")>();
+vi.mock("../../src/proxy/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/proxy/index.js")>();
   return {
     ...actual,
     CaddyProxyController: class extends actual.CaddyProxyController {
@@ -26,13 +26,13 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
   };
 });
 
-import { validateDevFnConfig } from "@devfn/config";
-import { requestedProxySettings, allocateEphemeralPort, FilePortRegistry, isPortAvailable, withFileLock } from "@devfn/ports";
-import { ComposeController } from "@devfn/compose";
-import { ProcessSupervisor, processBirthSignature } from "@devfn/processes";
-import { CaddyProxyController } from "@devfn/proxy";
+import { validateDevFnConfig } from "../../src/config/index.js";
+import { requestedProxySettings, allocateEphemeralPort, FilePortRegistry, isPortAvailable, withFileLock } from "../../src/ports/index.js";
+import { ComposeController } from "../../src/compose/index.js";
+import { ProcessSupervisor, processBirthSignature } from "../../src/processes/index.js";
+import { CaddyProxyController } from "../../src/proxy/index.js";
 import { CADDY_STUB, SERVER, createProxyStub } from "./proxy-fixture.js";
-import { DevFnOrchestrator, readReceipt, recoverOrphanedProxyRoutes, resolveInstanceIdentity } from "../src/index.js";
+import { DevFnOrchestrator, readReceipt, recoverOrphanedProxyRoutes, resolveInstanceIdentity } from "../../src/core/index.js";
 import { closeListener, tryListen } from "../../test-support/proxy-test-listeners.mjs";
 
 const processConfig = (proxy: boolean) => validateDevFnConfig({ version: 1, project: { id: "fixture" }, ports: { app: {} },

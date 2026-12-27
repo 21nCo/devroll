@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 
-import { validateDevFnConfig } from "@devfn/config";
-import { scanListenerState } from "@devfn/ports";
-import { DevFnOrchestrator } from "../src/index.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
+import { scanListenerState } from "../../src/ports/index.js";
+import { DevFnOrchestrator } from "../../src/core/index.js";
 
 const SETTINGS = ["DEVFN_PROXY_ADMIN_PORT", "DEVFN_PROXY_HTTP_PORT", "DEVFN_PROXY_HTTPS_PORT"] as const;
 const original = Object.fromEntries(SETTINGS.map((key) => [key, process.env[key]]));

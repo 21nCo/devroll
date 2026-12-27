@@ -1,4 +1,4 @@
-import type { JsonValue, ProbefnEnvelope } from '@probefn/contracts';
+import type { JsonValue, ProbefnEnvelope } from '../../contracts/index.js';
 
 export function formatHumanError(envelope: ProbefnEnvelope<JsonValue>): string {
   if (envelope.ok) {

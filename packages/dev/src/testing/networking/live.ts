@@ -8,12 +8,12 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { defaultStateDir, matchesProcessIdentity, processBirthSignature } from "@devfn/config";
-import { resolveInstanceIdentity } from "@devfn/core";
-import { parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, type PersistedProxyRoute } from "@devfn/ports";
-import { proxyListenerPorts, PUBLIC_ORIGIN_HEADER, readRegisteredDomains, readSupervisorRecord } from "@devfn/proxy";
-import { readRelayService } from "@devfn/proxy/oauth-relay";
-import { caddyInternalRoot, CloudflareTunnelProvider, ngrokMarker, ownershipMarker, readTunnelBindings, readTunnelState, tunnelCapabilities, type TunnelBinding } from "@devfn/proxy/tunnel";
+import { defaultStateDir, matchesProcessIdentity, processBirthSignature } from "../../config/index.js";
+import { resolveInstanceIdentity } from "../../core/index.js";
+import { parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, type PersistedProxyRoute } from "../../ports/index.js";
+import { proxyListenerPorts, PUBLIC_ORIGIN_HEADER, readRegisteredDomains, readSupervisorRecord } from "../../proxy/index.js";
+import { readRelayService } from "../../proxy/oauth-relay/index.js";
+import { caddyInternalRoot, CloudflareTunnelProvider, ngrokMarker, ownershipMarker, readTunnelBindings, readTunnelState, tunnelCapabilities, type TunnelBinding } from "../../proxy/tunnel/index.js";
 
 import { byCodeUnit, ownerLabel } from "./matrix.js";
 import { cloudflareConnectors, loopbackListening } from "./prerequisites.js";

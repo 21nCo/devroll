@@ -4,7 +4,7 @@ import { access } from "node:fs/promises";
 import { lookup } from "node:dns/promises";
 import net from "node:net";
 
-import { PUBLIC_ORIGIN_PORT } from "@devfn/proxy";
+import { PUBLIC_ORIGIN_PORT } from "../../proxy/index.js";
 
 import type { QualificationApproval } from "./approval.js";
 import { byCodeUnit, type PrerequisiteId } from "./matrix.js";

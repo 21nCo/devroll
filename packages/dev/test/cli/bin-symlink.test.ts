@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 
 const run = promisify(execFile);
-const builtEntry = fileURLToPath(new URL("../dist/index.js", import.meta.url));
+const builtEntry = fileURLToPath(new URL("../../dist/cli/index.js", import.meta.url));
 
 // The test script builds first (turbo `test` depends on `build`), so dist exists.
 describe.skipIf(process.platform === "win32")("devfn bin entry point", () => {

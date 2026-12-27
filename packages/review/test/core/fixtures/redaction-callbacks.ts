@@ -1,4 +1,4 @@
-import { redactArgv, redactDisplayText } from "../../src/redaction.js";
+import { redactArgv, redactDisplayText } from "../../../src/core/redaction.js";
 
 export const messages: string[] = ["exit=1"].map(redactDisplayText);
 export const commands: string[][] = [["fixture-check"]].map(redactArgv);

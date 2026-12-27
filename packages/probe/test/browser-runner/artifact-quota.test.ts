@@ -3,9 +3,9 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
 import { expect, it } from 'vitest';
-import { ArtifactStore } from '@probefn/storage';
-import { startTracing, stopTracing } from '../src/trace.js';
-import { finalizePageVideo } from '../src/video.js';
+import { ArtifactStore } from '../../src/storage/index.js';
+import { startTracing, stopTracing } from '../../src/browser-runner/trace.js';
+import { finalizePageVideo } from '../../src/browser-runner/video.js';
 
 it.each([10, 1024 * 1024])('admits real screenshot, video and trace under one retained run cap (%s)', async cap => {
   const repoRoot = await mkdtemp(path.join(tmpdir(), 'probe-browser-quota-'));

@@ -3,11 +3,11 @@ import { register } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 
-import { verifyLiveGateReceipt } from "../../core/src/panel/gate-proof.ts";
+import { verifyLiveGateReceipt } from "../../src/core/panel/gate-proof.js";
 import { archiveDescriptor, createWarning, gateOutput, isolatedFixture, overlappingCredentialOutput, stdoutEnd } from "./fixtures/rev37-isolated.mjs";
 
 register("./fixtures/rev37-isolated-source-loader.mjs", import.meta.url);
-const { LocalIsolatedExecutionAdapter, TEST_IMAGE } = await import("../src/execution.ts");
+const { LocalIsolatedExecutionAdapter, TEST_IMAGE } = await import("../../src/cli/execution.js");
 
 test("binds the committed archive and literal argv despite Docker creation warnings", async () => {
   const { host, store, retained, request, calls, descriptors, fileWrites, cleaned, owned, archive, image } = isolatedFixture({ maxOutputBytes: 48, setup: { image: { stderr: "\uFFFD", invalidStderr: true } } });

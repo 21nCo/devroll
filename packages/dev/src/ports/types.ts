@@ -1,4 +1,4 @@
-import type { PortSpec } from "@devfn/config";
+import type { PortSpec } from "../config/index.js";
 
 export type AllocationState = "planned" | "active" | "stale" | "released" | "externally-occupied";
 

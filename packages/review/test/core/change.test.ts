@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_POLICY, ReviewFnError, parseChangeHunks, serializeChangeHunks, sha256, sinceRangeError, validateReport, verifyChangeDetail, type ArtifactStore, type ChangeHunks, type ContextManifest, type ReviewReport, type SourceControlAdapter } from "../src/index.js";
+import { DEFAULT_POLICY, ReviewFnError, parseChangeHunks, serializeChangeHunks, sha256, sinceRangeError, validateReport, verifyChangeDetail, type ArtifactStore, type ChangeHunks, type ContextManifest, type ReviewReport, type SourceControlAdapter } from "../../src/core/index.js";
 
 const BASE = "a".repeat(40);
 const HEAD = "b".repeat(40);

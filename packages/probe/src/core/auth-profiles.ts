@@ -4,8 +4,8 @@ import { access, chmod, lstat, mkdir, open, readdir, readFile, readlink, rename,
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { createProbefnError } from '@probefn/contracts/errors';
-import { ArtifactStore, assertArtifactIdentifier, assertRepositoryRelativePath } from '@probefn/storage';
+import { createProbefnError } from '../contracts/errors.js';
+import { ArtifactStore, assertArtifactIdentifier, assertRepositoryRelativePath } from '../storage/index.js';
 
 const PROFILE_PUBLISH_ATTEMPTS = 32;
 const PROFILE_IMPORT_CHUNK_BYTES = 64 * 1024;

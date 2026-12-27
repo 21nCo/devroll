@@ -1,8 +1,8 @@
-import type { DevFnConfig } from "@devfn/config";
-import type { ManagedComposeService } from "@devfn/compose";
-import type { PortAllocation } from "@devfn/ports";
-import type { ManagedProcess, OrphanedProcessGroup } from "@devfn/processes";
-import type { ProxyRoute } from "@devfn/proxy";
+import type { DevFnConfig } from "../config/index.js";
+import type { ManagedComposeService } from "../compose/index.js";
+import type { PortAllocation } from "../ports/index.js";
+import type { ManagedProcess, OrphanedProcessGroup } from "../processes/index.js";
+import type { ProxyRoute } from "../proxy/index.js";
 
 import type { ResourcePlan } from "./resources.js";
 import type { TaskReceipt } from "./tasks.js";

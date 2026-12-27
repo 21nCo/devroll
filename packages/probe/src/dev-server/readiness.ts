@@ -1,4 +1,4 @@
-import { createProbefnError } from '@probefn/contracts/errors';
+import { createProbefnError } from '../contracts/errors.js';
 
 const DEFAULT_READY_PATTERNS = [
   /Local:\s+(https?:\/\/[^\s]+)/i,

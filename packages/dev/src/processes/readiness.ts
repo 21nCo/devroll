@@ -3,7 +3,7 @@ import { open } from "node:fs/promises";
 import net from "node:net";
 import { promisify } from "node:util";
 
-import type { HealthCheck } from "@devfn/config";
+import type { HealthCheck } from "../config/index.js";
 
 import { ProcessError } from "./types.js";
 

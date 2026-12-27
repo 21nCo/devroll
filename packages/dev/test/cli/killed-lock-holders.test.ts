@@ -8,8 +8,8 @@ import { afterEach, expect, it } from "vitest";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 
 const tempDir = temporaryDirectories(afterEach);
-const packageDir = path.resolve(import.meta.dirname, "..");
-const cli = path.join(packageDir, "dist", "index.js");
+const packageDir = path.resolve(import.meta.dirname, "../..");
+const cli = path.join(packageDir, "dist", "cli", "index.js");
 const execute = promisify(execFile);
 
 function holder(script: string, ...args: string[]) {
@@ -53,13 +53,13 @@ const recordedPid = async (record: string): Promise<number | undefined> => {
 };
 
 const registryHolder = `
-  import { FilePortRegistry } from "@devfn/ports";
+  import { FilePortRegistry } from "./dist/ports/index.js";
   const registry = new FilePortRegistry(process.argv[1] + "/registry.json");
   setInterval(() => undefined, 1_000);
   await registry.transaction(async () => await new Promise(() => undefined));`;
 
 const proxyHolder = `
-  import { CaddyProxyController } from "@devfn/proxy";
+  import { CaddyProxyController } from "./dist/proxy/index.js";
   await new CaddyProxyController(process.argv[1]).routes();`;
 
 it.skipIf(process.platform === "win32").each([
@@ -95,7 +95,7 @@ it.skipIf(process.platform === "win32")("trusts within ten seconds after killing
   const manifest = path.join(cwd, "stalled.json");
   await execute("mkfifo", [manifest], { timeout: 5_000 });
   const running = holder(`
-    import { trustProject } from "@devfn/config";
+    import { trustProject } from "./dist/config/index.js";
     await trustProject(process.argv[1], process.argv[2], process.argv[3]);`, cwd, manifest, stateDir);
   try {
     const lock = path.join(stateDir, "trust.lock");
@@ -122,7 +122,7 @@ it.skipIf(process.platform === "win32").each([
   // Holding only proxy.lock lets the proxy case pass preflight and fail
   // inside startup, where DevFn wraps the timeout with cleanup details.
   const running = holder(`
-    import { withFileLock } from "@devfn/ports";
+    import { withFileLock } from "./dist/ports/index.js";
     setInterval(() => undefined, 1_000);
     await withFileLock(process.argv[1], async () => await new Promise(() => undefined));`, path.join(stateDir, lock));
   let up: Awaited<ReturnType<typeof devfn>> | undefined;

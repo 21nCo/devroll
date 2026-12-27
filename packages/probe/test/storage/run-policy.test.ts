@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
-import { ArtifactStore } from '../src/artifact-store.js';
+import { ArtifactStore } from '../../src/storage/artifact-store.js';
 
 it('retains explicit run limits above defaults across ordinary writers without permitting later increases', async()=>{
   const root=await mkdtemp(path.join(os.tmpdir(),'probefn-run-policy-'));

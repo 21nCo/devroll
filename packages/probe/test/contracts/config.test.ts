@@ -5,11 +5,11 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { isProbefnError, loadConfig, validateConfig } from '../src/index.js';
+import { isProbefnError, loadConfig, validateConfig } from '../../src/contracts/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const repoRoot = path.resolve(__dirname, '../../..');
+const repoRoot = path.resolve(__dirname, '../..');
 
 describe('loadConfig', () => {
   it('loads a valid config file and applies defaults', async () => {

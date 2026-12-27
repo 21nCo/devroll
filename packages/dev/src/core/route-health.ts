@@ -1,6 +1,6 @@
-import { ROUTE_HEALTH_DEFAULT_TIMEOUT_MS, type DevFnConfig } from "@devfn/config";
-import { clientListenerPorts } from "@devfn/ports";
-import { probeRoute, waitForRouteHealth, type ProxyRoute, type RouteProbeInput, type RouteProbeResult } from "@devfn/proxy";
+import { ROUTE_HEALTH_DEFAULT_TIMEOUT_MS, type DevFnConfig } from "../config/index.js";
+import { clientListenerPorts } from "../ports/index.js";
+import { probeRoute, waitForRouteHealth, type ProxyRoute, type RouteProbeInput, type RouteProbeResult } from "../proxy/index.js";
 
 /** One configured route check and the proxy route it is made through. */
 export interface RouteCheckTarget { name: string; routeId: string; probe: RouteProbeInput }

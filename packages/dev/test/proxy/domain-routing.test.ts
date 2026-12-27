@@ -5,9 +5,9 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { X509Certificate } from "node:crypto";
 
-import { processBirthSignature } from "@devfn/processes";
-import { requestedProxySettings, withFileLock } from "@devfn/ports";
-import { CaddyProxyController, domainContains, readRegisteredDomains, registerDomain, renderCaddyfile, unregisterDomain, verifyCertificate, verifyLocalDns } from "../src/index.js";
+import { processBirthSignature } from "../../src/processes/index.js";
+import { requestedProxySettings, withFileLock } from "../../src/ports/index.js";
+import { CaddyProxyController, domainContains, readRegisteredDomains, registerDomain, renderCaddyfile, unregisterDomain, verifyCertificate, verifyLocalDns } from "../../src/proxy/index.js";
 
 const route = (id: string, pathValue: string, match: "exact" | "prefix", targetPort: number, stripPrefix = false) => ({
   id, instanceId: "fixture", hostname: "app.localhost", targetHost: "127.0.0.1", targetPort,

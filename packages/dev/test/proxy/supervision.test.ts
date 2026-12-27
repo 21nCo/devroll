@@ -7,9 +7,9 @@ import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { processBirthSignature } from "@devfn/processes";
-import { CaddyProxyController, CADDY_LOG_MAX_BYTES, proxySupervisionStatus, readSupervisorRecord, RESTART_LIMIT, runProxySupervisor } from "../src/index.js";
-import { openCaddyLog } from "../src/supervision.js";
+import { processBirthSignature } from "../../src/processes/index.js";
+import { CaddyProxyController, CADDY_LOG_MAX_BYTES, proxySupervisionStatus, readSupervisorRecord, RESTART_LIMIT, runProxySupervisor } from "../../src/proxy/index.js";
+import { openCaddyLog } from "../../src/proxy/supervision.js";
 
 import { route, supervisionFixture, waitFor, writeRoutes } from "./supervision-fixture.js";
 
@@ -197,7 +197,7 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("brings routes back after Caddy 
   const target = http.createServer((_request, response) => response.end("ok"));
   await new Promise<void>((resolve) => target.listen(0, "127.0.0.1", resolve));
   const targetPort = (target.address() as net.AddressInfo).port;
-  const main = fileURLToPath(new URL("../src/supervisor-main.ts", import.meta.url));
+  const main = fileURLToPath(new URL("../../src/proxy/supervisor-main.ts", import.meta.url));
   const proxy = new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { supervise: true, supervisorCommand: { command: process.execPath, args: ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm")).href, main] } });
   const ownerPid = async () => (JSON.parse(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")) as { pid: number }).pid;
   try {

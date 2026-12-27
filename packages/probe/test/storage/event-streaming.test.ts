@@ -2,8 +2,8 @@ import { appendFile, mkdtemp, open, rm, truncate, unlink, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ArtifactCapTracker, NdjsonEventSink, iterateEventSinkFamily, readEventSinkFamily } from '../src/index.js';
-import { captureEventDeltaBaseline } from '@probefn/core';
+import { ArtifactCapTracker, NdjsonEventSink, iterateEventSinkFamily, readEventSinkFamily } from '../../src/storage/index.js';
+import { captureEventDeltaBaseline } from '../../src/core/index.js';
 
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();

@@ -1,13 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { FORWARD_TARGET_PORT } from "@devfn/ports";
+import { FORWARD_TARGET_PORT } from "../../src/ports/index.js";
 import { describe, expect, it } from "vitest";
 import {
   ANCHOR, ANCHOR_FILE, checkForward, forwardCommand, parseListeners443, parseNetstat443, privilegedPlan, renderAnchorRules, renderInstallScript,
   renderLaunchDaemonPlist, renderLoaderScript, renderUndoScript, validateForwardPort,
-} from "../src/forward-443.js";
-import { runCli } from "../src/index.js";
+} from "../../src/cli/forward-443.js";
+import { runCli } from "../../src/cli/index.js";
 
 const shellSyntaxOk = (script: string) => spawnSync("/bin/sh", ["-n"], { input: script, encoding: "utf8" });
 const pfctlLines = (script: string) => script.split("\n").filter((line) => /\bpfctl\b/.test(line) && !line.trim().startsWith("#"));

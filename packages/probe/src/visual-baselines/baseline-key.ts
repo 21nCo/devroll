@@ -1,4 +1,4 @@
-import { createProbefnError, type BrowserEngine } from '@probefn/contracts';
+import { createProbefnError, type BrowserEngine } from '../contracts/index.js';
 
 export type ViewportTag = 'desktop' | 'tablet' | 'mobile';
 export type ColorScheme = 'light' | 'dark';

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { processBirthSignature } from "@devfn/processes";
+import { processBirthSignature } from "../../src/processes/index.js";
 
 // Stall the first lock-owner write until released, as a lock creator paused
 // by the scheduler would; age ownerless locks and run a hook after a waiter
@@ -69,7 +69,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-const { withFileLock } = await import("../src/index.js");
+const { withFileLock } = await import("../../src/ports/index.js");
 
 afterEach(() => { Object.assign(fsHooks, { armed: false, agedPath: undefined, afterAgeCheck: undefined, beforeClaim: undefined, beforeOwnerWrite: undefined, beforeTakeover: undefined, beforeRecordCompare: undefined }); });
 

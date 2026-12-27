@@ -5,10 +5,10 @@ import path from "node:path";
 import { text } from "node:stream/consumers";
 import { expect, it } from "vitest";
 
-import { validateDevFnConfig } from "@devfn/config";
-import { FilePortRegistry } from "@devfn/ports";
-import { ProcessSupervisor } from "@devfn/processes";
-import { DevFnOrchestrator, readReceipt, writeReceipt } from "../src/index.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
+import { FilePortRegistry } from "../../src/ports/index.js";
+import { ProcessSupervisor } from "../../src/processes/index.js";
+import { DevFnOrchestrator, readReceipt, writeReceipt } from "../../src/core/index.js";
 
 const server = (body: string) =>
   `import { createServer } from 'node:http'; createServer((_request, response) => response.end(${body})).listen(Number(process.env.DEVFN_PORT_APP), '127.0.0.1');\n`;

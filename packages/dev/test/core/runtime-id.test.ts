@@ -2,7 +2,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { withFileLock } from "@devfn/ports";
+import { withFileLock } from "../../src/ports/index.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const linkControl = vi.hoisted(() => ({ code: undefined as string | undefined, gate: undefined as Promise<void> | undefined, entered: undefined as (() => void) | undefined }));
@@ -22,7 +22,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-const { readRuntimeId, recordRuntimeId } = await import("../src/runtime.js");
+const { readRuntimeId, recordRuntimeId } = await import("../../src/core/runtime.js");
 
 async function withStateDir(action: (stateDir: string) => Promise<void>): Promise<void> {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "devfn-runtime-id-"));

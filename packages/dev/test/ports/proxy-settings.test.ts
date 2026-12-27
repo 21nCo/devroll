@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseProxyOwner } from "../src/index.js";
+import { parseProxyOwner } from "../../src/ports/index.js";
 
 describe("proxy owner record ports", () => {
   it("round-trips the recorded admin and listener ports and accepts a legacy record without them", () => {

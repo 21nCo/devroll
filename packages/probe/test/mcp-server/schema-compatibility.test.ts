@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { parseToolArgs } from '../src/server.js';
-import { strictObjectSchema } from '../src/schema.js';
+import { parseToolArgs } from '../../src/mcp-server/server.js';
+import { strictObjectSchema } from '../../src/mcp-server/schema.js';
 
 describe('tool schema compatibility', () => {
   const schema = strictObjectSchema({ name: z.string(), count: z.number().int().positive().default(1) });

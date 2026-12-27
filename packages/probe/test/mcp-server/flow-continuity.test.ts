@@ -5,9 +5,9 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
 import { expect, it, vi } from 'vitest';
-import { createCheckpoint } from '@probefn/core';
-import { BrowserRunner } from '@probefn/browser-runner';
-import { ProbefnRuntime, runFlow, startSessionFromConfig, stopSession, createCheckpointFromSession } from '../src/server.js';
+import { createCheckpoint } from '../../src/core/index.js';
+import { BrowserRunner } from '../../src/browser-runner/index.js';
+import { ProbefnRuntime, runFlow, startSessionFromConfig, stopSession, createCheckpointFromSession } from '../../src/mcp-server/server.js';
 
 const form = `<html><body><input id="name"><button id="submit" onclick="document.querySelector('#result').textContent=document.querySelector('#name').value+':'+(++window.count)">Submit</button><p id="result">Waiting</p><script>window.count=0</script></body></html>`;
 

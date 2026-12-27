@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { isProbefnError } from '../src/errors.js';
-import { parseMacosFlow, type MacosAppTarget } from '../src/flow.js';
+import { isProbefnError } from '../../src/contracts/errors.js';
+import { parseMacosFlow, type MacosAppTarget } from '../../src/contracts/flow.js';
 
 function flow(target: Partial<MacosAppTarget>) {
   return { version: 1, target: { kind: 'macos-app', bundleId: 'dev.probefn.fixture', ...target }, steps: [{ command: 'app.quit' }] };

@@ -4,7 +4,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { lstat, mkdir, open, opendir, rm, rmdir } from 'node:fs/promises';
 import { z } from 'zod';
 import type { FileHandle } from 'node:fs/promises';
-import { createProbefnError } from '@probefn/contracts/errors';
+import { createProbefnError } from '../contracts/errors.js';
 import { RunQuota, safeDirectory, safeFile } from './run-quota.js';
 import { assertArtifactIdentifier, assertRepositoryRelativePath, MAX_ARTIFACT_IDENTIFIER_LENGTH } from './manifest-writer.js';
 

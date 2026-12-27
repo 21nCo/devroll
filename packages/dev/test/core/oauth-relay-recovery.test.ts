@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 
-vi.mock("@devfn/proxy", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@devfn/proxy")>();
+vi.mock("../../src/proxy/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/proxy/index.js")>();
   return {
     ...actual,
     // The command stub stands in for a Caddy that serves what it is given.
@@ -15,10 +15,10 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
   };
 });
 
-import { requestedProxySettings, FilePortRegistry, withFileLock } from "@devfn/ports";
-import { processBirthSignature } from "@devfn/processes";
-import { OAUTH_RELAY_OWNER_ID, OAUTH_RELAY_ROUTE_ID } from "@devfn/proxy/oauth-relay";
-import { recoverOrphanedProxyRoutes } from "../src/index.js";
+import { requestedProxySettings, FilePortRegistry, withFileLock } from "../../src/ports/index.js";
+import { processBirthSignature } from "../../src/processes/index.js";
+import { OAUTH_RELAY_OWNER_ID, OAUTH_RELAY_ROUTE_ID } from "../../src/proxy/oauth-relay/index.js";
+import { recoverOrphanedProxyRoutes } from "../../src/core/index.js";
 
 const CADDY_STUB = "#!/bin/sh\ncase \"$1\" in version|validate|reload) exit 0;; esac\nexit 1\n";
 

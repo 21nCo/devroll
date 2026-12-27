@@ -4,8 +4,8 @@ import {
   NETWORK_REQUEST_EVENT_TYPE,
   type NetworkCapturePartialEvent,
   type NetworkRequestEvent,
-} from '@probefn/contracts';
-import { ArtifactStore } from '@probefn/storage';
+} from '../contracts/index.js';
+import { ArtifactStore } from '../storage/index.js';
 
 import { captureChromiumNetwork } from './chromium-network.js';
 

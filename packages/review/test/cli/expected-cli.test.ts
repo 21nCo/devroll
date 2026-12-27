@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { expectedCliMismatch } from "../src/expected-cli.js";
+import { expectedCliMismatch } from "../../src/cli/expected-cli.js";
 
 const pkg = { name: "@superfunctions/reviewfn-cli", version: "0.1.2" };
 

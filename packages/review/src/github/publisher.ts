@@ -1,4 +1,4 @@
-import { isPanelReport, panelReportCanceled, type PanelReport, type PreflightResult, type PublishRequest, type PublishResult, type ReportPublisher } from "@superfunctions/reviewfn-core";
+import { isPanelReport, panelReportCanceled, type PanelReport, type PreflightResult, type PublishRequest, type PublishResult, type ReportPublisher } from "../core/index.js";
 
 import { publicationLease } from "./lease.js";
 import { GitHubApi } from "./api.js";

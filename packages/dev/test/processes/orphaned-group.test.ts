@@ -8,12 +8,12 @@ vi.mock("node:child_process", async (importOriginal) => {
   return { ...actual, execFile: Object.assign(vi.fn(), { [promisify.custom]: fixture.ps }) };
 });
 
-vi.mock("../src/identity.js", () => ({
+vi.mock("../../src/processes/identity.js", () => ({
   processBirthSignature: fixture.birth, processExists: fixture.exists, classifyLegacyDarwinIdentity: vi.fn(),
   processIdentityStatus: vi.fn(), processGroupStatus: vi.fn(),
 }));
 
-import { describeOrphanedGroup } from "../src/group.js";
+import { describeOrphanedGroup } from "../../src/processes/group.js";
 
 afterEach(() => vi.resetAllMocks());
 

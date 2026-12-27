@@ -4,10 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach } from "vitest";
 
-import { processBirthSignature } from "@devfn/processes";
+import { processBirthSignature } from "../../src/processes/index.js";
 import { spawnSleeper, stopChild } from "../../test-support/child-processes.mjs";
-import { runProxySupervisor, type SupervisorController } from "../src/index.js";
-import type { SupervisorOptions } from "../src/supervision.js";
+import { runProxySupervisor, type SupervisorController } from "../../src/proxy/index.js";
+import type { SupervisorOptions } from "../../src/proxy/supervision.js";
 
 export { stopChild };
 

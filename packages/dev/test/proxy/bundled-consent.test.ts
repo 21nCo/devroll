@@ -3,9 +3,9 @@ import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { processBirthSignature } from "@devfn/processes";
-import { attach, ensurePlainNames, planPlainNames, setUpPlainNames, type SetupSystem } from "../src/attach.js";
-import { findCaddy, provisionedCaddyPath } from "../src/bundled/provision.js";
+import { processBirthSignature } from "../../src/processes/index.js";
+import { attach, ensurePlainNames, planPlainNames, setUpPlainNames, type SetupSystem } from "../../src/proxy/attach.js";
+import { findCaddy, provisionedCaddyPath } from "../../src/proxy/bundled/provision.js";
 import { createProxyFixture, generateSelfSignedCert, startUpstreamServer, tempDir } from "./attach-fixture.js";
 import { createHome, createReleaseServer, installSystemCaddy } from "./bundled-fixture.js";
 

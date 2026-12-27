@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, expect, it } from 'vitest';
-import { ArtifactStore } from '../src/artifact-store.js';
+import { ArtifactStore } from '../../src/storage/artifact-store.js';
 const roots: string[] = [];
 const children: ChildProcess[] = [];
 const filename = '.artifacts/runs/run/events/console.ndjson';

@@ -2,8 +2,8 @@ import { mkdtemp, readFile, readdir, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { expect, it } from 'vitest';
-import { ArtifactStore } from '../src/artifact-store.js';
-import { SessionOwnership } from '../src/session-ownership.js';
+import { ArtifactStore } from '../../src/storage/artifact-store.js';
+import { SessionOwnership } from '../../src/storage/session-ownership.js';
 
 it('permits explicitly owned nested writers and rejects cross-run or released authority', async () => {
   const repoRoot = await mkdtemp(path.join(os.tmpdir(), 'probe-writer-context-'));

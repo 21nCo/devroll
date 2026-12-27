@@ -7,8 +7,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_CONFIG, DEFAULT_POLICY, ReviewCoordinator, ReviewFnError, changeHunksDiffArguments, isolatedGitEnvironment, sha256, validateReport,
   type ArtifactStore, type ContextAdapter, type Evidence, type ContextManifest, type ExecutionAdapter, type HarnessAdapter, type HarnessOutput, type ReviewReport,
-} from "@superfunctions/reviewfn-core";
-import { GitSourceControlAdapter, type GitRunOptions } from "../src/index.js";
+} from "../../src/core/index.js";
+import { GitSourceControlAdapter, type GitRunOptions } from "../../src/github/index.js";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });

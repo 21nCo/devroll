@@ -1,5 +1,5 @@
-import { createProbefnError } from '@probefn/contracts/errors';
-import type { JsonObject, JsonValue } from '@probefn/contracts/envelopes';
+import { createProbefnError } from '../contracts/errors.js';
+import type { JsonObject, JsonValue } from '../contracts/envelopes.js';
 
 const REDACTED = '[REDACTED]';
 const SENSITIVE_KEY_PATTERN = /(authorization|cookie|set-cookie|token|secret|password|api[_-]?key|session)/i;

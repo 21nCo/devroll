@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createProcessEnvironment, createStreamingRedactor, resolveAdapterCommand } from "../src/index.js";
+import { createProcessEnvironment, createStreamingRedactor, resolveAdapterCommand } from "../../src/processes/index.js";
 
 describe("runtime adapters", () => {
   it("preserves pinned package-manager semantics", () => {

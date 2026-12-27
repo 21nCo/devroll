@@ -2,10 +2,10 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { processBirthSignature, processExists } from "@devfn/config";
-import { FilePortRegistry } from "@devfn/ports";
+import { processBirthSignature, processExists } from "../../src/config/index.js";
+import { FilePortRegistry } from "../../src/ports/index.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
-import { runCli } from "../src/index.js";
+import { runCli } from "../../src/cli/index.js";
 
 const tempDir = temporaryDirectories(afterEach);
 afterEach(() => vi.unstubAllEnvs());

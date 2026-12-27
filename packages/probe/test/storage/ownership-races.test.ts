@@ -3,8 +3,8 @@ import { link, lstat, mkdtemp, readFile, readdir, rm, symlink, unlink, writeFile
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ArtifactStore } from '../src/artifact-store.js';
-import { SessionOwnership } from '../src/session-ownership.js';
+import { ArtifactStore } from '../../src/storage/artifact-store.js';
+import { SessionOwnership } from '../../src/storage/session-ownership.js';
 
 type Look = (filename: string) => Promise<Stats>;
 // Each test decides what a look at a path answers, so no sequence here depends on timing.

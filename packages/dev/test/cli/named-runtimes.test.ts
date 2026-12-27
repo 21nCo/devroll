@@ -6,13 +6,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { FilePortRegistry, withRoutingLock } from "@devfn/ports";
-import { processExists } from "@devfn/config";
-import { resolveInstanceIdentity } from "@devfn/core";
-import { runCli } from "../src/index.js";
+import { FilePortRegistry, withRoutingLock } from "../../src/ports/index.js";
+import { processExists } from "../../src/config/index.js";
+import { resolveInstanceIdentity } from "../../src/core/index.js";
+import { runCli } from "../../src/cli/index.js";
 
 const execFileAsync = promisify(execFile);
-const packageDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const packageDir = fileURLToPath(new URL("../..", import.meta.url));
 
 // Serves which runtime directory and mode it received; waits while a hold file exists so a start can be caught mid-flight.
 const SERVER = `import http from "node:http";
@@ -129,8 +129,8 @@ describe("named runtimes", () => {
       const c = await resolveInstanceIdentity("runtimes-fixture", primary, "c");
       await writeFile(path.join(primary, "hold"), "");
       const child = spawn(process.execPath, ["--input-type=module", "-e", `
-        import { DevFnOrchestrator } from "@devfn/core";
-        import { loadTrustedDevFnConfig } from "@devfn/config";
+        import { DevFnOrchestrator } from "./dist/core/index.js";
+        import { loadTrustedDevFnConfig } from "./dist/config/index.js";
         const [root, stateDir] = process.argv.slice(1);
         const { config } = await loadTrustedDevFnConfig({ cwd: root, stateDir });
         await new DevFnOrchestrator().up({ config, root, stateDir, runtime: "c" });`, primary, stateDir], { cwd: packageDir, stdio: "ignore" });

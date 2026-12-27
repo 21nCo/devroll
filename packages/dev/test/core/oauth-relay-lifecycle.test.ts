@@ -4,11 +4,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 
-import { validateDevFnConfig } from "@devfn/config";
-import { FilePortRegistry } from "@devfn/ports";
-import { processBirthSignature } from "@devfn/processes";
-import { OAUTH_RELAY_OWNER_ID, OAUTH_RELAY_ROUTE_ID, OAuthRelayClient } from "@devfn/proxy/oauth-relay";
-import { DevFnOrchestrator } from "../src/index.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
+import { FilePortRegistry } from "../../src/ports/index.js";
+import { processBirthSignature } from "../../src/processes/index.js";
+import { OAUTH_RELAY_OWNER_ID, OAUTH_RELAY_ROUTE_ID, OAuthRelayClient } from "../../src/proxy/oauth-relay/index.js";
+import { DevFnOrchestrator } from "../../src/core/index.js";
 
 const RELAY_ORIGIN = "https://auth.dev.example.test";
 

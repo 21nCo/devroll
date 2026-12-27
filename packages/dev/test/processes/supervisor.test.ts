@@ -6,8 +6,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 
-import { processExists, ProcessSupervisor } from "../src/index.js";
-import { prepareProcessLog } from "../src/supervisor.js";
+import { processExists, ProcessSupervisor } from "../../src/processes/index.js";
+import { prepareProcessLog } from "../../src/processes/supervisor.js";
 
 describe("process supervision", () => {
   it("rejects colliding environments before opening a process log", async () => {

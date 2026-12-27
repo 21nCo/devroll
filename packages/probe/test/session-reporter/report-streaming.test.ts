@@ -3,9 +3,9 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ArtifactStore } from '@probefn/storage';
-import type { SessionStateLike } from '../src/report-json.js';
-import { ReportService } from '../../core/src/report-service.js';
+import { ArtifactStore } from '../../src/storage/index.js';
+import type { SessionStateLike } from '../../src/session-reporter/report-json.js';
+import { ReportService } from '../../src/core/report-service.js';
 
 async function fixture(legacyNetworkEvents: unknown[] = [], {
   includeChromiumFailure = false, partial = false, includeUnavailableOutcome = false,

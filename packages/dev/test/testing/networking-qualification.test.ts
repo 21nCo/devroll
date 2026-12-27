@@ -11,22 +11,22 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { isCredentialKey, processBirthSignature, validateDevFnConfig } from "@devfn/config";
-import { createPlan, resolveEndpointTemplates, resolveLocalHostname } from "@devfn/core";
-import { defaultProxySettings } from "@devfn/ports";
-import { proxyListenerPorts, PUBLIC_ORIGIN_HEADER } from "@devfn/proxy";
-import { relayPaths } from "@devfn/proxy/oauth-relay";
-import { ephemeralOriginDomain, ngrokMarker, readTunnelBindings, registerTunnelBinding, tunnelPaths, type TunnelBinding } from "@devfn/proxy/tunnel";
-import { executeRun, main, staleBuildOutputs, type QualificationRun } from "../src/networking/cli.js";
-import { ReceiptSlot } from "../src/networking/receipt-store.js";
-import { loopbackListening } from "../src/networking/prerequisites.js";
+import { isCredentialKey, processBirthSignature, validateDevFnConfig } from "../../src/config/index.js";
+import { createPlan, resolveEndpointTemplates, resolveLocalHostname } from "../../src/core/index.js";
+import { defaultProxySettings } from "../../src/ports/index.js";
+import { proxyListenerPorts, PUBLIC_ORIGIN_HEADER } from "../../src/proxy/index.js";
+import { relayPaths } from "../../src/proxy/oauth-relay/index.js";
+import { ephemeralOriginDomain, ngrokMarker, readTunnelBindings, registerTunnelBinding, tunnelPaths, type TunnelBinding } from "../../src/proxy/tunnel/index.js";
+import { executeRun, main, staleBuildOutputs, type QualificationRun } from "../../src/testing/networking/cli.js";
+import { ReceiptSlot } from "../../src/testing/networking/receipt-store.js";
+import { loopbackListening } from "../../src/testing/networking/prerequisites.js";
 import {
   ANSWERS, approvedDomains, checkPrerequisites, cloudflareConnectors, cloudflaredConnectorId, detach, dnsAbsent, RECOVERED, resolverDifferences, restartConnector, RUNTIME_ONLY_KEYS, composeFixture, DEFERRED_ROWS, DisposableInventory, domainFixture, ENDPOINT_INTERFACE, failureInjection, FIXTURE_SERVER, hostFixture, INTERRUPTED, LIFECYCLE_COMMAND_TIMEOUT_MS, interruptStart, InventoryError, listenerPorts, liveDrivers, LiveHost,
   failedWith, ownedStatus, SHIPPED_ERRORS, localDockerEndpoint, materialDigest, NETWORKING_MATRIX, networkingOutcomeGate, oauthFixture, ownerLabel, parseApproval, providerHeld, providerReadBack, receiptProblems, redactSecrets, rolledBackReadySibling, runExitCode, runScenarios, selectScenarios, summarize, trustDirectoryAnchors, tunnelFixture,
   protectedChanges, type Answer, type CommandRunner, type PublicOutcome, type NetworkingQualificationReceipt, type PrerequisiteResult, type ProbeEnvironment, type ProtectedSnapshot, type ResourceHandlers, type ScenarioContext, type ScenarioDriver, type ScenarioResult,
-} from "../src/networking/index.js";
+} from "../../src/testing/networking/index.js";
 
-const repository = fileURLToPath(new URL("../../../", import.meta.url));
+const repository = fileURLToPath(new URL("../../../../", import.meta.url));
 const ROOT = "/tmp/devfn-qualification-test";
 const HEAD = "a".repeat(40);
 const { httpsPort: fixtureHttpsPort } = proxyListenerPorts();
@@ -209,7 +209,7 @@ describe("operator approval", () => {
       await mkdir(root, { mode: 0o700 });
       // No writer ever opens it, so a blocking open would wait forever: plan runs in a child bounded by a kill.
       execFileSync("mkfifo", [path.join(root, "approval.json")]);
-      const script = `const { main } = await import(${JSON.stringify(new URL("../src/networking/cli.ts", import.meta.url).href)});
+      const script = `const { main } = await import(${JSON.stringify(new URL("../../src/testing/networking/cli.ts", import.meta.url).href)});
         process.exitCode = await main(["plan", "--scenario", "host.registered-domain", "--approval", "approval.json"], ${JSON.stringify(root)});`;
       const child = spawn(process.execPath, ["--import", createRequire(import.meta.url).resolve("tsx"), "--input-type=module", "--eval", script], { stdio: ["ignore", "pipe", "pipe"] });
       let stdout = "";
@@ -409,14 +409,14 @@ describe("build provenance", () => {
     const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), "devfn-provenance-")));
     try {
       const file = async (name: string, at: number) => { await mkdir(path.dirname(path.join(dir, name)), { recursive: true }); await writeFile(path.join(dir, name), "export {};\n"); await utimes(path.join(dir, name), at, at); };
-      for (const name of ["devfn/cli/src/index.ts", "devfn/core/src/index.ts", "devfn/core/src/orchestrator.ts", "devfn/proxy/src/tunnel/service.ts", "devfn/core/src/types.d.ts"]) await file(name, 2_000);
+      for (const name of ["packages/dev/src/cli/index.ts", "packages/dev/src/core/index.ts", "packages/dev/src/core/orchestrator.ts", "packages/dev/src/proxy/tunnel/service.ts", "packages/dev/src/core/types.d.ts"]) await file(name, 2_000);
       execFileSync("git", ["init", "-q"], { cwd: dir });
       execFileSync("git", ["add", "."], { cwd: dir });
-      for (const name of ["devfn/cli/dist/index.js", "devfn/core/dist/index.js", "devfn/core/dist/orchestrator.js", "devfn/proxy/dist/tunnel/service.js"]) await file(name, 3_000);
+      for (const name of ["packages/dev/dist/cli/index.js", "packages/dev/dist/core/index.js", "packages/dev/dist/core/orchestrator.js", "packages/dev/dist/proxy/tunnel/service.js"]) await file(name, 3_000);
       expect(await staleBuildOutputs(dir)).toEqual([]);
-      await file("devfn/core/dist/orchestrator.js", 1_000);
-      await rm(path.join(dir, "devfn/proxy/dist/tunnel/service.js"));
-      expect(await staleBuildOutputs(dir)).toEqual(["devfn/core/dist/orchestrator.js", "devfn/proxy/dist/tunnel/service.js"]);
+      await file("packages/dev/dist/core/orchestrator.js", 1_000);
+      await rm(path.join(dir, "packages/dev/dist/proxy/tunnel/service.js"));
+      expect(await staleBuildOutputs(dir)).toEqual(["packages/dev/dist/core/orchestrator.js", "packages/dev/dist/proxy/tunnel/service.js"]);
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 });
@@ -516,7 +516,7 @@ describe("qualification receipts", () => {
   const absent = { absent: true, detail: "absent on read-back", checkedAt: "t" };
   const receipt = (platform: string, scenarios = NETWORKING_MATRIX.map((item) => passed(item.id))): NetworkingQualificationReceipt => ({
     contract: "devfn.networking-qualification/v1", check: "networking-qualification-contract", target: "DEV-17", head: HEAD, runId: "abcdef123456",
-    provenance: { head: HEAD, checkout: "/src", clean: true, builtAfterSources: true, devfnCli: "/src/devfn/cli/dist/index.js" },
+    provenance: { head: HEAD, checkout: "/src", clean: true, builtAfterSources: true, devfnCli: "/src/packages/dev/dist/cli/index.js" },
     host: { platform, arch: "x64", release: "1", node: "v22.12.0" }, startedAt: "t", finishedAt: "t", prerequisites: allPrerequisites, scenarios,
     runResources: [{ kind: "run-processes", id: ROOT, scenario: "run", createdAt: "t", cleanup: absent }, { kind: "proxy", id: `${ROOT}/state`, scenario: "run", createdAt: "t", cleanup: absent }],
     interface: ENDPOINT_INTERFACE, limitations: [], runErrors: [], summary: summarize(scenarios),
@@ -610,7 +610,7 @@ describe("run execution", () => {
     const run: QualificationRun = { slot: await ReceiptSlot.claim("receipt.json", receipts), strays,
       options: { scenarios: [scenario], platform: "darwin", prerequisites: allPrerequisites, drivers: { [scenario.id]: driver }, inventory, resources, snapshot: async () => ({}) },
       receipt: (results, runErrors) => ({ contract: "devfn.networking-qualification/v1", check: "networking-qualification-contract", target: "DEV-17", head: HEAD, runId: "abcdef123456",
-        provenance: { head: HEAD, checkout: "/src", clean: true, builtAfterSources: true, devfnCli: "/src/devfn/cli/dist/index.js" }, host: { platform: "darwin", arch: "arm64", release: "1", node: "v22.12.0" },
+        provenance: { head: HEAD, checkout: "/src", clean: true, builtAfterSources: true, devfnCli: "/src/packages/dev/dist/cli/index.js" }, host: { platform: "darwin", arch: "arm64", release: "1", node: "v22.12.0" },
         startedAt: "t", finishedAt: "t", prerequisites: allPrerequisites, scenarios: results, runResources: inventory.list("run"), interface: ENDPOINT_INTERFACE, limitations: [], runErrors, summary: summarize(results) }),
       reap: async () => { calls.push("reap"); }, removeRoot: async () => { calls.push("remove root"); } };
     const read = async () => JSON.parse(await readFile(run.slot.file, "utf8")) as NetworkingQualificationReceipt;
@@ -729,7 +729,7 @@ describe("run execution", () => {
     const foreign = path.join(context.dir, "cli.js");
     await writeFile(foreign, "");
     // An existing file inside this checkout, so the head mismatch is reached whether or not the DevFn CLI was built.
-    const inCheckout = fileURLToPath(new URL("../package.json", import.meta.url));
+    const inCheckout = fileURLToPath(new URL("../../package.json", import.meta.url));
     // Scenario selection, provenance after the host prerequisite probes, and a DevFn CLI outside the harness checkout: real preflight failures of the CLI.
     for (const [args, failure] of [[["--scenario", "no.such-scenario"], /Unknown qualification scenarios/], [["--scenario", "host.native-prestart", "--devfn", inCheckout], /is not the checkout HEAD/],
       [["--scenario", "host.native-prestart", "--devfn", foreign], /is not inside the harness checkout/]] as const) {

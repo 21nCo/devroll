@@ -6,10 +6,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, PanelCoordinator, lensOutputSchema, type PanelPolicy, type PanelRunRequest } from "@superfunctions/reviewfn-core";
-import { FakeContextAdapter, FakeExecutionAdapter, FakeSourceControlAdapter, MemoryArtifactStore } from "@superfunctions/reviewfn-testing";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, PanelCoordinator, lensOutputSchema, type PanelPolicy, type PanelRunRequest } from "../../src/core/index.js";
+import { FakeContextAdapter, FakeExecutionAdapter, FakeSourceControlAdapter, MemoryArtifactStore } from "../../src/testing/index.js";
 
-import { ClaudeCodeHarnessAdapter, type CommandRunner } from "../src/index.js";
+import { ClaudeCodeHarnessAdapter, type CommandRunner } from "../../src/harness-claude-code/index.js";
 
 const fixtures = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 const fixture = (name: string) => readFileSync(path.join(fixtures, `${name}.jsonl`), "utf8");

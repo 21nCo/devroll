@@ -1,18 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import * as fileSystem from "node:fs/promises";
 vi.mock("node:fs/promises", async importOriginal => ({ ...await importOriginal<typeof import("node:fs/promises")>() }));
-import * as safeFiles from "../src/safe-files.js";
+import * as safeFiles from "../../src/core/safe-files.js";
 
-import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, PANEL_REPORT_COPY_NAMES, RepositoryMarkdownContextAdapter, applyRepositoryPolicy, buildReviewPrompt, deriveVerdict, digestJson, findingFingerprint, validateConfig, validateReport, type ReviewReport } from "../src/index.js";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, PANEL_REPORT_COPY_NAMES, RepositoryMarkdownContextAdapter, applyRepositoryPolicy, buildReviewPrompt, deriveVerdict, digestJson, findingFingerprint, validateConfig, validateReport, type ReviewReport } from "../../src/core/index.js";
 import { readFile, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { generateKeySync } from "node:crypto";
 import { tmpdir } from "node:os";
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
-import { checkDisplayGateReceipt, verifyAndDeriveGateReceipt } from "../src/panel/gate-receipt.js";
-import { replayPanelGates } from "../src/panel/gate-replay.js";
-import { runPanelGates } from "../src/panel/gate-runner.js";
+import { checkDisplayGateReceipt, verifyAndDeriveGateReceipt } from "../../src/core/panel/gate-receipt.js";
+import { replayPanelGates } from "../../src/core/panel/gate-replay.js";
+import { runPanelGates } from "../../src/core/panel/gate-runner.js";
 import { completedGateReceipt, gateProofFixture } from "./fixtures/rev37-gate-proof.mjs";
 
 function report(): ReviewReport {

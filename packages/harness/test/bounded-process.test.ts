@@ -2,7 +2,7 @@ import { tmpdir } from "node:os";
 
 import { describe, expect, it } from "vitest";
 
-import { runProcessGroup } from "../src/index.js";
+import { runProcessGroup } from "../src/bounded-process.js";
 
 // A real child writes the bytes of one multi-byte character in separate writes with a pause between them, so the
 // parent receives them in separate pipe chunks. Per-chunk decoding would turn each half into U+FFFD.

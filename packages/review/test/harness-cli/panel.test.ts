@@ -4,11 +4,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, PanelCoordinator, applyRepositoryPanelPolicy, type CommandRunner, type HarnessOutput, type HarnessProfile, type PanelPolicy, type PanelRunRequest, type PanelSlot, type SlotHarnessInput, type SlotHarnessOutput } from "@superfunctions/reviewfn-core";
-import { FakeContextAdapter, FakeExecutionAdapter, FakeSourceControlAdapter, MemoryArtifactStore } from "@superfunctions/reviewfn-testing";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, PanelCoordinator, applyRepositoryPanelPolicy, type CommandRunner, type HarnessOutput, type HarnessProfile, type PanelPolicy, type PanelRunRequest, type PanelSlot, type SlotHarnessInput, type SlotHarnessOutput } from "../../src/core/index.js";
+import { FakeContextAdapter, FakeExecutionAdapter, FakeSourceControlAdapter, MemoryArtifactStore } from "../../src/testing/index.js";
 
 import { AGENT, LAUNCH } from "./launcher.js";
-import { CliHarnessAdapter } from "../src/index.js";
+import { CliHarnessAdapter } from "../../src/harness-cli/index.js";
 
 const environment = { PATH: process.env.PATH, FIXTURE_KEY: "panel-fixture-credential" };
 const manifest = { version: 1 as const, sources: [], selection: { candidates: [], selected: [], rule: "none" }, limits: { maxSources: 10, maxBytes: 1000, maxDepth: 2 }, incompleteReasons: [] };

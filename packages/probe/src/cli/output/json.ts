@@ -1,4 +1,4 @@
-import type { JsonValue, ProbefnEnvelope } from '@probefn/contracts';
+import type { JsonValue, ProbefnEnvelope } from '../../contracts/index.js';
 
 export async function writeJsonEnvelope(
   stream: NodeJS.WritableStream,

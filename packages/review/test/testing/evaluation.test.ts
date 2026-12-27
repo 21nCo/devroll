@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CONFORMANCE_FIXTURES, comparisonConfounds, evaluate } from "../src/index.js";
+import { CONFORMANCE_FIXTURES, comparisonConfounds, evaluate } from "../../src/testing/index.js";
 
 describe("evaluation", () => {
   it("reports every metric with denominators and includes failed runs", () => {

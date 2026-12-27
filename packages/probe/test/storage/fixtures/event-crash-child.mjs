@@ -36,7 +36,7 @@ fsp.open = async (...args) => {
   return handle;
 };
 syncBuiltinESMExports();
-const { ArtifactStore } = await createJiti(import.meta.url).import('../../src/artifact-store.ts');
+const { ArtifactStore } = await createJiti(import.meta.url).import('../../../src/storage/artifact-store.js');
 const store = new ArtifactStore({ repoRoot: root });
 try {
   await store.createEventSink('run', 'console', 'events').append({ message: '😀 durable', token: 'PRIVATE_SECRET_MUST_NOT_PERSIST' });

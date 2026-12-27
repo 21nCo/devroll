@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { chromium, type Browser } from 'playwright';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ArtifactStore } from '@probefn/storage';
-import { BrowserRunner, type LaunchBrowserSessionOptions } from '../src/browser-runner.js';
+import { ArtifactStore } from '../../src/storage/index.js';
+import { BrowserRunner, type LaunchBrowserSessionOptions } from '../../src/browser-runner/browser-runner.js';
 
 const deterministic = { enabled: true, viewport: { width: 800, height: 600 }, locale: 'en-US', timezone: 'UTC', colorScheme: 'light' as const, reducedMotion: 'reduce' as const, animationPolicy: 'freeze' as const, networkIdleMs: 0 };
 let root: string;

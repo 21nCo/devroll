@@ -1,11 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import type { BrowserEngine, DeterministicSettings, SessionMode } from '@probefn/contracts/config';
-import { createProbefnError } from '@probefn/contracts/errors';
-import { persistedMacosTarget, type PersistedMacosTarget } from '@probefn/contracts/flow';
-import type { ReportJsonDocument } from '@probefn/session-reporter';
-import { ArtifactStore, assertArtifactIdentifier } from '@probefn/storage';
+import type { BrowserEngine, DeterministicSettings, SessionMode } from '../contracts/config.js';
+import { createProbefnError } from '../contracts/errors.js';
+import { persistedMacosTarget, type PersistedMacosTarget } from '../contracts/flow.js';
+import type { ReportJsonDocument } from '../session-reporter/index.js';
+import { ArtifactStore, assertArtifactIdentifier } from '../storage/index.js';
 
 import { ReportService } from './report-service.js';
 import { createSessionState, type SessionArtifactsState, type SessionLifecycleStatus, type SessionState } from './session-state.js';

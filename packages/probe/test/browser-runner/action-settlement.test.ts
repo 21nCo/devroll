@@ -4,12 +4,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { expect, it, vi } from 'vitest';
-import { createRunManifest, networkCapturePartialEventSchema, validateConfig } from '@probefn/contracts';
-import { buildReportJson } from '@probefn/session-reporter';
-import { ArtifactStore, readEventSinkFamily } from '@probefn/storage';
-import { attachBrowserEventCapture } from '../src/event-capture.js';
-import * as chromiumProtocol from '../src/playwright-chromium-protocol.js';
-import { performPageAction } from '../src/actions.js';
+import { createRunManifest, networkCapturePartialEventSchema, validateConfig } from '../../src/contracts/index.js';
+import { buildReportJson } from '../../src/session-reporter/index.js';
+import { ArtifactStore, readEventSinkFamily } from '../../src/storage/index.js';
+import { attachBrowserEventCapture } from '../../src/browser-runner/event-capture.js';
+import * as chromiumProtocol from '../../src/browser-runner/playwright-chromium-protocol.js';
+import { performPageAction } from '../../src/browser-runner/actions.js';
 
 async function fixture(run: (input: { page: import('playwright').Page; store: ArtifactStore; root: string }) => Promise<void>, hanging = false) {
   const root = await mkdtemp(path.join(tmpdir(), 'probefn-action-settle-'));

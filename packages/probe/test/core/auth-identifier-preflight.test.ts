@@ -1,7 +1,7 @@
 import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
-import { ArtifactStore } from '@probefn/storage';
-import { AuthProfileStore } from '../src/auth-profiles.js';
+import { ArtifactStore } from '../../src/storage/index.js';
+import { AuthProfileStore } from '../../src/core/auth-profiles.js';
 
 it('rejects a reserved profile identifier before accessing an import source', async () => {
   const profiles = new AuthProfileStore({ repoRoot: tmpdir(), artifactStore: new ArtifactStore({ repoRoot: tmpdir() }) });

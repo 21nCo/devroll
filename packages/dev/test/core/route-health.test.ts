@@ -5,8 +5,8 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
 const listeners = vi.hoisted(() => ({ accepting: true }));
-vi.mock("@devfn/proxy", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@devfn/proxy")>();
+vi.mock("../../src/proxy/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/proxy/index.js")>();
   return {
     ...actual,
     CaddyProxyController: class extends actual.CaddyProxyController {
@@ -17,10 +17,10 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
   };
 });
 
-import { validateDevFnConfig } from "@devfn/config";
-import { allocateEphemeralPort } from "@devfn/ports";
-import { CaddyProxyController } from "@devfn/proxy";
-import { DevFnError, DevFnOrchestrator } from "../src/index.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
+import { allocateEphemeralPort } from "../../src/ports/index.js";
+import { CaddyProxyController } from "../../src/proxy/index.js";
+import { DevFnError, DevFnOrchestrator } from "../../src/core/index.js";
 import { stubbedProxy } from "./proxy-fixture.js";
 
 const closers: Array<() => Promise<void>> = [];

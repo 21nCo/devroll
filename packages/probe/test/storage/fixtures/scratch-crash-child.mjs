@@ -41,8 +41,8 @@ fsp.open = async (...args) => {
   return file;
 };
 syncBuiltinESMExports();
-const jiti = createJiti(import.meta.url, { alias: { '@probefn/contracts/errors': new URL('../../../contracts/src/errors.ts', import.meta.url).pathname } });
-const { ArtifactStore } = await jiti.import('../../src/artifact-store.ts');
+const jiti = createJiti(import.meta.url);
+const { ArtifactStore } = await jiti.import('../../../src/storage/artifact-store.js');
 const store = new ArtifactStore({ repoRoot: root });
 if (mode.startsWith('reconcile-')) {
   const page = await store.recoverTraceScratch('run');

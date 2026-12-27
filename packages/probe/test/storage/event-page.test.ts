@@ -2,7 +2,7 @@ import { mkdtemp, writeFile, appendFile, rm, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { readEventSinkPage, iterateEventSinkFamily, MAX_EVENT_PAGE_BYTES } from '../src/index.js';
+import { readEventSinkPage, iterateEventSinkFamily, MAX_EVENT_PAGE_BYTES } from '../../src/storage/index.js';
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 async function fixture(value: string) { const root = await mkdtemp(path.join(tmpdir(), 'probe-page-')); roots.push(root); await writeFile(path.join(root, 'events.ndjson'), value); return root; }

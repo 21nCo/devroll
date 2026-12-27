@@ -5,10 +5,10 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { PNG } from 'pngjs';
 
-import { createRunManifest, type DeterministicSettings } from '@probefn/contracts';
+import { createRunManifest, type DeterministicSettings } from '../../src/contracts/index.js';
 
-import { buildBaselineKey, inferViewportTag } from '../src/index.js';
-import { readBaselineRegistry, recordBaseline } from '../src/baseline-registry.js';
+import { buildBaselineKey, inferViewportTag } from '../../src/visual-baselines/index.js';
+import { readBaselineRegistry, recordBaseline } from '../../src/visual-baselines/baseline-registry.js';
 
 const tempDirectories: string[] = [];
 

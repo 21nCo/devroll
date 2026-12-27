@@ -10,16 +10,16 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { composeProjectName } from "@devfn/compose";
-import { trustProject, validateDevFnConfig, type DevFnConfig } from "@devfn/config";
-import { FilePortRegistry, withFileLock } from "@devfn/ports";
-import { CaddyProxyController, proxyListenerPorts, proxyOwnerStatus } from "@devfn/proxy";
+import { composeProjectName } from "../../src/compose/index.js";
+import { trustProject, validateDevFnConfig, type DevFnConfig } from "../../src/config/index.js";
+import { FilePortRegistry, withFileLock } from "../../src/ports/index.js";
+import { CaddyProxyController, proxyListenerPorts, proxyOwnerStatus } from "../../src/proxy/index.js";
 import { describe, expect, it, vi } from "vitest";
 
-import { assertEnvironmentOutputsAvailable, claimEnvironmentOutputs, makeStateDirectory, releaseEnvironmentOutputs, withInstanceLifecycleLock, within } from "../src/outputs.js";
-import { newRuntimeId, recordRuntimeId } from "../src/runtime.js";
-import { preflightTasks } from "../src/tasks.js";
-import { createPlan, DevFnOrchestrator, domainAliases, readTaskJournal, recoverOrphanedProxyRoutes, resolveEndpointTemplates, resolveInstanceIdentity, resolveLocalHostname, runtimeDirectory, selectRuntime, taskInputRevision, taskScope } from "../src/index.js";
+import { assertEnvironmentOutputsAvailable, claimEnvironmentOutputs, makeStateDirectory, releaseEnvironmentOutputs, withInstanceLifecycleLock, within } from "../../src/core/outputs.js";
+import { newRuntimeId, recordRuntimeId } from "../../src/core/runtime.js";
+import { preflightTasks } from "../../src/core/tasks.js";
+import { createPlan, DevFnOrchestrator, domainAliases, readTaskJournal, recoverOrphanedProxyRoutes, resolveEndpointTemplates, resolveInstanceIdentity, resolveLocalHostname, runtimeDirectory, selectRuntime, taskInputRevision, taskScope } from "../../src/core/index.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -29,8 +29,8 @@ const recordStateDirectory = async (config: DevFnConfig, root: string, identity:
 // Lets a test act right after down releases a claim, as a sibling start in another process could.
 const releases = vi.hoisted(() => ({ after: undefined as (() => Promise<void>) | undefined, fail: undefined as Error | undefined }));
 const claimReads = vi.hoisted(() => ({ root: undefined as string | undefined, after: undefined as (() => Promise<void>) | undefined }));
-vi.mock("../src/outputs.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../src/outputs.js")>();
+vi.mock("../../src/core/outputs.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/core/outputs.js")>();
   return { ...actual, releaseEnvironmentOutputs: async (...args: Parameters<typeof actual.releaseEnvironmentOutputs>) => {
     // Lets a test fail one release, as an unwritable claim store would.
     const fail = releases.fail;
@@ -64,8 +64,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 // Lets a test fail acquiring a lock, as a filesystem without hard links fails linking its owner record, or act right before acquiring one.
 const lockFailures = vi.hoisted(() => ({ fail: undefined as ((lockPath: string) => Error | undefined) | undefined, before: undefined as ((lockPath: string) => Promise<void>) | undefined }));
-vi.mock("@devfn/ports", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@devfn/ports")>();
+vi.mock("../../src/ports/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/ports/index.js")>();
   return { ...actual, withFileLock: async (...args: Parameters<typeof actual.withFileLock>) => {
     const failure = lockFailures.fail?.(args[0]);
     if (failure) throw failure;
@@ -78,8 +78,8 @@ vi.mock("@devfn/ports", async (importOriginal) => {
 const stops = vi.hoisted(() => ({ onStopped: undefined as ((copyAfterStable: boolean) => Promise<void>) | undefined }));
 // Lets a test act once a start recorded its runtime identity, or each time a lifecycle command reads a receipt, also under its locks.
 const lifecycle = vi.hoisted(() => ({ recorded: undefined as (() => Promise<void>) | undefined, read: undefined as (() => Promise<void>) | undefined, recording: undefined as (() => Promise<void>) | undefined }));
-vi.mock("../src/runtime.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../src/runtime.js")>();
+vi.mock("../../src/core/runtime.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/core/runtime.js")>();
   const once = async (name: "recorded") => { const hook = lifecycle[name]; lifecycle[name] = undefined; await hook?.(); };
   return { ...actual, recordRuntimeId: async (...args: Parameters<typeof actual.recordRuntimeId>) => { await lifecycle.recording?.(); const recorded = await actual.recordRuntimeId(...args); await once("recorded"); return recorded; },
     readReceipt: async (...args: Parameters<typeof actual.readReceipt>) => { const receipt = await actual.readReceipt(...args); await lifecycle.read?.(); return receipt; }, writeReceipt: async (receipt: Parameters<typeof actual.writeReceipt>[0], options: Parameters<typeof actual.writeReceipt>[1] = {}) => {
@@ -119,10 +119,10 @@ async function repository(): Promise<{ parent: string; primary: string; second: 
 /** A real DevFn process takes the locks as a lifecycle command does and is SIGKILLed holding them: no record is aged. A child leaves `children` once it exited, so cleanup never signals a PID it no longer owns. */
 async function killLockHolder(children: Set<ChildProcess>, ...locks: string[]): Promise<void> {
   const child = spawn(process.execPath, ["--input-type=module", "-e", `
-    import { withFileLock } from "@devfn/ports";
+    import { withFileLock } from "./dist/ports/index.js";
     const locks = process.argv.slice(1);
     const hold = async (index) => index === locks.length ? await new Promise(() => setInterval(() => undefined, 1_000)) : await withFileLock(locks[index], async () => await hold(index + 1));
-    await hold(0);`, ...locks], { cwd: fileURLToPath(new URL("..", import.meta.url)), stdio: "ignore" });
+    await hold(0);`, ...locks], { cwd: fileURLToPath(new URL("../..", import.meta.url)), stdio: "ignore" });
   children.add(child);
   const exited = new Promise((resolve) => child.once("exit", () => { children.delete(child); resolve(undefined); }));
   for (const lock of locks) await expect.poll(async () => await readFile(path.join(lock, "owner.json"), "utf8").then((text) => (JSON.parse(text) as { pid: number }).pid, () => 0), { timeout: 20_000 }).toBe(child.pid);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { isProbefnError } from '@probefn/contracts/errors';
-import { redactSensitiveData } from '../src/redaction.js';
+import { isProbefnError } from '../../src/contracts/errors.js';
+import { redactSensitiveData } from '../../src/storage/redaction.js';
 
 describe('redactSensitiveData', () => {
   it('redacts headers, cookies, bearer tokens, and env-like output', () => {

@@ -1,4 +1,4 @@
-import { FORWARD_TARGET_PORT } from "@devfn/ports";
+import { FORWARD_TARGET_PORT } from "../../ports/index.js";
 
 /**
  * macOS lets an unprivileged program bind port 443 only on all addresses, so DevFn's Caddy listens on a dedicated

@@ -2,39 +2,39 @@
 // npm resolution, runs `npx probefn --help` (the bin of @probefn/cli), lists the MCP tools over stdio from the installed
 // package's folder, and checks that the tarball holds no source or test trees and that the production audit reports no
 // high or critical advisories. It publishes nothing and downloads no browser.
-// Build first: `npm run build`, and stage the macOS helpers with `probefn/macos-helper/scripts/build.sh`.
+// Build first: `npm run build`, and stage the macOS helpers with `packages/probe/macos-helper/scripts/build.sh`.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-const packageDir = path.resolve(import.meta.dirname, '..');
+const packageDir = path.resolve(import.meta.dirname, '../..');
 const work = await mkdtemp(path.join(tmpdir(), 'probefn-install-'));
 const run = (command, args, cwd, options = {}) => execFileSync(command, args, { cwd, encoding: 'utf8', timeout: 300000, ...options });
 try {
   const [packed] = JSON.parse(run('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', work], packageDir));
   const paths = packed.files.map(file => file.path);
-  assert.ok(paths.includes('dist/bin.js'), 'the tarball holds dist/bin.js');
+  assert.ok(paths.includes('dist/cli/bin.js'), 'the tarball holds dist/cli/bin.js');
   assert.ok(paths.includes('README.md'), 'the tarball holds README.md');
   for (const arch of ['arm64', 'x64']) {
-    assert.ok(paths.includes(`macos-helper/${arch}/probefn-macos-helper`), `the tarball holds the ${arch} macOS helper (stage it first: probefn/macos-helper/scripts/build.sh)`);
+    assert.ok(paths.includes(`macos-helper/${arch}/probefn-macos-helper`), `the tarball holds the ${arch} macOS helper (stage it first: packages/probe/macos-helper/scripts/build.sh)`);
   }
-  assert.deepEqual(paths.filter(file => /(^|\/)(src|test|scripts)\//.test(file) || file.endsWith('.ts')), [], 'the tarball holds no source, test or script files');
+  assert.deepEqual(paths.filter(file => /(^|\/)(src|test|scripts)\//.test(file) || (file.endsWith('.ts') && !file.endsWith('.d.ts'))), [], 'the tarball holds no source, test or script files');
 
   const project = path.join(work, 'project');
   await mkdir(project);
   await writeFile(path.join(project, 'package.json'), JSON.stringify({ name: 'probefn-install-check', private: true, type: 'module' }));
   run('npm', ['install', '--no-audit', '--no-fund', path.join(work, packed.filename)], project);
 
-  const help = run('npx', ['--no-install', 'probefn', '--help'], project);
+  const help = run(process.execPath, [path.join('node_modules', packed.name, 'dist/cli/bin.js'), '--help'], project);
   assert.match(help, /Usage: probefn <command>/);
   assert.match(help, /probefn browsers install/);
 
   const listing = `
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-const transport = new StdioClientTransport({ command: process.execPath, args: [${JSON.stringify(`node_modules/${packed.name}/dist/bin.js`)}, 'mcp', 'serve', '--stdio'], stderr: 'ignore' });
+const transport = new StdioClientTransport({ command: process.execPath, args: [${JSON.stringify(`node_modules/${packed.name}/dist/cli/bin.js`)}, 'mcp', 'serve', '--stdio'], stderr: 'ignore' });
 const client = new Client({ name: 'install-check', version: '0.0.0' });
 await client.connect(transport);
 const { tools } = await client.listTools();

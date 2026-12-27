@@ -1,6 +1,6 @@
 import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
-import { ProbefnRuntime, startSessionFromConfig } from '../src/server.js';
+import { ProbefnRuntime, startSessionFromConfig } from '../../src/mcp-server/server.js';
 
 it.each(['sessionId', 'runId'] as const)('rejects invalid %s before config reads, auth copies or runtime scope creation', async field => {
   const runtime = new ProbefnRuntime(tmpdir());

@@ -7,8 +7,8 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { ArtifactStore } from '@probefn/storage';
-import { DevServerManager } from '../src/dev-server-manager.js';
+import { ArtifactStore } from '../../src/storage/index.js';
+import { DevServerManager } from '../../src/dev-server/dev-server-manager.js';
 import { gone } from './process-gone.js';
 
 const deterministic = { enabled: true, viewport: { width: 1440, height: 900 }, locale: 'en-US', timezone: 'UTC', colorScheme: 'light' as const, reducedMotion: 'reduce' as const, animationPolicy: 'freeze' as const, networkIdleMs: 10 };
@@ -236,8 +236,8 @@ setInterval(() => {}, 1000);`, async (manager, options, root) => {
   it('lets a successful start/stop process exit naturally with a long readiness deadline', async () => {
     await fixture("const http = await import('node:http'); const server = http.createServer((_req,res) => res.end('ready')); server.listen(0, '127.0.0.1', () => console.log('Local: http://127.0.0.1:'+server.address().port)); setInterval(() => {}, 1000);", async (_manager, options, root) => {
       const worker = path.join(root, 'worker.ts');
-      const managerSource = fileURLToPath(new URL('../src/dev-server-manager.ts', import.meta.url));
-      const storeSource = fileURLToPath(new URL('../../storage/src/index.ts', import.meta.url));
+      const managerSource = fileURLToPath(new URL('../../src/dev-server/dev-server-manager.ts', import.meta.url));
+      const storeSource = fileURLToPath(new URL('../../src/storage/index.ts', import.meta.url));
       await writeFile(worker, `import { DevServerManager } from ${JSON.stringify(managerSource)};
 import { ArtifactStore } from ${JSON.stringify(storeSource)};
 async function main() {

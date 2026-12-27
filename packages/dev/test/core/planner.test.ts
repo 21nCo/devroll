@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createPlan } from "../src/index.js";
+import { createPlan } from "../../src/core/index.js";
 
 const config = {
   version: 1 as const,

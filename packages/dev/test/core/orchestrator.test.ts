@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { hasRecordedProcessOwner, resolveAllocationUrls, selectOwnershipListeners, verifyOwnedLoopbackListeners } from "../src/index.js";
-import type { ListenerInfo, PortAllocation } from "@devfn/ports";
-import type { ProxyRoute } from "@devfn/proxy";
-import { proxyListenerPorts } from "@devfn/proxy";
+import { hasRecordedProcessOwner, resolveAllocationUrls, selectOwnershipListeners, verifyOwnedLoopbackListeners } from "../../src/core/index.js";
+import type { ListenerInfo, PortAllocation } from "../../src/ports/index.js";
+import type { ProxyRoute } from "../../src/proxy/index.js";
+import { proxyListenerPorts } from "../../src/proxy/index.js";
 
 describe("orchestrator listener ownership", () => {
   it("keeps unrelated host listeners while suppressing Docker proxy duplicates", () => {

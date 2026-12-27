@@ -3,7 +3,7 @@ import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { homedir } from "node:os";
 
-import { safeRead, resolveTrustedExecutable, sha256, type ContextAdapter, type ContextManifest, type ContextRequest, type ContextSource, type PreflightResult } from "@superfunctions/reviewfn-core";
+import { safeRead, resolveTrustedExecutable, sha256, type ContextAdapter, type ContextManifest, type ContextRequest, type ContextSource, type PreflightResult } from "../core/index.js";
 
 export interface ComposioCommandResult { code: number | null; stdout: string; stderr: string }
 export type ComposioRunner = (args: string[], signal?: AbortSignal) => Promise<ComposioCommandResult>;

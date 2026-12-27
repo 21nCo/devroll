@@ -4,11 +4,11 @@ import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { expect, it } from 'vitest';
-import { SessionOwnership } from '../src/session-ownership.js';
+import { SessionOwnership } from '../../src/storage/session-ownership.js';
 
 it('rejects a second native owner, survives killed-owner recovery, and fences run aliases', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'probefn-ownership-'));
-  const modulePath = path.resolve('packages/storage/dist/session-ownership.js');
+  const modulePath = path.resolve('dist/storage/session-ownership.js');
   const args = { repoRoot: root, artifactRoot: '.artifacts', sessionId: 'one', runId: 'run' };
   const child = spawn(process.execPath, ['--input-type=module', '-e', `import {SessionOwnership} from ${JSON.stringify(modulePath)}; const ownership=await SessionOwnership.acquire(${JSON.stringify(args)}); process.stdout.write('owned\\n'); setInterval(()=>ownership.assertOwned(),100);`], { stdio: ['ignore', 'pipe', 'pipe'] });
   let diagnostics = '';

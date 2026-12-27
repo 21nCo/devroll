@@ -1,13 +1,13 @@
-import { createFixtureRepository } from '../../../test/repository.js';
+import { createFixtureRepository } from '../repository.js';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 import { beforeAll, describe, expect, it } from 'vitest';
 
-import { createRunManifest, type DeterministicSettings } from '@probefn/contracts';
-import { createCheckpoint, ReportService, SessionManager } from '@probefn/core';
-import { ArtifactStore } from '@probefn/storage';
-import { buildReportJson } from '../src/report-json.js';
+import { createRunManifest, type DeterministicSettings } from '../../src/contracts/index.js';
+import { createCheckpoint, ReportService, SessionManager } from '../../src/core/index.js';
+import { ArtifactStore } from '../../src/storage/index.js';
+import { buildReportJson } from '../../src/session-reporter/report-json.js';
 
 const projectRoot = await createFixtureRepository();
 

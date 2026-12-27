@@ -3,11 +3,12 @@ import { once } from 'node:events';
 import { mkdtemp, readFile, readdir, rm, writeFile, mkdir, symlink, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it } from 'vitest';
-import { ArtifactStore } from '../src/artifact-store.js';
-import { createRunManifest } from '@probefn/contracts/manifests';
-import { stopTracing } from '../../browser-runner/src/trace.js';
+import { ArtifactStore } from '../../src/storage/artifact-store.js';
+import { createRunManifest } from '../../src/contracts/manifests.js';
+import { stopTracing } from '../../src/browser-runner/trace.js';
 const roots: string[] = [];
 const target = (name: string, run = 'run') => `.artifacts/runs/${run}/${name}`;
 async function root() { const directory = await mkdtemp(path.join(tmpdir(), 'probe-durable-quota-')); roots.push(directory); return directory; }
@@ -114,7 +115,7 @@ it('admits external trace output with registry reservation and cleans scratch on
 });
 
 const childFixture = fileURLToPath(new URL('./fixtures/quota-child.ts', import.meta.url));
-const jiti = fileURLToPath(new URL('../../../../node_modules/jiti/lib/jiti-cli.mjs', import.meta.url));
+const jiti = path.join(path.dirname(createRequire(import.meta.url).resolve('jiti')), 'jiti-cli.mjs');
 function child(directory: string, mode: string, name = '') {
   const processHandle = spawn(process.execPath, [jiti, childFixture, directory, mode, name], { stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '', stderr = '';

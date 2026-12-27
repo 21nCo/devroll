@@ -1,4 +1,4 @@
-import type { ProcessSpec } from "@devfn/config";
+import type { ProcessSpec } from "../config/index.js";
 
 export interface ManagedProcess {
   name: string;

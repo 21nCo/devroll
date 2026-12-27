@@ -7,11 +7,11 @@ import net from "node:net";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 
-import { ProcessSupervisor, processBirthSignature } from "@devfn/processes";
-import { CaddyProxyController, proxyListenerPorts, registerDomain } from "@devfn/proxy";
-import { validateDevFnConfig } from "@devfn/config";
-import { requestedProxySettings, allocateEphemeralPort, bindProbe, connectionRefused, FilePortRegistry, isPortAvailable, withFileLock, withRoutingLock } from "@devfn/ports";
-import { DevFnOrchestrator, domainAliases, readReceipt, resolveAllocationUrls, resolveInstanceIdentity, resolveLocalHostname } from "../src/index.js";
+import { ProcessSupervisor, processBirthSignature } from "../../src/processes/index.js";
+import { CaddyProxyController, proxyListenerPorts, registerDomain } from "../../src/proxy/index.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
+import { requestedProxySettings, allocateEphemeralPort, bindProbe, connectionRefused, FilePortRegistry, isPortAvailable, withFileLock, withRoutingLock } from "../../src/ports/index.js";
+import { DevFnOrchestrator, domainAliases, readReceipt, resolveAllocationUrls, resolveInstanceIdentity, resolveLocalHostname } from "../../src/core/index.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 
 const execFileAsync = promisify(execFile);

@@ -1,4 +1,4 @@
-import { defineConfig } from '../../../packages/contracts/src/index.js';
+import { defineConfig } from '../../../src/contracts/index.js';
 
 export default defineConfig({
   schemaVersion: '1.0',

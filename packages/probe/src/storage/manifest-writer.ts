@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import { mkdir, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { createProbefnError } from '@probefn/contracts/errors';
-import type { JsonValue } from '@probefn/contracts/envelopes';
+import { createProbefnError } from '../contracts/errors.js';
+import type { JsonValue } from '../contracts/envelopes.js';
 
 /** An identifier must remain one path segment after normalization. */
 /**

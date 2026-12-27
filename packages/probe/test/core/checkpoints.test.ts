@@ -1,14 +1,14 @@
-import { createFixtureRepository } from '../../../test/repository.js';
+import { createFixtureRepository } from '../repository.js';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { isProbefnError } from '@probefn/contracts/errors';
-import { ArtifactStore } from '@probefn/storage';
+import { isProbefnError } from '../../src/contracts/errors.js';
+import { ArtifactStore } from '../../src/storage/index.js';
 
-import { createCheckpoint } from '../src/checkpoints.js';
-import { captureEventDeltaBaseline, diffEventDeltaSummary } from '../src/deltas.js';
+import { createCheckpoint } from '../../src/core/checkpoints.js';
+import { captureEventDeltaBaseline, diffEventDeltaSummary } from '../../src/core/deltas.js';
 
 const projectRoot = await createFixtureRepository();
 const tempDirectories: string[] = [];

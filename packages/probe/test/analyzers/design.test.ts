@@ -7,12 +7,12 @@ import { fileURLToPath } from 'node:url';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { BrowserRunner, captureLayoutMetadata, captureStylesMetadata } from '@probefn/browser-runner';
-import { isProbefnError } from '@probefn/contracts/errors';
-import type { DeterministicSettings } from '@probefn/contracts/config';
-import { captureEventDeltaBaseline, createCheckpoint, diffEventDeltaSummary, SessionManager } from '@probefn/core';
-import { DevServerManager } from '@probefn/dev-server';
-import { ArtifactStore } from '@probefn/storage';
+import { BrowserRunner, captureLayoutMetadata, captureStylesMetadata } from '../../src/browser-runner/index.js';
+import { isProbefnError } from '../../src/contracts/errors.js';
+import type { DeterministicSettings } from '../../src/contracts/config.js';
+import { captureEventDeltaBaseline, createCheckpoint, diffEventDeltaSummary, SessionManager } from '../../src/core/index.js';
+import { DevServerManager } from '../../src/dev-server/index.js';
+import { ArtifactStore } from '../../src/storage/index.js';
 
 import {
   DESIGN_SEVERITY_POLICY,
@@ -20,11 +20,11 @@ import {
   loadCheckpointAuditBundle,
   type DesignAuditBundle,
   type DesignTokenMap,
-} from '../src/index.js';
+} from '../../src/analyzers/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const fixtureSource = path.resolve(__dirname, '../../../test/fixtures');
+const fixtureSource = path.resolve(__dirname, '../fixtures');
 const projectRoot = await mkdtemp(path.join(tmpdir(), 'probe-design-fixture-'));
 let setup: Promise<void> | undefined;
 let closing = false;

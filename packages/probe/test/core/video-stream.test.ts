@@ -3,8 +3,8 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ArtifactStore } from '@probefn/storage';
-import { createCheckpoint, type CheckpointCaptureSource } from '../src/checkpoints.js';
+import { ArtifactStore } from '../../src/storage/index.js';
+import { createCheckpoint, type CheckpointCaptureSource } from '../../src/core/checkpoints.js';
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 async function setup(runCap: number, source: Pick<CheckpointCaptureSource, 'videoCaptureStream'>, checkpointCap?: number) {

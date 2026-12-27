@@ -1,4 +1,4 @@
-import { defineConfig } from '../../../packages/contracts/src/index.js';
+import { defineConfig } from '../../../src/contracts/index.js';
 
 const port = Number(process.env.PROBEFN_VITE_CONSOLE_ERROR_PORT ?? '4176');
 

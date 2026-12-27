@@ -8,7 +8,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { inspectRouteCertificate, inspectRouteDns, probeRoute, waitForRouteHealth, type RouteProbeInput } from "../src/index.js";
+import { inspectRouteCertificate, inspectRouteDns, probeRoute, waitForRouteHealth, type RouteProbeInput } from "../../src/proxy/index.js";
 
 const execFileAsync = promisify(execFile);
 const closers: Array<() => Promise<void>> = [];

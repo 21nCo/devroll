@@ -4,7 +4,7 @@ import { lstat, mkdir, realpath, unlink } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { resolveContainedPath } from "@devfn/config";
+import { resolveContainedPath } from "../config/index.js";
 
 import { createProcessEnvironment, resolveAdapterCommand } from "./adapters.js";
 import { describeOrphanedGroup, stopProcessGroup } from "./group.js";

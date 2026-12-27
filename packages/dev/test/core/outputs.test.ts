@@ -5,11 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { processBirthSignature, validateDevFnConfig } from "@devfn/config";
+import { processBirthSignature, validateDevFnConfig } from "../../src/config/index.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { DevFnOrchestrator, resolveInstanceIdentity, writeEnvironmentOutputs, writeReceipt } from "../src/index.js";
-import { assertEnvironmentOutputsAvailable, claimEnvironmentOutputs, releaseEnvironmentOutputs } from "../src/outputs.js";
+import { DevFnOrchestrator, resolveInstanceIdentity, writeEnvironmentOutputs, writeReceipt } from "../../src/core/index.js";
+import { assertEnvironmentOutputsAvailable, claimEnvironmentOutputs, releaseEnvironmentOutputs } from "../../src/core/outputs.js";
 
 const execFileAsync = promisify(execFile);
 

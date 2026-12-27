@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { FORWARD_TARGET_PORT, clientHttpsPort, clientListenerPorts, forwardTargetPortFor, installedForwardTarget, requestedProxySettings } from "../src/index.js";
+import { FORWARD_TARGET_PORT, clientHttpsPort, clientListenerPorts, forwardTargetPortFor, installedForwardTarget, requestedProxySettings } from "../../src/ports/index.js";
 
 const anchor = [
   "# Managed by devfn forward-443. Redirects loopback port 443 to DevFn's HTTPS listener; nothing else.",

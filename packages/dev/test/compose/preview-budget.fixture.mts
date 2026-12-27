@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { createComposeEnvironment, selectedComposeEndpointReferences } from "../src/index.js";
+import { createComposeEnvironment, selectedComposeEndpointReferences } from "../../src/compose/index.js";
 
 const root = await mkdtemp(path.join(tmpdir(), "devfn-preview-budget-"));
 try {

@@ -16,8 +16,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
   return { ...actual, default: { ...actual, writeFile }, writeFile };
 });
-vi.mock("@devfn/ports", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@devfn/ports")>();
+vi.mock("../../src/ports/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/ports/index.js")>();
   return {
     ...actual,
     // A non-dumpable owner (setcap Caddy on Linux) is invisible to same-user
@@ -28,8 +28,8 @@ vi.mock("@devfn/ports", async (importOriginal) => {
   };
 });
 
-import { requestedProxySettings, isPortAvailable, withFileLock } from "@devfn/ports";
-import { CaddyProxyController, proxyListenerPorts, registerDomain, type ProxyRoute } from "../src/index.js";
+import { requestedProxySettings, isPortAvailable, withFileLock } from "../../src/ports/index.js";
+import { CaddyProxyController, proxyListenerPorts, registerDomain, type ProxyRoute } from "../../src/proxy/index.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 
 // Stands in for `caddy run`: its admin endpoint answers immediately, like

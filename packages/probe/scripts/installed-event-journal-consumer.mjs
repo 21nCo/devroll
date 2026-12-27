@@ -26,11 +26,11 @@ if (process.argv[2] === 'child') {
     return handle;
   };
   syncBuiltinESMExports();
-  const { ArtifactStore } = await import('@probefn/storage');
+  const { ArtifactStore } = await import('@devroll/probe/storage');
   await new ArtifactStore({ repoRoot: root }).createEventSink('run', 'console', 'events').append({ message: '😀 installed', token: 'INSTALLED_SECRET_MUST_NOT_PERSIST' });
   throw new Error('Crash stage not reached');
 } else {
-  const { ArtifactStore } = await import('@probefn/storage');
+  const { ArtifactStore } = await import('@devroll/probe/storage');
   for (const mode of ['before', 'partial', 'after']) {
     const root = await fsp.mkdtemp(path.join(process.cwd(), 'journal-consumer-'));
     let child;

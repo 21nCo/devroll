@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
-import { runCli } from "../src/index.js";
+import { runCli } from "../../src/cli/index.js";
 
 const execFileAsync = promisify(execFile);
 const roots: string[] = [];

@@ -2,12 +2,12 @@ import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { validateDevFnConfig, type DevFnConfig } from "@devfn/config";
-import { composeProjectName } from "@devfn/compose";
-import { checkReadinessNow, waitForReadiness } from "@devfn/processes";
+import { validateDevFnConfig, type DevFnConfig } from "../../src/config/index.js";
+import { composeProjectName } from "../../src/compose/index.js";
+import { checkReadinessNow, waitForReadiness } from "../../src/processes/index.js";
 import { describe, expect, it, vi } from "vitest";
 
-import { createPlan, DevFnOrchestrator, domainAliases, resolveEndpointTemplates, resolveLocalHostname } from "../src/index.js";
+import { createPlan, DevFnOrchestrator, domainAliases, resolveEndpointTemplates, resolveLocalHostname } from "../../src/core/index.js";
 
 const fixture = (): DevFnConfig => validateDevFnConfig({
   version: 1, project: { id: "fixture" },

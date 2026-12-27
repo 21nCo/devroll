@@ -2,8 +2,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { FileArtifactStore } from "@superfunctions/reviewfn-core";
-import { MemoryArtifactStore } from "../src/index.js";
+import { FileArtifactStore } from "../../src/core/index.js";
+import { MemoryArtifactStore } from "../../src/testing/index.js";
 
 it("uses the same byte digest and identifiers as the real artifact store", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "reviewfn-memory-contract-"));

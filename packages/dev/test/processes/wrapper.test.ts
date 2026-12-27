@@ -14,7 +14,7 @@ beforeAll(async () => {
   dir = await mkdtemp(path.join(tmpdir(), "devfn-wrapper-"));
   await writeFile(path.join(dir, "package.json"), '{ "type": "module" }');
   for (const name of ["wrapper", "redaction"]) {
-    const source = await readFile(new URL(`../src/${name}.ts`, import.meta.url), "utf8");
+    const source = await readFile(new URL(`../../src/processes/${name}.ts`, import.meta.url), "utf8");
     const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
     await writeFile(path.join(dir, `${name}.js`), outputText);
   }

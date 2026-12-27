@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
-import { resolvePlaywrightCli } from '@probefn/browser-runner';
-import { createProbefnError } from '@probefn/contracts';
+import { resolvePlaywrightCli } from '../../browser-runner/index.js';
+import { createProbefnError } from '../../contracts/index.js';
 
 const SUPPORTED_BROWSERS = ['chromium', 'firefox', 'webkit'];
 // Installer options passed through to Playwright: --with-deps installs the system libraries a CI runner or container needs.

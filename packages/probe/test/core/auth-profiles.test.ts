@@ -1,20 +1,20 @@
-import { createFixtureRepository } from '../../../test/repository.js';
+import { createFixtureRepository } from '../repository.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 
-import { BrowserRunner } from '@probefn/browser-runner';
-import { createRunManifest, type DeterministicSettings } from '@probefn/contracts';
-import { createProbefnError } from '@probefn/contracts/errors';
+import { BrowserRunner } from '../../src/browser-runner/index.js';
+import { createRunManifest, type DeterministicSettings } from '../../src/contracts/index.js';
+import { createProbefnError } from '../../src/contracts/errors.js';
 import {
   AuthProfileStore,
   createCheckpoint,
   SessionManager,
   type PlaywrightStorageState,
-} from '../src/index.js';
-import { ArtifactStore, filterSensitiveExportData, redactSensitiveData } from '@probefn/storage';
+} from '../../src/core/index.js';
+import { ArtifactStore, filterSensitiveExportData, redactSensitiveData } from '../../src/storage/index.js';
 
 // Built at runtime so no secret-shaped literal is committed.
 const fakeStripeKey = ['sk', 'test', 'supersecret'].join('_');

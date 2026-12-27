@@ -6,7 +6,7 @@ import {
   NETWORK_REQUEST_EVENT_TYPE,
   type NetworkCapturePartialEvent,
   type NetworkRequestEvent,
-} from '@probefn/contracts';
+} from '../contracts/index.js';
 
 import { observePlaywrightChromium, type PlaywrightProtocolListener } from './playwright-chromium-protocol.js';
 

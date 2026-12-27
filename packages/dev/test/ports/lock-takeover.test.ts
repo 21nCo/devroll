@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { processBirthSignature } from "@devfn/processes";
+import { processBirthSignature } from "../../src/processes/index.js";
 
 // Record which takeover markers a waiter reads; optionally fail the next
 // link of a record aside.
@@ -36,7 +36,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-const { withFileLock } = await import("../src/index.js");
+const { withFileLock } = await import("../../src/ports/index.js");
 
 let dir: string;
 let lockPath: string;

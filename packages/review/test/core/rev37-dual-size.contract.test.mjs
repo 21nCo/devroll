@@ -6,8 +6,8 @@ import { types } from "node:util";
 import { runInNewContext } from "node:vm";
 
 register("./fixtures/rev37-source-loader.mjs", import.meta.url);
-const { renderPanelMarkdownReport } = await import("../src/panel/render.ts");
-const { measurePanelReport, PANEL_REPORT_COPY_MAX_BYTES } = await import("../src/panel/size.ts");
+const { renderPanelMarkdownReport } = await import("../../src/core/panel/render.js");
+const { measurePanelReport, PANEL_REPORT_COPY_MAX_BYTES } = await import("../../src/core/panel/size.js");
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/rev37-size-report.json", import.meta.url), "utf8"));
 const written = report => ({

@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 
-import type { OAuthRelayClient } from "../../src/oauth-relay/client.js";
+import type { OAuthRelayClient } from "../../../src/proxy/oauth-relay/client.js";
 
 /**
  * Application-neutral OAuth fixtures. The provider is fake: success through

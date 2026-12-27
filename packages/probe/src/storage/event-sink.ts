@@ -1,8 +1,8 @@
 import { appendFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
-import { createProbefnError } from '@probefn/contracts/errors';
-import type { JsonObject, JsonValue } from '@probefn/contracts/envelopes';
+import { createProbefnError } from '../contracts/errors.js';
+import type { JsonObject, JsonValue } from '../contracts/envelopes.js';
 import { ArtifactCapTracker, DEFAULT_STORAGE_CAPS, type EventCapPolicy } from './caps.js';
 import { assertArtifactIdentifier, assertRepositoryRelativePath } from './manifest-writer.js';
 import { redactSensitiveData } from './redaction.js';

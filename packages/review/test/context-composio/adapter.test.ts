@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ComposioLinearContextAdapter, type ComposioRunner } from "../src/index.js";
+import { ComposioLinearContextAdapter, type ComposioRunner } from "../../src/context-composio/index.js";
 
 const request = { root: ".", issue: "ENG-1", account: "work", expectedWorkspace: "workspace-1", limits: { maxSources: 20, maxBytes: 100_000, maxDepth: 3 } };
 

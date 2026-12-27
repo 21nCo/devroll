@@ -1,4 +1,4 @@
-import { validateDevFnConfig, type DevFnConfig } from "@devfn/config";
+import { validateDevFnConfig, type DevFnConfig } from "../../src/config/index.js";
 
 /**
  * Same-named Compose providers in two projects, each consumed by a worker of

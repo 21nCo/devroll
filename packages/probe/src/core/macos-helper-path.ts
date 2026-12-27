@@ -2,7 +2,7 @@ import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { createProbefnError } from '@probefn/contracts/errors';
+import { createProbefnError } from '../contracts/errors.js';
 
 const HELPER_NAME = 'probefn-macos-helper';
 
@@ -22,18 +22,9 @@ export interface ResolveMacosHelperOptions {
   fileExists?: (file: string) => boolean;
 }
 
-/** Package root of the built bundle (`<root>/dist/bin.js`) or of the source tree's `packages/core/src` (no packaged binaries there). */
+/** Package root of either the source or installed module. */
 function defaultPackageRoot(): string {
-  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-}
-
-/**
- * The package root, then `probefn/bare` (where `build.sh` stages the binaries) only when running from the source tree
- * (`probefn/packages/core`). An installed or bundled package looks inside itself and nowhere else.
- */
-function workspaceRoots(root: string): string[] {
-  const fromSource = path.basename(root) === 'core' && path.basename(path.dirname(root)) === 'packages';
-  return fromSource ? [root, path.resolve(root, '..', '..', 'bare')] : [root];
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 }
 
 /** A regular file the current user may execute, following symbolic links. Any error while looking counts as not usable. */
@@ -72,8 +63,8 @@ export function resolveMacosHelperPath(options: ResolveMacosHelperOptions = {}):
   if (!(SHIPPED_ARCHITECTURES as readonly string[]).includes(arch)) {
     throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `No macOS helper is packaged for architecture '${arch}' (expected ${SHIPPED_ARCHITECTURES.join(' or ')}).`, retryable: false });
   }
-  const roots = options.packageRoot ? [options.packageRoot] : workspaceRoots(options.moduleRoot ?? defaultPackageRoot());
-  const candidates = roots.map(root => path.join(root, 'macos-helper', arch, HELPER_NAME));
+  const root = options.packageRoot ?? options.moduleRoot ?? defaultPackageRoot();
+  const candidates = [path.join(root, 'macos-helper', arch, HELPER_NAME)];
   const file = candidates.find(candidate => isUsable(candidate));
   if (!file) {
     throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `The macOS helper for ${arch} is missing or not an executable file (looked in ${candidates.join(', ')}). Set PROBEFN_MACOS_HELPER to a locally built probefn-macos-helper.`, retryable: false });

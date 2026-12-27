@@ -1,6 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ProcessSupervisor } from "@devfn/processes";
+import type { ProcessSupervisor } from "../src/processes/index.js";
 import { onTestFinished, vi } from "vitest";
 
 const READY = "fixture connector is listening";

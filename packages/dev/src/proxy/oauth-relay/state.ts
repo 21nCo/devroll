@@ -2,8 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { clientListenerPorts, FilePortRegistry, parsePersistedProxyRoutes, withFileLock, withRoutingLock, type PersistedProxyRoute } from "@devfn/ports";
-import { processIdentityStatus } from "@devfn/processes";
+import { clientListenerPorts, FilePortRegistry, parsePersistedProxyRoutes, withFileLock, withRoutingLock, type PersistedProxyRoute } from "../../ports/index.js";
+import { processIdentityStatus } from "../../processes/index.js";
 
 import { resolveProxySettings } from "../index.js";
 

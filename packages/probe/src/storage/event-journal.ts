@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import type { FileHandle } from 'node:fs/promises';
-import { createProbefnError } from '@probefn/contracts/errors';
+import { createProbefnError } from '../contracts/errors.js';
 
 export const EMPTY_EVENT_CHAIN = '0'.repeat(64);
 const conflict = () => createProbefnError({ code: 'E_STORAGE_WRITE_FAILED', message: 'Pending event append conflicts with its persisted file identity or bytes.', retryable: false });

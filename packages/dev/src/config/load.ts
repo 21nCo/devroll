@@ -2,8 +2,7 @@ import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { createContext, Script } from "node:vm";
 
-import { ConfigLoaderError, loadConfig } from "@clifn/core";
-import ts from "typescript";
+import type * as TypeScript from "typescript";
 
 import { DevFnConfigError } from "./errors.js";
 import { resolveContainedPath } from "./paths.js";
@@ -57,9 +56,12 @@ export async function resolveDevFnManifestPath(options: { cwd?: string; configPa
 }
 
 export async function loadDevFnConfig(options: { cwd?: string; configPath?: string } = {}): Promise<{ config: DevFnConfig; path: string; root: string }> {
+  const resolved = await resolveDevFnManifestPath(options);
+  const root = resolved.root;
+  const { loadConfig, ConfigLoaderError } = await import("@clifn/core").catch((cause) => {
+    throw new Error("Dev configuration loading requires @clifn/core@0.13.2. Install it or use @devroll/cli.", { cause });
+  });
   try {
-    const resolved = await resolveDevFnManifestPath(options);
-    const root = resolved.root;
     const loaded = await loadConfig<DevFnConfig>({
       cwd: root,
       configPath: resolved.path,
@@ -91,18 +93,21 @@ export async function loadTrustedDevFnConfig(options: { cwd?: string; configPath
       throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `Unable to parse trusted JSON manifest ${resolved.path}.`);
     }
   }
-  if (hasExternalModuleSyntax(source)) {
+  const { default: ts } = await import("typescript").catch((cause) => {
+    throw new Error("Executable Dev manifests require TypeScript. Install it or use @devroll/cli.", { cause });
+  });
+  if (hasExternalModuleSyntax(ts, source)) {
     throw new DevFnConfigError("DEVFN_CONFIG_INVALID", "Executable DevFn manifests must be self-contained; imports and require() are not permitted.");
   }
   try {
-    return { config: validateDevFnConfig(evaluateTrustedManifest(source, resolved.path)), path: resolved.path, root: resolved.root };
+    return { config: validateDevFnConfig(evaluateTrustedManifest(ts, source, resolved.path)), path: resolved.path, root: resolved.root };
   } catch (error) {
     if (error instanceof DevFnConfigError) throw error;
     throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `Unable to evaluate trusted manifest ${resolved.path} in the restricted context.`);
   }
 }
 
-function evaluateTrustedManifest(source: string, filename: string): unknown {
+function evaluateTrustedManifest(ts: typeof TypeScript, source: string, filename: string): unknown {
   const transpiled = ts.transpileModule(source, {
     fileName: filename,
     reportDiagnostics: true,
@@ -116,10 +121,10 @@ function evaluateTrustedManifest(source: string, filename: string): unknown {
   return JSON.parse(serialized);
 }
 
-function hasExternalModuleSyntax(source: string): boolean {
+function hasExternalModuleSyntax(ts: typeof TypeScript, source: string): boolean {
   const file = ts.createSourceFile("devfn.config.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   let forbidden = false;
-  const visit = (node: ts.Node): void => {
+  const visit = (node: TypeScript.Node): void => {
     if (ts.isImportDeclaration(node) || ts.isImportEqualsDeclaration(node) || ts.isImportTypeNode(node) || (ts.isExportDeclaration(node) && Boolean(node.moduleSpecifier))) forbidden = true;
     if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) forbidden = true;
     if (ts.isPropertyAccessExpression(node) && node.name.text === "require") forbidden = true;

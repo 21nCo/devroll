@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { processIdentityStatus } from "@devfn/processes";
+import { processIdentityStatus } from "../processes/index.js";
 
 import { defaultProxySettings, parseRecordedProxySettings, requestedProxySettings, type ProxySettings } from "./proxy-settings.js";
 

@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 
-import { ProcessError, stopProcessGroup } from "@devfn/processes";
+import { ProcessError, stopProcessGroup } from "@devroll/dev/processes";
 
 import { clip } from "./values.js";
 

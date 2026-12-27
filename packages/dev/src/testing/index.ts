@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import net, { type Server } from "node:net";
 import path from "node:path";
 
-import type { DevFnConfig } from "@devfn/config";
+import type { DevFnConfig } from "../config/index.js";
 
 export async function createFakeListener(port = 0): Promise<{ port: number; close(): Promise<void> }> {
   const server: Server = net.createServer((socket) => socket.end());

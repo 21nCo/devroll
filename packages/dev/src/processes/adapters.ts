@@ -1,4 +1,4 @@
-import { assertEnvironmentKeyCasing, type ProcessSpec } from "@devfn/config";
+import { assertEnvironmentKeyCasing, type ProcessSpec } from "../config/index.js";
 
 export function resolveAdapterCommand(spec: ProcessSpec): string[] {
   const extra = spec.command ?? [];

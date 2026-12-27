@@ -2,8 +2,8 @@ import {
   createProbefnError,
   type JsonValue,
   type ProbefnEnvelope,
-} from '@probefn/contracts';
-import { createCheckpointFromSession } from '@probefn/mcp-server';
+} from '../../contracts/index.js';
+import { createCheckpointFromSession } from '../../mcp-server/index.js';
 
 import type { CliCommandContext, CliCommandResult } from '../index.js';
 

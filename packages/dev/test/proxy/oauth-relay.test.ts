@@ -5,12 +5,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { FilePortRegistry, allocateEphemeralPort, withRoutingLock } from "@devfn/ports";
-import { processBirthSignature } from "@devfn/processes";
-import { proxyListenerPorts } from "../src/index.js";
-import { OAuthRelayClient } from "../src/oauth-relay/client.js";
-import { createOAuthRelayHandler } from "../src/oauth-relay/server.js";
-import { consumeOAuthRelayCallback, OAUTH_RELAY_OWNER_ID, OAUTH_RELAY_ROUTE_ID, registerOAuthRelayState, stateDigest } from "../src/oauth-relay/state.js";
+import { FilePortRegistry, allocateEphemeralPort, withRoutingLock } from "../../src/ports/index.js";
+import { processBirthSignature } from "../../src/processes/index.js";
+import { proxyListenerPorts } from "../../src/proxy/index.js";
+import { OAuthRelayClient } from "../../src/proxy/oauth-relay/client.js";
+import { createOAuthRelayHandler } from "../../src/proxy/oauth-relay/server.js";
+import { consumeOAuthRelayCallback, OAUTH_RELAY_OWNER_ID, OAUTH_RELAY_ROUTE_ID, registerOAuthRelayState, stateDigest } from "../../src/proxy/oauth-relay/state.js";
 import { createFakeProvider, createOAuthClientApp, FixtureBrowser, type FakeProvider, type OAuthClientApp } from "./fixtures/oauth.js";
 
 const DOMAIN = "dev.example.test";

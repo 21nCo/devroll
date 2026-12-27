@@ -10,8 +10,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { processBirthSignature } from "@devfn/config";
-import { withFileLock } from "@devfn/ports";
+import { processBirthSignature } from "../../src/config/index.js";
+import { withFileLock } from "../../src/ports/index.js";
 
 import { attributeProcesses, listProcesses, ORIGINAL_TEMP_VARIABLE, pathAliases, pathsNamedUnder, stopProcesses, tempLeftovers } from "../../test-support/leak-guard.mjs";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
@@ -1544,8 +1544,8 @@ process.stdout.write(String(child.pid));
     // Resolve the import-only export from @devfn/testing with native ESM resolution.
     // The temporary project imports the resulting URL from outside this package.
     const supervisorEntry = execFileSync(process.execPath, [
-      "--input-type=module", "--eval", 'process.stdout.write(import.meta.resolve("@devfn/processes"))',
-    ], { cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8", timeout: 5_000 });
+      "--input-type=module", "--eval", 'process.stdout.write(import.meta.resolve("./dist/processes/index.js"))',
+    ], { cwd: fileURLToPath(new URL("../..", import.meta.url)), encoding: "utf8", timeout: 5_000 });
     const fixtureProject = (name: string, finish: string, timeout = 25_000) => project(`
 const { ProcessSupervisor } = await import(${JSON.stringify(supervisorEntry)});
 test("verifies the lifecycle and exact child environment", async () => {

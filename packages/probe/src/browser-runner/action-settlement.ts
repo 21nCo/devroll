@@ -1,5 +1,5 @@
 import type { Page, Request } from 'playwright';
-import { createProbefnError } from '@probefn/contracts/errors';
+import { createProbefnError } from '../contracts/errors.js';
 
 export interface ActionSettlementOptions {
   /** Quiet period after requests started during the action finish. Default 100 ms. */

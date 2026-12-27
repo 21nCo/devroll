@@ -4,9 +4,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, harnessAuthDiagnostics, lensOutputSchema, type CommandResult, type CommandRunnerOptions, type ReviewFnConfig, type SlotHarnessInput } from "@superfunctions/reviewfn-core";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, harnessAuthDiagnostics, lensOutputSchema, type CommandResult, type CommandRunnerOptions, type ReviewFnConfig, type SlotHarnessInput } from "../../src/core/index.js";
 
-import { CLAUDE_CODE_ALLOWED_TOOLS, CLAUDE_CODE_MIN_VERSION, CLAUDE_CODE_DISALLOWED_TOOLS, ClaudeCodeHarnessAdapter, claudeCodeArguments, parseClaudeCodeVersion, resolvedModelMatches, type CommandRunner } from "../src/index.js";
+import { CLAUDE_CODE_ALLOWED_TOOLS, CLAUDE_CODE_MIN_VERSION, CLAUDE_CODE_DISALLOWED_TOOLS, ClaudeCodeHarnessAdapter, claudeCodeArguments, parseClaudeCodeVersion, resolvedModelMatches, type CommandRunner } from "../../src/harness-claude-code/index.js";
 
 const fixtures = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 const fixture = (name: string) => readFileSync(path.join(fixtures, `${name}.jsonl`), "utf8");

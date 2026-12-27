@@ -3,12 +3,12 @@ import { generateKeySync } from "node:crypto";
 import { register } from "node:module";
 import { test } from "node:test";
 
-import { digestJson, sha256 } from "../src/canonical.ts";
-import { redactText } from "../src/redaction.ts";
+import { digestJson, sha256 } from "../../src/core/canonical.js";
+import { redactText } from "../../src/core/redaction.js";
 import { memoryGateProofFixture } from "./fixtures/rev37-gate-proof.mjs";
 
 register("./fixtures/rev37-source-loader.mjs", import.meta.url);
-const { checkDisplayGateReceipt, verifyAndDeriveGateReceipt } = await import("../src/panel/gate-receipt.ts");
+const { checkDisplayGateReceipt, verifyAndDeriveGateReceipt } = await import("../../src/core/panel/gate-receipt.js");
 
 const receiptBindingKey = generateKeySync("hmac", { length: 256 });
 

@@ -4,9 +4,9 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { requestedProxySettings, scanListenerState } from "@devfn/ports";
-import { processBirthSignature } from "@devfn/processes";
-import { CaddyProxyController, proxyPreflight, renderCaddyfile, resolveProxySettings, type ProxyRoute } from "../src/index.js";
+import { requestedProxySettings, scanListenerState } from "../../src/ports/index.js";
+import { processBirthSignature } from "../../src/processes/index.js";
+import { CaddyProxyController, proxyPreflight, renderCaddyfile, resolveProxySettings, type ProxyRoute } from "../../src/proxy/index.js";
 
 const SETTINGS = ["DEVFN_PROXY_ADMIN_PORT", "DEVFN_PROXY_HTTP_PORT", "DEVFN_PROXY_HTTPS_PORT"] as const;
 const original = Object.fromEntries([...SETTINGS, "PATH"].map((key) => [key, process.env[key]]));

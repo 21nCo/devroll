@@ -8,7 +8,7 @@ import {
   createProbefnError,
   toErrorEnvelope,
   type JsonObject,
-} from '../packages/contracts/src/index.js';
+} from '../src/contracts/index.js';
 
 type VectorId =
   | 'TV-CONFIG-001'
@@ -149,13 +149,13 @@ function buildGroups(): VectorGroup[] {
       name: 'contracts',
       vectorIds: ['TV-CONFIG-001'],
       fixtures: [],
-      run: () => runNpm(['test', '--workspace=@probefn/workspace', '--', 'packages/contracts/test']),
+      run: () => runNpm(['test', 'test/contracts']),
     },
     {
       name: 'dev-server',
       vectorIds: ['TV-SESSION-001', 'TV-SESSION-002'],
       fixtures: ['vite-healthy', 'vite-hangs'],
-      run: () => runNpm(['test', '--workspace=@probefn/workspace', '--', 'packages/dev-server/test']),
+      run: () => runNpm(['test', 'test/dev-server']),
     },
     {
       name: 'browser-runner',
@@ -167,7 +167,7 @@ function buildGroups(): VectorGroup[] {
         'TV-ACTION-004',
       ],
       fixtures: ['vite-healthy', 'vite-ambiguous', 'vite-overlay'],
-      run: () => runNpm(['test', '--workspace=@probefn/workspace', '--', 'packages/browser-runner/test']),
+      run: () => runNpm(['test', 'test/browser-runner']),
     },
     {
       name: 'core',
@@ -177,43 +177,43 @@ function buildGroups(): VectorGroup[] {
         'TV-DETERMINISM-002',
       ],
       fixtures: ['vite-healthy', 'vite-auth'],
-      run: () => runNpm(['test', '--workspace=@probefn/workspace', '--', 'packages/core/test']),
+      run: () => runNpm(['test', 'test/core']),
     },
     {
       name: 'storage',
       vectorIds: ['TV-STORAGE-001', 'TV-LIMITS-001'],
       fixtures: [],
-      run: () => runNpm(['test', '--workspace=@probefn/workspace', '--', 'packages/storage/test']),
+      run: () => runNpm(['test', 'test/storage']),
     },
     {
       name: 'design-analyzers',
       vectorIds: ['TV-DESIGN-001', 'TV-DESIGN-002'],
       fixtures: ['vite-overflow', 'vite-token-drift'],
-      run: () => runNpm(['test', '--workspace=@probefn/workspace', '--', 'packages/analyzers/test']),
+      run: () => runNpm(['test', 'test/analyzers']),
     },
     {
       name: 'visual-baselines',
       vectorIds: ['TV-BASELINE-001', 'TV-BASELINE-002', 'TV-BASELINE-003'],
       fixtures: ['vite-regression', 'vite-healthy'],
-      run: () => runNpm(['test', '--workspace=@probefn/workspace', '--', 'packages/visual-baselines/test']),
+      run: () => runNpm(['test', 'test/visual-baselines']),
     },
     {
       name: 'session-reporter',
       vectorIds: ['TV-DEBUG-001', 'TV-REPORT-001', 'TV-OBS-001'],
       fixtures: ['vite-console-error', 'vite-healthy'],
-      run: () => runNpm(['test', '--workspace=@probefn/workspace', '--', 'packages/session-reporter/test']),
+      run: () => runNpm(['test', 'test/session-reporter']),
     },
     {
       name: 'mcp-server',
       vectorIds: ['TV-MCP-001'],
       fixtures: ['vite-console-error'],
-      run: () => runNpm(['test', '--workspace=@probefn/workspace', '--', 'packages/mcp-server/test']),
+      run: () => runNpm(['test', 'test/mcp-server']),
     },
     {
       name: 'cli',
       vectorIds: ['TV-CLI-001'],
       fixtures: ['vite-healthy'],
-      run: () => runNpm(['test', '--workspace=@probefn/workspace', '--', 'apps/cli/test']),
+      run: () => runNpm(['test', 'test/cli']),
     },
     {
       name: 'cli-runtime-flows',
@@ -486,12 +486,7 @@ async function safeStopSession(
   sessionId: string,
   envOverrides: Record<string, string> = {},
 ): Promise<void> {
-  await runCommand(
-    process.platform === 'win32' ? 'npm.cmd' : 'npm',
-    ['run', '--silent', 'probefn', '--workspace=@probefn/workspace', '--', 'session', 'stop', '--session', sessionId, '--json'],
-    repoRoot,
-    envOverrides,
-  ).catch(() => undefined);
+  await runNpm(['probefn', 'session', 'stop', '--session', sessionId, '--json'], envOverrides).catch(() => undefined);
 }
 
 async function cleanupSessionArtifacts(runId: string, sessionId: string): Promise<void> {
@@ -510,8 +505,9 @@ async function runNpm(
   args: string[],
   envOverrides: Record<string, string> = {},
 ): Promise<CommandResult> {
-  const command = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const npmArgs = args[0] === 'probefn' ? ['run', '--silent', 'probefn', '--workspace=@probefn/workspace', '--', ...args.slice(1)] : args;
+  const cli = args[0] === 'probefn';
+  const command = cli ? process.execPath : process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const npmArgs = cli ? [path.join(repoRoot, 'dist', 'cli', 'bin.js'), ...args.slice(1)] : args;
   const result = await runCommand(command, npmArgs, repoRoot, envOverrides);
   if (result.exitCode !== 0) {
     throw new Error([

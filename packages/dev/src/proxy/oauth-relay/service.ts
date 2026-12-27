@@ -4,8 +4,8 @@ import { realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { clientListenerPorts, FilePortRegistry, withFileLock } from "@devfn/ports";
-import { ProcessError, processBirthSignature, processGroupStatus, stopProcessGroup } from "@devfn/processes";
+import { clientListenerPorts, FilePortRegistry, withFileLock } from "../../ports/index.js";
+import { ProcessError, processBirthSignature, processGroupStatus, stopProcessGroup } from "../../processes/index.js";
 
 import { CaddyProxyController, DomainError, normalizeDomain, proxyListenerPortsFor, resolveProxySettings, readRegisteredDomains, type ProxyRoute } from "../index.js";
 import {

@@ -3,10 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ProcessSupervisor, processGroupStatus } from "@devfn/processes";
-import { registerDomain } from "../src/domains.js";
-import { publishTunnelRoutes, readOwnerBindings, readTunnelBindings, readTunnelState, recoverTunnel, registerTunnelBinding, tunnelPaths, tunnelStatus, unregisterTunnelBinding, withdrawTunnelRoutes, type TunnelServiceOptions } from "../src/tunnel/index.js";
-import { writeTunnelState, type ConnectorRecord, type TunnelState } from "../src/tunnel/state.js";
+import { ProcessSupervisor, processGroupStatus } from "../../src/processes/index.js";
+import { registerDomain } from "../../src/proxy/domains.js";
+import { publishTunnelRoutes, readOwnerBindings, readTunnelBindings, readTunnelState, recoverTunnel, registerTunnelBinding, tunnelPaths, tunnelStatus, unregisterTunnelBinding, withdrawTunnelRoutes, type TunnelServiceOptions } from "../../src/proxy/tunnel/index.js";
+import { writeTunnelState, type ConnectorRecord, type TunnelState } from "../../src/proxy/tunnel/state.js";
 import { FakeTunnelProvider, fixtureBinding, writeConnectorScript } from "./fixtures/tunnel.js";
 import { useFixtureTunnelConnector } from "../../test-support/tunnel-connector.js";
 
@@ -14,8 +14,8 @@ import { useFixtureTunnelConnector } from "../../test-support/tunnel-connector.j
 // afterRead runs once, right after the next state read returns, as a transition interleaved with that reader.
 const { written, failWrite, failSync, afterRead } = vi.hoisted(() => ({ written: [] as TunnelState[], failWrite: {} as { when?: (state: TunnelState) => boolean; persist?: boolean },
   failSync: {} as { at?: "open" | "sync" | "close"; when?: (state: TunnelState) => boolean }, afterRead: {} as { run?: () => Promise<void> } }));
-vi.mock("../src/tunnel/state.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../src/tunnel/state.js")>();
+vi.mock("../../src/proxy/tunnel/state.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/proxy/tunnel/state.js")>();
   return { ...actual, readTunnelState: async (stateDir: string, name: string) => {
     const state = await actual.readTunnelState(stateDir, name);
     const run = afterRead.run;

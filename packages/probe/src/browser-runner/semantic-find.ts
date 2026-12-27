@@ -1,6 +1,6 @@
 import type { Locator, Page } from 'playwright';
 
-import { createProbefnError } from '@probefn/contracts/errors';
+import { createProbefnError } from '../contracts/errors.js';
 
 import { extractPageModel, type PageModelElement } from './page-model.js';
 

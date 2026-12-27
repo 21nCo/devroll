@@ -7,9 +7,9 @@ import net from "node:net";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { processBirthSignature } from "@devfn/processes";
-import { requestedProxySettings, allocateEphemeralPort, FilePortRegistry, isFetchBlockedPort, isPortAvailable, renderPolicyInventory, resolvePolicy, withFileLock } from "../src/index.js";
-import { inspectContainerRunning } from "../src/registry.js";
+import { processBirthSignature } from "../../src/processes/index.js";
+import { requestedProxySettings, allocateEphemeralPort, FilePortRegistry, isFetchBlockedPort, isPortAvailable, renderPolicyInventory, resolvePolicy, withFileLock } from "../../src/ports/index.js";
+import { inspectContainerRunning } from "../../src/ports/registry.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 

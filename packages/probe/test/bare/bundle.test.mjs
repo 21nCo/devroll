@@ -7,9 +7,7 @@ import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
-const packageDir = path.resolve(import.meta.dirname, '..');
-const manifest = JSON.parse(readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
-const bin = path.join(packageDir, manifest.bin.probefn);
+const bin = path.resolve(import.meta.dirname, '../../dist/cli/bin.js');
 
 test('the bundle imports no private @probefn workspace', () => {
   const source = readFileSync(bin, 'utf8');

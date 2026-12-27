@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 
-import { DevFnError } from "@devfn/core";
+import { DevFnError } from "../core/index.js";
 import {
   checkForward as checkForwardUnprivileged,
   FORWARD_TARGET_PORT,
@@ -10,8 +10,8 @@ import {
   type ForwardCheckResult,
   type ForwardProbe,
   type Listener,
-} from "@devfn/ports";
-import { ANCHOR, privilegedPlan, renderAnchorRules, renderInstallScript, renderUndoScript, type PrivilegedPlan } from "@devfn/proxy/forward-443";
+} from "../ports/index.js";
+import { ANCHOR, privilegedPlan, renderAnchorRules, renderInstallScript, renderUndoScript, type PrivilegedPlan } from "../proxy/bundled/forward-443.js";
 
 export { parseListeners443, parseNetstat443, type ForwardCheckResult, type ForwardProbe, type Listener };
 
@@ -19,7 +19,7 @@ export { parseListeners443, parseNetstat443, type ForwardCheckResult, type Forwa
 export {
   ANCHOR, ANCHOR_FILE, LABEL, LOADER_FILE, LOG_FILE, PLIST_FILE, TOKEN_FILE, privilegedPlan, renderAnchorRules, renderInstallScript,
   renderLaunchDaemonPlist, renderLoaderScript, renderUndoScript, validateForwardPort, type ForwardOptions, type PrivilegedPlan,
-} from "@devfn/proxy/forward-443";
+} from "../proxy/bundled/forward-443.js";
 export const DEFAULT_CHECK_HOST = "rhombus.localhost";
 
 export interface ForwardCommandInput {

@@ -2,11 +2,11 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { FilePortRegistry } from "@devfn/ports";
-import { validateDevFnConfig } from "@devfn/config";
+import { FilePortRegistry } from "../../src/ports/index.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
 import { describe, expect, it, vi } from "vitest";
 
-import { DevFnError, DevFnOrchestrator, readReceipt, resolveInstanceIdentity } from "../src/index.js";
+import { DevFnError, DevFnOrchestrator, readReceipt, resolveInstanceIdentity } from "../../src/core/index.js";
 
 const config = (health?: unknown) => validateDevFnConfig({ version: 1, project: { id: "start-abort-fixture" }, ports: { web: {} },
   processes: { web: { adapter: "command", command: [process.execPath, "-e", "setInterval(() => undefined, 1000)"], ports: ["web"], shutdownTimeoutMs: 1000, ...(health ? { health } : {}) } },

@@ -4,7 +4,7 @@ import { lookup } from "node:dns/promises";
 import net from "node:net";
 import tls from "node:tls";
 
-import { effectiveProxySettings, scanListenerState, type ListenerScanResult } from "@devfn/ports";
+import { effectiveProxySettings, scanListenerState, type ListenerScanResult } from "../ports/index.js";
 
 import { ipv6LoopbackAvailable, loopback as isLoopbackAddress } from "./domains.js";
 

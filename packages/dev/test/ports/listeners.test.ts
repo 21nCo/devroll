@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { bindProbe, parseDockerListeners, parseProxyOwner, parseWindowsNetstatListeners, withRoutingLock } from "../src/index.js";
+import { bindProbe, parseDockerListeners, parseProxyOwner, parseWindowsNetstatListeners, withRoutingLock } from "../../src/ports/index.js";
 
 describe("Docker listener parsing", () => {
   it("associates published ports with container IDs and names", () => {

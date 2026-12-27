@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ArtifactStore } from '@probefn/storage';
+import { ArtifactStore } from '@devroll/probe/storage';
 const filename = fileURLToPath(import.meta.url);
 if (process.argv[2] === 'child') {
   const [directory, phase] = process.argv.slice(3);

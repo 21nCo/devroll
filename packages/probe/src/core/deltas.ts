@@ -1,5 +1,5 @@
-import { NETWORK_CAPTURE_PARTIAL_EVENT_TYPE, NETWORK_REQUEST_EVENT_TYPE } from '@probefn/contracts';
-import { iterateEventSinkFamily } from '@probefn/storage';
+import { NETWORK_CAPTURE_PARTIAL_EVENT_TYPE, NETWORK_REQUEST_EVENT_TYPE } from '../contracts/index.js';
+import { iterateEventSinkFamily } from '../storage/index.js';
 
 export interface EventDeltaBaseline {
   consoleErrors: number;

@@ -3,11 +3,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
-import { validateDevFnConfig } from "@devfn/config";
-import type { PortAllocation } from "@devfn/ports";
-import type { ProxyRoute } from "@devfn/proxy";
-import { resolveAllocationUrls } from "../src/index.js";
-import { routeCheckTargets } from "../src/route-health.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
+import type { PortAllocation } from "../../src/ports/index.js";
+import type { ProxyRoute } from "../../src/proxy/index.js";
+import { resolveAllocationUrls } from "../../src/core/index.js";
+import { routeCheckTargets } from "../../src/core/route-health.js";
 
 const ENV = "DEVFN_FORWARD_ANCHOR_FILE";
 const original = process.env[ENV];

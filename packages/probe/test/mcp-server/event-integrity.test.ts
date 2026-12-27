@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { ProbefnRuntime, startSessionFromConfig, stopSession, openPage } from '../src/server.js';
+import { ProbefnRuntime, startSessionFromConfig, stopSession, openPage } from '../../src/mcp-server/server.js';
 
 it.each([false, true])('finalizes rejected event capture as failed, even if previously completed=%s', async completed => {
   const root = await mkdtemp(path.join(tmpdir(), 'probe-event-stop-'));

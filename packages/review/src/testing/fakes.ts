@@ -1,4 +1,4 @@
-import { sha256, type ArtifactStore, type ChangeHunks, type ChangeHunksCapture, type ChangeSnapshot, type PanelHarnessAdapter, type ReviewFnConfig, type SlotHarnessInput, type SlotHarnessOutput, type ContextAdapter, type ContextManifest, type ContextRequest, type ExecutionAdapter, type HarnessAdapter, type HarnessCapabilities, type HarnessInput, type HarnessOutput, type PreflightResult, type PublishRequest, type PublishResult, type ReportPublisher, type ReviewPolicy, type SourceControlAdapter, type TestReceipt } from "@superfunctions/reviewfn-core";
+import { sha256, type ArtifactStore, type ChangeHunks, type ChangeHunksCapture, type ChangeSnapshot, type PanelHarnessAdapter, type ReviewFnConfig, type SlotHarnessInput, type SlotHarnessOutput, type ContextAdapter, type ContextManifest, type ContextRequest, type ExecutionAdapter, type HarnessAdapter, type HarnessCapabilities, type HarnessInput, type HarnessOutput, type PreflightResult, type PublishRequest, type PublishResult, type ReportPublisher, type ReviewPolicy, type SourceControlAdapter, type TestReceipt } from "../core/index.js";
 
 const ok: PreflightResult = { ok: true, diagnostics: [] };
 

@@ -1,4 +1,4 @@
-import type { DevFnConfig } from "@devfn/config";
+import type { DevFnConfig } from "../config/index.js";
 import { profileResourceProviders, resourceProviders } from "./resources.js";
 import { DevFnError, type LifecyclePlan } from "./types.js";
 

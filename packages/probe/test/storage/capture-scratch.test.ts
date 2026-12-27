@@ -6,8 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
-import { CaptureScratchRegistry } from '../src/capture-scratch.js';
-import { ArtifactStore } from '../src/artifact-store.js';
+import { CaptureScratchRegistry } from '../../src/storage/capture-scratch.js';
+import { ArtifactStore } from '../../src/storage/artifact-store.js';
 const roots: string[] = [], children: ChildProcess[] = [];
 const target = '.artifacts/runs/run/trace.zip';
 async function root() { const value = await mkdtemp(path.join(tmpdir(), 'probe-scratch-registry-')); roots.push(value); return value; }

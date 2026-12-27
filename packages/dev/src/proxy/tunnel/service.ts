@@ -5,8 +5,8 @@ import net from "node:net";
 import path from "node:path";
 import tls from "node:tls";
 
-import { effectiveProxySettings, requestedProxySettings, withFileLock } from "@devfn/ports";
-import { ProcessError, ProcessSupervisor, processGroupStatus, processLogsDirectory, processIdentityStatus, stopProcessGroup, type ProcessGroupStatus } from "@devfn/processes";
+import { effectiveProxySettings, requestedProxySettings, withFileLock } from "../../ports/index.js";
+import { ProcessError, ProcessSupervisor, processGroupStatus, processLogsDirectory, processIdentityStatus, stopProcessGroup, type ProcessGroupStatus } from "../../processes/index.js";
 
 import { PUBLIC_ORIGIN_HEADER, PUBLIC_ORIGIN_PORT } from "../index.js";
 import { CloudflareTunnelProvider } from "./cloudflare.js";

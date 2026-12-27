@@ -6,7 +6,7 @@ import { constants as osConstants } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { openWindowsFile, type WindowsFile } from "#windows-file";
+import { openWindowsFile, prepareWindowsFile, type WindowsFile } from "../windows-file.js";
 import { createOutput, redactValue } from "@clifn/core";
 import {
   DevFnConfigError,
@@ -16,14 +16,14 @@ import {
   resolveContainedPath,
   resolveDevFnManifestPath,
   trustProject,
-} from "@devfn/config";
+} from "../config/index.js";
 import {
   DevFnError, DevFnOrchestrator, lifecycleOwnerMayRun, listRuntimeReceipts, oauthRelayStatus, selectRuntime, planPublicUrls, readRegisteredDomains, readTunnelBindings, recoverOrphanedProxyRoutes, recoverTunnel, registerDomain, registerTunnelBinding,
   ephemeralOriginDomain, resolveInstanceIdentity, resolveTunnelBinding, startOAuthRelay, stopOAuthRelay, tunnelStatus, unregisterDomain, unregisterTunnelBinding, type TunnelBindingInput,
-} from "@devfn/core";
-import { FilePortRegistry, renderPortInventory } from "@devfn/ports";
-import { attach, listAttachedNames, planPlainNames, reclaimDeadAttaches, setUpPlainNames, type AttachedName, type AttachTlsMode } from "@devfn/proxy/attach";
-import { defaultStateDir } from "@devfn/config";
+} from "../core/index.js";
+import { FilePortRegistry, renderPortInventory } from "../ports/index.js";
+import { attach, listAttachedNames, planPlainNames, reclaimDeadAttaches, setUpPlainNames, type AttachedName, type AttachTlsMode } from "../proxy/attach.js";
+import { defaultStateDir } from "../config/index.js";
 import { forwardCommand } from "./forward-443.js";
 
 interface ParsedArgs {
@@ -358,6 +358,7 @@ async function initCommand(args: ParsedArgs, cwd: string): Promise<Record<string
   const discovery = await discoverProject(cwd);
   const content = renderDevFnConfig(discovery.config, discovery.findings);
   if (!args.yes) return { ok: true, written: false, preview: content, findings: discovery.findings, confirmationRequired: "Review the preview, then rerun devfn init --yes." };
+  await prepareWindowsFile();
   const manifest = path.join(cwd, configName);
   let created: WindowsFile | undefined;
   try {
@@ -678,8 +679,8 @@ async function portsCommand(args: ParsedArgs, cwd: string, stateDir: string, loa
   const state = await registry.reconcile();
   if (action === undefined) return { ok: true, revision: state.revision, allocations: state.allocations.filter((item) => item.state !== "released") };
   if (!loaded) throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", "No DevFn manifest found.");
-  const { loadDevFnPolicy } = await import("@devfn/config");
-  const { renderPolicyInventory } = await import("@devfn/ports");
+  const { loadDevFnPolicy } = await import("../config/index.js");
+  const { renderPolicyInventory } = await import("../ports/index.js");
   const policy = await loadDevFnPolicy(loaded.root, loaded.config.policy);
   const report = `${renderPolicyInventory(policy?.policy ?? null)}\n${renderPortInventory(state)}`;
   const reportPath = args.output ? await resolveContainedPath(cwd, args.output, "--output") : undefined;
@@ -794,11 +795,14 @@ const TERMINAL_HANGUP_GRACE_MS = 5_000;
  * or DEVFN_START_TIMEOUT. A second signal ends DevFn at once (default
  * behavior). Other commands keep default signal handling.
  */
-function startCancellation(args: ParsedArgs): { signal: AbortSignal; dispose: () => void } {
+function startCancellation(args: ParsedArgs, external?: AbortSignal): { signal: AbortSignal; dispose: () => void } {
   const controller = new AbortController();
   const handlers = new Map<NodeJS.Signals, () => void>();
   const release = () => { for (const [name, handler] of handlers) process.removeListener(name, handler); handlers.clear(); };
-  for (const name of START_SIGNALS) {
+  const externalAbort = () => controller.abort(new DevFnError("DEVFN_START_INTERRUPTED", "DevFn start was canceled."));
+  if (external?.aborted) externalAbort();
+  else external?.addEventListener("abort", externalAbort, { once: true });
+  for (const name of external ? [] : START_SIGNALS) {
     const handler = () => {
       // Any one signal releases all three, so the next one of any kind has its default behavior.
       release();
@@ -812,7 +816,7 @@ function startCancellation(args: ParsedArgs): { signal: AbortSignal; dispose: ()
     release();
     controller.abort(new DevFnError("DEVFN_START_TIMEOUT", `DevFn start did not finish within ${args.timeoutSeconds} s.`, { timeoutSeconds: args.timeoutSeconds }));
   }, args.timeoutSeconds * 1000);
-  return { signal: controller.signal, dispose: () => { release(); if (timer) clearTimeout(timer); } };
+  return { signal: controller.signal, dispose: () => { release(); external?.removeEventListener("abort", externalAbort); if (timer) clearTimeout(timer); } };
 }
 
 async function setupCommand(args: ParsedArgs, stateDir: string, env: NodeJS.ProcessEnv, options: CliOptions, output: ReturnType<typeof createOutput>): Promise<number> {
@@ -1063,7 +1067,7 @@ function resultExitCode(command: string, result: { ok?: boolean; state?: string 
 
 /** This package's manifest, found next to dist/ (or src/) whichever the module runs from. */
 function packageManifest(): { name: string; version: string } {
-  return JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { name: string; version: string };
+  return JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { name: string; version: string };
 }
 
 export async function runCli(argv: readonly string[], options: CliOptions = {}): Promise<number> {
@@ -1118,8 +1122,9 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
       return exitCode;
     }
     const load = () => trustedConfig(args, cwd, stateDir);
-    const cancellation = args.command === "up" || args.command === "restart" ? startCancellation(args) : undefined;
+    const cancellation = args.command === "up" || args.command === "restart" ? startCancellation(args, options.signal) : undefined;
     try {
+      cancellation?.signal.throwIfAborted();
       let result: unknown;
       if (args.command === "oauth-relay") {
         result = await oauthRelayCommand(args, stateDir, load);

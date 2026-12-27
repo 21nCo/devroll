@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 
-import { validateDevFnConfig } from "@devfn/config";
-import { allocateEphemeralPort } from "@devfn/ports";
-import { DevFnOrchestrator } from "../src/index.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
+import { allocateEphemeralPort } from "../../src/ports/index.js";
+import { DevFnOrchestrator } from "../../src/core/index.js";
 
 const ANCHOR_ENV = "DEVFN_FORWARD_ANCHOR_FILE";
 const originalAnchor = process.env[ANCHOR_ENV];

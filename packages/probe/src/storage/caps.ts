@@ -1,4 +1,4 @@
-import { createProbefnError } from '@probefn/contracts/errors';
+import { createProbefnError } from '../contracts/errors.js';
 
 export interface StorageCaps {
   maxArtifactBytes: number;

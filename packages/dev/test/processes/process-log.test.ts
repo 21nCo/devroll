@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { prepareProcessLog } from "../src/supervisor.js";
+import { prepareProcessLog } from "../../src/processes/supervisor.js";
 
 // before runs ahead of each lstat or unlink the supervisor makes of a path, as
 // an interleaved actor; it sees the operation and the call number for that path.

@@ -5,10 +5,10 @@ import os from 'node:os';
 import { expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { BrowserRunner } from '@probefn/browser-runner';
-import { SessionManager } from '@probefn/core';
-import { ArtifactStore } from '@probefn/storage';
-import { ProbefnRuntime, ProbefnMcpServer, exportSessionReport, startSessionFromConfig, openPage } from '../src/server.js';
+import { BrowserRunner } from '../../src/browser-runner/index.js';
+import { SessionManager } from '../../src/core/index.js';
+import { ArtifactStore } from '../../src/storage/index.js';
+import { ProbefnRuntime, ProbefnMcpServer, exportSessionReport, startSessionFromConfig, openPage } from '../../src/mcp-server/server.js';
 
 it('keeps a transport-owned live page across separate MCP calls and fences another runtime', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'probefn-resident-'));

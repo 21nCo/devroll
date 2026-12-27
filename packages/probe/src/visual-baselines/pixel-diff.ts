@@ -1,6 +1,6 @@
 import { PNG } from 'pngjs';
 
-import { createProbefnError } from '@probefn/contracts';
+import { createProbefnError } from '../contracts/index.js';
 
 export interface PixelDiffResult {
   pixelDiffPercent: number;

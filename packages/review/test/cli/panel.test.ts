@@ -4,13 +4,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, PANEL_CANCELED_REASON, PANEL_QUORUM_UNMET, PANEL_REPORT_COPY_NAMES, panelPolicyDigest, panelReportCanceled, parsePanelPolicy, type PanelPolicy, type PanelReport, type PanelSlot, type ReviewFnConfig } from "@superfunctions/reviewfn-core";
-import { GitHubAdvisoryPublisher, GitHubApi } from "@superfunctions/reviewfn-github";
-import { FakeExecutionAdapter, FakePanelHarness, abortableDelay, slotOutput, type SlotBehavior } from "@superfunctions/reviewfn-testing";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, PANEL_CANCELED_REASON, PANEL_QUORUM_UNMET, PANEL_REPORT_COPY_NAMES, panelPolicyDigest, panelReportCanceled, parsePanelPolicy, type PanelPolicy, type PanelReport, type PanelSlot, type ReviewFnConfig } from "../../src/core/index.js";
+import { GitHubAdvisoryPublisher, GitHubApi } from "../../src/github/index.js";
+import { FakeExecutionAdapter, FakePanelHarness, abortableDelay, slotOutput, type SlotBehavior } from "../../src/testing/index.js";
 
-import { added, trusted } from "../../core/test/fixtures/rev37-gates.mjs";
-import { initializePanelPolicy, PANEL_POLICY_TEMPLATE } from "../src/config.js";
-import { createReviewSnapshot, PANEL_EXIT_CODES, PANEL_HARNESS_PACKAGES, parseArguments, publication, renderStoredReport, resolvePanelHarnesses, runPanelCommand, savePanelRun, type PanelCommandDependencies, type PanelOutputLocations } from "../src/panel.js";
+import { added, trusted } from "../core/fixtures/rev37-gates.mjs";
+import { initializePanelPolicy, PANEL_POLICY_TEMPLATE } from "../../src/cli/config.js";
+import { createReviewSnapshot, PANEL_EXIT_CODES, PANEL_HARNESS_PACKAGES, parseArguments, publication, renderStoredReport, resolvePanelHarnesses, runPanelCommand, savePanelRun, type PanelCommandDependencies, type PanelOutputLocations } from "../../src/cli/panel.js";
 
 const environment = { PATH: process.env.PATH, HOME: process.env.HOME };
 const config = { ...DEFAULT_CONFIG, context: [{ adapter: "repository-markdown", paths: ["README.md"] }], harness: { adapter: "codex", version: "1" }, execution: { ...DEFAULT_CONFIG.execution, tests: [] } };
@@ -187,7 +187,7 @@ describe("reviewfn panel exit codes", () => {
     const harness = codex();
     const result = await invoke(["--base", base, "--head", head], harness);
     expect(result.code).toBe(PANEL_EXIT_CODES.preflight);
-    expect(JSON.parse(result.stderr)).toMatchObject({ error: "REVIEWFN_HARNESS_NOT_INSTALLED", details: { adapter: "claude-code", packageName: "@superfunctions/reviewfn-harness-claude-code", slots: ["claude"] } });
+    expect(JSON.parse(result.stderr)).toMatchObject({ error: "REVIEWFN_HARNESS_NOT_INSTALLED", details: { adapter: "claude-code", packageName: "../harness-claude-code/index.js", slots: ["claude"] } });
     expect(harness.calls).toHaveLength(0);
     await expect(readFile(path.join(root, ".reviewfn", "output", "panel-report.json"))).rejects.toThrow();
   });
@@ -536,7 +536,7 @@ describe("harness resolution through installed packages", () => {
     expect(installed.harnesses.map(harness => harness.capabilities.id)).toEqual(["codex"]);
     expect(installed.contractVersions).toEqual({});
     const missing = async (name: string) => { throw Object.assign(new Error(`Cannot find package '${name}' imported from ${import.meta.url}`), { code: "ERR_MODULE_NOT_FOUND" }); };
-    await expect(resolvePanelHarnesses(panel([slot("one", 1), slot("generic", 2, "model-generic", "cli")]), config, async name => name === "@superfunctions/reviewfn-harness-cli" ? missing(name) : import(name))).rejects.toMatchObject({ code: "REVIEWFN_HARNESS_NOT_INSTALLED", details: { packageName: "@superfunctions/reviewfn-harness-cli" } });
+    await expect(resolvePanelHarnesses(panel([slot("one", 1), slot("generic", 2, "model-generic", "cli")]), config, async name => name === "../harness-cli/index.js" ? missing(name) : import("../../src/harness-codex/index.js"))).rejects.toMatchObject({ code: "REVIEWFN_HARNESS_NOT_INSTALLED", details: { packageName: "../harness-cli/index.js" } });
   });
 
   it("loads the installed generic CLI adapter with its contract version", async () => {

@@ -2,9 +2,9 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { NdjsonEventSink } from '../src/event-sink.js';
-import { ArtifactCapTracker } from '../src/caps.js';
-import { ArtifactStore } from '../src/artifact-store.js';
+import { NdjsonEventSink } from '../../src/storage/event-sink.js';
+import { ArtifactCapTracker } from '../../src/storage/caps.js';
+import { ArtifactStore } from '../../src/storage/artifact-store.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();

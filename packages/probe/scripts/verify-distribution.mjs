@@ -1,4 +1,4 @@
-/** Build the CLI Turbo closure first; installs only private local tarballs. */
+/** Checks the built Probe package in a temporary installed consumer. */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
@@ -6,35 +6,18 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const [major, minor] = process.versions.node.split('.').map(Number);
 assert(major > 22 || (major === 22 && minor >= 13), 'ProbeFn requires Node >=22.13');
-const lock = JSON.parse(await readFile(join(root, 'package-lock.json'), 'utf8'));
-const directories = new Set();
-async function visit(name) {
-  const entry = lock.packages[`node_modules/${name}`];
-  if (!entry?.link) return;
-  const directory = entry.resolved;
-  if (directories.has(directory)) return;
-  directories.add(directory);
-  const manifest = JSON.parse(await readFile(join(root, directory, 'package.json'), 'utf8'));
-  for (const dependency of Object.keys(manifest.dependencies ?? {})) await visit(dependency);
-}
-await visit('@probefn/cli-app');
 const directory = await mkdtemp(join(tmpdir(), 'probefn-distribution-'));
 const run = (command, args, cwd = directory) => execFileSync(command, args, { cwd, encoding: 'utf8', timeout: 180000, env: { ...process.env, PATH: `${dirname(process.execPath)}:${process.env.PATH}` } });
 const npm = (args, cwd) => process.env.PROBEFN_NPM_CLI ? run(process.execPath, [process.env.PROBEFN_NPM_CLI, ...args], cwd) : run('npm', args, cwd);
 try {
-  const tarballs = [];
-  for (const folder of directories) {
-    const [packed] = JSON.parse(npm(['pack', '--json', '--pack-destination', directory], join(root, folder)));
-    if (folder.startsWith('probefn/')) {
-      assert(packed.files.some(file => file.path === 'dist/index.js'), folder);
-      assert(packed.files.some(file => file.path === 'dist/index.d.ts'), folder);
-      assert(!packed.files.some(file => /(^|\/)(src|test)\//.test(file.path)), folder);
-    }
-    tarballs.push(join(directory, packed.filename));
-  }
+  const [packed] = JSON.parse(npm(['pack', '--json', '--pack-destination', directory], root));
+  assert(packed.files.some(file => file.path === 'dist/core/index.js'));
+  assert(packed.files.some(file => file.path === 'dist/core/index.d.ts'));
+  assert(!packed.files.some(file => /(^|\/)(src|test)\//.test(file.path)));
+  const tarballs = [join(directory, packed.filename)];
   await writeFile(join(directory, 'package.json'), JSON.stringify({ private: true, type: 'module', devDependencies: { typescript: '^5.8.0', '@types/node': '^22.14.0', ...(process.env.PROBEFN_PLAYWRIGHT_VERSION ? { playwright: process.env.PROBEFN_PLAYWRIGHT_VERSION } : {}) } }));
   npm(['install', '--no-fund', ...tarballs]);
   const fixture = `
@@ -44,10 +27,10 @@ import {mkdir,readFile,access} from 'node:fs/promises';
 import {join,dirname} from 'node:path';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
-import {loadConfig,validateConfig} from '@probefn/contracts/config';
-import {SessionManager} from '@probefn/core';
-import {createRunManifest} from '@probefn/contracts';
-import {ArtifactStore} from '@probefn/storage';
+import {loadConfig,validateConfig} from '@devroll/probe/contracts/config';
+import {SessionManager} from '@devroll/probe/core';
+import {createRunManifest} from '@devroll/probe/contracts';
+import {ArtifactStore} from '@devroll/probe/storage';
 const project=join(process.cwd(),'consumer-project');await mkdir(project);
 await writeConfig();
 async function writeConfig(){const {writeFile}=await import('node:fs/promises');await writeFile(join(project,'probefn.config.ts'),'export default { projectName:"installed-project" };');}
@@ -68,11 +51,11 @@ await artifactStore.writeRunManifest('installed_run',createRunManifest({sessionI
 const initialized=await sessionManager.initialize({sessionId:'installed',runId:'installed_run',mode:'debug',browser:'chromium',deterministic,artifactRoot:runPaths.runRoot,startedAt,manifestPath:runPaths.sessionManifestPath,resolvedUrl:'http://127.0.0.1/',artifacts:{tracePath:null,consoleSinkPath:join(runPaths.eventRoot,'console.ndjson'),pageErrorSinkPath:join(runPaths.eventRoot,'page-errors.ndjson'),networkSinkPath:join(runPaths.eventRoot,'network.ndjson')}});
 assert.equal(initialized.status,'starting');
 assert.equal((await sessionManager.read('installed')).sessionId,'installed');
-const bin=join(process.cwd(),'node_modules/.bin/probefn');
-const cli=JSON.parse(execFileSync(bin,['report','export','--session','installed','--format','json','--artifact-only','--json'],{cwd:project,encoding:'utf8',timeout:10000,env:{...process.env,PATH:dirname(process.execPath)+':'+process.env.PATH}}));
+const bin=join(process.cwd(),'node_modules/@devroll/probe/dist/cli/bin.js');
+const cli=JSON.parse(execFileSync(process.execPath,[bin,'report','export','--session','installed','--format','json','--artifact-only','--json'],{cwd:project,encoding:'utf8',timeout:10000,env:{...process.env,PATH:dirname(process.execPath)+':'+process.env.PATH}}));
 assert.equal(cli.ok,true);assert.equal(cli.data.reportPath,'.artifacts/runs/installed_run/report.json');
 assert.equal(JSON.parse(await readFile(join(project,cli.data.reportPath),'utf8')).schemaVersion,'1.0');
-const transport=new StdioClientTransport({command:bin,args:['mcp','serve','--stdio'],cwd:project,stderr:'pipe'});
+const transport=new StdioClientTransport({command:process.execPath,args:[bin,'mcp','serve','--stdio'],cwd:project,stderr:'pipe'});
 let stderr='';transport.stderr?.on('data',chunk=>{stderr+=chunk;});
 const client=new Client({name:'installed-probe-consumer',version:'1.0.0'});
 try{
@@ -93,20 +76,20 @@ try{
  assert.equal(result.structuredContent.data.reportPath,cli.data.reportPath);
 }finally{await client.close();await transport.close();}
 assert(stderr.includes('stdio ready'));
-for(const misplaced of ['node_modules/.artifacts','node_modules/@probefn/.artifacts','node_modules/@probefn/cli-app/.artifacts']) await assert.rejects(access(join(process.cwd(),misplaced)));
+for(const misplaced of ['node_modules/.artifacts','node_modules/@devroll/.artifacts','node_modules/@devroll/probe/.artifacts']) await assert.rejects(access(join(process.cwd(),misplaced)));
 console.log('Installed CLI bin, MCP stdio, config loader and persisted-report consumer passed');
 `;
   await writeFile(join(directory, 'consumer.mjs'), fixture);
   process.stdout.write(run(process.execPath, ['consumer.mjs']));
-  await writeFile(join(directory, 'event-journal-consumer.mjs'), await readFile(join(root, 'probefn/scripts/installed-event-journal-consumer.mjs')));
+  await writeFile(join(directory, 'event-journal-consumer.mjs'), await readFile(join(root, 'scripts/installed-event-journal-consumer.mjs')));
   process.stdout.write(run(process.execPath, ['event-journal-consumer.mjs']));
-  await writeFile(join(directory, 'scratch-consumer.mjs'), await readFile(join(root, 'probefn/scripts/installed-scratch-consumer.mjs')));
+  await writeFile(join(directory, 'scratch-consumer.mjs'), await readFile(join(root, 'scripts/installed-scratch-consumer.mjs')));
   process.stdout.write(run(process.execPath, ['scratch-consumer.mjs']));
   if (process.argv.includes('--browser')) {
-    await writeFile(join(directory, 'browser-consumer.mjs'), await readFile(join(root, 'probefn/scripts/installed-browser-consumer.mjs')));
+    await writeFile(join(directory, 'browser-consumer.mjs'), await readFile(join(root, 'scripts/installed-browser-consumer.mjs')));
     process.stdout.write(run(process.execPath, ['browser-consumer.mjs']));
   }
-  await writeFile(join(directory, 'consumer.mts'), `import {executeCli} from '@probefn/cli-app'; import {runMcpCli} from '@probefn/mcp-server'; import {loadConfig} from '@probefn/contracts/config'; import {ArtifactStore} from '@probefn/storage'; const health: Promise<{failed:boolean}> = new ArtifactStore({repoRoot:'.'}).recoverEventWrites('run'); const store = new ArtifactStore({repoRoot:'.'}); const scratch = store.recoverTraceScratch('run'); const reconcile: Promise<string> = store.reconcileTraceScratch('run','id'); const ack: Promise<void> = store.acknowledgeTraceScratch('run','.artifacts/runs/run/trace.zip'); void [executeCli,runMcpCli,loadConfig,health,scratch,reconcile,ack];`);
+  await writeFile(join(directory, 'consumer.mts'), `import {executeCli} from '@devroll/probe/cli'; import {runMcpCli} from '@devroll/probe/mcp-server'; import {loadConfig} from '@devroll/probe/contracts/config'; import {ArtifactStore} from '@devroll/probe/storage'; const health: Promise<{failed:boolean}> = new ArtifactStore({repoRoot:'.'}).recoverEventWrites('run'); const store = new ArtifactStore({repoRoot:'.'}); const scratch = store.recoverTraceScratch('run'); const reconcile: Promise<string> = store.reconcileTraceScratch('run','id'); const ack: Promise<void> = store.acknowledgeTraceScratch('run','.artifacts/runs/run/trace.zip'); void [executeCli,runMcpCli,loadConfig,health,scratch,reconcile,ack];`);
   process.stdout.write(run(process.execPath, ['node_modules/typescript/bin/tsc','--strict','--noEmit','--module','NodeNext','--moduleResolution','NodeNext','--target','ES2023','consumer.mts']));
   let audit;
   try { audit = npm(['audit','--omit=dev','--json']); } catch (error) { audit = String(error.stdout); }

@@ -36,12 +36,12 @@ for (const name of ["linkSync", "renameSync", "rmSync"] as const) {
   } });
 }
 syncBuiltinESMExports();
-const { executeRun, interruptOnSignals } = await import("../src/networking/cli.js");
-const { DisposableInventory } = await import("../src/networking/inventory.js");
-const { ReceiptSlot } = await import("../src/networking/receipt-store.js");
-const { NETWORKING_QUALIFICATION_CONTRACT } = await import("../src/networking/matrix.js");
-const { RECEIPT_CHECK } = await import("../src/networking/receipt.js");
-type Receipt = import("../src/networking/receipt.js").NetworkingQualificationReceipt;
+const { executeRun, interruptOnSignals } = await import("../../src/testing/networking/cli.js");
+const { DisposableInventory } = await import("../../src/testing/networking/inventory.js");
+const { ReceiptSlot } = await import("../../src/testing/networking/receipt-store.js");
+const { NETWORKING_QUALIFICATION_CONTRACT } = await import("../../src/testing/networking/matrix.js");
+const { RECEIPT_CHECK } = await import("../../src/testing/networking/receipt.js");
+type Receipt = import("../../src/testing/networking/receipt.js").NetworkingQualificationReceipt;
 
 // Signal handlers keep nothing alive, and a held step must outlast the signals.
 setInterval(() => undefined, 1000);

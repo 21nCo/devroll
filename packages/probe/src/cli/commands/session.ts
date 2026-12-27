@@ -3,8 +3,8 @@ import {
   createProbefnError,
   type JsonValue,
   type ProbefnEnvelope,
-} from '@probefn/contracts';
-import { startSessionFromConfig, stopSession } from '@probefn/mcp-server';
+} from '../../contracts/index.js';
+import { startSessionFromConfig, stopSession } from '../../mcp-server/index.js';
 
 import type { CliCommandContext, CliCommandResult } from '../index.js';
 

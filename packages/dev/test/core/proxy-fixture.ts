@@ -2,8 +2,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { requestedProxySettings, type ProxySettings } from "@devfn/ports";
-import { processBirthSignature } from "@devfn/processes";
+import { requestedProxySettings, type ProxySettings } from "../../src/ports/index.js";
+import { processBirthSignature } from "../../src/processes/index.js";
 
 export const CADDY_STUB = "#!/bin/sh\ncase \"$1\" in version|validate|reload) exit 0;; esac\nexit 1\n";
 export const SERVER = "import { createServer } from 'node:http'; createServer((_request, response) => response.end('ready')).listen(Number(process.env.DEVFN_PORT_APP), '127.0.0.1');\n";

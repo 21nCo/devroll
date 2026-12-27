@@ -1,4 +1,4 @@
-import { NETWORK_REQUEST_EVENT_TYPE } from '@probefn/contracts';
+import { NETWORK_REQUEST_EVENT_TYPE } from '../../contracts/index.js';
 
 export interface CorrelationEventRecord {
   eventId: string;

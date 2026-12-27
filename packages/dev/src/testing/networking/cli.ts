@@ -29,7 +29,7 @@ Options:
   --row <n>              Select a deferred matrix row (repeatable)
   --approval <name>      Operator approval of nonproduction resources: a JSON file name in ~/.devfn-networking-qualification (names credential variables, never values)
   --browser-operator     A person or browser agent will complete provider sign-ins during the run
-  --devfn <file>         Built DevFn CLI entry (default: this checkout's devfn/cli/dist/index.js)
+  --devfn <file>         Built DevFn CLI entry (default: this checkout's packages/dev/dist/cli/index.js)
   --head <sha>           Exact commit under test: run needs it to be this clean, built checkout's HEAD (run, gate)
   --out <name>           Receipt file name, such as macos.json, in the harness receipt directory ~/.devfn-networking-qualification (run)
 `;
@@ -92,12 +92,12 @@ const git = async (cwd: string, args: readonly string[]): Promise<string> => {
 
 /**
  * Build outputs of a checkout older than their source: for every tracked
- * devfn/<package>/src/**.ts, its tsc output devfn/<package>/dist/**.js must
+ * packages/dev/src/**.ts, its tsc output packages/dev/dist/**.js must
  * exist and be at least as new. Every DevFn package the CLI and harness load
  * is covered, not only their entry points.
  */
 export async function staleBuildOutputs(checkout: string): Promise<string[]> {
-  const sources = (await git(checkout, ["ls-files", "-z", "--", "devfn"])).split("\0").filter((file) => /^devfn\/(?!docs\/)[^/]+\/src\/.+\.ts$/.test(file) && !file.endsWith(".d.ts"));
+  const sources = (await git(checkout, ["ls-files", "-z", "--", "packages/dev/src"])).split("\0").filter((file) => /^packages\/dev\/src\/.+\.ts$/.test(file) && !file.endsWith(".d.ts"));
   const mtime = async (file: string) => await stat(path.join(checkout, file)).then((item) => item.mtimeMs, () => undefined);
   const stale: string[] = [];
   for (const file of sources) {
@@ -298,7 +298,7 @@ export function interruptOnSignals(slot: ReceiptSlot, runId: string, ledger: str
 
 async function attempt(command: "plan" | "run", values: ReturnType<typeof parse>["values"], harnessDirectory: string, slot?: ReceiptSlot): Promise<number> {
   const scenarios = selectScenarios({ scenarios: values.scenario, rows: values.row?.map(Number) });
-  const devfnCli = path.resolve(values.devfn ?? fileURLToPath(new URL("../../../cli/dist/index.js", import.meta.url)));
+  const devfnCli = path.resolve(values.devfn ?? fileURLToPath(new URL("../../../dist/cli/index.js", import.meta.url)));
   const { approval, approvalError } = await loadApproval(values.approval, harnessDirectory);
   const prerequisites: PrerequisiteResult[] = await checkPrerequisites(hostProbeEnvironment({ devfnCli, approval, approvalError, browserOperator: values["browser-operator"] === true }),
     scenarios.flatMap((scenario) => scenario.prerequisites));

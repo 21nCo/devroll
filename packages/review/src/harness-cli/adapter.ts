@@ -12,9 +12,9 @@ import {
   type CommandResult, type CommandRunner, type HarnessCapabilities, type HarnessOutput, type HarnessProfile, type JsonValue, type NormalizedRunEvent,
   type PanelHarnessAdapter, type PreflightDiagnostic, type PreflightResult, type ReviewFnConfig, type SlotHarnessInput, type SlotHarnessOutput,
   type SlotObservation, type SlotRunLimitation,
-} from "@superfunctions/reviewfn-core";
+} from "../core/index.js";
 
-export type { CommandResult, CommandRunner, HarnessProfile } from "@superfunctions/reviewfn-core";
+export type { CommandResult, CommandRunner, HarnessProfile } from "../core/index.js";
 
 /** The adapter contract version a run configuration (`harness.version`) or `harnessContractVersions.cli` names. */
 export const CLI_HARNESS_CONTRACT_VERSION = "1";

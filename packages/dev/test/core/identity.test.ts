@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { verifyCertificate } from "@devfn/proxy";
+import { verifyCertificate } from "../../src/proxy/index.js";
 
-import { domainAliases, resolveInstanceIdentity } from "../src/index.js";
+import { domainAliases, resolveInstanceIdentity } from "../../src/core/index.js";
 
 const execFileAsync = promisify(execFile);
 

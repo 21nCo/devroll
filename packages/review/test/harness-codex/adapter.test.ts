@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { writeFile, mkdtemp, symlink, rm } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, type HarnessInput } from "@superfunctions/reviewfn-core";
-import { CodexHarnessAdapter, type CommandRunner } from "../src/index.js";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, type HarnessInput } from "../../src/core/index.js";
+import { CodexHarnessAdapter, type CommandRunner } from "../../src/harness-codex/index.js";
 
 const baseInput: HarnessInput = {
   runId: "run", workspace: ".",

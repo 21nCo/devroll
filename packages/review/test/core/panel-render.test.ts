@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { isPanelReport, PANEL_CANCELED_REASON, panelReportCanceled, panelStructureIssues, renderPanelMarkdownReport, type PanelFinding, type PanelReport, type PanelSlot, type SlotRun } from "../src/index.js";
-import { measurePanelReport } from "../src/panel/size.js";
+import { isPanelReport, PANEL_CANCELED_REASON, panelReportCanceled, panelStructureIssues, renderPanelMarkdownReport, type PanelFinding, type PanelReport, type PanelSlot, type SlotRun } from "../../src/core/index.js";
+import { measurePanelReport } from "../../src/core/panel/size.js";
 
 const head = "b".repeat(40);
 const base = "a".repeat(40);

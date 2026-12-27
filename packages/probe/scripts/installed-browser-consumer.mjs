@@ -8,7 +8,7 @@ import { createServer } from 'node:net';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { chromium } from 'playwright';
-import { ArtifactStore } from '@probefn/storage';
+import { ArtifactStore } from '@devroll/probe/storage';
 import { DatabaseSync } from 'node:sqlite';
 
 const project = join(process.cwd(), 'browser-project');
@@ -23,8 +23,8 @@ await writeFile(join(project, 'app.mjs'), `import {createServer} from 'node:http
 await writeFile(join(project, 'probefn.config.mjs'), `export default ${JSON.stringify({projectName:'installed-browser',storageCaps:{maxArtifactBytes:2097152,maxEventsPerSink:3},devServers:{web:{mode:'spawn',name:'web',command:`'${process.execPath}' app.mjs`,cwd:'.',url,readyPattern:'Ready (https?://[^\\s]+)',timeoutMs:10000}},deterministicDefaults:{networkIdleMs:100}})};`);
 const executable = chromium.executablePath();
 console.log(JSON.stringify({engine:'chromium',executable,version:execFileSync(executable,['--version'],{encoding:'utf8',timeout:10000}).trim()}));
-const bin = join(process.cwd(), 'node_modules/.bin/probefn');
-const transport = new StdioClientTransport({command:bin,args:['mcp','serve','--stdio'],cwd:project,stderr:'pipe'});
+const bin = join(process.cwd(), 'node_modules/@devroll/probe/dist/cli/bin.js');
+const transport = new StdioClientTransport({command: process.execPath, args: [bin, 'mcp','serve','--stdio'],cwd:project,stderr:'pipe'});
 let diagnostics=''; transport.stderr?.on('data',chunk=>{diagnostics+=chunk;});
 const client = new Client({name:'installed-browser-acceptance',version:'1.0.0'});
 let started = false;
@@ -46,7 +46,7 @@ try {
   try { execFileSync(bin,['report','export','--session',sessionId,'--format','json','--json'],{cwd:project,encoding:'utf8',timeout:10000}); assert.fail('Live MCP owner must fence CLI mutation'); }
   catch(error){assert.equal(error.status,1);const start=String(error.stderr).indexOf('{\n  "ok"');assert(start>=0);fenced=JSON.parse(String(error.stderr).slice(start));}
   assert.equal(fenced.error.code,'E_SESSION_ALREADY_RUNNING');
-  const directWriter = name => JSON.parse(execFileSync(process.execPath,['--input-type=module','-e',`import {ArtifactStore} from '@probefn/storage'; const store=new ArtifactStore({repoRoot:process.cwd()}); try { await store.writeArtifact('.artifacts/runs/installed_browser_run/'+${JSON.stringify(name)}+'.txt','raw SDK'); console.log(JSON.stringify({ok:true})); } catch(error) {console.log(JSON.stringify({ok:false,code:error.code}));}`],{cwd:project,encoding:'utf8',timeout:5000}));
+  const directWriter = name => JSON.parse(execFileSync(process.execPath,['--input-type=module','-e',`import {ArtifactStore} from '@devroll/probe/storage'; const store=new ArtifactStore({repoRoot:process.cwd()}); try { await store.writeArtifact('.artifacts/runs/installed_browser_run/'+${JSON.stringify(name)}+'.txt','raw SDK'); console.log(JSON.stringify({ok:true})); } catch(error) {console.log(JSON.stringify({ok:false,code:error.code}));}`],{cwd:project,encoding:'utf8',timeout:5000}));
   assert.deepEqual(directWriter('denied-raw'),{ok:false,code:'E_SESSION_ALREADY_RUNNING'});
   await assert.rejects(readFile(join(project,'.artifacts/runs/installed_browser_run/denied-raw.txt')),{code:'ENOENT'});
 

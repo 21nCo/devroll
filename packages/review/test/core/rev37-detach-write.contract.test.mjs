@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import { test } from "node:test";
 
-import { sha256 } from "../src/canonical.ts";
+import { sha256 } from "../../src/core/canonical.js";
 import { memoryArtifactStore } from "./fixtures/rev37-gate-proof.mjs";
 
 register("./fixtures/rev37-source-loader.mjs", import.meta.url);
-const { bindRequirementsArtifact, checkRequirementsArtifact, requirementsRunId } = await import("../src/panel/requirements-artifact.ts");
+const { bindRequirementsArtifact, checkRequirementsArtifact, requirementsRunId } = await import("../../src/core/panel/requirements-artifact.js");
 
 const source = JSON.parse(readFileSync(new URL("./fixtures/rev37-requirements.json", import.meta.url), "utf8"));
 

@@ -11,7 +11,7 @@ import { inspect as inspectValue } from "node:util";
 
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
-import { ContainerInspector, type ContainerInspectionHandle, type ContainerInspectionTarget } from "../src/index.js";
+import { ContainerInspector, type ContainerInspectionHandle, type ContainerInspectionTarget } from "../../src/compose/index.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 
 const files = vi.hoisted(() => ({
@@ -666,9 +666,9 @@ describe.skipIf(windows)("ContainerInspector", () => {
         import fs from "node:fs/promises"; import { syncBuiltinESMExports } from "node:module";
         const { open } = fs; fs.realpath = async () => await open(${JSON.stringify(pipe)}); syncBuiltinESMExports();
         const { setTimeout: real } = globalThis; globalThis.setTimeout = (run, milliseconds) => real(run, milliseconds / 50);
-        const { ContainerInspector } = await import(${JSON.stringify(new URL("../src/inspect.ts", import.meta.url).href)});
+        const { ContainerInspector } = await import(${JSON.stringify(new URL("../../src/compose/inspect.ts", import.meta.url).href)});
         await new ContainerInspector().resolveEngine({ endpoint: "unix:///e.sock" }).catch((error) => { console.log(error.code); });`;
-      const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { cwd: fileURLToPath(new URL("..", import.meta.url)), stdio: ["ignore", "pipe", "inherit"] });
+      const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { cwd: fileURLToPath(new URL("../..", import.meta.url)), stdio: ["ignore", "pipe", "inherit"] });
       const ended = new Promise((resolve) => { child.once("exit", (_code, signal) => { resolve(signal); }); });
       try {
         const answer = await new Promise((resolve) => { child.stdout.once("data", (data) => { resolve(String(data).trim()); }); child.once("exit", resolve); });

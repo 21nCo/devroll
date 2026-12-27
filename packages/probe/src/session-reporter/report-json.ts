@@ -1,4 +1,4 @@
-import { iterateEventSinkFamily } from '@probefn/storage';
+import { iterateEventSinkFamily } from '../storage/index.js';
 import { access, readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -9,7 +9,7 @@ import {
   type CheckpointManifest,
   type RunManifest,
   type SchemaVersion,
-} from '@probefn/contracts';
+} from '../contracts/index.js';
 import {
   auditDesignBundle,
   correlateRootCause,
@@ -19,7 +19,7 @@ import {
   type CorrelationEventRecord,
   type DesignFinding,
   type RootCauseHypothesis,
-} from '@probefn/analyzers';
+} from '../analyzers/index.js';
 
 export interface SessionStateLike {
   sessionId: string;

@@ -25,8 +25,8 @@ import {
   writeLocalNameClaims,
   type ProxySettings,
   type StoredLocalNameClaim,
-} from "@devfn/ports";
-import { processGroupStatus, processIdentityStatus, startedProcessBirthSignature } from "@devfn/processes";
+} from "../ports/index.js";
+import { processGroupStatus, processIdentityStatus, startedProcessBirthSignature } from "../processes/index.js";
 
 import { unsupportedProxy } from "./bundled/compat.js";
 import { ensureSetup, FORWARD_COMMAND, planSetup, SETUP_COMMAND, type PlainNames, type SetupOptions, type SetupPlan, type SetupStep, type SetupSystem } from "./bundled/consent.js";

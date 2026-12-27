@@ -14,10 +14,10 @@ it.each(['stop', 'SIGKILL'] as const)('fences an independent raw writer until na
   await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(app.address() as { port: number }).port}`;
   await writeFile(path.join(root, 'config.mjs'), `export default ${JSON.stringify({ devServers: { app: { mode: 'attach', name: 'app', url } } })}`);
-  const transport = new StdioClientTransport({ command: process.execPath, args: [path.resolve('packages/mcp-server/dist/index.js'), 'serve', '--stdio'], cwd: root, stderr: 'pipe' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [path.resolve('dist/mcp-server/index.js'), 'serve', '--stdio'], cwd: root, stderr: 'pipe' });
   let diagnostics = ''; transport.stderr?.on('data', chunk => { diagnostics += String(chunk); });
   const client = new Client({ name: 'native-sdk-fencing', version: '1' });
-  const storage = path.resolve('packages/storage/dist/index.js');
+  const storage = path.resolve('dist/storage/index.js');
   async function write(name: string) {
     const source = `import {ArtifactStore} from ${JSON.stringify(storage)}; const store=new ArtifactStore({repoRoot:${JSON.stringify(root)}}); try { await store.writeArtifact(${JSON.stringify(`.artifacts/runs/live/${name}.txt`)}, 'independent'); console.log(JSON.stringify({ok:true})); } catch(error) { console.log(JSON.stringify({ok:false,code:error.code})); }`;
     const result = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', source], { timeout: 5000 });

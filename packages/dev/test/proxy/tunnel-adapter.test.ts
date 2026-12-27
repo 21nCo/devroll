@@ -7,9 +7,9 @@ import path from "node:path";
 import tls from "node:tls";
 import { describe, expect, it } from "vitest";
 
-import { parsePersistedProxyRoutes, requestedProxySettings, withFileLock } from "@devfn/ports";
-import { PUBLIC_ORIGIN_PORT, proxyListenerPortsFor, renderCaddyfile, type ProxyRoute } from "../src/index.js";
-import { CloudflareTunnelProvider, caddyInternalRoot, ownershipMarker, probePublicOrigin } from "../src/tunnel/index.js";
+import { parsePersistedProxyRoutes, requestedProxySettings, withFileLock } from "../../src/ports/index.js";
+import { PUBLIC_ORIGIN_PORT, proxyListenerPortsFor, renderCaddyfile, type ProxyRoute } from "../../src/proxy/index.js";
+import { CloudflareTunnelProvider, caddyInternalRoot, ownershipMarker, probePublicOrigin } from "../../src/proxy/tunnel/index.js";
 import { fixtureBinding } from "./fixtures/tunnel.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 

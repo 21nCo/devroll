@@ -1,13 +1,13 @@
 // Copy this fixture outside the workspace and resolve it against the unpacked tarball.
 import assert from "node:assert/strict";
-import { createAgentSession, probeAgent, type AgentAdapter } from "@harnessfn/core";
-import { claudeCode } from "@harnessfn/core/claude-code";
-import { codex } from "@harnessfn/core/codex";
-import { lineAgent } from "@harnessfn/core/example";
-import { agentAdapterProblems } from "@harnessfn/core/kit";
-import { createCliQueue, startOwnedTurn } from "@harnessfn/core/owned";
-import { buildCliLaunch, createCliParser } from "@harnessfn/core/protocol";
-import { assertAdapterConformance, createFakeAgentCli } from "@harnessfn/core/testing";
+import { createAgentSession, probeAgent, type AgentAdapter } from "../src/index.js";
+import { claudeCode } from "../src/claude-code.js";
+import { codex } from "../src/codex.js";
+import { lineAgent } from "../src/example-adapter.js";
+import { agentAdapterProblems } from "../src/kit.js";
+import { createCliQueue, startOwnedTurn } from "../src/owned.js";
+import { buildCliLaunch, createCliParser } from "../src/protocol.js";
+import { assertAdapterConformance, createFakeAgentCli } from "../src/testing.js";
 
 for (const adapter of [claudeCode, codex, lineAgent] satisfies AgentAdapter[]) {
   assert.deepEqual(agentAdapterProblems(adapter), []);

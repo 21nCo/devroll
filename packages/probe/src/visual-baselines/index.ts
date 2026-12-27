@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { ArtifactStore, assertRepositoryRelativePath } from '@probefn/storage';
+import { ArtifactStore, assertRepositoryRelativePath } from '../storage/index.js';
 
-import { createProbefnError, type DeterministicSettings } from '@probefn/contracts';
+import { createProbefnError, type DeterministicSettings } from '../contracts/index.js';
 
 import {
   DEFAULT_BASELINE_ROOT,

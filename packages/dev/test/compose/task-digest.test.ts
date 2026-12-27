@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { composeTaskSourceDigest, createComposeEnvironment, fingerprintComposeSource } from "../src/index.js";
+import { composeTaskSourceDigest, createComposeEnvironment, fingerprintComposeSource } from "../../src/compose/index.js";
 
 // The digest reads the effective model of the Compose that runs the task, so these run against a supported Compose (2.24.4+).
 const composeVersion = (() => {

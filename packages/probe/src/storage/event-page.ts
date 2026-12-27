@@ -2,7 +2,7 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { assertRepositoryRelativePath } from './manifest-writer.js';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { createProbefnError } from '@probefn/contracts/errors';
+import { createProbefnError } from '../contracts/errors.js';
 import { iterateEventSinkFamily, type EventPosition } from './event-reader.js';
 const cursorKey = randomBytes(32);
 export const MAX_EVENT_PAGE_BYTES = 1024 * 1024;

@@ -9,13 +9,13 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_CONFIG, DEFAULT_POLICY, GENERAL_LENS, GitSlotWorkspaceProvider, LensRegistry, ReviewFnError, applyRepositoryPanelPolicy, buildReviewPrompt, buildSlotPrompt,
   defaultLensRegistry, loadPanelPolicy, parsePanelPolicy, validatePanelPolicy, type ChangeHunks, type ChangeSnapshot, type ContextManifest, type PanelPolicy, type PanelSlot,
-} from "../src/index.js";
+} from "../../src/core/index.js";
 import { trusted as trustedGates } from "./fixtures/rev37-gates.mjs";
 
 /** Holds every Git `read-tree` while `gate` is set, so a test can keep a comparison open; otherwise runs Git unchanged. */
 const readTreeHold = vi.hoisted(() => ({ gate: undefined as Promise<void> | undefined, reached: () => {}, count: 0 }));
-vi.mock("../src/panel/git.js", async importOriginal => {
-  const actual = await importOriginal<typeof import("../src/panel/git.js")>();
+vi.mock("../../src/core/panel/git.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("../../src/core/panel/git.js")>();
   return {
     ...actual,
     runGit: async (...call: Parameters<typeof actual.runGit>) => {

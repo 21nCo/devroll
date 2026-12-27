@@ -7,8 +7,8 @@ import net from "node:net";
 import { expect, it, vi } from "vitest";
 
 const scan = vi.hoisted(() => ({ hidden: false, deniedUdpPort: 0, freeUdpPort: 0, firewalledPort: 0 }));
-vi.mock("../src/listeners.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../src/listeners.js")>();
+vi.mock("../../src/ports/listeners.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/ports/listeners.js")>();
   return {
     ...actual,
     // An unprivileged process cannot bind a privileged UDP port, so that
@@ -29,8 +29,8 @@ vi.mock("../src/listeners.js", async (importOriginal) => {
   };
 });
 
-import { processBirthSignature } from "@devfn/processes";
-import { requestedProxySettings, allocateEphemeralPort, connectionRefused, FilePortRegistry, isPortAvailable, withFileLock } from "../src/index.js";
+import { processBirthSignature } from "../../src/processes/index.js";
+import { requestedProxySettings, allocateEphemeralPort, connectionRefused, FilePortRegistry, isPortAvailable, withFileLock } from "../../src/ports/index.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 
 const { adminPort } = requestedProxySettings();

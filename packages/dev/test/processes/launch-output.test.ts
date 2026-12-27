@@ -8,10 +8,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { guardDirectory } from "../../test-support/leak-guard.mjs";
 
 const execFileAsync = promisify(execFile);
-const packageDir = fileURLToPath(new URL("..", import.meta.url));
+const packageDir = fileURLToPath(new URL("../..", import.meta.url));
 
-// The package's own build may not exist when its tests run, so its sources
-// are transpiled next to each other, where @devfn/config still resolves.
+// Transpile the process driver and its sibling configuration modules for the child.
 let dir: string;
 beforeAll(async () => {
   await mkdir(path.join(packageDir, "node_modules", ".cache"), { recursive: true });
@@ -19,10 +18,14 @@ beforeAll(async () => {
   // Outside the temp folder, so the leak guard is told to watch it.
   guardDirectory(dir);
   await writeFile(path.join(dir, "package.json"), '{ "type": "module" }');
-  for (const name of await readdir(path.join(packageDir, "src"))) {
-    const source = await readFile(path.join(packageDir, "src", name), "utf8");
-    const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
-    await writeFile(path.join(dir, name.replace(/\.ts$/, ".js")), outputText);
+  for (const module of ["processes", "config"]) {
+    await mkdir(path.join(dir, module));
+    for (const name of await readdir(path.join(packageDir, "src", module))) {
+      if (!name.endsWith(".ts")) continue;
+      const source = await readFile(path.join(packageDir, "src", module, name), "utf8");
+      const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
+      await writeFile(path.join(dir, module, name.replace(/\.ts$/, ".js")), outputText);
+    }
   }
 });
 afterAll(async () => { await rm(dir, { recursive: true, force: true }); });
@@ -36,8 +39,8 @@ describe("launched command output", () => {
     const root = await mkdtemp(path.join(dir, "root-"));
     const driver = path.join(dir, "driver.mjs");
     await writeFile(driver, `import { readFile } from "node:fs/promises";
-import { runGatedCommand } from "./gated.js";
-import { ProcessSupervisor } from "./supervisor.js";
+import { runGatedCommand } from "./processes/gated.js";
+import { ProcessSupervisor } from "./processes/supervisor.js";
 const command = [process.execPath, "-e", ${JSON.stringify(emit)}];
 const gated = await runGatedCommand(command[0], command.slice(1), { redactKeys: ["LAUNCH_TOKEN"], onLaunched: async () => undefined });
 const supervisor = new ProcessSupervisor();

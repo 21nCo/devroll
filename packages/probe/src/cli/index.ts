@@ -6,8 +6,8 @@ import {
   toErrorEnvelope,
   type JsonValue,
   type ProbefnEnvelope,
-} from '@probefn/contracts';
-import { runMcpCli, ProbefnRuntime } from '@probefn/mcp-server';
+} from '../contracts/index.js';
+import { runMcpCli, ProbefnRuntime } from '../mcp-server/index.js';
 
 import { runAuthCommand } from './commands/auth.js';
 import { runBrowsersCommand } from './commands/browsers.js';

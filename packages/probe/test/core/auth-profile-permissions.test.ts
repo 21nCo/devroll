@@ -4,10 +4,10 @@ import { chmod, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promis
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ArtifactStore } from '@probefn/storage';
+import { ArtifactStore } from '../../src/storage/index.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createFixtureRepository } from '../../../test/repository.js';
-import { AuthProfileStore, type PlaywrightStorageState } from '../src/auth-profiles.js';
+import { createFixtureRepository } from '../repository.js';
+import { AuthProfileStore, type PlaywrightStorageState } from '../../src/core/auth-profiles.js';
 
 const repoRoot = await createFixtureRepository();
 const profileId = 'test-profile';

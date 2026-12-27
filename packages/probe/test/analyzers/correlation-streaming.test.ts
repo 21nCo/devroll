@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createCorrelationAccumulator, correlateRootCause, type CorrelationEventRecord } from '../src/correlation/root-cause.js';
+import { createCorrelationAccumulator, correlateRootCause, type CorrelationEventRecord } from '../../src/analyzers/correlation/root-cause.js';
 
 it('retains first rule witnesses and preserves full-list correlation precedence', () => {
   const events: CorrelationEventRecord[] = [];

@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { resolveMacosHelperPath, type ResolveMacosHelperOptions } from '../src/macos-helper-path.js';
+import { resolveMacosHelperPath, type ResolveMacosHelperOptions } from '../../src/core/macos-helper-path.js';
 
 let directory: string;
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { proxyLines } from "../src/index.js";
+import { proxyLines } from "../../src/cli/index.js";
 
 describe("status proxy lines", () => {
   it("names a running, supervised Caddy in one line", () => {

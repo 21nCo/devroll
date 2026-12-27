@@ -4,10 +4,10 @@ import type { EventEmitter } from 'node:events';
 import path from 'node:path';
 import os from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
-import { SessionManager } from '@probefn/core';
-import { ArtifactStore } from '@probefn/storage';
-import { DevServerManager } from '@probefn/dev-server';
-import { openPage, ProbefnRuntime, serveMcpServer, startSessionFromConfig, stopSession } from '../src/server.js';
+import { SessionManager } from '../../src/core/index.js';
+import { ArtifactStore } from '../../src/storage/index.js';
+import { DevServerManager } from '../../src/dev-server/index.js';
+import { openPage, ProbefnRuntime, serveMcpServer, startSessionFromConfig, stopSession } from '../../src/mcp-server/server.js';
 
 // A spawned dev server that keeps writing output after it is ready.
 const serverScript = `

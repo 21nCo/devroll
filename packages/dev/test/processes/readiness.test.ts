@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import { checkReadinessNow, resolveHttpReadinessUrl, waitForReadiness } from "../src/index.js";
+import { checkReadinessNow, resolveHttpReadinessUrl, waitForReadiness } from "../../src/processes/index.js";
 
 describe("process readiness", () => {
   it("uses direct HTTPS with the configured path and query for a leased port", () => {

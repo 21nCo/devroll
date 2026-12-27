@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { realpath, readdir } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
-import { createProbefnError, isProbefnError } from '@probefn/contracts/errors';
+import { createProbefnError, isProbefnError } from '../contracts/errors.js';
 import { assertArtifactIdentifier } from './manifest-writer.js';
 import { safeDirectory, safeFile, safeSideFiles } from './run-quota.js';
 

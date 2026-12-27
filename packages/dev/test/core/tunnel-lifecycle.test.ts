@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-vi.mock("@devfn/proxy", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@devfn/proxy")>();
+vi.mock("../../src/proxy/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/proxy/index.js")>();
   return {
     ...actual,
     // The command stub stands in for a Caddy that holds its listeners and serves what it is given.
@@ -16,15 +16,15 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
   };
 });
 
-import { validateDevFnConfig } from "@devfn/config";
-import { requestedProxySettings, FilePortRegistry, withFileLock } from "@devfn/ports";
-import { processBirthSignature, ProcessSupervisor } from "@devfn/processes";
-import { markOwnerBinding, publishTunnelRoutes, readOwnerBindings, readTunnelState, registerTunnelBinding, tunnelPaths, type TunnelServiceOptions } from "@devfn/proxy/tunnel";
-import { DevFnOrchestrator, planPublicUrls, readReceipt, recoverOrphanedProxyRoutes, resolveInstanceIdentity, type TunnelOverrides } from "../src/index.js";
-import { readClaims } from "../src/outputs.js";
-import { livePublicUrls, publishLifecycleTunnel, withdrawLifecycleTunnel } from "../src/tunnel.js";
-import { writeTunnelState } from "../../proxy/src/tunnel/state.js";
-import { FakeTunnelProvider, fixtureBinding, writeConnectorScript } from "../../proxy/test/fixtures/tunnel.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
+import { requestedProxySettings, FilePortRegistry, withFileLock } from "../../src/ports/index.js";
+import { processBirthSignature, ProcessSupervisor } from "../../src/processes/index.js";
+import { markOwnerBinding, publishTunnelRoutes, readOwnerBindings, readTunnelState, registerTunnelBinding, tunnelPaths, type TunnelServiceOptions } from "../../src/proxy/tunnel/index.js";
+import { DevFnOrchestrator, planPublicUrls, readReceipt, recoverOrphanedProxyRoutes, resolveInstanceIdentity, type TunnelOverrides } from "../../src/core/index.js";
+import { readClaims } from "../../src/core/outputs.js";
+import { livePublicUrls, publishLifecycleTunnel, withdrawLifecycleTunnel } from "../../src/core/tunnel.js";
+import { writeTunnelState } from "../../src/proxy/tunnel/state.js";
+import { FakeTunnelProvider, fixtureBinding, writeConnectorScript } from "../proxy/fixtures/tunnel.js";
 import { useFixtureTunnelConnector } from "../../test-support/tunnel-connector.js";
 
 const CADDY_STUB = "#!/bin/sh\ncase \"$1\" in version|validate|reload) exit 0;; esac\nexit 1\n";

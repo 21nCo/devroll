@@ -2,9 +2,9 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { PortRegistryError } from "@devfn/ports";
-import { matchesProcessIdentity, processBirthSignature } from "@devfn/processes";
-import { describeSupervisorLauncher, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor } from "../src/index.js";
+import { PortRegistryError } from "../../src/ports/index.js";
+import { matchesProcessIdentity, processBirthSignature } from "../../src/processes/index.js";
+import { describeSupervisorLauncher, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor } from "../../src/proxy/index.js";
 
 import { route, stopChild, supervisionFixture, waitFor, writeRoutes } from "./supervision-fixture.js";
 

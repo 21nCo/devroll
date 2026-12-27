@@ -2,10 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, opendir, readFile, readlink, realpath, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { ComposeController, composeTaskSourceDigest, createComposeEnvironment, type ComposeLaunch } from "@devfn/compose";
-import { resolveContainedPath, type DevFnConfig, type TaskSpec } from "@devfn/config";
-import { FilePortRegistry, withFileLock } from "@devfn/ports";
-import { createProcessEnvironment, resolveAdapterCommand, ProcessSupervisor, stopGatedLauncher, type ProcessRunResult } from "@devfn/processes";
+import { ComposeController, composeTaskSourceDigest, createComposeEnvironment, type ComposeLaunch } from "../compose/index.js";
+import { resolveContainedPath, type DevFnConfig, type TaskSpec } from "../config/index.js";
+import { FilePortRegistry, withFileLock } from "../ports/index.js";
+import { createProcessEnvironment, resolveAdapterCommand, ProcessSupervisor, stopGatedLauncher, type ProcessRunResult } from "../processes/index.js";
 
 import { readClaims, stagedOutputName, taskAttribution } from "./outputs.js";
 import { devfnStateDirectories, isStateDirectoryEntry, runtimeDirectory, runtimeOutputPath } from "./runtime.js";

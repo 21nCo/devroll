@@ -1,13 +1,13 @@
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 
-import { defaultStateDir, validateDevFnConfig, type DevFnConfig } from "@devfn/config";
-import { FilePortRegistry } from "@devfn/ports";
-import type { ProxyRoute } from "@devfn/proxy";
+import { defaultStateDir, validateDevFnConfig, type DevFnConfig } from "../config/index.js";
+import { FilePortRegistry } from "../ports/index.js";
+import type { ProxyRoute } from "../proxy/index.js";
 import {
   markOwnerBinding, publishTunnelRoutes, readOwnerBindings, readTunnelBindings, resolveTunnelBinding, TunnelError, tunnelStatus, urlTiming, withdrawTunnelRoutes,
   type TunnelBinding, type TunnelServiceOptions, type TunnelWithdrawal, type UrlTiming,
-} from "@devfn/proxy/tunnel";
+} from "../proxy/tunnel/index.js";
 
 import { domainAliases, resolveInstanceIdentity } from "./identity.js";
 import { createPlan } from "./planner.js";

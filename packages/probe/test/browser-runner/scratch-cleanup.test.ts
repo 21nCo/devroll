@@ -1,13 +1,13 @@
 import { createServer } from 'node:http';
-import { ProbefnRuntime, startSessionFromConfig, createCheckpointFromSession, stopSession, openPage } from '@probefn/mcp-server';
+import { ProbefnRuntime, startSessionFromConfig, createCheckpointFromSession, stopSession, openPage } from '../../src/mcp-server/index.js';
 import { mkdtemp, rm, stat, writeFile, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium, type Browser } from 'playwright';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ArtifactStore } from '@probefn/storage';
-import { createProbefnError, toErrorEnvelope } from '@probefn/contracts/errors';
-import { BrowserRunner } from '../src/browser-runner.js';
+import { ArtifactStore } from '../../src/storage/index.js';
+import { createProbefnError, toErrorEnvelope } from '../../src/contracts/errors.js';
+import { BrowserRunner } from '../../src/browser-runner/browser-runner.js';
 const fault = vi.hoisted(() => ({ enabled: false, trace: false, paths: [] as string[] }));
 vi.mock('node:fs/promises', async original => {
   const fs = await original<typeof import('node:fs/promises')>();

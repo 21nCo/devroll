@@ -7,12 +7,12 @@ import tls from "node:tls";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
 
-import { validateDevFnConfig } from "@devfn/config";
-import { withFileLock } from "@devfn/ports";
-import { proxyListenerPorts, proxyOwnerStatus, PUBLIC_ORIGIN_HEADER, PUBLIC_ORIGIN_PORT } from "@devfn/proxy";
-import { caddyInternalRoot, probePublicOrigin, readTunnelState, registerTunnelBinding } from "@devfn/proxy/tunnel";
-import { DevFnOrchestrator, resolveInstanceIdentity, type LifecycleReceipt } from "../src/index.js";
-import { FakeTunnelProvider, fixtureBinding, writeConnectorScript } from "../../proxy/test/fixtures/tunnel.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
+import { withFileLock } from "../../src/ports/index.js";
+import { proxyListenerPorts, proxyOwnerStatus, PUBLIC_ORIGIN_HEADER, PUBLIC_ORIGIN_PORT } from "../../src/proxy/index.js";
+import { caddyInternalRoot, probePublicOrigin, readTunnelState, registerTunnelBinding } from "../../src/proxy/tunnel/index.js";
+import { DevFnOrchestrator, resolveInstanceIdentity, type LifecycleReceipt } from "../../src/core/index.js";
+import { FakeTunnelProvider, fixtureBinding, writeConnectorScript } from "../proxy/fixtures/tunnel.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 
 // Local evidence only: the real DevFn Caddy, its public origin listener and

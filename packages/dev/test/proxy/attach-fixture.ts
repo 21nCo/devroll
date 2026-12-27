@@ -7,11 +7,11 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach } from "vitest";
 
-import { requestedProxySettings, type ProxySettings } from "@devfn/ports";
-import { processBirthSignature } from "@devfn/processes";
+import { requestedProxySettings, type ProxySettings } from "../../src/ports/index.js";
+import { processBirthSignature } from "../../src/processes/index.js";
 import { spawnSleeper as spawnTestSleeper } from "../../test-support/child-processes.mjs";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
-import type { ProxyRoute } from "../src/index.js";
+import type { ProxyRoute } from "../../src/proxy/index.js";
 
 const execFileAsync = promisify(execFile);
 export const tempDir = temporaryDirectories(afterEach);

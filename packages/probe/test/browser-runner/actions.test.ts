@@ -1,18 +1,18 @@
-import { createFixtureRepository } from '../../../test/repository.js';
+import { createFixtureRepository } from '../repository.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
-import type { DeterministicSettings } from '@probefn/contracts/config';
-import { isProbefnError } from '@probefn/contracts/errors';
-import { SessionManager } from '@probefn/core';
-import { DevServerManager } from '@probefn/dev-server';
-import { ArtifactStore } from '@probefn/storage';
+import type { DeterministicSettings } from '../../src/contracts/config.js';
+import { isProbefnError } from '../../src/contracts/errors.js';
+import { SessionManager } from '../../src/core/index.js';
+import { DevServerManager } from '../../src/dev-server/index.js';
+import { ArtifactStore } from '../../src/storage/index.js';
 
-import { performDeterministicAction } from '../src/actions.js';
-import { BrowserRunner } from '../src/browser-runner.js';
-import { extractPageModel } from '../src/page-model.js';
+import { performDeterministicAction } from '../../src/browser-runner/actions.js';
+import { BrowserRunner } from '../../src/browser-runner/browser-runner.js';
+import { extractPageModel } from '../../src/browser-runner/page-model.js';
 
 const projectRoot = await createFixtureRepository();
 

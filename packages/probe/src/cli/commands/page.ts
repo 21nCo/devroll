@@ -8,13 +8,13 @@ import {
   type JsonObject,
   type JsonValue,
   type ProbefnEnvelope,
-} from '@probefn/contracts';
+} from '../../contracts/index.js';
 import {
   actOnPage,
   createCheckpointFromSession,
   findPageElement,
   openPage,
-} from '@probefn/mcp-server';
+} from '../../mcp-server/index.js';
 
 import type { CliCommandContext, CliCommandResult } from '../index.js';
 

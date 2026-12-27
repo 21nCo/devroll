@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { duplicatePanelGateIssues, gateWeakenings, panelGateStructureIssues } from "../src/panel/gate-policy.ts";
+import { duplicatePanelGateIssues, gateWeakenings, panelGateStructureIssues } from "../../src/core/panel/gate-policy.js";
 import { added, trusted } from "./fixtures/rev37-gates.mjs";
 
 const [lint, types] = trusted;

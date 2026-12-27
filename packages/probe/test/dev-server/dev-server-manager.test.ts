@@ -1,15 +1,15 @@
-import { createFixtureRepository } from '../../../test/repository.js';
+import { createFixtureRepository } from '../repository.js';
 import { createServer, type Server } from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import type { DeterministicSettings } from '@probefn/contracts/config';
-import { isProbefnError } from '@probefn/contracts/errors';
-import { ArtifactStore } from '@probefn/storage';
+import type { DeterministicSettings } from '../../src/contracts/config.js';
+import { isProbefnError } from '../../src/contracts/errors.js';
+import { ArtifactStore } from '../../src/storage/index.js';
 
-import { DevServerManager } from '../src/dev-server-manager.js';
+import { DevServerManager } from '../../src/dev-server/dev-server-manager.js';
 
 const projectRoot = await createFixtureRepository();
 

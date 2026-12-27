@@ -6,20 +6,20 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { ComposeController, composeProjectName } from "@devfn/compose";
-import { validateDevFnConfig, type TaskSpec } from "@devfn/config";
-import { FilePortRegistry, withFileLock } from "@devfn/ports";
-import { processBirthSignature, ProcessError, processExists, ProcessSupervisor, type ProcessRunResult, type RunProcessInput } from "@devfn/processes";
+import { ComposeController, composeProjectName } from "../../src/compose/index.js";
+import { validateDevFnConfig, type TaskSpec } from "../../src/config/index.js";
+import { FilePortRegistry, withFileLock } from "../../src/ports/index.js";
+import { processBirthSignature, ProcessError, processExists, ProcessSupervisor, type ProcessRunResult, type RunProcessInput } from "../../src/processes/index.js";
 import { describe, expect, it, vi } from "vitest";
 
-import { createPlan, DevFnError, DevFnOrchestrator, planResources, readReceipt, readTaskJournal, resolveEndpointTemplates, resolveInstanceIdentity, runtimeDirectory, taskInputRevision, taskScope, type TaskJournal } from "../src/index.js";
-import { preflightTasks, runTask, type RunTaskContext } from "../src/tasks.js";
+import { createPlan, DevFnError, DevFnOrchestrator, planResources, readReceipt, readTaskJournal, resolveEndpointTemplates, resolveInstanceIdentity, runtimeDirectory, taskInputRevision, taskScope, type TaskJournal } from "../../src/core/index.js";
+import { preflightTasks, runTask, type RunTaskContext } from "../../src/core/tasks.js";
 
 const execFileAsync = promisify(execFile);
 // Lets a test act right after a receipt write, as a signal arriving during that write would.
 const receiptWrites = vi.hoisted(() => ({ after: undefined as ((receipt: { state: string }) => void) | undefined }));
-vi.mock("../src/runtime.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../src/runtime.js")>();
+vi.mock("../../src/core/runtime.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/core/runtime.js")>();
   return { ...actual, writeReceipt: async (...args: Parameters<typeof actual.writeReceipt>) => { await actual.writeReceipt(...args); receiptWrites.after?.(args[0]); } };
 });
 const exists = async (file: string) => await stat(file).then(() => true, () => false);

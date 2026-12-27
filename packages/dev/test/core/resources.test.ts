@@ -4,13 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { validateDevFnConfig, type DevFnConfig } from "@devfn/config";
-import { FilePortRegistry } from "@devfn/ports";
+import { validateDevFnConfig, type DevFnConfig } from "../../src/config/index.js";
+import { FilePortRegistry } from "../../src/ports/index.js";
 import { describe, expect, it, vi } from "vitest";
 
-import { createPlan, DevFnOrchestrator, planResources, receiptPath, resolveEndpointTemplates, writeReceipt, type ResourcePlan } from "../src/index.js";
-import { resourceOwner, resourcePlanFingerprint } from "../src/resources.js";
-import { readRuntimeId, recordRuntimeId } from "../src/runtime.js";
+import { createPlan, DevFnOrchestrator, planResources, receiptPath, resolveEndpointTemplates, writeReceipt, type ResourcePlan } from "../../src/core/index.js";
+import { resourceOwner, resourcePlanFingerprint } from "../../src/core/resources.js";
+import { readRuntimeId, recordRuntimeId } from "../../src/core/runtime.js";
 import { sameServiceNames } from "./resource-fixtures.js";
 
 const PORTS = { api: 4101, reports: 4102, web: 4103, admin: 4104, pg: 4105, kafka: 4106, redis: 4107, objects: 4108 };

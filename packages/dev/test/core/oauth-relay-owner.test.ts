@@ -2,10 +2,10 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { requestedProxySettings } from "@devfn/ports";
+import { requestedProxySettings } from "../../src/ports/index.js";
 
-vi.mock("@devfn/proxy", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@devfn/proxy")>();
+vi.mock("../../src/proxy/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/proxy/index.js")>();
   return {
     ...actual,
     // The command stub stands in for a Caddy that holds its listeners and serves what it is given.
@@ -17,10 +17,10 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
   };
 });
 
-import { validateDevFnConfig } from "@devfn/config";
-import { processBirthSignature } from "@devfn/processes";
-import { consumeOAuthRelayCallback, OAuthRelayClient } from "@devfn/proxy/oauth-relay";
-import { DevFnOrchestrator } from "../src/index.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
+import { processBirthSignature } from "../../src/processes/index.js";
+import { consumeOAuthRelayCallback, OAuthRelayClient } from "../../src/proxy/oauth-relay/index.js";
+import { DevFnOrchestrator } from "../../src/core/index.js";
 
 const CADDY_STUB = "#!/bin/sh\ncase \"$1\" in version|validate|reload) exit 0;; esac\nexit 1\n";
 const RELAY_ORIGIN = "https://auth.dev.example.test";

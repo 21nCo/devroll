@@ -9,10 +9,10 @@ import type {
   DeterministicSettings,
   DevServerSpec,
   SessionMode,
-} from '@probefn/contracts/config';
-import { createProbefnError, isProbefnError } from '@probefn/contracts/errors';
-import { createRunManifest, type RunManifest } from '@probefn/contracts/manifests';
-import { ArtifactStore, assertArtifactIdentifier, type StorageCaps } from '@probefn/storage';
+} from '../contracts/config.js';
+import { createProbefnError, isProbefnError } from '../contracts/errors.js';
+import { createRunManifest, type RunManifest } from '../contracts/manifests.js';
+import { ArtifactStore, assertArtifactIdentifier, type StorageCaps } from '../storage/index.js';
 
 import {
   createLineProcessor,

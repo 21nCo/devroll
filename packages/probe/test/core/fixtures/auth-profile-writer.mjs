@@ -107,8 +107,8 @@ fs.open = async (...args) => {
 };
 
 syncBuiltinESMExports();
-const { AuthProfileStore } = await createJiti(import.meta.url).import('../../src/auth-profiles.ts');
-const { ArtifactStore } = await import('@probefn/storage');
+const { AuthProfileStore } = await createJiti(import.meta.url).import('../../../src/core/auth-profiles.js');
+const { ArtifactStore } = await import('../../../src/storage/index.js');
 const profiles = new AuthProfileStore({ repoRoot, artifactStore: new ArtifactStore({ repoRoot, artifactRoot }) });
 if (action === 'pause' || removedRenames > 0) {
   Object.defineProperty(performance, 'now', { value: () => renameAttempts * 60_000 });

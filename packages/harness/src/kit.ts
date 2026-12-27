@@ -13,3 +13,4 @@ export { SessionCore } from "./session-core.js";
 export { asNumber, asRecord, asString, clip, contentText, parseJsonLine, summarizeToolInput, type JsonRecord } from "./values.js";
 export { meetsVersionFloor, parseVersion } from "./version.js";
 export type * from "./types.js";
+export { runProcessGroup, type CommandResult, type CommandRunner, type CommandRunnerOptions } from "./bounded-process.js";

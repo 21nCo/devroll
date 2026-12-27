@@ -1,12 +1,12 @@
-import { sha256 } from "../../src/canonical.ts";
+import { sha256 } from "../../../src/core/canonical.js";
 import { trusted } from "./rev37-gates.mjs";
 
 export const gateLogs = { stdout: "Fixture diagnostics\n", stderr: "" };
 
 /**
- * @param {import("../../src/types.js").ArtifactStore["put"]} put
+ * @param {import("../../../src/core/types.js").ArtifactStore["put"]} put
  * @param {{ gate: { id: string, argv: readonly string[] }, commit: string, runId: string, attemptId: string }} expected
- * @returns {Promise<import("../../src/panel/gate-proof.js").LiveGateReceipt>}
+ * @returns {Promise<import("../../../src/core/panel/gate-proof.js").LiveGateReceipt>}
  */
 export async function completedGateReceipt(put, { gate, commit, runId, attemptId }, exitCode = 0, logs = gateLogs) {
   return {
@@ -23,7 +23,7 @@ export async function completedGateReceipt(put, { gate, commit, runId, attemptId
 }
 
 /**
- * @param {import("../../src/types.js").ArtifactStore["put"]} put
+ * @param {import("../../../src/core/types.js").ArtifactStore["put"]} put
  * @param {string[]} argv
  */
 export async function gateProofFixture(put, argv = [...trusted[0].argv, ["token", "fixture-first"].join(" ")]) {

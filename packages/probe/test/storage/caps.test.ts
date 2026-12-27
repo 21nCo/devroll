@@ -4,10 +4,10 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { isProbefnError } from '@probefn/contracts/errors';
-import { ArtifactStore } from '../src/artifact-store.js';
-import { ArtifactCapTracker } from '../src/caps.js';
-import { NdjsonEventSink } from '../src/event-sink.js';
+import { isProbefnError } from '../../src/contracts/errors.js';
+import { ArtifactStore } from '../../src/storage/artifact-store.js';
+import { ArtifactCapTracker } from '../../src/storage/caps.js';
+import { NdjsonEventSink } from '../../src/storage/event-sink.js';
 
 const tempDirectories: string[] = [];
 

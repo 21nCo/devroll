@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("@devfn/proxy", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@devfn/proxy")>();
+vi.mock("../../src/proxy/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/proxy/index.js")>();
   return {
     ...actual,
     verifyLocalDns: async () => undefined,
@@ -22,11 +22,11 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
   };
 });
 
-import { validateDevFnConfig } from "@devfn/config";
-import { requestedProxySettings, FilePortRegistry } from "@devfn/ports";
-import { processBirthSignature, ProcessSupervisor } from "@devfn/processes";
-import { CaddyProxyController, proxyListenerPorts, registerDomain } from "@devfn/proxy";
-import { DevFnOrchestrator, domainAliases, readReceipt, registeredRouteHostnames, resolveInstanceIdentity, writeReceipt } from "../src/index.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
+import { requestedProxySettings, FilePortRegistry } from "../../src/ports/index.js";
+import { processBirthSignature, ProcessSupervisor } from "../../src/processes/index.js";
+import { CaddyProxyController, proxyListenerPorts, registerDomain } from "../../src/proxy/index.js";
+import { DevFnOrchestrator, domainAliases, readReceipt, registeredRouteHostnames, resolveInstanceIdentity, writeReceipt } from "../../src/core/index.js";
 
 /** A one-process fixture manifest whose proxied routes are the given hostnames. */
 const serverConfig = (hostnames: Record<string, unknown>) => validateDevFnConfig({ version: 1, project: { id: "fixture" }, ports: { app: {} },

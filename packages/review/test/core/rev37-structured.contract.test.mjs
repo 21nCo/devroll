@@ -5,9 +5,9 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 
-import { sourceReferenceChecker } from "../src/context/source-references.ts";
-import { DEFAULT_POLICY } from "../src/defaults.ts";
-import { createSlotIdDigest, redactHarnessOutput, verifyHarnessReferences } from "../src/redaction.ts";
+import { sourceReferenceChecker } from "../../src/core/context/source-references.js";
+import { DEFAULT_POLICY } from "../../src/core/defaults.js";
+import { createSlotIdDigest, redactHarnessOutput, verifyHarnessReferences } from "../../src/core/redaction.js";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/rev37-structured.json", import.meta.url), "utf8"));
 const context = JSON.parse(readFileSync(new URL("./fixtures/rev37-source-context.json", import.meta.url), "utf8"));

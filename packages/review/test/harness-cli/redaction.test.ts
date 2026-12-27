@@ -1,10 +1,10 @@
 import { tmpdir } from "node:os";
 
 import { describe, expect, it } from "vitest";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, lensOutputSchema, type CommandRunner, type ReviewFnConfig, type SlotHarnessInput } from "@superfunctions/reviewfn-core";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, lensOutputSchema, type CommandRunner, type ReviewFnConfig, type SlotHarnessInput } from "../../src/core/index.js";
 
 import { AGENT, LAUNCH } from "./launcher.js";
-import { CliHarnessAdapter } from "../src/index.js";
+import { CliHarnessAdapter } from "../../src/harness-cli/index.js";
 
 // Its own test file, so no other test has raised this process's peak resident memory first.
 describe("CliHarnessAdapter redaction cost", () => {

@@ -4,7 +4,7 @@ import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
 
-import { startedProcessBirthSignature } from "@devfn/processes";
+import { startedProcessBirthSignature } from "../../processes/index.js";
 
 import { createOriginBridge, startedEndpoint } from "./ngrok-bridge.js";
 import { parseNgrokConnectorConfig, renderNgrokAgentConfig } from "./ngrok.js";

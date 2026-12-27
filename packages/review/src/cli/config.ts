@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { safeDirectory, DEFAULT_CONFIG, DEFAULT_POLICY, PANEL_POLICY_PATH, parsePanelPolicy, validateConfig, validatePolicy, type PanelPolicy, type ReviewFnConfig, type ReviewPolicy } from "@superfunctions/reviewfn-core";
+import { safeDirectory, DEFAULT_CONFIG, DEFAULT_POLICY, PANEL_POLICY_PATH, parsePanelPolicy, validateConfig, validatePolicy, type PanelPolicy, type ReviewFnConfig, type ReviewPolicy } from "../core/index.js";
 
 const execFileAsync = promisify(execFile);
 

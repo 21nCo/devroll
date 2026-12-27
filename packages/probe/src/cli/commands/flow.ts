@@ -1,7 +1,7 @@
 import {
   createProbefnError,
-} from '@probefn/contracts';
-import { runFlow } from '@probefn/mcp-server';
+} from '../../contracts/index.js';
+import { runFlow } from '../../mcp-server/index.js';
 
 import type { CliCommandContext, CliCommandResult } from '../index.js';
 

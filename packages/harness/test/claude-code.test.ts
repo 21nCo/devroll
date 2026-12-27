@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { processExists } from "@devfn/processes";
+import { processExists } from "@devroll/dev/processes";
 import { describe, expect, it } from "vitest";
 
 import { claudeCode, createClaudeCodeAdapter } from "../src/claude-code.js";

@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-vi.mock("@devfn/proxy", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@devfn/proxy")>();
+vi.mock("../../src/proxy/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/proxy/index.js")>();
   return {
     ...actual,
     // Registered fixture domains resolve to loopback.
@@ -18,12 +18,12 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
   };
 });
 
-import { validateDevFnConfig, type DevFnConfig } from "@devfn/config";
-import { requestedProxySettings } from "@devfn/ports";
-import { processBirthSignature, processGroupStatus } from "@devfn/processes";
-import { publishTunnelRoutes, readTunnelBindings, readTunnelState, recoverTunnel, registerTunnelBinding, tunnelPaths, withdrawTunnelRoutes, type TunnelBinding } from "@devfn/proxy/tunnel";
-import { DevFnOrchestrator, planPublicUrls, readReceipt, registerDomain, resolveInstanceIdentity, writeReceipt, type TunnelOverrides } from "../src/index.js";
-import { FakeTunnelProvider, ngrokFixtureBinding, writeConnectorScript } from "../../proxy/test/fixtures/tunnel.js";
+import { validateDevFnConfig, type DevFnConfig } from "../../src/config/index.js";
+import { requestedProxySettings } from "../../src/ports/index.js";
+import { processBirthSignature, processGroupStatus } from "../../src/processes/index.js";
+import { publishTunnelRoutes, readTunnelBindings, readTunnelState, recoverTunnel, registerTunnelBinding, tunnelPaths, withdrawTunnelRoutes, type TunnelBinding } from "../../src/proxy/tunnel/index.js";
+import { DevFnOrchestrator, planPublicUrls, readReceipt, registerDomain, resolveInstanceIdentity, writeReceipt, type TunnelOverrides } from "../../src/core/index.js";
+import { FakeTunnelProvider, ngrokFixtureBinding, writeConnectorScript } from "../proxy/fixtures/tunnel.js";
 
 const CADDY_STUB = "#!/bin/sh\ncase \"$1\" in version|validate|reload) exit 0;; esac\nexit 1\n";
 // The fixture server records the environment it started with.

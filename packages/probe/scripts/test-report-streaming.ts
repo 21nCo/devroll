@@ -7,9 +7,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { ReportService } from '../packages/core/src/report-service.js';
-import { ArtifactStore } from '../packages/storage/src/index.js';
-import type { SessionStateLike } from '../packages/session-reporter/src/report-json.js';
+import { ReportService } from '../src/core/report-service.js';
+import { ArtifactStore } from '../src/storage/index.js';
+import type { SessionStateLike } from '../src/session-reporter/report-json.js';
 
 const count = 160_000;
 const text = '文'.repeat(512);

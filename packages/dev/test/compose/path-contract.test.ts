@@ -5,8 +5,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
-import { createScopedPathInterpolator, readComposeEnvDefinitions, simpleInterpolation } from "../src/path-interpolation.js";
-import { createComposeEnvironment, fingerprintComposeSource, selectedComposeEndpointReferences } from "../src/index.js";
+import { createScopedPathInterpolator, readComposeEnvDefinitions, simpleInterpolation } from "../../src/compose/path-interpolation.js";
+import { createComposeEnvironment, fingerprintComposeSource, selectedComposeEndpointReferences } from "../../src/compose/index.js";
 
 async function withDotenv(content: string, check: (root: string) => Promise<void>): Promise<void> {
   const root = await mkdtemp(path.join(tmpdir(), "devfn-path-contract-"));

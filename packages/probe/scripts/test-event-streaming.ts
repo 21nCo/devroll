@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { captureEventDeltaBaseline } from '../packages/core/src/deltas.js';
+import { captureEventDeltaBaseline } from '../src/core/deltas.js';
 
 const count = 160_000;
 async function main(): Promise<void> {

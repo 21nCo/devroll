@@ -10,8 +10,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import {
   DEFAULT_CONFIG, DEFAULT_POLICY, GENERAL_LENS, GitSlotWorkspaceProvider, LensRegistry, PANEL_QUORUM_UNMET, PanelCoordinator, combineContextManifests, contextLimits, findingFingerprint, renderPanelMarkdownReport, sha256, slotConfiguration, validatePanelReport,
   type ChangeHunks, type Evidence, type Finding, type HarnessOutput, type PanelCoordinatorDependencies, type PanelHarnessAdapter, type PanelPolicy, type PanelRunRequest, type PanelSlot, type SlotHarnessInput, type SlotHarnessOutput, type SlotWorkspace, type WorkspaceCheck,
-} from "@superfunctions/reviewfn-core";
-import { FakeContextAdapter, FakeExecutionAdapter, FakePanelHarness, FakeSourceControlAdapter, MemoryArtifactStore, abortableDelay, slotOutput } from "../src/index.js";
+} from "../../src/core/index.js";
+import { FakeContextAdapter, FakeExecutionAdapter, FakePanelHarness, FakeSourceControlAdapter, MemoryArtifactStore, abortableDelay, slotOutput } from "../../src/testing/index.js";
 
 const manifest = { version: 1 as const, sources: [{ id: "issue:1", type: "issue" as const, retrievedAt: "2026-01-01T00:00:00.000Z", digest: "d".repeat(64), status: "available" as const, content: "must return value" }], selection: { candidates: ["ISS-1"], selected: ["issue:1"], rule: "explicit" }, limits: { maxSources: 10, maxBytes: 1000, maxDepth: 2 }, incompleteReasons: [] };
 const config = { ...DEFAULT_CONFIG, review: { ...DEFAULT_CONFIG.review, categories: ["behavior" as const] }, harness: { adapter: "fake", version: "1" }, inference: { provider: "fake", model: "fixture", auth: "none" }, context: [{ adapter: "fixture", issue: "ISS-1" }], execution: { ...DEFAULT_CONFIG.execution, adapter: "fake-execution" } };
@@ -636,8 +636,8 @@ describe("PanelCoordinator shared run path", () => {
   });
 
   it("keeps the 0.1 single-harness review independent of the panel", async () => {
-    const { ReviewCoordinator } = await import("@superfunctions/reviewfn-core");
-    const { FakeHarnessAdapter } = await import("../src/index.js");
+    const { ReviewCoordinator } = await import("../../src/core/index.js");
+    const { FakeHarnessAdapter } = await import("../../src/testing/index.js");
     const setup = coordinator(new FakePanelHarness());
     const single = new ReviewCoordinator({ sourceControl: setup.source, contexts: [new FakeContextAdapter("fixture", manifest)], harness: new FakeHarnessAdapter(requirementsHarnessOutput()), execution: new FakeExecutionAdapter(), artifacts: setup.artifacts });
     const result = await single.run({ root: repo, base, head, config, policy, issue: "ISS-1" });

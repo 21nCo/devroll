@@ -9,8 +9,8 @@ import net from "node:net";
 import { lookup } from "node:dns/promises";
 import { promisify } from "node:util";
 
-import { bindProbe, clientHttpsPort, connectionRefused, defaultProxySettings, effectiveProxySettings, forwardTargetPortFor, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, proxySettingsConflict, requestedProxySettings, sameProxySettings, scanListenerState, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type ProxyOwner, type ProxySettings } from "@devfn/ports";
-import { matchesProcessIdentity, processBirthSignature, processGroupStatus } from "@devfn/processes";
+import { bindProbe, clientHttpsPort, connectionRefused, defaultProxySettings, effectiveProxySettings, forwardTargetPortFor, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, proxySettingsConflict, requestedProxySettings, sameProxySettings, scanListenerState, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type ProxyOwner, type ProxySettings } from "../ports/index.js";
+import { matchesProcessIdentity, processBirthSignature, processGroupStatus } from "../processes/index.js";
 import { domainContains, DomainError, ipv6LoopbackAvailable, readRegisteredDomains, verifyCertificate, verifyLocalDns } from "./domains.js";
 import { currentProxyBuild, describeProtocolMismatch, unsupportedProxy, type ProxyBuild } from "./bundled/compat.js";
 import { findCaddy } from "./bundled/provision.js";
@@ -21,7 +21,7 @@ export { DomainError, domainContains, normalizeDomain, readRegisteredDomains, re
 const execFileAsync = promisify(execFile);
 const PROXY_LOCK_TIMEOUT_MS = 30_000;
 export { inspectRouteCertificate, inspectRouteDns, probeRoute, proxyHttpsListenerState, waitForRouteHealth, type ProxyListenerState, type RouteCertificateDiagnostic, type RouteDnsDiagnostic, type RouteProbeInput, type RouteProbeResult, type RouteProbeState } from "./route-health.js";
-export { ProxySettingsError, type ProxySettings } from "@devfn/ports";
+export { ProxySettingsError, type ProxySettings } from "../ports/index.js";
 
 /** The admin and listener ports this invocation's environment requests (DEVFN_PROXY_ADMIN_PORT, _HTTP_PORT, _HTTPS_PORT), else the platform defaults. */
 export function proxySettings(): ProxySettings { return requestedProxySettings(); }
@@ -113,7 +113,7 @@ export interface ProxyRouteSnapshot {
 function certificateDigestOf(certificate: Buffer, key: Buffer): string {
   return createHash("sha256").update(certificate).update("\0").update(key).digest("hex");
 }
-export { proxyOwnerStatus } from "@devfn/ports";
+export { proxyOwnerStatus } from "../ports/index.js";
 
 export class ProxyError extends Error {
   public constructor(public readonly code: "DEVFN_PROXY_UNAVAILABLE" | "DEVFN_PROXY_CONFIG_INVALID" | "DEVFN_PROXY_RELOAD_FAILED" | "DEVFN_PROXY_OWNERSHIP_CONFLICT" | "DEVFN_PROXY_PROTOCOL_UNSUPPORTED", message: string, public readonly details?: Record<string, unknown>) {

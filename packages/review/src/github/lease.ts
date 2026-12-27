@@ -2,7 +2,7 @@ import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { safeDirectory, sha256 } from "@superfunctions/reviewfn-core";
+import { safeDirectory, sha256 } from "../core/index.js";
 
 /** Exclusive local lease; interrupted acquisition requires operator cleanup. CI also needs cross-machine concurrency. */
 export async function publicationLease(identity: string): Promise<() => Promise<void>> {

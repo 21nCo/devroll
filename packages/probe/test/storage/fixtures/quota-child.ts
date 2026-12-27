@@ -1,4 +1,4 @@
-import { ArtifactStore } from '../../src/artifact-store.js';
+import { ArtifactStore } from '../../../src/storage/artifact-store.js';
 const [root, mode, name] = process.argv.slice(2);
 const store = new ArtifactStore({ repoRoot: root!, caps: { maxArtifactBytes: 10 } });
 try {

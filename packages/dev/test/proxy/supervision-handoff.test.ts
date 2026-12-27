@@ -4,16 +4,16 @@ import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import { matchesProcessIdentity, processBirthSignature } from "@devfn/processes";
-import { CADDY_LOG_MAX_BYTES, ensureProxySupervisor, readSupervisorRecord, type ProxySupervisorRecord, type SupervisorController } from "../src/index.js";
-import { logSupervisorLineSync, recordSupervisorCrashSync } from "../src/supervision.js";
+import { matchesProcessIdentity, processBirthSignature } from "../../src/processes/index.js";
+import { CADDY_LOG_MAX_BYTES, ensureProxySupervisor, readSupervisorRecord, type ProxySupervisorRecord, type SupervisorController } from "../../src/proxy/index.js";
+import { logSupervisorLineSync, recordSupervisorCrashSync } from "../../src/proxy/supervision.js";
 
 import { route, stopChild, supervisionFixture, waitFor, writeRoutes } from "./supervision-fixture.js";
 
 /** Runs once an identity check has its answer, before the caller sees it. */
 let afterIdentityCheck: (() => void) | undefined;
-vi.mock("@devfn/processes", async (importOriginal) => {
-  const original = await importOriginal<typeof import("@devfn/processes")>();
+vi.mock("../../src/processes/index.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../src/processes/index.js")>();
   return {
     ...original,
     processIdentityStatus: async (...args: Parameters<typeof original.processIdentityStatus>) => {

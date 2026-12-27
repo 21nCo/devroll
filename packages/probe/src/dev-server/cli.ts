@@ -1,15 +1,15 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { auditDesignBundle, extractDesignTokenMap, loadCheckpointAuditBundle } from '@probefn/analyzers';
-import { BrowserRunner, captureStylesMetadata, captureLayoutMetadata, performPageAction, resolveSemanticTarget } from '@probefn/browser-runner';
-import { loadConfig } from '@probefn/contracts/config';
-import { createSuccessEnvelope } from '@probefn/contracts/envelopes';
-import { toErrorEnvelope } from '@probefn/contracts/errors';
-import type { CreatedCheckpoint } from '@probefn/core';
-import { captureEventDeltaBaseline, checkpointSuccessEnvelope, createCheckpoint, diffEventDeltaSummary, SessionManager } from '@probefn/core';
-import { ArtifactStore, childArtifactIdentifier } from '@probefn/storage';
-import { compareBaseline, DEFAULT_BASELINE_ROOT, recordBaseline } from '@probefn/visual-baselines';
+import { auditDesignBundle, extractDesignTokenMap, loadCheckpointAuditBundle } from '../analyzers/index.js';
+import { BrowserRunner, captureStylesMetadata, captureLayoutMetadata, performPageAction, resolveSemanticTarget } from '../browser-runner/index.js';
+import { loadConfig } from '../contracts/config.js';
+import { createSuccessEnvelope } from '../contracts/envelopes.js';
+import { toErrorEnvelope } from '../contracts/errors.js';
+import type { CreatedCheckpoint } from '../core/index.js';
+import { captureEventDeltaBaseline, checkpointSuccessEnvelope, createCheckpoint, diffEventDeltaSummary, SessionManager } from '../core/index.js';
+import { ArtifactStore, childArtifactIdentifier } from '../storage/index.js';
+import { compareBaseline, DEFAULT_BASELINE_ROOT, recordBaseline } from '../visual-baselines/index.js';
 
 import { DevServerManager } from './dev-server-manager.js';
 

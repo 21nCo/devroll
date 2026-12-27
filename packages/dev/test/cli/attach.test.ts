@@ -9,23 +9,18 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { requestedProxySettings, type ProxySettings } from "@devfn/ports";
-import { processBirthSignature } from "@devfn/processes";
-import { CaddyProxyController } from "@devfn/proxy";
-import { attach } from "@devfn/proxy/attach";
+import { requestedProxySettings, type ProxySettings } from "../../src/ports/index.js";
+import { processBirthSignature } from "../../src/processes/index.js";
+import { CaddyProxyController } from "../../src/proxy/index.js";
+import { attach } from "../../src/proxy/attach.js";
 import { spawnSleeper as spawnTestSleeper, stopChild } from "../../test-support/child-processes.mjs";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
-import { runCli } from "../src/index.js";
+import { runCli } from "../../src/cli/index.js";
 
-const cliSourceEntry = path.join(path.resolve(import.meta.dirname, ".."), "src", "index.ts");
+const cliSourceEntry = path.resolve(import.meta.dirname, "../../src/cli/index.ts");
 // Resolved here, since the subprocesses run from a temporary directory outside the workspace.
 const tsxLoader = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
-// The CLI's `#windows-file` import points at dist/, which a clean checkout lacks before the CLI's own build; map it to
-// the source file the build copies (as vitest.config.ts does in-process).
-const windowsFileSource = pathToFileURL(path.resolve(import.meta.dirname, "../../../clifn/core/src/windows-file.mjs")).href;
-const windowsFileHooks = `export async function resolve(specifier, context, next) { return specifier === "#windows-file" ? { url: ${JSON.stringify(windowsFileSource)}, shortCircuit: true } : next(specifier, context); }`;
-const windowsFileLoader = `data:text/javascript,${encodeURIComponent(`import { register } from "node:module"; register(${JSON.stringify(`data:text/javascript,${encodeURIComponent(windowsFileHooks)}`)});`)}`;
-const sourceCli = ["--import", tsxLoader, "--import", windowsFileLoader, cliSourceEntry];
+const sourceCli = ["--import", tsxLoader, cliSourceEntry];
 const tempDir = temporaryDirectories(afterEach);
 
 const cleanups: Array<() => Promise<void>> = [];

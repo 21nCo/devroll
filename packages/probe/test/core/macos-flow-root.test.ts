@@ -4,10 +4,10 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { ProbefnError } from '@probefn/contracts/errors';
-import { ArtifactStore } from '@probefn/storage';
+import { ProbefnError } from '../../src/contracts/errors.js';
+import { ArtifactStore } from '../../src/storage/index.js';
 
-import { runMacosFlow } from '../src/macos-flow.js';
+import { runMacosFlow } from '../../src/core/macos-flow.js';
 
 let folder: string;
 

@@ -2,8 +2,8 @@ import { mkdir, symlink } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { readReceipt, writeReceipt } from "../src/index.js";
-import type { LifecycleReceipt } from "../src/types.js";
+import { readReceipt, writeReceipt } from "../../src/core/index.js";
+import type { LifecycleReceipt } from "../../src/core/types.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 
 // Removed after each test, whether it passes, fails or times out.

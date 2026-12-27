@@ -1,4 +1,4 @@
-import { createFixtureRepository, fixtureSourceRoot } from '../../../test/repository.js';
+import { createFixtureRepository, fixtureSourceRoot } from '../repository.js';
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -6,9 +6,9 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 
-import { createRunManifest, createSuccessEnvelope, type DeterministicSettings, type JsonObject } from '@probefn/contracts';
-import { createCheckpoint, SessionManager } from '@probefn/core';
-import { ArtifactStore } from '@probefn/storage';
+import { createRunManifest, createSuccessEnvelope, type DeterministicSettings, type JsonObject } from '../../src/contracts/index.js';
+import { createCheckpoint, SessionManager } from '../../src/core/index.js';
+import { ArtifactStore } from '../../src/storage/index.js';
 
 const projectRoot = await createFixtureRepository();
 
@@ -372,7 +372,7 @@ class McpTestClient {
     const transport = new StdioClientTransport({
       command: path.resolve(fixtureSourceRoot, '../node_modules/.bin/jiti'),
       args: [
-        path.join(fixtureSourceRoot, 'apps/cli/src/index.ts'),
+        path.join(fixtureSourceRoot, 'src/cli/index.ts'),
         'mcp',
         'serve',
       ],

@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
-vi.mock("@devfn/proxy", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@devfn/proxy")>();
+vi.mock("../../src/proxy/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/proxy/index.js")>();
   return {
     ...actual,
     CaddyProxyController: class extends actual.CaddyProxyController {
@@ -17,10 +17,10 @@ vi.mock("@devfn/proxy", async (importOriginal) => {
   };
 });
 
-import { validateDevFnConfig } from "@devfn/config";
-import { allocateEphemeralPort, FilePortRegistry } from "@devfn/ports";
-import { CaddyProxyController } from "@devfn/proxy";
-import { DevFnOrchestrator, withLocalNames } from "../src/index.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
+import { allocateEphemeralPort, FilePortRegistry } from "../../src/ports/index.js";
+import { CaddyProxyController } from "../../src/proxy/index.js";
+import { DevFnOrchestrator, withLocalNames } from "../../src/core/index.js";
 import { SERVER, stubbedProxy, useProxyPorts } from "./proxy-fixture.js";
 
 const closers: Array<() => Promise<void>> = [];

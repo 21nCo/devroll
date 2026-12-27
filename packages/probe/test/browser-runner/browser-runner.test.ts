@@ -1,4 +1,4 @@
-import { createFixtureRepository } from '../../../test/repository.js';
+import { createFixtureRepository } from '../repository.js';
 import { createHash } from 'node:crypto';
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
@@ -9,15 +9,15 @@ import type { Duplex } from 'node:stream';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { chromium } from 'playwright';
 
-import { createRunManifest, networkRequestEventSchema } from '@probefn/contracts';
-import type { DeterministicSettings } from '@probefn/contracts/config';
-import { isProbefnError } from '@probefn/contracts/errors';
-import { SessionManager } from '@probefn/core';
-import { DevServerManager } from '@probefn/dev-server';
-import { buildReportJson } from '@probefn/session-reporter';
-import { ArtifactStore, readEventSinkFamily } from '@probefn/storage';
+import { createRunManifest, networkRequestEventSchema } from '../../src/contracts/index.js';
+import type { DeterministicSettings } from '../../src/contracts/config.js';
+import { isProbefnError } from '../../src/contracts/errors.js';
+import { SessionManager } from '../../src/core/index.js';
+import { DevServerManager } from '../../src/dev-server/index.js';
+import { buildReportJson } from '../../src/session-reporter/index.js';
+import { ArtifactStore, readEventSinkFamily } from '../../src/storage/index.js';
 
-import { BrowserRunner } from '../src/browser-runner.js';
+import { BrowserRunner } from '../../src/browser-runner/browser-runner.js';
 
 const projectRoot = await createFixtureRepository();
 

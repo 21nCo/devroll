@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { validateDevFnConfig } from "../src/index.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
 
 const manifest = (process: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
   ({ version: 1, project: { id: "fixture" }, processes: { app: process }, profiles: { default: { processes: ["app"] } }, ...extra });

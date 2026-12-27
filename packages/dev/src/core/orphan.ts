@@ -1,4 +1,4 @@
-import type { OrphanedProcessGroup } from "@devfn/processes";
+import type { OrphanedProcessGroup } from "../processes/index.js";
 
 export function orphanSummary(orphan: OrphanedProcessGroup): string {
   const group = `Process group ${orphan.processGroup}`;

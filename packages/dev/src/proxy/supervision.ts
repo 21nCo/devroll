@@ -4,8 +4,8 @@ import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
-import { parseProxyOwner, PortRegistryError, proxyOwnerStatus, type ProxyOwner, type ProxySettings } from "@devfn/ports";
-import { processBirthSignature, processIdentityStatus } from "@devfn/processes";
+import { parseProxyOwner, PortRegistryError, proxyOwnerStatus, type ProxyOwner, type ProxySettings } from "../ports/index.js";
+import { processBirthSignature, processIdentityStatus } from "../processes/index.js";
 
 /** Caddy's stdout and stderr, and the supervisor's own lines, appended in the state directory. */
 export const CADDY_LOG_FILE = "caddy.log";

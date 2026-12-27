@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { isCredentialKey } from "@devfn/config";
+import { isCredentialKey } from "../config/index.js";
 import { composeInterpolationEnvFiles, pathInterpolationNames, type ComposeSourceInventory } from "./source-files.js";
 
 const execFileAsync = promisify(execFile);

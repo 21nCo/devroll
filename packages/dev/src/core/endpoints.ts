@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 
-import { exactLocalName, isCredentialKey, resourceEnvironmentKeys, validateDevFnConfig, type DevFnConfig, type HealthCheck, type HostnameSpec } from "@devfn/config";
-import { createProcessEnvironment, resolveHttpReadinessUrl } from "@devfn/processes";
-import { composeProjectName, createComposeEnvironment } from "@devfn/compose";
+import { exactLocalName, isCredentialKey, resourceEnvironmentKeys, validateDevFnConfig, type DevFnConfig, type HealthCheck, type HostnameSpec } from "../config/index.js";
+import { createProcessEnvironment, resolveHttpReadinessUrl } from "../processes/index.js";
+import { composeProjectName, createComposeEnvironment } from "../compose/index.js";
 
 import { registeredRouteHostnames } from "./identity.js";
 import { taskScope } from "./tasks.js";

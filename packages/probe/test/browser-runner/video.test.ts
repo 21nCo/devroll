@@ -3,10 +3,10 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { ArtifactStore } from '@probefn/storage';
-import { createCheckpoint } from '@probefn/core';
-import { BrowserRunner } from '../src/browser-runner.js';
-import { finalizePageVideo, streamPageVideo } from '../src/video.js';
+import { ArtifactStore } from '../../src/storage/index.js';
+import { createCheckpoint } from '../../src/core/index.js';
+import { BrowserRunner } from '../../src/browser-runner/browser-runner.js';
+import { finalizePageVideo, streamPageVideo } from '../../src/browser-runner/video.js';
 const deterministic = { enabled: true, viewport: { width: 800, height: 600 }, locale: 'en-US', timezone: 'UTC', colorScheme: 'light' as const, reducedMotion: 'reduce' as const, animationPolicy: 'freeze' as const, networkIdleMs: 0 };
 
 describe('requested checkpoint video', () => {

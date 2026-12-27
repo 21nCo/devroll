@@ -1,4 +1,4 @@
-import type { DevFnPolicy } from "@devfn/config";
+import type { DevFnPolicy } from "../config/index.js";
 
 function expand(entry: { port?: number; range?: [number, number] }): number[] {
   if (entry.port !== undefined) return [entry.port];

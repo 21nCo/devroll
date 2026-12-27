@@ -2,8 +2,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { attach, listAttachedNames, reclaimDeadAttaches } from "../src/attach.js";
-import { CaddyProxyController } from "../src/index.js";
+import { attach, listAttachedNames, reclaimDeadAttaches } from "../../src/proxy/attach.js";
+import { CaddyProxyController } from "../../src/proxy/index.js";
 import { cleanups, createProxyFixture, requestThroughProxy, startUpstreamServer } from "./attach-fixture.js";
 
 const ready = { ready: true } as const;

@@ -5,9 +5,9 @@ import {
   auditDesignBundle,
   loadCheckpointAuditBundle,
   type DesignFinding,
-} from '@probefn/analyzers';
-import { createProbefnError, SCHEMA_VERSION, type BrowserEngine, type CheckpointManifest, type DeterministicSettings } from '@probefn/contracts';
-import { filterSensitiveExportData } from '@probefn/storage';
+} from '../analyzers/index.js';
+import { createProbefnError, SCHEMA_VERSION, type BrowserEngine, type CheckpointManifest, type DeterministicSettings } from '../contracts/index.js';
+import { filterSensitiveExportData } from '../storage/index.js';
 
 import { parseBaselineKey, type BaselineKeyParts, type ColorScheme, type ViewportTag } from './baseline-key.js';
 

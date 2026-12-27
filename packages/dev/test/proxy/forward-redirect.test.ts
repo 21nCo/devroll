@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 
-import type { ProxyRoute } from "../src/index.js";
-import { proxyListenerPortsFor, renderCaddyfile } from "../src/index.js";
+import type { ProxyRoute } from "../../src/proxy/index.js";
+import { proxyListenerPortsFor, renderCaddyfile } from "../../src/proxy/index.js";
 
 const ENV = "DEVFN_FORWARD_ANCHOR_FILE";
 const original = process.env[ENV];

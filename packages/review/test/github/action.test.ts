@@ -8,7 +8,7 @@ const exec = promisify(execFile);
 it("installs outside PR dependencies, passes literal argv and rejects hostile versions", async () => {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "reviewfn-action-")));
   try {
-    const yaml = await readFile(new URL("../action.yml", import.meta.url).pathname.replace('/test/../','/'), "utf8").catch(() => readFile(path.resolve("action.yml"), "utf8"));
+    const yaml = await readFile(new URL("../../action/action.yml", import.meta.url), "utf8").catch(() => readFile(path.resolve("action.yml"), "utf8"));
     const script = yaml.split("      run: |\n")[1].split("\n").map(line => line.slice(8)).join("\n");
     expect(script).not.toContain("${{");
     const workspace = path.join(root, "checkout");

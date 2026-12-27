@@ -3,8 +3,8 @@ import path from "node:path";
 import ts from "typescript";
 import { expect, it } from "vitest";
 
-import { TRUST_LOCK_TIMING } from "../../config/src/trust.js";
-import { scopeLockTimeout } from "../src/tasks.js";
+import { TRUST_LOCK_TIMING } from "../../src/config/trust.js";
+import { scopeLockTimeout } from "../../src/core/tasks.js";
 
 // Every withFileLock call in these packages, read from their sources with the
 // type checker, so a lock added or changed later is judged too.
@@ -14,18 +14,12 @@ const PACKAGES = ["ports", "proxy", "core", "config"];
 const sourceFiles = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
   entry.isDirectory() ? sourceFiles(path.join(dir, entry.name)) : entry.name.endsWith(".ts") && !entry.name.endsWith(".d.ts") ? [path.join(dir, entry.name)] : []);
 
-const program = ts.createProgram(PACKAGES.flatMap((name) => sourceFiles(path.join(devfn, name, "src"))), {
+const program = ts.createProgram(PACKAGES.flatMap((name) => sourceFiles(path.join(devfn, "src", name))), {
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, strict: true, skipLibCheck: true, noEmit: true,
-  // Resolve workspace imports to source so cross-package callers share the
-  // declarations being inspected, even when their built .d.ts files exist.
-  paths: {
-    "@devfn/proxy/*": [path.join(devfn, "proxy", "src", "*", "index.ts")],
-    "@devfn/*": [path.join(devfn, "*", "src", "index.ts")],
-  },
 });
 const checker = program.getTypeChecker();
-const ownSources = program.getSourceFiles().filter((file) => PACKAGES.some((name) => file.fileName.startsWith(path.join(devfn, name, "src") + path.sep)));
-const lockSource = program.getSourceFile(path.join(devfn, "ports", "src", "lock.ts"))!;
+const ownSources = program.getSourceFiles().filter((file) => PACKAGES.some((name) => file.fileName.startsWith(path.join(devfn, "src", name) + path.sep)));
+const lockSource = program.getSourceFile(path.join(devfn, "src", "ports", "lock.ts"))!;
 
 type Value = number | { [key: string]: Value };
 

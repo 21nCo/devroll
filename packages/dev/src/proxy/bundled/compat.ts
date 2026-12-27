@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { parseProxyOwner, proxyOwnerStatus, type ProxyOwner } from "@devfn/ports";
+import { parseProxyOwner, proxyOwnerStatus, type ProxyOwner } from "../../ports/index.js";
 
 /**
  * The proxy protocol: the locks, route journal, owner record and local name claims that every DevFn version sharing a
@@ -22,8 +22,8 @@ export interface ProxyBuild {
 
 function packageVersion(): string | undefined {
   try {
-    const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { name?: unknown; version?: unknown };
-    return manifest.name === "@devfn/proxy" && typeof manifest.version === "string" ? manifest.version : undefined;
+    const manifest = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")) as { name?: unknown; version?: unknown };
+    return manifest.name === "@devroll/dev" && typeof manifest.version === "string" ? manifest.version : undefined;
   } catch { return undefined; } // An app that bundles this module into its own file has no manifest here.
 }
 

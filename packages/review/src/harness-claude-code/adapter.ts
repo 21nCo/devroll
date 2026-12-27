@@ -7,9 +7,9 @@ import {
   type CommandResult, type CommandRunner, type HarnessAdapter, type HarnessCapabilities, type HarnessOutput, type JsonValue,
   type NormalizedRunEvent, type PreflightDiagnostic, type PreflightResult, type ReviewFnConfig, type SlotHarnessInput,
   type SlotHarnessOutput, type SlotObservation,
-} from "@superfunctions/reviewfn-core";
+} from "../core/index.js";
 
-export type { CommandResult, CommandRunner } from "@superfunctions/reviewfn-core";
+export type { CommandResult, CommandRunner } from "../core/index.js";
 
 /**
  * The oldest supported Claude Code release: print mode supports every flag in `claudeCodeArguments`, and excluding

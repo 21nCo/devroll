@@ -2,12 +2,12 @@ import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { createComposeEnvironment, selectedComposeEndpointReferences } from "@devfn/compose";
-import { validateDevFnConfig, type DevFnConfig } from "@devfn/config";
-import { FilePortRegistry } from "@devfn/ports";
+import { createComposeEnvironment, selectedComposeEndpointReferences } from "../../src/compose/index.js";
+import { validateDevFnConfig, type DevFnConfig } from "../../src/config/index.js";
+import { FilePortRegistry } from "../../src/ports/index.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createPlan, DevFnOrchestrator, planResources, resolveEndpointTemplates } from "../src/index.js";
+import { createPlan, DevFnOrchestrator, planResources, resolveEndpointTemplates } from "../../src/core/index.js";
 import { sameServiceNames } from "./resource-fixtures.js";
 
 /**
@@ -17,8 +17,8 @@ import { sameServiceNames } from "./resource-fixtures.js";
  */
 const effective = vi.hoisted(() => ({ networks: {} as Record<string, string[]>, names: {} as Record<string, { networks: Record<string, string[]>; overrides: Array<{ name: string; address?: string }> }> }));
 
-vi.mock("@devfn/compose", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@devfn/compose")>();
+vi.mock("../../src/compose/index.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/compose/index.js")>();
   return {
     ...actual,
     effectiveComposeServiceNetworks: async (...[spec, root, , environment, deadline, references, dnsNames]: Parameters<typeof actual.effectiveComposeServiceNetworks>) => {

@@ -1,7 +1,7 @@
 import { strictObjectSchema } from '../schema.js';
 import { z } from 'zod';
 
-import type { JsonObject } from '@probefn/contracts';
+import type { JsonObject } from '../../contracts/index.js';
 
 import {
   compareVisualBaseline,

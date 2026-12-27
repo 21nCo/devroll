@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 
-import { canonicalBirthSignature, isProcessId, withFileLock, withRoutingLock } from "@devfn/ports";
+import { canonicalBirthSignature, isProcessId, withFileLock, withRoutingLock } from "../../ports/index.js";
 
 import { domainContains, normalizeDomain, readRegisteredDomains } from "../domains.js";
 

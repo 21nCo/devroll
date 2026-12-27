@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { classifySarifUri, SARIF_URI_CHARACTERS, type SarifUriPlacement } from "../src/panel/sarif/uri.js";
+import { classifySarifUri, SARIF_URI_CHARACTERS, type SarifUriPlacement } from "../../src/core/panel/sarif/uri.js";
 
 // The table that rev37-uri-local.contract.test.mjs reads offline, so the package's own suite covers it in CI too.
 const { root, cases, otherRoots, invalidRoots } = JSON.parse(readFileSync(new URL("./fixtures/rev37-uris.json", import.meta.url), "utf8")) as {

@@ -4,7 +4,7 @@ import net, { isIP } from "node:net";
 import { mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { parsePersistedProxyRoutes, withFileLock, withRoutingLock } from "@devfn/ports";
+import { parsePersistedProxyRoutes, withFileLock, withRoutingLock } from "../ports/index.js";
 
 const PROXY_LOCK_TIMEOUT_MS = 30_000;
 

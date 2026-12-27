@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { InstalledWriteError, writePrivateFile } from "../src/tunnel/state.js";
+import { InstalledWriteError, writePrivateFile } from "../../src/proxy/tunnel/state.js";
 
 // Every file and directory sync, by path; a sync of a path ending in a key of fail fails with that error code, as does the open or close of a path ending in a key of failOpen or failClose.
 const { syncs } = vi.hoisted(() => ({ syncs: { seen: [] as string[], fail: new Map<string, string>(), failOpen: new Map<string, string>(), failClose: new Map<string, string>() } }));

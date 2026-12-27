@@ -15,7 +15,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-const { processGroupStatus, processIdentityStatus } = await import("../src/index.js");
+const { processGroupStatus, processIdentityStatus } = await import("../../src/config/index.js");
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 

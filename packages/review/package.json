@@ -1,0 +1,98 @@
+{
+  "name": "@devroll/review",
+  "version": "0.1.0",
+  "description": "Review changes with evidence, isolated execution and advisory or gated results.",
+  "type": "module",
+  "license": "MIT",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "types": "./dist/core/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/core/index.d.ts",
+      "import": "./dist/core/index.js",
+      "default": "./dist/core/index.js"
+    },
+    "./core": {
+      "types": "./dist/core/index.d.ts",
+      "import": "./dist/core/index.js",
+      "default": "./dist/core/index.js"
+    },
+    "./cli": {
+      "types": "./dist/cli/index.d.ts",
+      "import": "./dist/cli/index.js",
+      "default": "./dist/cli/index.js"
+    },
+    "./github": {
+      "types": "./dist/github/index.d.ts",
+      "import": "./dist/github/index.js",
+      "default": "./dist/github/index.js"
+    },
+    "./context-composio": {
+      "types": "./dist/context-composio/index.d.ts",
+      "import": "./dist/context-composio/index.js",
+      "default": "./dist/context-composio/index.js"
+    },
+    "./harness-cli": {
+      "types": "./dist/harness-cli/index.d.ts",
+      "import": "./dist/harness-cli/index.js",
+      "default": "./dist/harness-cli/index.js"
+    },
+    "./harness-claude-code": {
+      "types": "./dist/harness-claude-code/index.d.ts",
+      "import": "./dist/harness-claude-code/index.js",
+      "default": "./dist/harness-claude-code/index.js"
+    },
+    "./harness-codex": {
+      "types": "./dist/harness-codex/index.d.ts",
+      "import": "./dist/harness-codex/index.js",
+      "default": "./dist/harness-codex/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "import": "./dist/testing/index.js",
+      "default": "./dist/testing/index.js"
+    },
+    "./gate": {
+      "types": "./dist/gate.d.ts",
+      "import": "./dist/gate.js",
+      "default": "./dist/gate.js"
+    },
+    "./diffpanel": {
+      "types": "./dist/diffpanel.d.ts",
+      "import": "./dist/diffpanel.js",
+      "default": "./dist/diffpanel.js"
+    }
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/devroll.git",
+    "directory": "packages/review"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "lint": "eslint src",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "test:contracts": "node --experimental-loader ./test/core/fixtures/rev37-source-loader.mjs --test test/core/*.contract.test.mjs test/cli/*.contract.test.mjs"
+  },
+  "dependencies": {
+    "@devroll/harness": "workspace:*",
+    "ajv": "^8.20.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.30",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

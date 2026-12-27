@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_CONFIG, DEFAULT_POLICY, harnessOutputSchema, lensOutputSchema, strictProviderSchema, type HarnessInput } from "@superfunctions/reviewfn-core";
-import { CodexHarnessAdapter, type CommandRunner } from "../src/index.js";
+import { DEFAULT_CONFIG, DEFAULT_POLICY, harnessOutputSchema, lensOutputSchema, strictProviderSchema, type HarnessInput } from "../../src/core/index.js";
+import { CodexHarnessAdapter, type CommandRunner } from "../../src/harness-codex/index.js";
 
 const head = "b".repeat(40);
 const input: HarnessInput = {

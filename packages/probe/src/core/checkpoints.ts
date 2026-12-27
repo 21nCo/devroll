@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
 
-import { createProbefnError, isProbefnError } from '@probefn/contracts/errors';
-import type { CheckpointArtifact, CheckpointManifest } from '@probefn/contracts/manifests';
-import { createSuccessEnvelope } from '@probefn/contracts/envelopes';
-import { ArtifactStore, ArtifactCapTracker } from '@probefn/storage';
+import { createProbefnError, isProbefnError } from '../contracts/errors.js';
+import type { CheckpointArtifact, CheckpointManifest } from '../contracts/manifests.js';
+import { createSuccessEnvelope } from '../contracts/envelopes.js';
+import { ArtifactStore, ArtifactCapTracker } from '../storage/index.js';
 
 import type { EventDeltaSummary } from './deltas.js';
 

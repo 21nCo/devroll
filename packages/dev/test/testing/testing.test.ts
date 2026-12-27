@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { validateDevFnConfig } from "@devfn/config";
-import { createFakeListener, fixtureConfig } from "../src/index.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
+import { createFakeListener, fixtureConfig } from "../../src/testing/index.js";
 
 describe("DevFn testing helpers", () => {
   it("creates closeable ephemeral listeners", async () => {

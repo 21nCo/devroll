@@ -5,7 +5,7 @@ import http from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { processExists, processGroupStatus, processIdentityStatus } from "@devfn/processes";
+import { processExists, processGroupStatus, processIdentityStatus } from "../processes/index.js";
 
 import { isFetchBlockedPort } from "./blocked.js";
 import { allocateEphemeralPort, bindProbe, connectionRefused, isPortAvailable, scanListenerState } from "./listeners.js";

@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { firefox, webkit } from 'playwright';
-import { ArtifactStore } from '@probefn/storage';
-import { BrowserRunner } from '../src/browser-runner.js';
-import { performPageAction } from '../src/actions.js';
+import { ArtifactStore } from '../../src/storage/index.js';
+import { BrowserRunner } from '../../src/browser-runner/browser-runner.js';
+import { performPageAction } from '../../src/browser-runner/actions.js';
 
 it.each(['firefox', 'webkit'] as const)('%s captures real actions, events and a finalized trace', async browser => {
   const root = await mkdtemp(path.join(tmpdir(), 'probe-browser-matrix-'));

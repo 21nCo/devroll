@@ -2,8 +2,8 @@ import {
   createProbefnError,
   type JsonValue,
   type ProbefnEnvelope,
-} from '@probefn/contracts';
-import { exportSessionReport } from '@probefn/mcp-server';
+} from '../../contracts/index.js';
+import { exportSessionReport } from '../../mcp-server/index.js';
 
 import type { CliCommandContext, CliCommandResult } from '../index.js';
 

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { validateDevFnConfig, validateDevFnPolicy } from "../src/index.js";
+import { validateDevFnConfig, validateDevFnPolicy } from "../../src/config/index.js";
 
 function config(route: Record<string, unknown>) {
   return { version: 1, project: { id: "fixture" }, ports: { app: {} }, profiles: { default: { proxy: true } }, hostnames: { app: { target: "app", ...route } } };

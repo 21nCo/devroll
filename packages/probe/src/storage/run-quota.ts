@@ -5,7 +5,7 @@ import { EMPTY_EVENT_CHAIN, eventDigest, extendEventChain, inspectEventPrefix, p
 import { constants } from 'node:fs';
 import { chmod, lstat, mkdir, open, readdir, rm } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
-import { createProbefnError } from '@probefn/contracts/errors';
+import { createProbefnError } from '../contracts/errors.js';
 import { assertArtifactIdentifier, assertRepositoryRelativePath } from './manifest-writer.js';
 import type { AppendEventResult } from './event-sink.js';
 import { DEFAULT_ACCOUNTING_DATABASE_BYTES, DEFAULT_STORAGE_CAPS, type EventCapPolicy } from './caps.js';
