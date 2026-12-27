@@ -49,13 +49,19 @@ it.skipIf(process.platform !== "linux")("starts the library below XDG_DATA_HOME 
   const serving = serve({ port: "0" });
   void serving.catch(() => undefined);
   try {
-    await vi.waitFor(() => expect(stdout).toContain("\n"), { timeout: 4_000 });
+    // A start that fails is reported itself, not the address that never comes.
+    await Promise.race([
+      serving.then(() => new Promise<never>(() => undefined)),
+      vi.waitFor(() => expect(stdout).toContain("\n"), { timeout: 4_000 }),
+    ]);
     expect(existsSync(ignored)).toBe(false);
     const { port } = JSON.parse(await readFile(join(folder, "daemon.json"), "utf8")) as { port: number };
     expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
   } finally {
     // Both folders, so that a start that ignored the variable leaves no daemon either, however late it comes.
     await Promise.all([folder, ignored].map((library) => stopStartedDaemon(library, serving)));
-    await serving;
+    await serving.catch(() => undefined);
   }
+  // Not in the cleanup, where a start that the cleanup ended would hide the first failure.
+  await serving;
 }, 20_000);

@@ -196,14 +196,21 @@ describe("only the library in the standard folder gets the plain name", () => {
     const running = serve({ port: "0" });
     void running.catch(() => undefined);
     try {
-      await vi.waitFor(() => expect(stdout).toContain("\n"), { timeout: 4_000 });
+      // A start that fails is reported itself, not the address that never comes.
+      await Promise.race([
+        running.then(() => new Promise<never>(() => undefined)),
+        vi.waitFor(() => expect(stdout).toContain("\n"), { timeout: 4_000 }),
+      ]);
       await check((JSON.parse(await readFile(join(folder, "daemon.json"), "utf8")) as { port: number }).port);
     } finally {
-      // Short enough that a run with a slow start ends within the time limit of the cleanup after the test.
-      await stopStartedDaemon(folder, running, 5_000);
-      await running;
+      // Longer than the 5 s limit of one stop, so that its reason is reported, and short enough that a run with a slow
+      // start ends within the time limit of the cleanup after the test.
+      await stopStartedDaemon(folder, running, 6_000);
+      await running.catch(() => undefined);
       vi.stubEnv(variable, undefined);
     }
+    // Not in the cleanup, where a start that the cleanup ended would hide the first failure.
+    await running;
   }
 
   it.each(["DIFFPANEL_HOME", "CONDUCTOR_HOME"])("keeps a library in another folder on loopback, without setup or claim (%s)", async (variable) => {
