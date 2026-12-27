@@ -106,6 +106,8 @@ test("Probe publishes the same archive that passed the native check", async () =
   assert.match(upload.uses, /^actions\/upload-artifact@/);
   assert.equal(upload.with.path, archive);
   assert.equal(jobs.publish.needs, "build");
+  // Without its own condition, every tag that skips probe-native would build and never publish.
+  assert.equal(jobs.publish.if, "${{ !cancelled() && needs.build.result == 'success' }}");
   const publishSteps = jobs.publish.steps;
   const download = publishSteps.find((item) => item.uses?.startsWith("actions/download-artifact@"));
   const publish = publishSteps.find((item) => item.run?.includes("npm publish "));
