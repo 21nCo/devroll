@@ -96,7 +96,7 @@ it.skipIf(process.platform !== "darwin" && process.platform !== "linux").each([
       releasedPorts: false, orphans: [{ name: "app", orphan: { processGroup: wrapper.pid, truncated: sleepers > 0 } }],
       errors: [expect.stringContaining(`Process group ${wrapper.pid}:`)],
     } });
-    expect(down.value.cleanup.errors[0]).toContain("repeat this devfn down invocation with the same options.");
+    expect(down.value.cleanup.errors[0]).toContain("repeat this devroll down invocation with the same options.");
     expect(processExists(pids[0])).toBe(true);
     const persisted = await readFile(receiptPath, "utf8");
     expect(JSON.parse(persisted).cleanup.orphans).toBeUndefined();

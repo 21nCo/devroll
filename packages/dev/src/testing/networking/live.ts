@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { defaultStateDir } from "../../config/index.js";
+import { defaultStateDir, resolveDevFnManifestPath } from "../../config/index.js";
 import { resolveInstanceIdentity } from "../../core/index.js";
 import { parsePersistedProxyRoutes, parseProxyOwner, type PersistedProxyRoute } from "../../ports/index.js";
 import { matchesProcessIdentity, processBirthSignature, processGroupStatus, processIdentityStatus, type ProcessIdentityStatus } from "../../processes/index.js";
@@ -800,7 +800,13 @@ export class LiveHost {
 
   /** Whether a fixture checkout declares Compose services; an unreadable manifest counts as Compose, so its read-back still runs. */
   private async usesCompose(cwd: string): Promise<boolean> {
-    return await readFile(path.join(cwd, "devfn.config.json"), "utf8").then((text) => (JSON.parse(text) as { services?: unknown }).services !== undefined, () => true);
+    try {
+      const { root, path: manifest } = await resolveDevFnManifestPath({ cwd });
+      if (root !== path.resolve(cwd) || path.extname(manifest) !== ".json") return true;
+      return (JSON.parse(await readFile(manifest, "utf8")) as { services?: unknown }).services !== undefined;
+    } catch {
+      return true;
+    }
   }
 
   /** Whether the Caddy DevFn started from the run state directory may still run. */

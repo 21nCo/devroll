@@ -34,8 +34,8 @@ export interface ForwardCommandInput {
 
 function requireUnprivilegedMacos(dryRun: boolean): void {
   if (dryRun) return;
-  if (process.platform !== "darwin") throw new DevFnError("DEVFN_PREREQUISITE_MISSING", "devfn forward-443 supports macOS only; Linux needs no forward (see the proxy docs).");
-  if (typeof process.getuid === "function" && process.getuid() === 0) throw new DevFnError("DEVFN_PREREQUISITE_MISSING", "Run devfn forward-443 as your normal user: it asks for administrator rights once, only for the step that needs them.");
+  if (process.platform !== "darwin") throw new DevFnError("DEVFN_PREREQUISITE_MISSING", "devroll dev forward-443 supports macOS only. Linux needs no forward (see the proxy docs).");
+  if (typeof process.getuid === "function" && process.getuid() === 0) throw new DevFnError("DEVFN_PREREQUISITE_MISSING", "Run devroll dev forward-443 as your normal user. It asks for administrator rights once, only for the step that needs them.");
 }
 
 /** With `json`, the script's own messages go to stderr so stdout carries only the JSON result. */
@@ -64,7 +64,7 @@ export async function forwardCommand(input: ForwardCommandInput): Promise<{ resu
     return { result: { ...result }, exitCode: result.ok ? 0 : 1 };
   }
   if (action !== "install" && action !== "undo" && action !== "print") {
-    throw new DevFnError("DEVFN_RUNTIME_INVALID", "Usage: devfn forward-443 install|check|undo|print [--ipv6|--no-ipv6] [--check-host <name>] [--dry-run].");
+    throw new DevFnError("DEVFN_RUNTIME_INVALID", "Usage: devroll dev forward-443 install|check|undo|print [--ipv6|--no-ipv6] [--check-host <name>] [--dry-run].");
   }
   if (action === "undo") {
     const plan = privilegedPlan(renderUndoScript());

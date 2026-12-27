@@ -601,7 +601,7 @@ describe("named runtimes", () => {
       const ownerReceipt = await receiptFile(undefined, "renamed-a");
       expect(unreachable.value.error).toMatchObject({ code: "DEVFN_RUNTIME_INVALID", details: { owner: { instanceId: await id(undefined, "renamed-a"), projectId: "renamed-a", receipt: ownerReceipt } } });
       expect(unreachable.value.error.message).toContain(`${ownerReceipt} records project "renamed-a"`);
-      expect(unreachable.value.error.message).toContain('set project.id back to "renamed-a" and run devfn down');
+      expect(unreachable.value.error.message).toContain('set project.id back to "renamed-a" and run devroll down');
       const doctor = await run("doctor");
       expect(doctor.code).toBe(1);
       expect(doctor.value.diagnostics).toContainEqual(expect.objectContaining({ code: "DEVFN_RUNTIME_INVALID", message: expect.stringContaining(ownerReceipt) }));

@@ -66,7 +66,7 @@ describe("devfn init manifests run a real dev server", () => {
   it("does not report ready for a server that never answers HTTP", async () => {
     const { cwd, stateDir } = await fixture("vite", "vite", `#!/usr/bin/env node\nsetInterval(() => undefined, 1000);\n`);
     expect((await run(cwd, stateDir, "init", "--yes")).code).toBe(0);
-    const manifest = path.join(cwd, "devfn.config.ts");
+    const manifest = path.join(cwd, "devroll.config.ts");
     await writeFile(manifest, (await readFile(manifest, "utf8")).replace("60000", "1500"));
     try {
       const up = await run(cwd, stateDir, "up");

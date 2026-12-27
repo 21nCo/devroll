@@ -10,13 +10,29 @@ import { validateDevFnConfig, validateDevFnPolicy } from "./schema.js";
 import { defaultStateDir, readTrustedManifest } from "./trust.js";
 import type { DevFnConfig, DevFnPolicy } from "./types.js";
 
-export const DEVFN_CONFIG_CANDIDATES = [
+const DEVROLL_MANIFESTS = [
+  "devroll.config.ts",
+  "devroll.config.js",
+  "devroll.config.mjs",
+  "devroll.config.cjs",
+  "devroll.config.json",
+] as const;
+
+const LEGACY_MANIFESTS = [
   "devfn.config.ts",
   "devfn.config.js",
   "devfn.config.mjs",
   "devfn.config.cjs",
   "devfn.config.json",
 ] as const;
+
+export const DEVFN_CONFIG_CANDIDATES = [...DEVROLL_MANIFESTS, ...LEGACY_MANIFESTS] as const;
+
+interface ManifestPathOptions {
+  cwd?: string;
+  configPath?: string;
+  stderr?: (text: string) => void;
+}
 
 async function exists(filePath: string): Promise<boolean> {
   try {
@@ -27,35 +43,43 @@ async function exists(filePath: string): Promise<boolean> {
   }
 }
 
-export async function findDevFnRoot(start = process.cwd()): Promise<string> {
-  let current = path.resolve(start);
-  while (true) {
-    for (const candidate of DEVFN_CONFIG_CANDIDATES) {
-      if (await exists(path.join(current, candidate))) return current;
-    }
-    const parent = path.dirname(current);
-    if (parent === current) {
-      throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", `No DevFn manifest found from ${start}.`);
-    }
-    current = parent;
+async function firstManifest(directory: string, candidates: readonly string[]): Promise<string | undefined> {
+  for (const candidate of candidates) {
+    if (await exists(path.join(directory, candidate))) return candidate;
   }
 }
 
-export async function resolveDevFnManifestPath(options: { cwd?: string; configPath?: string } = {}): Promise<{ root: string; path: string }> {
+export async function findDevFnRoot(start = process.cwd()): Promise<string> {
+  return (await resolveDevFnManifestPath({ cwd: start })).root;
+}
+
+export async function resolveDevFnManifestPath(options: ManifestPathOptions = {}): Promise<{ root: string; path: string }> {
+  const start = options.cwd ?? process.cwd();
   if (options.configPath) {
-    const resolved = path.resolve(options.cwd ?? process.cwd(), options.configPath);
+    const resolved = path.resolve(start, options.configPath);
     if (!await exists(resolved)) throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", `Config file not found: ${resolved}`);
     return { root: path.dirname(resolved), path: resolved };
   }
-  const root = await findDevFnRoot(options.cwd);
-  for (const candidate of DEVFN_CONFIG_CANDIDATES) {
-    const resolved = path.join(root, candidate);
-    if (await exists(resolved)) return { root, path: resolved };
+  let root = path.resolve(start);
+  while (true) {
+    const preferred = await firstManifest(root, DEVROLL_MANIFESTS);
+    const legacy = await firstManifest(root, LEGACY_MANIFESTS);
+    const selected = preferred ?? legacy;
+    if (selected) {
+      if (preferred && legacy) {
+        const warning = `Ignoring ${legacy} because ${preferred} takes precedence in the same directory.\n`;
+        if (options.stderr) options.stderr(warning);
+        else process.stderr.write(warning);
+      }
+      return { root, path: path.join(root, selected) };
+    }
+    const parent = path.dirname(root);
+    if (parent === root) throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", `No Devroll manifest found from ${start}.`);
+    root = parent;
   }
-  throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", `No DevFn manifest found from ${options.cwd ?? process.cwd()}.`);
 }
 
-export async function loadDevFnConfig(options: { cwd?: string; configPath?: string } = {}): Promise<{ config: DevFnConfig; path: string; root: string }> {
+export async function loadDevFnConfig(options: ManifestPathOptions = {}): Promise<{ config: DevFnConfig; path: string; root: string }> {
   const resolved = await resolveDevFnManifestPath(options);
   const root = resolved.root;
   const { loadConfig, ConfigLoaderError } = await import("@clifn/core").catch((cause) => {
@@ -82,7 +106,7 @@ export async function loadDevFnConfig(options: { cwd?: string; configPath?: stri
   }
 }
 
-export async function loadTrustedDevFnConfig(options: { cwd?: string; configPath?: string; stateDir?: string; signal?: AbortSignal } = {}): Promise<{ config: DevFnConfig; path: string; root: string }> {
+export async function loadTrustedDevFnConfig(options: ManifestPathOptions & { stateDir?: string; signal?: AbortSignal } = {}): Promise<{ config: DevFnConfig; path: string; root: string }> {
   options.signal?.throwIfAborted();
   const resolved = await resolveDevFnManifestPath(options);
   options.signal?.throwIfAborted();
@@ -100,7 +124,7 @@ export async function loadTrustedDevFnConfig(options: { cwd?: string; configPath
     throw new Error("Executable Dev manifests require TypeScript. Install it or use @devroll/cli.", { cause });
   });
   options.signal?.throwIfAborted();
-  if (hasExternalModuleSyntax(ts, source)) {
+  if (hasExternalModuleSyntax(ts, source, resolved.path)) {
     throw new DevFnConfigError("DEVFN_CONFIG_INVALID", "Executable DevFn manifests must be self-contained; imports and require() are not permitted.");
   }
   try {
@@ -125,8 +149,8 @@ function evaluateTrustedManifest(ts: typeof TypeScript, source: string, filename
   return JSON.parse(serialized);
 }
 
-function hasExternalModuleSyntax(ts: typeof TypeScript, source: string): boolean {
-  const file = ts.createSourceFile("devfn.config.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+function hasExternalModuleSyntax(ts: typeof TypeScript, source: string, filename: string): boolean {
+  const file = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   let forbidden = false;
   const visit = (node: TypeScript.Node): void => {
     if (ts.isImportDeclaration(node) || ts.isImportEqualsDeclaration(node) || ts.isImportTypeNode(node) || (ts.isExportDeclaration(node) && Boolean(node.moduleSpecifier))) forbidden = true;

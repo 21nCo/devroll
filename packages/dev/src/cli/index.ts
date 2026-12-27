@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { openWindowsFile, prepareWindowsFile, type WindowsFile } from "../windows-file.js";
 import { createOutput, redactValue } from "@clifn/core";
 import {
+  DEVFN_CONFIG_CANDIDATES,
   DevFnConfigError,
   discoverProject,
   loadTrustedDevFnConfig,
@@ -135,6 +136,7 @@ Options:
 
 const HELP = LEGACY_HELP
   .replaceAll("DevFn", "Devroll")
+  .replace("devfn.config.ts", DEVFN_CONFIG_CANDIDATES[0])
   .replace("Usage: devfn", "Usage: devroll dev")
   .replace("Confirm devfn init writes", "Confirm devroll dev init writes") + `
 First-time setup:
@@ -236,8 +238,8 @@ function errorPayload(error: unknown): { code: string; message: string; details?
   return { code: "DEVFN_FAILED", message: String(error) };
 }
 
-async function trustedConfig(args: ParsedArgs, cwd: string, stateDir: string, signal?: AbortSignal) {
-  const manifest = await resolveDevFnManifestPath({ cwd, configPath: args.configPath });
+async function trustedConfig(args: ParsedArgs, cwd: string, stateDir: string, stderr?: CliOptions["stderr"], signal?: AbortSignal) {
+  const manifest = await resolveDevFnManifestPath({ cwd, configPath: args.configPath, stderr });
   signal?.throwIfAborted();
   if (args.trust) await trustProject(manifest.root, manifest.path, stateDir);
   try { return await loadTrustedDevFnConfig({ cwd, configPath: manifest.path, stateDir, signal }); }
@@ -370,19 +372,21 @@ async function addRuntimeIgnore(ignorePath: string): Promise<void> {
   finally { await writer.handle.close(); }
 }
 
-async function initCommand(args: ParsedArgs, cwd: string): Promise<Record<string, unknown>> {
-  const configName = args.configPath ?? "devfn.config.ts";
-  if (path.extname(configName).toLowerCase() !== ".ts") throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `devfn init can only generate a TypeScript manifest; ${configName} must end in .ts.`);
-  if (path.isAbsolute(configName) || path.dirname(configName) !== ".") throw new DevFnConfigError("DEVFN_CONFIG_INVALID", "devfn init can only generate a manifest at the repository root.");
-  try { await resolveDevFnManifestPath({ cwd, configPath: args.configPath }); throw new DevFnConfigError("DEVFN_CONFIG_INVALID", "A DevFn manifest already exists; init will not overwrite it."); }
-  catch (error) { if (!(error instanceof DevFnConfigError) || error.code !== "DEVFN_CONFIG_NOT_FOUND") throw error; }
+async function initCommand(args: ParsedArgs, cwd: string, stderr?: CliOptions["stderr"]): Promise<Record<string, unknown>> {
+  const configName = args.configPath ?? DEVFN_CONFIG_CANDIDATES[0];
+  if (path.extname(configName).toLowerCase() !== ".ts") throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `devroll dev init can only generate a TypeScript manifest. ${configName} must end in .ts.`);
+  if (path.isAbsolute(configName) || path.dirname(configName) !== ".") throw new DevFnConfigError("DEVFN_CONFIG_INVALID", "devroll dev init can only generate a manifest at the repository root.");
+  try {
+    const existing = await resolveDevFnManifestPath({ cwd, stderr });
+    throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `A Devroll manifest already exists at ${existing.path}. Init will not overwrite it.`);
+  } catch (error) { if (!(error instanceof DevFnConfigError) || error.code !== "DEVFN_CONFIG_NOT_FOUND") throw error; }
   // The lookup above follows links, so a dangling link at the target reads as missing; lstat sees the entry itself.
   if (await lstat(path.join(cwd, configName)).then(() => true, (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return false; throw error; })) {
-    throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `${configName} already exists as a link or other entry; init will not overwrite it.`);
+    throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `${configName} already exists. Init will not overwrite it.`);
   }
   const discovery = await discoverProject(cwd);
   const content = renderDevFnConfig(discovery.config, discovery.findings);
-  if (!args.yes) return { ok: true, written: false, preview: content, findings: discovery.findings, confirmationRequired: "Review the preview, then rerun devfn init --yes." };
+  if (!args.yes) return { ok: true, written: false, preview: content, findings: discovery.findings, confirmationRequired: `Review the ${configName} preview, then rerun devroll dev init with --yes.` };
   await prepareWindowsFile();
   const manifest = path.join(cwd, configName);
   let created: WindowsFile | undefined;
@@ -704,7 +708,7 @@ async function portsCommand(args: ParsedArgs, cwd: string, stateDir: string, loa
   if (action !== undefined && action !== "report") throw new DevFnError("DEVFN_RUNTIME_INVALID", `Unknown ports action ${action}. Expected gc or report.`);
   const state = await registry.reconcile();
   if (action === undefined) return { ok: true, revision: state.revision, allocations: state.allocations.filter((item) => item.state !== "released") };
-  if (!loaded) throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", "No DevFn manifest found.");
+  if (!loaded) throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", "No Devroll manifest found.");
   const { loadDevFnPolicy } = await import("../config/index.js");
   const { renderPolicyInventory } = await import("../ports/index.js");
   const policy = await loadDevFnPolicy(loaded.root, loaded.config.policy);
@@ -855,7 +859,7 @@ async function setupCommand(args: ParsedArgs, stateDir: string, env: NodeJS.Proc
       const text = [
         ...(plan.unavailable ? [`# Plain names are not available: ${plan.unavailable}.`] : plan.steps.length ? [] : ["# Plain names are set up; nothing is missing."]),
         ...plan.steps.map((step, index) => `# ${index + 1}. ${step.what}: ${step.why}.`),
-        ...(plan.script ? ["# devfn setup runs this once with sudo:", plan.script.trimEnd()] : []),
+        ...(plan.script ? ["# devroll dev setup runs this once with sudo:", plan.script.trimEnd()] : []),
         ...(commands.length ? ["# And this as you:", ...commands.map((argv) => `# ${argv.join(" ")}`)] : []),
       ].join("\n");
       (options.stdout ?? ((value: string) => { process.stdout.write(value); }))(`${text}\n`);
@@ -1130,7 +1134,7 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
     if (args.command === "version") { const version = packageVersion(); if (args.json) output.json({ ok: true, version }); else { const line = `${version}\n`; options.stdout ? options.stdout(line) : process.stdout.write(line); } return 0; }
     if (args.command === "help") { const help = options.legacyHelp ? LEGACY_HELP : HELP; if (args.json) output.json({ ok: true, help }); else options.stdout ? options.stdout(help) : process.stdout.write(help); return 0; }
     if (args.command === "init") {
-      const result = await initCommand(args, cwd); if (args.json) output.json(result); else { if (!result.written) output.info(String(result.preview)); output.success(result.written ? `Created ${result.manifest}` : String(result.confirmationRequired)); } return 0;
+      const result = await initCommand(args, cwd, options.stderr); if (args.json) output.json(result); else { if (!result.written) output.info(String(result.preview)); output.success(result.written ? `Created ${result.manifest}` : String(result.confirmationRequired)); } return 0;
     }
     if (args.command === "attach") {
       return await attachCommand(args, cwd, stateDir, options, output);
@@ -1152,7 +1156,7 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
       return exitCode;
     }
     const cancellation = args.command === "up" || args.command === "restart" ? startCancellation(args, options.signal) : undefined;
-    const load = () => trustedConfig(args, cwd, stateDir, cancellation?.signal);
+    const load = () => trustedConfig(args, cwd, stateDir, options.stderr, cancellation?.signal);
     try {
       cancellation?.signal.throwIfAborted();
       let result: unknown;

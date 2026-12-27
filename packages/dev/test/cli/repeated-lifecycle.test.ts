@@ -321,7 +321,7 @@ it("ends a start an earlier release recorded without owners only on an explicit 
   const { instanceId } = await resolveInstanceIdentity("repeat-ownerless", cwd);
   const [lease] = await registry.reserve({ instanceId, projectId: "repeat-ownerless", invocationId: "test-ownerless", profile: "default", requests: [{ name: "app", spec: { ephemeral: true } }] });
   await registry.transaction((state) => { delete state.invocations[0].ownerJournal; });
-  const refused = { code: 1, result: { error: { code: "DEVFN_RUNTIME_NOT_READY", message: expect.stringContaining("run devfn down"), details: { ports: [lease.port] } } } };
+  const refused = { code: 1, result: { error: { code: "DEVFN_RUNTIME_NOT_READY", message: expect.stringContaining("run devroll down"), details: { ports: [lease.port] } } } };
   expect(await run(["down"])).toMatchObject(refused); // Still refreshed.
   await registry.transaction((state) => { state.invocations[0].updatedAt = "2020-01-01T00:00:00.000Z"; });
   expect(await run(["up"])).toMatchObject(refused);

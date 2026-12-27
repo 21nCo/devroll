@@ -1,7 +1,7 @@
 import { ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, writeFileSync } from "node:fs";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import { createRequire } from "node:module";
@@ -247,11 +247,11 @@ describe("devfn attach CLI", () => {
       ok: false,
       error: {
         code: "DEVFN_LOCAL_NAME_HELD",
-        message: expect.stringMatching(/devfn attach.*stopping that process/i),
+        message: expect.stringMatching(/devroll dev attach.*stopping that process/i),
         details: expect.objectContaining({ holderKind: "attach", holderPid: process.pid }),
       },
     });
-    expect(conflictPayload.error.message).not.toContain("devfn down");
+    expect(conflictPayload.error.message).not.toContain("devroll down");
 
     await handle.release();
 
@@ -275,6 +275,54 @@ describe("devfn attach CLI", () => {
     expect(stdout.trim()).toBe(`http://demo.localhost:${ports.httpPort}`);
     expect(JSON.parse(await readFile(path.join(stateDir, "local-names.json"), "utf8"))).toEqual({ version: 1, claims: [] });
   }, 30_000);
+
+  it.skipIf(process.platform === "win32")("requires trust again after a rename and reuses the running instance, leased port and hostname", async () => {
+    const { cwd, invoke, stateDir } = await setupCliFixture();
+    // The HTTP proxy stub has no Caddy admin API.
+    const preflight = vi.spyOn(CaddyProxyController.prototype, "assertActivationReady").mockResolvedValue(undefined);
+    const live = vi.spyOn(CaddyProxyController.prototype, "instanceRoutesLive").mockResolvedValue(true);
+    cleanups.push(async () => { preflight.mockRestore(); live.mockRestore(); });
+    const legacy = path.join(cwd, "devfn.config.json");
+    const preferred = path.join(cwd, "devroll.config.json");
+    await writeFile(path.join(cwd, "server.mjs"), "import { createServer } from 'node:http'; createServer((_r, res) => res.end('ok')).listen(Number(process.env.DEVFN_PORT_APP), '127.0.0.1');\n");
+    await writeFile(legacy, JSON.stringify({
+      version: 1,
+      project: { id: "manifest-rename" },
+      ports: { app: {} },
+      processes: { app: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["app"], health: { type: "http", port: "app", timeoutMs: 10_000 } } },
+      profiles: { default: { processes: ["app"], proxy: true } },
+      hostnames: { app: { target: "app" } },
+    }));
+    try {
+      const first = await invoke(["up", "--trust", "--json"]);
+      expect(first.code, first.stdout).toBe(0);
+      const receipt = JSON.parse(first.stdout);
+      expect(receipt).toMatchObject({
+        state: "ready",
+        allocations: [{ port: expect.any(Number) }],
+        routes: [{ hostname: expect.stringMatching(/\.localhost$/) }],
+      });
+      const routes = await readFile(path.join(stateDir, "proxy-routes.json"), "utf8");
+
+      await rename(legacy, preferred);
+      const refused = await invoke(["status", "--json"]);
+      expect(refused.code).toBe(1);
+      expect(JSON.parse(refused.stdout)).toMatchObject({
+        error: { code: "DEVFN_MANIFEST_UNTRUSTED", message: expect.stringContaining("devroll.config.json") },
+      });
+
+      const repeated = await invoke(["up", "--trust", "--json"]);
+      expect(repeated.code, repeated.stdout).toBe(0);
+      expect(JSON.parse(repeated.stdout)).toMatchObject({
+        alreadyRunning: true, state: "ready", instanceId: receipt.instanceId, invocationId: receipt.invocationId,
+        runtimeDir: receipt.runtimeDir, stateDir: receipt.stateDir, allocations: [{ port: receipt.allocations[0].port }],
+        routes: [{ hostname: receipt.routes[0].hostname }], urls: receipt.urls,
+      });
+      expect(await readFile(path.join(stateDir, "proxy-routes.json"), "utf8")).toBe(routes);
+    } finally {
+      await invoke(["down", "--trust", "--json"]);
+    }
+  }, 40_000);
 
   it("reclaims SIGKILLed attach holders in devfn ports gc and devfn doctor", async () => {
     const { stateDir, invoke } = await setupCliFixture();
