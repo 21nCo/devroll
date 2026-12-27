@@ -68,6 +68,19 @@ export function sortRows(table: TableBlock, requested: TableSort | undefined): T
   });
 }
 
+/** What makes a table the same one across revisions: its id, or its title and column labels when it has none. */
+export function tableKey(table: TableBlock): string {
+  return JSON.stringify(table.id ?? [table.title, ...table.columns.map((column) => column.label)]);
+}
+
+/** Columns have no ids. Same-label positions help detect a shift independently of other columns' sort types. */
+export function sortableColumnKey(table: TableBlock, index: number): string | undefined {
+  const column = table.columns[index];
+  if (!column?.sort) return undefined;
+  const positions = table.columns.flatMap(({ label }, position) => label === column.label ? [position] : []);
+  return JSON.stringify([column.label, column.sort, positions]);
+}
+
 /** The sort still in force: none once a revision makes its column unsortable or removes it. */
 export function activeSort(table: TableBlock, sort: TableSort | undefined): TableSort | undefined {
   return sort !== undefined && table.columns[sort.column]?.sort !== undefined ? sort : undefined;
