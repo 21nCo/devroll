@@ -357,7 +357,12 @@ async function processSpace(): Promise<string | undefined> {
     switch (process.platform) {
       // The first namespace has the same number on every computer, and the boot ID tells those apart.
       case "linux": return `linux ${(await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim()} ${await readlink("/proc/self/ns/pid")}`;
-      case "darwin": return `darwin ${(await promisify(execFile)("/usr/sbin/sysctl", ["-n", "kern.uuid"])).stdout.trim()}`;
+      // Not kern.uuid of sysctl, which names the build of the kernel and is the same on many computers.
+      case "darwin": {
+        const { stdout } = await promisify(execFile)("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"]);
+        const computer = /"IOPlatformUUID" = "([^"]+)"/.exec(stdout)?.[1];
+        return computer && `darwin ${computer}`;
+      }
       case "win32": return `win32 ${hostname()}`;
       default: return undefined;
     }

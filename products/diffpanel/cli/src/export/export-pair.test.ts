@@ -301,6 +301,17 @@ describe("two exports at the same time", () => {
     expect(await pair()).toEqual(["second", "second"]);
   }, 20_000);
 
+  it.runIf(process.platform === "darwin")("records the computer in its lock, and not the kernel build that other computers have too", async () => {
+    const first = await pausedExport("first");
+    const { owner } = await currentLock();
+    first.resume();
+    await first.written;
+    expect(owner.processes).toMatch(/^darwin [0-9A-F-]{36}$/);
+    const build = spawnSync("/usr/sbin/sysctl", ["-n", "kern.uuid"], { encoding: "utf8" }).stdout.trim();
+    expect(build).not.toBe("");
+    expect(owner.processes).not.toContain(build);
+  });
+
   it.each([true, false])("makes the second export wait when only one of the two can make hard links (the first: %s)", async (firstCan) => {
     drive.hardLinks = firstCan;
     const first = await pausedExport("first");
