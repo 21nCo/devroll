@@ -54,7 +54,7 @@ function resolved(node: ts.Node): ts.Symbol | undefined {
 
 const where = (node: ts.Node) => {
   const file = node.getSourceFile();
-  return `${path.relative(devfn, file.fileName)}:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1}`;
+  return `${path.relative(path.join(devfn, "src"), file.fileName)}:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1}`;
 };
 
 // The smallest value a caller-dependent expression can take.
