@@ -7,7 +7,7 @@ import { processBirthSignature, processIdentityStatus, resolveContainedPath, typ
 import { withFileLock } from "../ports/index.js";
 
 import { DEFAULT_RUNTIME, isNamedRuntime, resolveInstanceIdentity } from "./identity.js";
-import { checkoutReceipts, devfnStateDirectories, isStateDirectoryEntry, runtimeDirectory, runtimeOutputPath } from "./runtime.js";
+import { checkoutReceipts, DEFAULT_RUNTIME_ENV, devfnStateDirectories, isStateDirectoryEntry, runtimeDirectory, runtimeOutputPath, writeReceipt, type RuntimePath } from "./runtime.js";
 import { DevFnError, type InstanceIdentity, type LifecycleReceipt } from "./types.js";
 
 /**
@@ -415,7 +415,7 @@ interface Holder {
  * directory its live receipt or running claimant records, wherever a
  * runtimeDir put it.
  */
-async function otherHolders(config: DevFnConfig, root: string, identity: InstanceIdentity, claims: Map<string, { claim: OutputClaim; text: string }>): Promise<Holder[]> {
+async function otherHolders(config: DevFnConfig, root: string, identity: Pick<InstanceIdentity, "instanceId">, claims: Map<string, { claim: OutputClaim; text: string }>): Promise<Holder[]> {
   const receipts = await checkoutReceipts(config, root);
   const claimsDirectory = await claimDirectory(root);
   const holders: Holder[] = [];
@@ -804,36 +804,7 @@ export async function claimEnvironmentOutputs(config: DevFnConfig, root: string,
     assertRuntimeDirectory,
     runtimePath: async (relative) => {
       await assertRuntimeDirectory();
-      const target = path.resolve(bound.canonical, relative);
-      const boundKey = pathKey(bound.canonical);
-      if (!within(pathKey(target), boundKey)) throw new Error(`${relative} is not inside the runtime directory`);
-      // Each existing step is a real directory or file of the bound directory,
-      // or a link that stays inside it: never one into another's state.
-      let current = bound.canonical;
-      for (const part of path.relative(bound.canonical, target).split(path.sep).filter(Boolean)) {
-        current = path.join(current, part);
-        const info = await lstat(current).catch((error: NodeJS.ErrnoException) => {
-          if (error.code === "ENOENT") return undefined;
-          throw error;
-        });
-        if (!info) break;
-        // A generated file with another name elsewhere (a hard link) loses
-        // only this name, so its writer creates a new file and the other
-        // links keep their content.
-        if (current === target && info.isFile() && info.nlink > 1) await detach(current);
-        if (!info.isSymbolicLink()) continue;
-        const reached = await realpath(current).catch(() => undefined);
-        if (reached === undefined || !within(pathKey(reached), boundKey)) {
-          throw new DevFnError("DEVFN_RUNTIME_INVALID", `Runtime ${runtime} would write ${relativeName(root, current)} in its runtime directory, but it is a symlink to ${reached ?? "a missing path"} outside that directory; DevFn wrote nothing there. Remove the symlink.`,
-            { runtime, target: current, ...(reached ? { reached } : {}) });
-        }
-        // A link at the name itself that stays inside reaches a file a writer would write through; when that file has another name (a hard link, perhaps to another runtime's file) the link goes, as above.
-        if (current === target) {
-          const reachedInfo = await stat(reached).catch(() => undefined);
-          if (reachedInfo?.isFile() && reachedInfo.nlink > 1) await detach(current);
-        }
-      }
-      return target;
+      return await checkedRuntimePath(root, runtime, bound.canonical, relative);
     },
     previousStopped: () => {
       if (!previous) return;
@@ -938,6 +909,41 @@ async function directoryBinding(target: string): Promise<{ canonical: string; id
   return { canonical, id: `${info.dev}:${info.ino}` };
 }
 
+/** Check a generated path in the real runtime directory. A stop may only touch regular, unlinked files. */
+async function checkedRuntimePath(root: string, runtime: string, directory: string, relative: string, stopping = false): Promise<string> {
+  const target = path.resolve(directory, relative);
+  const boundKey = pathKey(directory);
+  if (!within(pathKey(target), boundKey)) throw new Error(`${relative} is not inside the runtime directory`);
+  let current = directory;
+  for (const part of path.relative(directory, target).split(path.sep).filter(Boolean)) {
+    current = path.join(current, part);
+    const info = await lstat(current).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (!info) break;
+    if (stopping) {
+      if (info.isSymbolicLink() || (current === target && (!info.isFile() || info.nlink !== 1))) {
+        throw new DevFnError("DEVFN_RUNTIME_INVALID", `Cannot clean up ${current}: expected a regular file with one link for runtime ${runtime}.`);
+      }
+      continue;
+    }
+    // A generated file with another name loses only this name before a write.
+    if (current === target && info.isFile() && info.nlink > 1) await detach(current);
+    if (!info.isSymbolicLink()) continue;
+    const reached = await realpath(current).catch(() => undefined);
+    if (reached === undefined || !within(pathKey(reached), boundKey)) {
+      throw new DevFnError("DEVFN_RUNTIME_INVALID", `Runtime ${runtime} would write ${relativeName(root, current)} in its runtime directory, but it is a symlink to ${reached ?? "a missing path"} outside that directory; DevFn wrote nothing there. Remove the symlink.`,
+        { runtime, target: current, ...(reached ? { reached } : {}) });
+    }
+    if (current === target) {
+      const reachedInfo = await stat(reached).catch(() => undefined);
+      if (reachedInfo?.isFile() && reachedInfo.nlink > 1) await detach(current);
+    }
+  }
+  return target;
+}
+
 /** Remove directory and its parents up to and including top while each is empty. */
 async function removeEmptyDirectories(directory: string, top: string): Promise<void> {
   if (directory !== top && !directory.startsWith(top + path.sep)) return;
@@ -947,17 +953,115 @@ async function removeEmptyDirectories(directory: string, top: string): Promise<v
   }
 }
 
-/** Release a stopped instance's claim and runtime directory; the files it wrote stay its own. */
-export async function releaseEnvironmentOutputs(root: string, instanceId: string): Promise<void> {
-  if (await readOwnClaim(root, instanceId) === undefined) return;
+type StoppedOutputs = { config: DevFnConfig; receipt: LifecycleReceipt; alreadyStopped?: true };
+
+/** The default output must be recorded by this receipt and still be in its own runtime directory. */
+async function defaultOutputToRemove(root: string, { config, receipt }: StoppedOutputs, target: string, claim: OutputClaim | undefined):
+  Promise<{ runtimePath: RuntimePath; writeCopy: boolean } | undefined> {
+  const runtime = receipt.runtime ?? DEFAULT_RUNTIME;
+  const bound = await directoryBinding(receipt.runtimeDir);
+  const directory = path.dirname(target);
+  if (![receipt.runtimeDir, bound.canonical, claim?.runtimeDirectory].some((location) => location === directory)) return;
+  // An interrupted replacement can hold its planned directory and the directory of the receipt it replaced.
+  if (receipt.projectId !== config.project.id || bound.canonical !== directory || path.basename(directory) !== receipt.instanceId ||
+    !within(directory, await realpath(root)) || (claim && claim.runtime !== runtime) ||
+    (claim?.runtimeDirectory !== undefined && claim.runtimeDirectory !== directory && !claim.recorded?.includes(directory))) {
+    throw new DevFnError("DEVFN_RUNTIME_INVALID", `Cannot remove ${target}: the recorded runtime directory no longer belongs to instance ${receipt.instanceId}.`);
+  }
+  const claims = await readClaims(root);
+  // A later manifest can drop an explicit output. Its claim still identifies it as declared.
+  const declared = (owner: OutputClaim) => [...owner.targets, ...owner.written.map((item) => item.target), ...(owner.pending ?? []).map((item) => item.target)];
+  if (claim && declared(claim).some((file) => pathKey(file) === pathKey(target))) return;
+  const holders = await otherHolders(config, root, receipt, claims);
+  const heldElsewhere = (file: string) => {
+    const key = pathKey(file);
+    return holders.some((holder) => holder.files.has(key) || holder.runtimeDirectories.some((other) => within(key, other.key)) ||
+      holder.stateFiles.some((stateFile) => pathKey(stateFile) === key)) ||
+      [...claims.values()].some(({ claim: other }) => other.instanceId !== receipt.instanceId && declared(other).some((item) => pathKey(item) === key));
+  };
+  if (heldElsewhere(target)) return;
+  return {
+    runtimePath: async (relative) => {
+      const file = await checkedRuntimePath(root, runtime, directory, relative, true);
+      const now = await directoryBinding(receipt.runtimeDir);
+      if (now.canonical !== directory || now.id !== bound.id) {
+        throw new DevFnError("DEVFN_RUNTIME_INVALID", `Cannot clean up ${file}: the runtime directory changed during stop.`);
+      }
+      return file;
+    },
+    writeCopy: !heldElsewhere(path.join(directory, "receipt.json")),
+  };
+}
+
+/** Keep the open file until the claim is released, so a failed release can restore its name. */
+async function removeDefaultOutput(runtimePath: RuntimePath, saveCopy: () => Promise<void>, release: () => Promise<void>): Promise<void> {
+  const target = await runtimePath(DEFAULT_RUNTIME_ENV);
+  const file = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (!file) {
+    await saveCopy();
+    return await release();
+  }
+  try {
+    const info = await file.stat({ bigint: true });
+    const assertSameFile = async () => {
+      const current = await lstat(await runtimePath(DEFAULT_RUNTIME_ENV), { bigint: true });
+      if (!info.isFile() || !current.isFile() || current.dev !== info.dev || current.ino !== info.ino || current.nlink !== 1n) {
+        throw new DevFnError("DEVFN_RUNTIME_INVALID", `Cannot remove ${target}: the generated file changed during stop.`);
+      }
+    };
+    await assertSameFile();
+    await saveCopy();
+    await assertSameFile();
+    await unlink(target);
+    try { await release(); }
+    catch (error) {
+      try {
+        const content = await file.readFile();
+        await writeFile(await runtimePath(DEFAULT_RUNTIME_ENV), content, { flag: "wx", mode: Number(info.mode & 0o777n) });
+      } catch (restoreError) {
+        throw new Error(`${error instanceof Error ? error.message : String(error)}; could not restore ${target}: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`);
+      }
+      throw error;
+    }
+  } finally { await file.close().catch(() => undefined); }
+}
+
+/** Release a stopped instance's claim under the same lock as sibling starts. */
+export async function releaseEnvironmentOutputs(root: string, instanceId: string, stop?: StoppedOutputs): Promise<void> {
+  const outputs = stop?.receipt.environmentOutputs;
+  const target = !stop?.config.environmentOutputs?.length && Array.isArray(outputs) && outputs.length === 1 &&
+    typeof outputs[0] === "string" && path.basename(outputs[0]) === DEFAULT_RUNTIME_ENV ? outputs[0] : undefined;
+  if ((!stop || (stop.alreadyStopped && target === undefined)) && await readOwnClaim(root, instanceId) === undefined) return;
   // Under the claims lock, as every claim is checked and published, so a claim published meanwhile is never lost.
   await withFileLock(path.join(await claimDirectory(root), CLAIMS_LOCK), async () => {
     const text = await readOwnClaim(root, instanceId);
     const current = text === undefined ? undefined : parseClaim(text, instanceId);
-    if (!current || (!current.targets.length && current.runtimeDirectory === undefined)) return;
-    // Its runtime directory is free again too, even while the command that started it still runs.
-    const { runtimeDirectory: _released, ...rest } = current;
-    await writeClaim(root, { ...rest, targets: [] });
+    const release = async () => {
+      if (!current || (!current.targets.length && current.runtimeDirectory === undefined)) return;
+      const { runtimeDirectory: _released, ...rest } = current;
+      await writeClaim(root, { ...rest, targets: [] });
+    };
+    const cleanup = stop && target !== undefined ? await defaultOutputToRemove(root, stop, target, current) : undefined;
+    if (stop && cleanup) {
+      let copied = false;
+      try {
+        await removeDefaultOutput(cleanup.runtimePath, async () => {
+          if (!cleanup.writeCopy) return;
+          await writeReceipt({ ...stop.receipt, environmentOutputs: [] }, { stable: false, runtimeCopy: cleanup.runtimePath });
+          copied = true;
+        }, release);
+      } catch (error) {
+        if (copied) await writeReceipt({ ...stop.receipt, state: "degraded" }, { stable: false, runtimeCopy: cleanup.runtimePath }).catch(() => undefined);
+        throw error;
+      }
+      stop.receipt.environmentOutputs = [];
+    } else {
+      if (stop && !stop.alreadyStopped) await writeReceipt(stop.receipt, { stable: false });
+      await release();
+    }
   }, { timeoutMs: CLAIMS_LOCK_TIMEOUT_MS, staleMs: CLAIMS_LOCK_STALE_MS });
 }
 

@@ -32,6 +32,12 @@ const runtimeOf = (identity: Pick<InstanceIdentity, "runtime">): string => ident
 const describeInstance = (identity: Pick<InstanceIdentity, "runtime" | "instanceId">): string =>
   isNamedRuntime(identity.runtime) ? `DevFn runtime ${identity.runtime} (instance ${identity.instanceId})` : `DevFn instance ${identity.instanceId}`;
 
+const outputReleaseFailure = (identity: InstanceIdentity, alreadyStopped = false): string =>
+  `Environment-output claim of ${alreadyStopped ? "already stopped " : ""}${describeInstance(identity)} was not released, so its files and runtime directory stay held; run devroll down again`;
+
+const outputReleaseError = (identity: InstanceIdentity, error: unknown, alreadyStopped = false): string =>
+  `${outputReleaseFailure(identity, alreadyStopped)}: ${error instanceof Error ? error.message : String(error)}`;
+
 /**
  * What would make a named runtime share state with the other runtimes of its
  * checkout fails before anything is read or started: an environment output
@@ -1841,11 +1847,36 @@ export class DevFnOrchestrator {
     const requestedStateDir = options.stateDir ?? defaultStateDir();
     const identity = await resolveInstanceIdentity(options.config.project.id, options.root, options.runtime);
     return await withInstanceLifecycleLock<DownResult>(options.root, identity.instanceId, async () => {
-      const receipt = await readReceipt(options.config, options.root, identity.instanceId, runtimeOf(identity));
+      const prior = await readReceipt(options.config, options.root, identity.instanceId, runtimeOf(identity));
+      const previousCleanup = prior?.cleanup;
+      // A failed release during an already-stopped down can be retried from
+      // the same state directory, even if a former invocation used another.
+      const retryRelease = prior?.state === "degraded" && previousCleanup?.releasedPorts && previousCleanup.removedProxy &&
+        !previousCleanup.publicOutstanding?.length && Array.isArray(previousCleanup.errors) && previousCleanup.errors.length === 1 &&
+        typeof previousCleanup.errors[0] === "string" && previousCleanup.errors[0].startsWith(outputReleaseFailure(identity, true));
+      const receipt = retryRelease && prior && previousCleanup
+        ? { ...prior, state: "stopped" as const, cleanup: { ...previousCleanup, errors: [] }, updatedAt: new Date().toISOString() }
+        : prior;
       if (!receipt || receipt.state === "stopped") {
         const cleanup = await endAbandonedClaims(requestedStateDir, options.root, identity, receipt, this.tunnelOverrides, true);
         if (cleanup) return { state: "degraded", runtime: runtimeOf(identity), cleanup };
-        await releaseEnvironmentOutputs(options.root, identity.instanceId);
+        const outputs = receipt?.environmentOutputs;
+        try {
+          await releaseEnvironmentOutputs(options.root, identity.instanceId, receipt ? { config: options.config, receipt, alreadyStopped: true } : undefined);
+        } catch (error) {
+          const failed: CleanupResult = { stoppedProcesses: [], stoppedServices: [], ...receipt?.cleanup,
+            removedProxy: true, releasedPorts: true, errors: [outputReleaseError(identity, error, true)] };
+          if (!receipt) return { state: "degraded", runtime: runtimeOf(identity), cleanup: failed };
+          receipt.state = "degraded";
+          receipt.cleanup = failed;
+          receipt.updatedAt = new Date().toISOString();
+          await writeReceipt(receipt, { runtimeCopy: false });
+          return receipt;
+        }
+        if (receipt && (retryRelease || receipt.environmentOutputs !== outputs)) {
+          await writeReceipt(receipt, { runtimeCopy: false });
+          if (retryRelease) return receipt;
+        }
         const otherRuntimes = (await listRuntimeReceipts(options.config, options.root))
           .filter((item) => item.instanceId !== identity.instanceId && item.state !== "stopped").map((item) => item.runtime);
         return { state: "stopped", alreadyStopped: true, runtime: runtimeOf(identity), ...(otherRuntimes.length ? { otherRuntimes } : {}) };
@@ -1872,7 +1903,7 @@ export class DevFnOrchestrator {
     });
   }
 
-  private async downLocked(options: { root: string }, stateDir: string, identity: InstanceIdentity, receipt: LifecycleReceipt): Promise<LifecycleReceipt> {
+  private async downLocked(options: { root: string; config: DevFnConfig }, stateDir: string, identity: InstanceIdentity, receipt: LifecycleReceipt): Promise<LifecycleReceipt> {
     const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
     // Siblings honour a stopping claim only while it is refreshed; an
     // interrupted down expires and the next lifecycle command completes it.
@@ -1894,18 +1925,16 @@ export class DevFnOrchestrator {
     receipt.updatedAt = new Date().toISOString();
     // A stopped runtime no longer holds its environment-output files or its runtime directory. Its last write there, the receipt copy, lands while the claim still holds the directory;
     // the claim is released before the stable receipt says stopped, so a failed release, or a down that dies before that write, leaves a live receipt that a retried down releases.
-    let released = false;
+    const writeRuntimeCopy = receipt.state === "degraded";
     if (receipt.state === "stopped") {
-      await writeReceipt(receipt, { stable: false });
       try {
-        await releaseEnvironmentOutputs(options.root, identity.instanceId);
-        released = true;
+        await releaseEnvironmentOutputs(options.root, identity.instanceId, { config: options.config, receipt });
       } catch (error) {
-        cleanup.errors.push(`Environment-output claim of ${describeInstance(identity)} was not released, so its files and runtime directory stay held; run devroll down again: ${error instanceof Error ? error.message : String(error)}`);
+        cleanup.errors.push(outputReleaseError(identity, error));
         receipt.state = "degraded";
       }
     }
-    await writeReceipt(receipt, released ? { runtimeCopy: false } : {}); // Nothing is written in a released runtime directory.
+    await writeReceipt(receipt, writeRuntimeCopy ? {} : { runtimeCopy: false });
     // Group membership is a snapshot for this invocation only.
     const errors = [...cleanup.errors];
     const orphans = (await Promise.all(unverified.map(async ({ managed, errorIndex }) => {

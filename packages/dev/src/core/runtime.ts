@@ -238,6 +238,8 @@ export async function recordRuntimeId(stateDir: string, candidate: string): Prom
  */
 export type RuntimePath = (relative: string) => Promise<string>;
 
+export const DEFAULT_RUNTIME_ENV = "runtime.env";
+
 /**
  * Write the stable receipt, then its copy in the runtime directory: none when
  * runtimeCopy is false, and at the checked path when a start gives its
@@ -291,7 +293,7 @@ export async function writeEnvironmentOutputs(root: string, runtimeDir: string, 
   options: { write?: (target: string, content: string, mode: number) => Promise<void>; runtimePath?: RuntimePath; written?: string[] } = {}): Promise<string[]> {
   const effective = outputs.length
     ? await Promise.all(outputs.map(async (output) => ({ output, target: await resolveContainedPath(root, runtimeOutputPath(output.path, runtime), "environmentOutputs.path"), declared: true })))
-    : [{ output: { path: "runtime.env", format: "dotenv" as const, mode: 0o600 }, target: options.runtimePath ? await options.runtimePath("runtime.env") : path.join(runtimeDir, "runtime.env"), declared: false }];
+    : [{ output: { path: DEFAULT_RUNTIME_ENV, format: "dotenv" as const, mode: 0o600 }, target: options.runtimePath ? await options.runtimePath(DEFAULT_RUNTIME_ENV) : path.join(runtimeDir, DEFAULT_RUNTIME_ENV), declared: false }];
   const written = options.written ?? [];
   const ordered = Object.entries(environment).sort(([a], [b]) => {
     if (a < b) return -1;
