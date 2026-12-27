@@ -11,6 +11,7 @@ import {
 import { createRouter, type HttpMethod, type Route } from "@superfunctions/http";
 import { checkBases } from "../basis/combine.js";
 import { exportAndNotify, exportOnSubmit } from "../export/backup.js";
+import { DownloadPairs } from "../export/download-pairs.js";
 import { buildExport, ExportError, type ExportServices } from "../export/export.js";
 import { freshnessOf, type ItemBasisCheck } from "../basis/git-basis.js";
 import { folderLookup, handleHostRoute, hostRoutes, type HostServices, type HostRoute } from "../host/api.js";
@@ -255,6 +256,22 @@ export async function handleReviewRoute(
   }
 }
 
+/** The report a download asks for: by its ID or, when the ID is too long for an address, by its place in the revision. */
+async function downloadReportId(store: ReviewStore, reviewId: string, revision: number | undefined, search: URLSearchParams): Promise<string | undefined> {
+  const reportId = search.get("report") ?? undefined;
+  const rawItem = search.get("item");
+  if (rawItem === null) return reportId;
+  if (reportId !== undefined) throw invalidRequest("Use report or item, not both");
+  // Only a revision's items keep their places.
+  if (revision === undefined) throw invalidRequest("item needs revision");
+  const place = searchInteger(rawItem, "item", 0);
+  const review = await store.getReview(reviewId, revision);
+  if (!review) throw new ExportError("review-not-found", `There is no revision ${revision} of review "${reviewId}".`);
+  const item = review.request.items[place];
+  if (!item) throw new ExportError("unknown-item", `Review "${reviewId}" has no item at place ${place}.`);
+  return item.id;
+}
+
 async function dispatch(
   route: Exclude<ApiRoute, HostRoute | AssetRoute>, { request, response, url, params, headers, info }: Context, store: ReviewStore, shutdown: AbortSignal,
   host: HostServices, exports: ExportServices,
@@ -295,9 +312,16 @@ async function dispatch(
     const format = url.searchParams.get("format");
     if (format !== "html" && format !== "json") throw invalidRequest("format must be html or json");
     const rawRevision = url.searchParams.get("revision");
-    const built = await buildExport(store, exports.renderer, {
-      reviewId, reportId: url.searchParams.get("report") ?? undefined, revision: rawRevision === null ? undefined : searchInteger(rawRevision, "revision"),
-    }, exports.now);
+    const asked = rawRevision === null ? undefined : searchInteger(rawRevision, "revision");
+    const pairId = url.searchParams.get("pair");
+    if (pairId !== null && !/^[A-Za-z0-9-]{1,64}$/.test(pairId)) throw invalidRequest("pair must be 1 to 64 letters, digits or hyphens");
+    const reportId = await downloadReportId(store, reviewId, asked, url.searchParams);
+    // A pair belongs to one revision, so "the latest" is settled before the pair is looked up.
+    const revision = pairId === null ? asked : asked ?? (await store.getReview(reviewId))?.request.revision;
+    const wanted = { reviewId, reportId, revision };
+    const build = () => buildExport(store, exports.renderer, wanted, exports.now);
+    const built = await (pairId === null || revision === undefined
+      ? build() : storeQueues(store).downloadPairs.get(pairId, { ...wanted, revision }, exports.now, build));
     const data = Buffer.from(format === "html" ? built.html : built.json);
     response.writeHead(200, {
       ...headers,
@@ -461,6 +485,7 @@ interface StoreQueueState {
   readonly queues: Map<string, Promise<unknown>>;
   readonly exportQueues: Map<string, Promise<unknown>>;
   readonly latestSubmitExports: Map<string, { latest: number; active: number }>;
+  readonly downloadPairs: DownloadPairs;
 }
 
 const queuesByStore = new WeakMap<ReviewStore, StoreQueueState>();
@@ -468,7 +493,7 @@ const queuesByStore = new WeakMap<ReviewStore, StoreQueueState>();
 function storeQueues(store: ReviewStore): StoreQueueState {
   let state = queuesByStore.get(store);
   if (!state) {
-    state = { queues: new Map(), exportQueues: new Map(), latestSubmitExports: new Map() };
+    state = { queues: new Map(), exportQueues: new Map(), latestSubmitExports: new Map(), downloadPairs: new DownloadPairs() };
     queuesByStore.set(store, state);
   }
   return state;
