@@ -73,13 +73,13 @@ async function writeCheckpoint(repoRoot: string, input: CheckpointInput): Promis
   const files = { dom: await read(paths.domPath), accessibility: await read(paths.axPath), layout: await read(paths.layoutPath), manifest: await read(result.manifestPath) };
   // What a reader of the persisted files sees: every string in them, decoded from JSON.
   const value = Object.fromEntries(Object.entries(files).map(([name, text]) => [name, JSON.parse(text)]));
-  // A manifest without a redaction count reports null.
+  // The manifest's redaction count.
   return { value, output: flatten(value), details: { redactionCount: (value.manifest as { redactionCount?: number }).redactionCount ?? null } };
 }
 
 /**
- * `probefn.redactSensitiveData` runs the storage redactor and reports its redaction count and paths.
- * `probefn.createCheckpoint` persists DOM, accessibility and layout snapshots and reports the manifest's redaction count, or a
+ * `probefn.redactSensitiveData` runs the storage redactor, which keeps Probe's own ID keys readable, and reports its redaction
+ * count and paths. `probefn.createCheckpoint` masks DOM, accessibility and layout snapshots before it writes them; it reports the manifest's redaction count, or a
  * rejection's code and retryability. The checkpoint cases hand the writer the snapshots a capture source returns, so
  * capture-path behavior (live-value sampling, iframe retries) stays with Probe's own checks. `probefn.diffSemanticLayouts`
  * runs the visual-baseline comparator and reports each finding's ID, severity and category, and which

@@ -117,6 +117,21 @@ Sensitive values are redacted before persistence/export where required by the co
 - auth-profile storage-state paths are omitted from exported structures by default
 - export warnings note when sensitive auth-profile references were omitted
 
+### Checkpoint snapshots
+
+Checkpoint capture masks recognized form values and credentials before it writes the DOM, accessibility, layout and style files:
+
+- Password, one-time-code and other sensitive controls are found in the same step that reads the accessibility tree, so a page that changes a value right after capture cannot expose it.
+- A sensitive value of eight or more characters is also masked where it appears in surrounding snapshot text, including percent-encoded copies in URLs. A value of four to seven characters is masked where it is a whole text field, name or label.
+- Layout and styles leave out sensitive textarea content and mask matching labels before deriving text, names and IDs.
+- A credential recognized in page text or markup is masked in every snapshot file.
+
+Capture fails before writing any file when the snapshots cannot be masked safely, for example when literal markup in a sensitive textarea hides its end tag or when a property name looks like a credential.
+
+The manifest's `redactionCount` gives the number of replacements in each text file and in the whole checkpoint. Reports keep Probe's own session and run IDs readable.
+
+A custom capture source returns DOM markup as a string or `{ html: string }`, and accessibility snapshots as Playwright's single-line YAML rows. If the markup has sensitive controls whose values may be visible, the source must return a `CapturedCheckpointAccessibility` with those values already masked and register its layout and styles with `recordCheckpointMetadataRedactions`. Both are exported by `@devroll/probe/core`.
+
 ## Instability
 
 If a checkpoint is captured during dev-server instability or HMR noise, the checkpoint and related design findings are marked unstable. Those warnings remain visible in exported reports so agents can distinguish deterministic issues from transient capture noise.
