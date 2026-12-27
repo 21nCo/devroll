@@ -39,6 +39,7 @@ import { describeTarget, labelElement, labelTarget, readActiveVariants, type Tar
 import { PinLayer } from "./pins.js";
 import { SettingsPanel, type DevServerLink } from "./settings.js";
 import { ThreadsPanel } from "./threads.js";
+import { UpdateNotice } from "./update-notice.js";
 
 /** The first pause before a batch size the daemon could not record is tried again; it doubles up to the maximum. */
 const SIZE_RETRY_MS = 5_000;
@@ -100,6 +101,9 @@ const PANEL_TITLES: Readonly<Record<PanelName, string>> = {
 
 /** The Variants popover's smallest width; the toolbar widens to it while the popover is open. */
 const VARIANTS_MIN_WIDTH_PX = 340;
+const PANEL_GAP_PX = 8;
+/** Leave this much of a panel's scrolling content, below its header and fixed controls, when a long notice also shows. */
+const NOTICE_PANEL_BODY_PX = 64;
 
 /**
  * A daemon as the bar identifies it: its origin and token as parsed, so a URL written differently is the same daemon;
@@ -367,6 +371,7 @@ export class IterbarBarElement extends ElementBase {
   #heightObserver: ResizeObserver | null = null;
   readonly #detail = h("p", { class: "detail", "data-role": "status-detail", hidden: true });
   readonly #announcer = h("div", { class: "sr-only", "aria-live": "polite", "data-role": "announce" });
+  readonly #noticeAnnouncer = h("div", { class: "sr-only", "aria-live": "polite", "data-role": "announce-update" });
   #commentShortcut = DEFAULT_COMMENT_SHORTCUT;
   #commentShortcutPattern: RegExp | null = null;
   readonly #comment = h("button", {
@@ -503,6 +508,17 @@ export class IterbarBarElement extends ElementBase {
       if (this.#composer.open) this.#queuePlaceComposer();
     },
   });
+  /** An agent's "Update coming" notice, after the toolbar's tools and before the chip of a held reload. */
+  readonly #updateNotice = new UpdateNotice((text) => {
+    this.#noticeAnnouncer.textContent = text;
+    if (text === null) this.#updateNotice.element.remove();
+    else {
+      if (this.#reloadHold.waiting) this.#reloadHold.chip.before(this.#updateNotice.element);
+      else this.#logo.parentElement!.append(this.#updateNotice.element);
+    }
+    this.#layout();
+    if (this.#composer.open) this.#queuePlaceComposer();
+  });
   #daemonUrl: string | null = null;
   #token: string | null = null;
   #connection: DaemonConnection | null = null;
@@ -623,8 +639,8 @@ export class IterbarBarElement extends ElementBase {
     const toolbar = h("div", { class: "toolbar", id: "iterbar-toolbar", role: "group", "aria-label": "Iterbar toolbar" },
       // The logo comes first and stays where it is when the toolbar expands (see #layout); the rest grows away from it.
       // Two groups: the icon-only tools next to the logo, then the labelled sheets and popover, whose counts and the
-      // Dev button (shown only with dev controls) change their width at the toolbar's far end, where only the
-      // chip of a held reload follows, once there is one (see #reloadHold).
+      // Dev button (shown only with dev controls) change their width at the toolbar's far end, where only an agent's
+      // notice and the chip of a held reload follow, once there is one (see #updateNotice and #reloadHold).
       this.#logo, this.#comment, this.#settingsButton, this.#helpButton,
       h("span", { class: "divider", "aria-hidden": "true" }),
       this.#inboxButton, this.#variantsButton, this.#devButton);
@@ -654,7 +670,7 @@ export class IterbarBarElement extends ElementBase {
       onDraftElements: () => this.#refreshDraftEvidence(),
       onResolve: () => this.#findRestoredPick(),
     });
-    this.#root.append(this.#zoomProbe, this.#dock, this.#composer.element, this.#announcer);
+    this.#root.append(this.#zoomProbe, this.#dock, this.#composer.element, this.#announcer, this.#noticeAnnouncer);
     this.#picker = new ElementPicker({
       host: this,
       container: this.#root,
@@ -998,6 +1014,7 @@ export class IterbarBarElement extends ElementBase {
     this.#dev.detach();
     this.#connection?.stop();
     this.#connection = null;
+    this.#updateNotice.update(null);
     this.#agentRuns.disconnected();
     this.#releaseEvidence?.();
     this.#releaseEvidence = null;
@@ -2474,6 +2491,7 @@ export class IterbarBarElement extends ElementBase {
     // Threads belong to the daemon that listed them; another daemon (or none) must not show them.
     if (key !== this.#connectionKey) {
       this.#threads.clear();
+      this.#updateNotice.update(null);
       // The page list came from the old daemon (or none): drop it, and any answer still on its way.
       this.#slots.resetPages();
     }
@@ -2510,6 +2528,11 @@ export class IterbarBarElement extends ElementBase {
       },
       onSlotsReported: () => {
         if (this.#connection === connection && this.#state.panel === "variants") void this.#slots.refreshPages();
+      },
+      onAnnouncement: (announcement) => {
+        if (this.#connection === connection) {
+          this.#updateNotice.update(announcement && { daemonUrl: parsed.config.url, announcement });
+        }
       },
       onControlRequest: (request) => {
         if (this.#connection === connection) void this.#agentRuns.handle(request);
@@ -2669,8 +2692,8 @@ export class IterbarBarElement extends ElementBase {
     const matched = !this.#panel.hidden && this.#panel.dataset.mode === "popover";
     this.#dock.style.minWidth = matched ? `${Math.min(VARIANTS_MIN_WIDTH_PX, viewport.width - 2 * BAR_MARGIN_PX)}px` : "";
     this.#dock.toggleAttribute("data-matched", matched);
-    // Collapsed, the toolbar is its logo alone, or the logo and the chip of a held reload.
-    const wide = this.#dock.hasAttribute("data-awake") || this.#reloadHold.waiting;
+    // Collapsed, the toolbar is its logo alone, or the logo with an agent's notice or the chip of a held reload.
+    const wide = this.#dock.hasAttribute("data-awake") || this.#reloadHold.waiting || this.#updateNotice.showing;
     if (wide) {
       this.#dock.style.maxWidth = "";
       this.#dock.removeAttribute("data-narrow");
@@ -2705,17 +2728,43 @@ export class IterbarBarElement extends ElementBase {
       this.#panel.style.removeProperty("width");
       this.#panel.style.removeProperty("left");
     }
-    if (!this.#panel.hidden && this.#panel.dataset.mode === "sheet") {
-      // The sheet runs the full height on its side, stopping above the toolbar where the toolbar is under it.
+    const toolbar = this.#logo.parentElement!;
+    const sheetOpen = !this.#panel.hidden && this.#panel.dataset.mode === "sheet";
+    let underSheet = false;
+    if (sheetOpen) {
       const sheet = this.#panel.getBoundingClientRect();
-      const toolbar = this.#logo.parentElement!.getBoundingClientRect();
+      const bounds = toolbar.getBoundingClientRect();
+      underSheet = bounds.right > sheet.left && bounds.left < sheet.right;
+    }
+    if (this.#updateNotice.showing) {
+      // A wrapped notice can use the space left by the controls and any panel above them.
+      const notice = this.#updateNotice.element;
+      const otherHeight = toolbar.getBoundingClientRect().height - notice.getBoundingClientRect().height;
+      const panelReserve = matched || underSheet
+        ? Math.ceil(this.#panel.firstElementChild!.getBoundingClientRect().height + this.#inboxControlsHeight()) + NOTICE_PANEL_BODY_PX + PANEL_GAP_PX
+        : 0;
+      this.#dock.style.setProperty("--ib-other-toolbar-height", `${Math.ceil(otherHeight)}px`);
+      this.#dock.style.setProperty("--ib-notice-panel-reserve", `${panelReserve}px`);
+      if (notice.scrollHeight > notice.clientHeight) notice.tabIndex = 0;
+      else notice.removeAttribute("tabindex");
+    }
+    if (sheetOpen) {
+      // The sheet runs the full height on its side, stopping above the toolbar where the toolbar is under it.
       const height = document.documentElement.clientHeight || window.innerHeight;
-      const under = toolbar.right > sheet.left && toolbar.left < sheet.right;
-      this.#panel.style.setProperty("--ib-sheet-bottom", `${under ? Math.round(height - toolbar.top + 8) : BAR_MARGIN_PX}px`);
+      const bottom = underSheet ? Math.round(height - toolbar.getBoundingClientRect().top + PANEL_GAP_PX) : BAR_MARGIN_PX;
+      this.#panel.style.setProperty("--ib-sheet-bottom", `${bottom}px`);
     }
     if (this.#tooltipFor) this.#showTooltip(this.#tooltipFor);
     // Pins keep off the toolbar and the panel wherever they are now.
     this.#pins?.refresh();
+  }
+
+  /** The height the open inbox needs besides its header and list of threads; `0` for a panel whose whole body scrolls. */
+  #inboxControlsHeight(): number {
+    if (this.#state.panel !== "inbox") return 0;
+    const body = this.#panel.lastElementChild!;
+    const borders = this.#panel.offsetHeight - this.#panel.clientHeight;
+    return borders + this.#threads.listTop - body.getBoundingClientRect().top + body.scrollTop;
   }
 
   /**

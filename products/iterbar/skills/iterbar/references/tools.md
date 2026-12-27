@@ -152,8 +152,9 @@ changed since you read it fails with `status_changed` and is left as it is.
 ## `announce_update`
 
 Announces to the project's daemon that an update to the preview is coming. Call it before a change that interrupts the
-running preview, instead of posting a `reply` about it. The daemon sends the announcement to connected bars, but the bar
-does not show announcements yet, so do not count on the user having seen one.
+running preview, instead of posting a `reply` about it. Connected bars, and bars that connect later, show
+"Update coming:" and the note until it is cleared, it expires or the page loads again. The user may not be looking at the
+page, so do not count on the user having seen one.
 
 Inputs: `note` (plain text, not blank, at most 200 characters; shown as text, never as HTML); `etaSeconds` (optional
 integer, 1 to 600): how long the update should take; `clear` (optional): `true`, sent without the other two, removes the

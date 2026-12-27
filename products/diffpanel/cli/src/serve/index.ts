@@ -17,6 +17,7 @@ import { ReviewStore } from "@diffpanel/storage/reviews";
 import { extractBearerTokenFromHeader } from "@superfunctions/auth";
 import { readIntEnv } from "@superfunctions/config";
 import { rendererFrom, type ExportRenderer, type ExportServices } from "../export/export.js";
+import { librarySource } from "../export/screenshots.js";
 import { HostScanner } from "../host/editors.js";
 import { SettingsStore } from "../host/settings.js";
 import { LINEAR_KEY_VARIABLE, linearKeyFromEnvironment } from "../basis/linear-basis.js";
@@ -124,7 +125,7 @@ export async function startReviewDaemon({
     },
   };
   const exportServices: ExportServices = {
-    renderer, now, directory: join(home, "exports"),
+    renderer, now, directory: join(home, "exports"), screenshots: () => librarySource(home),
     onError: (error) => process.stderr.write(`diffpanel: submit export failed: ${String(error)}\n`),
   };
   let info: LocalDaemonInfo | undefined;
@@ -153,14 +154,36 @@ export async function startReviewDaemon({
     async onClose() {
       streams.abort();
       autoArchive?.stop();
-      try {
-        await onClose?.();
-      } finally {
-        await autoArchive?.idle();
-        await Promise.allSettled(pending);
-        await openingStore?.catch(() => undefined);
-        await store?.close();
+      // Every step runs even when an earlier one fails; the first error is the one to report.
+      const errors: unknown[] = [];
+      for (const step of [
+        () => onClose?.(), () => autoArchive?.idle(), () => Promise.allSettled(pending),
+        () => openingStore?.catch(() => undefined), () => store?.close(),
+      ]) {
+        try {
+          await step();
+        } catch (error) {
+          errors.push(error);
+        }
       }
+      for (const error of errors.slice(1)) {
+        // The whole report is guarded: nothing in it may replace the first error, which still has to be thrown.
+        try {
+          let reason = "an error that cannot be shown as text";
+          try {
+            // All control characters and the two Unicode separators: which of them break a line depends on the reader.
+            reason = String(error).replace(/[\p{Cc}\u2028\u2029]+\s*/gu, " ");
+          } catch { /* Keep the fallback. */ }
+          // A closed pipe fails later, as an event that ends the process when nothing listens. The listener goes
+          // only after a good write: a failed one calls back before its event.
+          const ignore = () => undefined;
+          process.stderr.on("error", ignore);
+          process.stderr.write(`diffpanel: closing also failed: ${reason}\n`, (error) => {
+            if (!error) process.stderr.off("error", ignore);
+          });
+        } catch { /* This report is lost; the first error is not. */ }
+      }
+      if (errors.length > 0) throw errors[0];
     },
     routes: {
       match: matchRoute,

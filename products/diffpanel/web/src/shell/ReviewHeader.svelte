@@ -19,8 +19,15 @@
   let bar: HTMLElement | undefined = $state();
   $effect(() => {
     const element = bar;
-    if (!element || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => (barHeight = element.offsetHeight));
+    if (!element) return;
+    // A page without layout reports 0, and then the default stays.
+    const measure = () => {
+      if (element.offsetHeight) barHeight = element.offsetHeight;
+    };
+    // A linked place scrolls into view before the observer first reports.
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
   });
