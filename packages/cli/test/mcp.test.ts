@@ -67,6 +67,23 @@ function untilAbort(signal: AbortSignal): Promise<void> {
   return new Promise(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
 }
 
+async function storedSession(runtime: ProbefnRuntime, artifactRoot: string, runId: string) {
+  const { artifactStore, sessionManager } = runtime.createScope(artifactRoot);
+  const paths = artifactStore.getRunPaths(runId);
+  const manifest = createRunManifest({
+    sessionId: "same", runId, mode: "debug", browser: "chromium", artifactRoot: paths.runRoot, status: "running",
+    startedAt: "2026-01-01T00:00:00.000Z",
+    deterministic: {
+      enabled: true, viewport: { width: 1440, height: 900 }, locale: "en-US", timezone: "UTC",
+      colorScheme: "light", reducedMotion: "reduce", animationPolicy: "freeze", networkIdleMs: 10,
+    },
+  });
+  await artifactStore.writeRunManifest(runId, manifest);
+  await sessionManager.initialize({ ...manifest, manifestPath: paths.sessionManifestPath });
+  await sessionManager.markRunning("same");
+  return async () => (await sessionManager.read("same")).status;
+}
+
 describe("unified MCP over stdio", () => {
   let folder: string;
   let cwd: string;
@@ -274,40 +291,39 @@ describe("unified MCP over stdio", () => {
   it("acts on the session in the artifact root it was last listed from", async () => {
     const { ProbefnRuntime: Runtime } = await import("@devroll/probe/mcp-server");
     const stored = new Runtime(cwd);
-    const scopes = Object.fromEntries([".artifacts", "custom"].map(root => [root, stored.createScope(root)]));
-    for (const [root, { artifactStore, sessionManager }] of Object.entries(scopes)) {
-      const runId = root === "custom" ? "custom-run" : "default-run";
-      const paths = artifactStore.getRunPaths(runId);
-      const manifest = createRunManifest({
-        sessionId: "same", runId, mode: "debug", browser: "chromium", artifactRoot: paths.runRoot, status: "running",
-        startedAt: "2026-01-01T00:00:00.000Z",
-        deterministic: {
-          enabled: true, viewport: { width: 1440, height: 900 }, locale: "en-US", timezone: "UTC",
-          colorScheme: "light", reducedMotion: "reduce", animationPolicy: "freeze", networkIdleMs: 10,
-        },
-      });
-      await artifactStore.writeRunManifest(runId, manifest);
-      await sessionManager.initialize({ ...manifest, manifestPath: paths.sessionManifestPath });
-      await sessionManager.markRunning("same");
-    }
-    const status = async (root: string) => (await scopes[root]!.sessionManager.read("same")).status;
+    const custom = await storedSession(stored, "custom", "custom-run");
+    const standard = await storedSession(stored, ".artifacts", "default-run");
     await start();
     expect(await call("devroll_probe_session_list", { artifactRoot: "custom" })).toMatchObject({
       isError: false, structuredContent: { data: { sessions: [{ sessionId: "same", runId: "custom-run" }] }, warnings: [] },
     });
     expect(await call("devroll_probe_session_stop", { sessionId: "same" })).toMatchObject({ isError: false });
-    expect([await status("custom"), await status(".artifacts")]).toEqual(["completed", "running"]);
+    expect([await custom(), await standard()]).toEqual(["completed", "running"]);
 
     // Once the listed session is gone, its ID never falls through to the one in the default root.
     await rm(path.join(cwd, "custom"), { recursive: true });
     expect(await call("devroll_probe_session_stop", { sessionId: "same" })).toMatchObject({
       isError: true, structuredContent: { error: { code: "E_SESSION_NOT_FOUND" } },
     });
-    expect(await status(".artifacts")).toBe("running");
+    expect(await standard()).toBe("running");
 
     await call("devroll_probe_session_list");
     expect(await call("devroll_probe_session_stop", { sessionId: "same" })).toMatchObject({ isError: false });
-    expect(await status(".artifacts")).toBe("completed");
+    expect(await standard()).toBe("completed");
+  });
+
+  it("stops a session in a custom artifact root when the default root is a link out of the workspace", async () => {
+    const { ProbefnRuntime: Runtime } = await import("@devroll/probe/mcp-server");
+    const custom = await storedSession(new Runtime(cwd), "custom", "custom-run");
+    await mkdir(path.join(folder, "outside"));
+    await symlink(path.join(folder, "outside"), path.join(cwd, ".artifacts"), "junction");
+    await start();
+    await call("devroll_probe_session_list", { artifactRoot: "custom" });
+    expect(await call("devroll_probe_session_stop", { sessionId: "same" })).toMatchObject({ isError: false });
+    expect(await custom()).toBe("completed");
+    expect(await call("devroll_probe_session_stop", { sessionId: "unknown" })).toMatchObject({
+      isError: true, structuredContent: { error: { code: "E_CONFIG_INVALID" } },
+    });
   });
 
   it("does not reuse another workspace's trust for the same canonical Probe config", async () => {

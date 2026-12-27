@@ -8,7 +8,7 @@ import {
   type NormalizedRunEvent, type PreflightDiagnostic, type PreflightResult, type ReviewFnConfig, type SlotHarnessInput,
   type SlotHarnessOutput, type SlotObservation,
 } from "../core/index.js";
-import { absoluteSearchPath, harnessExecutable } from "../core/executable.js";
+import { absoluteSearchPath, hostEnvironment, reviewHarnessExecutable } from "../core/executable.js";
 import { runProcessGroup, type CommandResult, type CommandRunner } from "../core/process.js";
 
 export type { CommandResult, CommandRunner } from "../core/process.js";
@@ -112,7 +112,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
   public constructor(options: ClaudeCodeHarnessOptions = {}) {
     this.runner = options.runner ?? runProcessGroup;
     this.executable = options.executable ?? "claude";
-    this.environment = options.environment ?? process.env;
+    this.environment = hostEnvironment(options.environment);
   }
 
   public async preflight(config: ReviewFnConfig, signal?: AbortSignal): Promise<PreflightResult> {
@@ -121,7 +121,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     let version: string | undefined;
     const home = await this.temporaryHome(config);
     try {
-      const probe = async () => await this.runner(this.executableFor(config), ["--version"], { cwd: process.cwd(), env: harnessEnvironment(this.environment, config, home), timeoutMs: 10_000, maxOutputBytes: 64_000, signal });
+      const probe = async () => await this.runner(await this.executableFor(config), ["--version"], { cwd: process.cwd(), env: harnessEnvironment(this.environment, config, home), timeoutMs: 10_000, maxOutputBytes: 64_000, signal });
       const result = await probe().catch((error: unknown): CommandResult => ({ code: null, signal: null, stdout: "", stderr: message(error), timedOut: false, canceled: false }));
       if (result.code !== 0) diagnostics.push({ code: "REVIEWFN_CLAUDE_CODE_UNAVAILABLE", level: "error", message: `Claude Code executable is unavailable: ${redactText(result.stderr.trim(), this.secrets(config)).slice(0, 500) || `exit ${String(result.code)}`}.` });
       else {
@@ -164,7 +164,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
         const outputBytes = state.remainingOutputBytes();
         if (outputBytes <= 0) return state.finish("timed_out", "Claude Code output used its whole byte budget before the repair attempt.");
         let result: CommandResult;
-        try { result = await this.runner(this.executableFor(config), args, { cwd: input.workspace, env: environment, timeoutMs: remaining, maxOutputBytes: outputBytes, signal: input.signal, stdin: prompt }); }
+        try { result = await this.runner(await this.executableFor(config, input.workspace), args, { cwd: input.workspace, env: environment, timeoutMs: remaining, maxOutputBytes: outputBytes, signal: input.signal, stdin: prompt }); }
         catch (error) {
           if (unconfirmedHarnessCleanup(error)) throw error;
           return state.finish(input.signal?.aborted ? "canceled" : "failed", `Claude Code could not be started: ${message(error)}`);
@@ -223,7 +223,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     return credential ? [credential] : [];
   }
 
-  private executableFor(config: ReviewFnConfig): string { return harnessExecutable(config.harness.executable ?? this.executable); }
+  private async executableFor(config: ReviewFnConfig, workspace?: string): Promise<string> { return await reviewHarnessExecutable(config.harness.executable ?? this.executable, workspace); }
 }
 
 /** The harness environment allowlist: PATH, HOME (fresh unless `home` is undefined), LANG, TMPDIR and the credential. */

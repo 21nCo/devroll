@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { writeFile, mkdtemp, symlink, rm } from "node:fs/promises";
+import { mkdir, writeFile, mkdtemp, symlink, rm } from "node:fs/promises";
 import { ProcessCleanupError } from "@devroll/harness";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, DEFAULT_POLICY, type HarnessInput } from "../../src/core/index.js";
@@ -102,6 +102,28 @@ it("maps the configured API credential to Codex while excluding publication cred
   const adapter = new CodexHarnessAdapter({ environment: { REVIEW_AUTH: "custom-private-key", GITHUB_TOKEN: "publication-private-key", PATH: process.env.PATH }, runner: async (_command, _args, options) => { environment = options.env; return { code: 0, signal: null, stdout: "codex-cli 0.154.0", stderr: "", timedOut: false, canceled: false }; } });
   await adapter.preflight({ ...baseInput.configuration, inference: { provider: "openai", model: "gpt-5.6-sol", auth: "api-key", credentialEnv: "REVIEW_AUTH" } });
   expect(environment.CODEX_API_KEY).toBe("custom-private-key"); expect(environment.GITHUB_TOKEN).toBeUndefined();
+});
+
+it("refuses an absolute executable inside the checkout under review, also through a link", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "reviewfn-codex-checkout-"));
+  try {
+    const checkout = path.join(directory, "checkout");
+    await mkdir(path.join(checkout, "packages"), { recursive: true });
+    await writeFile(path.join(checkout, ".git"), "gitdir: elsewhere\n");
+    const inside = path.join(checkout, "agent");
+    const installed = path.join(directory, "agent");
+    const link = path.join(directory, "linked-agent");
+    await writeFile(inside, ""); await writeFile(installed, ""); await symlink(inside, link);
+    const commands: string[] = [];
+    const runner: CommandRunner = async (command) => { commands.push(command); return { code: 1, signal: null, stdout: "", stderr: "test failure", timedOut: false, canceled: false }; };
+    const run = (executable: string) => new CodexHarnessAdapter({ runner, environment: { PATH: process.env.PATH } })
+      .run({ ...baseInput, workspace: path.join(checkout, "packages"), configuration: { ...baseInput.configuration, harness: { ...baseInput.configuration.harness, executable } } })
+      .then(output => output.error, (error: Error) => error.message);
+    for (const executable of [inside, link]) expect(await run(executable)).toContain("inside the repository under review");
+    expect(commands).toEqual([]);
+    await run(installed);
+    expect(commands).toEqual([installed]);
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
 it("hides the API credential in what a failed or successful version check reports", async () => {

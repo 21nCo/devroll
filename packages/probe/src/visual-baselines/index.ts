@@ -1,6 +1,6 @@
-import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ArtifactStore, assertRepositoryRelativePath } from '../storage/index.js';
+import { RunFiles } from '../storage/run-files.js';
 
 import { createProbefnError, type DeterministicSettings } from '../contracts/index.js';
 
@@ -71,9 +71,8 @@ export async function compareBaseline(
 
   assertMatchingDimensions(input.baselineKey, baselineEntry, currentCheckpoint.manifest.viewport);
 
-  const baselineScreenshot = await readFile(
-    path.resolve(input.repoRoot, baselineEntry.artifacts.screenshotPath),
-  );
+  const baselineFiles = await RunFiles.open(input.repoRoot, baselineRoot);
+  const baselineScreenshot = await baselineFiles.read(baselineEntry.artifacts.screenshotPath);
   const currentScreenshotPath = currentCheckpoint.artifactPaths.screenshot;
   if (!currentScreenshotPath) {
     throw createProbefnError({
@@ -83,9 +82,7 @@ export async function compareBaseline(
     });
   }
 
-  const currentScreenshot = await readFile(
-    path.resolve(input.repoRoot, currentScreenshotPath),
-  );
+  const currentScreenshot = await currentCheckpoint.files.read(currentScreenshotPath);
   const pixelDiff = diffScreenshots(
     baselineScreenshot,
     currentScreenshot,
@@ -99,9 +96,7 @@ export async function compareBaseline(
     pixelDiff,
   );
 
-  const baselineLayout = JSON.parse(
-    await readFile(path.resolve(input.repoRoot, baselineEntry.artifacts.layoutPath), 'utf8'),
-  ) as {
+  const baselineLayout = await baselineFiles.readJson<{
     elements: Array<{
       elementId: string;
       role: string;
@@ -112,7 +107,7 @@ export async function compareBaseline(
       bounds: { x: number; y: number; width: number; height: number };
       selectorHints: { id?: string; testId?: string; role?: string; name?: string };
     }>;
-  };
+  }>(baselineEntry.artifacts.layoutPath);
   const currentLayoutPath = currentCheckpoint.artifactPaths.layout;
   if (!currentLayoutPath) {
     throw createProbefnError({
@@ -122,9 +117,7 @@ export async function compareBaseline(
     });
   }
 
-  const currentLayout = JSON.parse(
-    await readFile(path.resolve(input.repoRoot, currentLayoutPath), 'utf8'),
-  ) as typeof baselineLayout;
+  const currentLayout = await currentCheckpoint.files.readJson<typeof baselineLayout>(currentLayoutPath);
 
   const findings = diffSemanticLayouts({
     baselineKey: input.baselineKey,

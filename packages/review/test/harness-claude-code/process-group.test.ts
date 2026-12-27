@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -16,7 +16,13 @@ async function waitFor(check: () => boolean | Promise<boolean>, ms: number): Pro
 
 describe.skipIf(process.platform === "win32")("ClaudeCodeHarnessAdapter process control", () => {
   let directory: string;
-  beforeEach(async () => { directory = await mkdtemp(path.join(tmpdir(), "reviewfn-claude-group-")); });
+  // The program lives outside the reviewed workspace, which may not supply it.
+  let workspace: string;
+  beforeEach(async () => {
+    directory = await mkdtemp(path.join(tmpdir(), "reviewfn-claude-group-"));
+    workspace = path.join(directory, "workspace");
+    await mkdir(workspace);
+  });
   afterEach(async () => { await rm(directory, { recursive: true, force: true }); });
 
   async function fakeClaude(): Promise<string> {
@@ -35,7 +41,7 @@ describe.skipIf(process.platform === "win32")("ClaudeCodeHarnessAdapter process 
 
   function input(timeoutMs: number, signal?: AbortSignal): SlotHarnessInput {
     return {
-      runId: "run", workspace: directory,
+      runId: "run", workspace,
       change: { repositoryId: "repo", host: "local", targetBranch: "main", baseCommit: "a".repeat(40), headCommit: "b".repeat(40), mergeBaseCommit: "a".repeat(40), diffDigest: "c".repeat(64), changedPaths: [], capturedAt: "2026-01-01T00:00:00.000Z" },
       context: { version: 1, sources: [], selection: { candidates: [], selected: [], rule: "none" }, limits: { maxSources: 1, maxBytes: 1, maxDepth: 1 }, incompleteReasons: [], digest: "d".repeat(64) },
       policy: { ...DEFAULT_POLICY, limits: { ...DEFAULT_POLICY.limits, harnessTimeoutMs: timeoutMs } },
@@ -49,7 +55,7 @@ describe.skipIf(process.platform === "win32")("ClaudeCodeHarnessAdapter process 
     const output = await harness.run(input(750));
     expect(output.terminal).toBe("timed_out");
     expect(output.events[0]).toMatchObject({ type: "started", data: { model: "claude-opus-5-5", harnessVersion: "2.1.325" } });
-    const pid = Number((await readFile(path.join(directory, "descendant.pid"), "utf8")).trim());
+    const pid = Number((await readFile(path.join(workspace, "descendant.pid"), "utf8")).trim());
     expect(pid).toBeGreaterThan(0);
     expect(await waitFor(() => !alive(pid), 5_000)).toBe(true);
   }, 15_000);
@@ -57,7 +63,7 @@ describe.skipIf(process.platform === "win32")("ClaudeCodeHarnessAdapter process 
   it("ends canceled and kills the whole process group when the slot is aborted", async () => {
     const harness = new ClaudeCodeHarnessAdapter({ executable: await fakeClaude(), environment: { PATH: process.env.PATH, REVIEW_AUTH: "credential-value" } });
     const controller = new AbortController();
-    const pidFile = path.join(directory, "descendant.pid");
+    const pidFile = path.join(workspace, "descendant.pid");
     const running = harness.run(input(60_000, controller.signal));
     expect(await waitFor(() => readFile(pidFile, "utf8").then(text => text.trim().length > 0, () => false), 5_000)).toBe(true);
     controller.abort();

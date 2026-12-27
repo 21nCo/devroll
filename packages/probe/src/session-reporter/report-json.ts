@@ -1,5 +1,6 @@
 import { iterateEventSinkFamily, redactSensitiveData } from '../storage/index.js';
-import { access, readdir, readFile, realpath } from 'node:fs/promises';
+import { RunFiles } from '../storage/run-files.js';
+import { access, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
@@ -154,17 +155,16 @@ export async function assembleReportJson(
     eventConsumer?: (key: keyof ReportJsonDocument['eventIndex'], event: IndexedRuntimeEvent | null) => Promise<void>;
   },
 ): Promise<BuildReportJsonResult> {
-  const runManifest = await readJson<RunManifest>(
-    path.resolve(input.repoRoot, input.session.artifacts.manifestPath),
-  );
+  const run = await RunFiles.open(input.repoRoot, input.session.artifactRoot);
+  const runManifest = await run.readJson<RunManifest>(input.session.artifacts.manifestPath);
   const assertions = runManifest.target ? [] : await readAssertions(input.repoRoot, input.session.artifactRoot);
-  const checkpointIndex = await readCheckpointIndex(input.repoRoot, input.session.artifactRoot);
+  const checkpointIndex = await readCheckpointIndex(run);
   const designSummary = await collectDesignFindings(
     input.repoRoot,
     input.session.artifactRoot,
     checkpointIndex,
   );
-  const regressions = await readRegressionIndex(input.repoRoot, input.session.artifactRoot);
+  const regressions = await readRegressionIndex(run);
 
   const actionSinkPath = path.posix.join(input.session.artifactRoot, ACTION_SINK_PATH);
   let actionCount = 0;
@@ -341,37 +341,17 @@ async function readAssertions(repoRoot: string, artifactRoot: string): Promise<F
   return results;
 }
 
-async function readCheckpointIndex(
-  repoRoot: string,
-  artifactRoot: string,
-): Promise<CheckpointIndexEntry[]> {
-  const checkpointRoot = path.resolve(repoRoot, artifactRoot, 'checkpoints');
-  const entries = await safeReaddir(checkpointRoot);
-
-  const checkpoints: CheckpointIndexEntry[] = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory()) {
-      continue;
-    }
-
-    const manifestAbsolutePath = path.resolve(checkpointRoot, entry.name, 'checkpoint.json');
-    try {
-      const manifest = await readJson<CheckpointManifest>(manifestAbsolutePath);
-      checkpoints.push({
-        checkpointId: manifest.checkpointId,
-        name: manifest.name,
-        manifestPath: toRepoRelative(repoRoot, manifestAbsolutePath),
-        url: manifest.url,
-        viewport: manifest.viewport,
-        unstable: manifest.unstable === true,
-        createdAt: manifest.createdAt,
-        artifacts: manifest.artifacts,
-      });
-    } catch {
-      continue;
-    }
-  }
-
+async function readCheckpointIndex(run: RunFiles): Promise<CheckpointIndexEntry[]> {
+  const checkpoints = (await run.optionalRecords<CheckpointManifest>('checkpoints', 'checkpoint.json')).map(({ value: manifest, recordPath }) => ({
+    checkpointId: manifest.checkpointId,
+    name: manifest.name,
+    manifestPath: recordPath,
+    url: manifest.url,
+    viewport: manifest.viewport,
+    unstable: manifest.unstable === true,
+    createdAt: manifest.createdAt,
+    artifacts: manifest.artifacts,
+  }));
   return checkpoints.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
 }
 
@@ -409,35 +389,15 @@ async function collectDesignFindings(
   };
 }
 
-async function readRegressionIndex(
-  repoRoot: string,
-  artifactRoot: string,
-): Promise<RegressionIndexEntry[]> {
-  const diffRoot = path.resolve(repoRoot, artifactRoot, 'diffs');
-  const directories = await safeReaddir(diffRoot);
-  const regressions: RegressionIndexEntry[] = [];
-
-  for (const directory of directories) {
-    if (!directory.isDirectory()) {
-      continue;
-    }
-
-    const summaryPath = path.resolve(diffRoot, directory.name, 'diff.json');
-    try {
-      const summary = await readJson<DiffManifest>(summaryPath);
-      regressions.push({
-        baselineKey: summary.baselineKey,
-        summaryPath: toRepoRelative(repoRoot, summaryPath),
-        diffPath: path.posix.join(toRepoRelative(repoRoot, path.resolve(diffRoot, directory.name)), 'diff.png'),
-        pixelDiffPercent: summary.pixelDiffPercent,
-        changedPixels: summary.changedPixels,
-        totalPixels: summary.totalPixels,
-      });
-    } catch {
-      continue;
-    }
-  }
-
+async function readRegressionIndex(run: RunFiles): Promise<RegressionIndexEntry[]> {
+  const regressions = (await run.optionalRecords<DiffManifest>('diffs', 'diff.json')).map(({ value: summary, recordPath }) => ({
+    baselineKey: summary.baselineKey,
+    summaryPath: recordPath,
+    diffPath: path.posix.join(path.posix.dirname(recordPath), 'diff.png'),
+    pixelDiffPercent: summary.pixelDiffPercent,
+    changedPixels: summary.changedPixels,
+    totalPixels: summary.totalPixels,
+  }));
   return regressions.sort((left, right) => left.baselineKey.localeCompare(right.baselineKey));
 }
 
@@ -453,7 +413,7 @@ async function* iterateIndexedEvents(
 
   try {
     let index = 0;
-    for await (const record of iterateEventSinkFamily(repoRoot, relativePath)) {
+    for await (const record of iterateEventSinkFamily(await realpath(repoRoot), relativePath, { requireContainedFiles: true })) {
       const payload = record.payload;
       const ts = typeof payload.ts === 'string' ? payload.ts : undefined;
       yield {
@@ -490,18 +450,6 @@ async function resolveExistingArtifactPath(
   }
 }
 
-async function safeReaddir(absolutePath: string) {
-  try {
-    return await readdir(absolutePath, { withFileTypes: true });
-  } catch (error) {
-    if (isMissing(error)) {
-      return [];
-    }
-
-    throw error;
-  }
-}
-
 function toCorrelationCheckpoint(checkpoint: CheckpointIndexEntry): CorrelationCheckpointRecord {
   return {
     checkpointId: checkpoint.checkpointId,
@@ -511,14 +459,6 @@ function toCorrelationCheckpoint(checkpoint: CheckpointIndexEntry): CorrelationC
     createdAt: checkpoint.createdAt,
     url: checkpoint.url,
   };
-}
-
-function toRepoRelative(repoRoot: string, absolutePath: string): string {
-  return path.relative(repoRoot, absolutePath).split(path.sep).join(path.posix.sep);
-}
-
-async function readJson<TValue>(absolutePath: string): Promise<TValue> {
-  return JSON.parse(await readFile(absolutePath, 'utf8')) as TValue;
 }
 
 function isMissing(error: unknown): boolean {

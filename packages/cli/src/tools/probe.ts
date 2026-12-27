@@ -143,8 +143,8 @@ export async function mountTools(context: ExecutorContext): Promise<MountedTools
           if (!parsed.success) return runtime.handleInvalidToolArguments(tool.name, args, signal);
           try {
             const data = parsed.data;
-            if (suffix !== "session_start") {
-              await workspacePath(cwd, defaultArtifactRoot, "artifactRoot", { kind: "directory", allowMissing: true });
+            if (typeof data.sessionId === "string" && suffix !== "session_start") {
+              await workspacePath(cwd, runtime.sessionRoot(data.sessionId), "artifactRoot", { kind: "directory", allowMissing: true });
             }
             const verified = typeof data.url === "string"
               ? { ...args, url: await verifyFileUrl(cwd, data.url) }

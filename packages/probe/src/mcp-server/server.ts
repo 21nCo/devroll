@@ -618,6 +618,11 @@ export class ProbefnRuntime {
     return undefined;
   }
 
+  /** The artifact root an operation on this session uses: the owned session's, else the last one listed or started, else the default. */
+  public sessionRoot(sessionId: string): string {
+    return this.sessionOwners.get(sessionId)?.artifactRoot ?? this.sessionScopes.get(sessionId)?.artifactRoot ?? FALLBACK_ARTIFACT_ROOT;
+  }
+
   public createScope(artifactRoot = FALLBACK_ARTIFACT_ROOT, caps?: Partial<StorageCaps>): SessionScope {
     const normalizedArtifactRoot = artifactRoot || FALLBACK_ARTIFACT_ROOT;
     const artifactStore = new ArtifactStore({
@@ -649,13 +654,10 @@ export class ProbefnRuntime {
   }
 
   public async resolveSessionContext(sessionId: string): Promise<SessionContext> {
-    // A remembered root is the only one searched: the same ID in another root is another session.
-    const artifactRoot = this.sessionScopes.get(sessionId)?.artifactRoot ?? FALLBACK_ARTIFACT_ROOT;
-    const scope = this.createScope(artifactRoot);
+    // Only one root is searched, because the same ID in another root is another session. Reading does not change which.
+    const scope = this.createScope(this.sessionRoot(sessionId));
     try {
-      const session = await this.readSession(scope.sessionManager, sessionId);
-      this.rememberSession(sessionId, artifactRoot);
-      return { scope, session };
+      return { scope, session: await this.readSession(scope.sessionManager, sessionId) };
     } catch (error) {
       if (toErrorEnvelope(error).error.code !== 'E_SESSION_NOT_FOUND') throw error;
     }
@@ -740,7 +742,7 @@ export class ProbefnRuntime {
       });
     }
 
-    const scope = this.createScope(this.sessionScopes.get(session.sessionId)?.artifactRoot ?? FALLBACK_ARTIFACT_ROOT);
+    const scope = this.createScope(this.sessionRoot(session.sessionId));
     const authProfileStore = new AuthProfileStore({
       repoRoot: this.repoRoot,
       artifactStore: scope.artifactStore,

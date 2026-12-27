@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
@@ -8,6 +8,7 @@ import {
 } from '../analyzers/index.js';
 import { createProbefnError, SCHEMA_VERSION, type BrowserEngine, type CheckpointManifest, type DeterministicSettings } from '../contracts/index.js';
 import { filterSensitiveExportData } from '../storage/index.js';
+import { RunFiles } from '../storage/run-files.js';
 
 import { parseBaselineKey, type ColorScheme, type ViewportTag } from './baseline-key.js';
 
@@ -56,6 +57,7 @@ export interface LoadedCheckpointArtifacts {
   manifest: CheckpointManifest;
   manifestPath: string;
   artifactPaths: Record<string, string>;
+  files: RunFiles;
 }
 
 export interface RecordBaselineInput {
@@ -209,35 +211,14 @@ export async function loadCheckpointArtifacts(input: {
   artifactRoot: string;
   checkpointId: string;
 }): Promise<LoadedCheckpointArtifacts> {
-  const checkpointRoot = path.resolve(input.repoRoot, input.artifactRoot, 'checkpoints');
-  const directoryEntries = await import('node:fs/promises').then(({ readdir }) =>
-    readdir(checkpointRoot, { withFileTypes: true }),
-  );
-
-  for (const entry of directoryEntries) {
-    if (!entry.isDirectory()) {
-      continue;
-    }
-
-    const manifestPath = path.resolve(checkpointRoot, entry.name, 'checkpoint.json');
-    try {
-      const manifest = JSON.parse(
-        await readFile(manifestPath, 'utf8'),
-      ) as CheckpointManifest;
-      if (manifest.checkpointId !== input.checkpointId) {
-        continue;
-      }
-
-      return {
-        manifest,
-        manifestPath: toRepoRelative(input.repoRoot, manifestPath),
-        artifactPaths: Object.fromEntries(
-          manifest.artifacts.map((artifact: CheckpointManifest['artifacts'][number]) => [artifact.kind, artifact.path]),
-        ),
-      };
-    } catch {
-      continue;
-    }
+  const files = await RunFiles.open(input.repoRoot, input.artifactRoot);
+  const checkpoint = await files.checkpoint(input.checkpointId);
+  if (checkpoint) {
+    return {
+      ...checkpoint,
+      artifactPaths: Object.fromEntries(checkpoint.manifest.artifacts.map(artifact => [artifact.kind, artifact.path])),
+      files,
+    };
   }
 
   throw createProbefnError({
@@ -267,16 +248,20 @@ async function copyCheckpointArtifacts(
     copied.stylesPath = path.posix.join(entryRoot, 'styles.json');
   }
 
-  await Promise.all([
-    copyRepoRelativeFile(repoRoot, checkpoint.manifestPath, copied.checkpointManifestPath),
-    copyRepoRelativeFile(repoRoot, requiredArtifact(checkpoint, 'screenshot'), copied.screenshotPath),
-    copyRepoRelativeFile(repoRoot, requiredArtifact(checkpoint, 'dom'), copied.domPath),
-    copyRepoRelativeFile(repoRoot, requiredArtifact(checkpoint, 'ax'), copied.axPath),
-    copyRepoRelativeFile(repoRoot, requiredArtifact(checkpoint, 'layout'), copied.layoutPath),
+  const sources: Array<[string, string]> = [
+    [checkpoint.manifestPath, copied.checkpointManifestPath],
+    [requiredArtifact(checkpoint, 'screenshot'), copied.screenshotPath],
+    [requiredArtifact(checkpoint, 'dom'), copied.domPath],
+    [requiredArtifact(checkpoint, 'ax'), copied.axPath],
+    [requiredArtifact(checkpoint, 'layout'), copied.layoutPath],
     ...(copied.stylesPath && checkpoint.artifactPaths.styles
-      ? [copyRepoRelativeFile(repoRoot, checkpoint.artifactPaths.styles, copied.stylesPath)]
+      ? [[checkpoint.artifactPaths.styles, copied.stylesPath] satisfies [string, string]]
       : []),
-  ]);
+  ];
+  // Read every file before writing one, so a refused file leaves the stored baseline as it was.
+  const contents = await Promise.all(sources.map(async ([source, target]) => ({ target, bytes: await checkpoint.files.read(source) })));
+  await mkdir(path.resolve(repoRoot, entryRoot), { recursive: true });
+  await Promise.all(contents.map(({ target, bytes }) => writeFile(path.resolve(repoRoot, target), bytes)));
 
   return copied;
 }
@@ -295,17 +280,6 @@ function requiredArtifact(
   }
 
   return relativePath;
-}
-
-async function copyRepoRelativeFile(
-  repoRoot: string,
-  sourceRelativePath: string,
-  targetRelativePath: string,
-): Promise<void> {
-  const sourcePath = path.resolve(repoRoot, sourceRelativePath);
-  const targetPath = path.resolve(repoRoot, targetRelativePath);
-  await mkdir(path.dirname(targetPath), { recursive: true });
-  await copyFile(sourcePath, targetPath);
 }
 
 function sanitizeBaselineKey(baselineKey: string): string {
@@ -335,10 +309,6 @@ async function writeJsonAtomic(
   const tempPath = `${targetPath}.tmp`;
   await writeFile(tempPath, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
   await import('node:fs/promises').then(({ rename }) => rename(tempPath, targetPath));
-}
-
-function toRepoRelative(repoRoot: string, absolutePath: string): string {
-  return path.relative(repoRoot, absolutePath).split(path.sep).join(path.posix.sep);
 }
 
 function isMissingFile(error: unknown): boolean {

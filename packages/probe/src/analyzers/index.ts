@@ -1,7 +1,7 @@
-import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { createProbefnError, type CheckpointManifest, type RunManifest } from '../contracts/index.js';
+import { createProbefnError, type RunManifest } from '../contracts/index.js';
+import { RunFiles } from '../storage/run-files.js';
 
 import { analyzeAlignment } from './design/alignment.js';
 import { analyzeClippingFallback } from './design/clipping.js';
@@ -49,33 +49,9 @@ export async function loadCheckpointAuditBundle(input: {
   artifactRoot: string;
   checkpointId: string;
 }): Promise<DesignAuditBundle> {
-  const runRoot = path.resolve(input.repoRoot, input.artifactRoot);
-  const checkpointRoot = path.resolve(runRoot, 'checkpoints');
-  const checkpointDirectories = await readdir(checkpointRoot, {
-    withFileTypes: true,
-  });
-
-  let checkpointManifestPath: string | null = null;
-  let checkpointManifest: CheckpointManifest | null = null;
-  for (const entry of checkpointDirectories) {
-    if (!entry.isDirectory()) {
-      continue;
-    }
-
-    const candidateManifestPath = path.resolve(checkpointRoot, entry.name, 'checkpoint.json');
-    try {
-      const candidateManifest = await readJson<CheckpointManifest>(candidateManifestPath);
-      if (candidateManifest.checkpointId === input.checkpointId) {
-        checkpointManifestPath = candidateManifestPath;
-        checkpointManifest = candidateManifest;
-        break;
-      }
-    } catch {
-      continue;
-    }
-  }
-
-  if (!checkpointManifestPath || !checkpointManifest) {
+  const run = await RunFiles.open(input.repoRoot, input.artifactRoot);
+  const checkpoint = await run.checkpoint(input.checkpointId);
+  if (!checkpoint) {
     throw createProbefnError({
       code: 'E_STORAGE_WRITE_FAILED',
       message: `Checkpoint ${input.checkpointId} was not found under ${input.artifactRoot}.`,
@@ -86,7 +62,8 @@ export async function loadCheckpointAuditBundle(input: {
     });
   }
 
-  const runManifest = await readJson<RunManifest>(path.resolve(runRoot, 'session.json'));
+  const { manifest: checkpointManifest, manifestPath } = checkpoint;
+  const runManifest = await run.readJson<RunManifest>(path.join(input.artifactRoot, 'session.json'));
   const artifactIndex = new Map(
     checkpointManifest.artifacts.map((artifact) => [artifact.kind, artifact.path]),
   );
@@ -103,12 +80,12 @@ export async function loadCheckpointAuditBundle(input: {
   return {
     sessionId: checkpointManifest.sessionId,
     checkpointId: checkpointManifest.checkpointId,
-    checkpointPath: toRepoRelative(input.repoRoot, checkpointManifestPath),
+    checkpointPath: manifestPath,
     layoutPath: layoutRelativePath,
     viewport: checkpointManifest.viewport,
-    layout: await readJson(path.resolve(input.repoRoot, layoutRelativePath)),
+    layout: await run.readJson(layoutRelativePath),
     ...(stylesRelativePath
-      ? { styles: await readJson(path.resolve(input.repoRoot, stylesRelativePath)) }
+      ? { styles: await run.readJson(stylesRelativePath) }
       : {}),
     unstable: checkpointManifest.unstable === true || runManifest.unstable === true,
   };
@@ -172,14 +149,6 @@ export function extractDesignTokenMap(
 
 function dedupeStrings(values: string[]): string[] {
   return [...new Set(values)];
-}
-
-function toRepoRelative(repoRoot: string, absolutePath: string): string {
-  return path.relative(repoRoot, absolutePath).split(path.sep).join(path.posix.sep);
-}
-
-async function readJson<T>(absolutePath: string): Promise<T> {
-  return JSON.parse(await readFile(absolutePath, 'utf8')) as T;
 }
 
 export { createCorrelationAccumulator } from './correlation/root-cause.js';

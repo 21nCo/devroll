@@ -13,7 +13,7 @@ import {
   type PanelHarnessAdapter, type PreflightDiagnostic, type PreflightResult, type ReviewFnConfig, type SlotHarnessInput, type SlotHarnessOutput,
   type SlotObservation, type SlotRunLimitation,
 } from "../core/index.js";
-import { harnessExecutable } from "../core/executable.js";
+import { assertOutsideReview, harnessExecutable, hostEnvironment } from "../core/executable.js";
 import { runProcessGroup, type CommandResult, type CommandRunner } from "../core/process.js";
 
 export type { CommandResult, CommandRunner } from "../core/process.js";
@@ -218,7 +218,7 @@ export class CliHarnessAdapter implements PanelHarnessAdapter {
   public constructor(options: CliHarnessOptions = {}) {
     this.runner = options.runner ?? runProcessGroup;
     this.executable = options.executable;
-    this.environment = options.environment ?? process.env;
+    this.environment = hostEnvironment(options.environment);
   }
 
   public async preflight(config: ReviewFnConfig, signal?: AbortSignal): Promise<PreflightResult> {
@@ -442,10 +442,7 @@ export class CliHarnessAdapter implements PanelHarnessAdapter {
   private async resolveExecutable(config: ReviewFnConfig, workspace?: string): Promise<string> {
     const configured = harnessExecutable(config.harness.executable ?? this.executable ?? "");
     const executable = await realpath(path.isAbsolute(configured) ? configured : await resolveTrustedExecutable(configured, this.environment.PATH ?? ""));
-    for (const root of [process.cwd(), ...(workspace === undefined ? [] : [workspace])]) {
-      const canonical = await realpath(root);
-      if (executable === canonical || executable.startsWith(`${canonical}${path.sep}`)) throw new Error(`harness.executable resolves to ${executable}, inside the repository under review, which may not supply the CLI.`);
-    }
+    await assertOutsideReview(executable, workspace);
     if (!await isTrustedLocation(path.dirname(executable))) throw new Error(`harness.executable resolves to ${executable}, in a directory with a world-writable or Git-repository ancestor, which may not supply the CLI.`);
     const file = await stat(executable);
     const windows = process.platform === "win32";

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { safeRead, strictProviderSchema, structuredOutputValidator, unsupportedOutputSchema, omitOptionalNulls, validateHarnessPayload, redactJson, redactText, type HarnessAdapter, type HarnessCapabilities, type HarnessInput, type HarnessOutput, type JsonValue, type NormalizedRunEvent, type PreflightResult, type ReviewFnConfig } from "../core/index.js";
-import { absoluteSearchPath, harnessExecutable } from "../core/executable.js";
+import { absoluteSearchPath, hostEnvironment, reviewHarnessExecutable } from "../core/executable.js";
 import { runProcessGroup, type CommandResult, type CommandRunner } from "../core/process.js";
 import { newContainer, runContainer, type CodexContainerCleanupResult } from "./container.js";
 
@@ -41,7 +41,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
   public constructor(options: CodexHarnessOptions = {}) {
     this.runner = options.runner ?? defaultRunner;
     this.executable = options.executable ?? "codex";
-    this.environment = options.environment ?? process.env;
+    this.environment = hostEnvironment(options.environment);
     this.searchPath = absoluteSearchPath(this.environment.PATH);
   }
 
@@ -70,7 +70,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     const options = { cwd: process.cwd(), env: container ? { PATH: this.searchPath, HOME: this.environment.HOME } : minimalEnvironment(this.environment, config), timeoutMs: 10_000, maxOutputBytes: 64_000, signal };
     const command = async () => container
       ? await runContainer(container, defaultRunner, ["--rm", "--network=none", "--read-only", "--tmpfs=/tmp:rw,size=16777216,mode=1777", "reviewfn-codex:0.154.0", "--version"], options)
-      : await this.runner(this.executableFor(config), ["--version"], options);
+      : await this.runner(await this.executableFor(config), ["--version"], options);
     const result = await command().catch((error) => ({ code: null, signal: null, stdout: "", stderr: error instanceof Error ? error.message : String(error), timedOut: false, canceled: false }));
     // The version check runs with the credential in its environment, and these texts reach the caller.
     const secrets = credential ? [this.environment[credential] ?? ""] : [];
@@ -142,7 +142,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
         const runArgs = ["--interactive", "--rm", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=256", "--memory=1g", "--memory-swap=1g", "--cpus=2", "--user", `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`, "--tmpfs=/tmp:rw,nosuid,nodev,size=134217728,mode=1777", "--mount", `type=bind,source=${path.resolve(input.workspace)},target=/workspace,readonly`, "--mount", `type=bind,source=${directory},target=${directory}`, "--workdir=/workspace", "--env", `OPENAI_BASE_URL=${endpoint}`, imageId, ...args];
         result = await runContainer(container, defaultRunner, runArgs, options);
       } else {
-        result = await this.runner(this.executableFor(input.configuration), args, options);
+        result = await this.runner(await this.executableFor(input.configuration, input.workspace), args, options);
       }
       const secrets = input.configuration.inference.credentialEnv ? [this.environment[input.configuration.inference.credentialEnv] ?? ""] : [];
       const stdout = redactText(result.stdout, secrets);
@@ -182,7 +182,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     }
   }
 
-  private executableFor(config: ReviewFnConfig): string { return harnessExecutable(config.harness.executable ?? this.executable); }
+  private async executableFor(config: ReviewFnConfig, workspace?: string): Promise<string> { return await reviewHarnessExecutable(config.harness.executable ?? this.executable, workspace); }
 }
 
 const providerSchemas = new WeakMap<object, unknown>();

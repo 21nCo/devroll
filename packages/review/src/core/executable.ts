@@ -8,6 +8,41 @@ export function harnessExecutable(configured: string): string {
   return configured;
 }
 
+/**
+ * The harness program for a review. An absolute path is refused when it leads into the checkout that holds the working
+ * directory or the review workspace, because another commit could then replace the program that runs with the credentials.
+ */
+export async function reviewHarnessExecutable(configured: string, workspace?: string): Promise<string> {
+  const executable = harnessExecutable(configured);
+  const canonical = path.isAbsolute(executable) ? await realpath(executable).catch(() => undefined) : undefined;
+  if (canonical !== undefined) await assertOutsideReview(canonical, workspace);
+  return executable;
+}
+
+/** Refuse a canonical program path inside the repository under review. */
+export async function assertOutsideReview(executable: string, workspace?: string): Promise<void> {
+  for (const directory of [process.cwd(), ...(workspace === undefined ? [] : [workspace])]) {
+    const root = await enclosingCheckout(await realpath(directory));
+    if (executable === root || executable.startsWith(root.endsWith(path.sep) ? root : `${root}${path.sep}`)) {
+      throw new Error(`harness.executable resolves to ${executable}, inside the repository under review, which may not supply the CLI.`);
+    }
+  }
+}
+
+async function enclosingCheckout(directory: string): Promise<string> {
+  for (let current = directory; ; current = path.dirname(current)) {
+    if (await lstat(path.join(current, ".git")).catch(() => undefined)) return current;
+    if (path.dirname(current) === current) return directory;
+  }
+}
+
+/** The environment with the search path under `PATH`. Windows ignores case in names, but a copied environment does not. */
+export function hostEnvironment(environment: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  if (process.platform !== "win32" || environment.PATH !== undefined) return environment;
+  const searchPath = Object.entries(environment).find(([name, value]) => value !== undefined && name.toUpperCase() === "PATH")?.[1];
+  return searchPath === undefined ? environment : { ...environment, PATH: searchPath };
+}
+
 /** PATH without its relative entries, which would be searched in the checkout a harness runs in. */
 export function absoluteSearchPath(searchPath: string | undefined): string | undefined {
   return searchPath?.split(path.delimiter).filter((directory) => path.isAbsolute(directory)).join(path.delimiter) || undefined;
@@ -19,8 +54,7 @@ export function absoluteSearchPath(searchPath: string | undefined): string | und
  */
 export async function launchableCommand(command: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
   if (process.platform !== "win32" || path.isAbsolute(command)) return command;
-  const searchPath = Object.entries(env).find(([name, value]) => value !== undefined && name.toUpperCase() === "PATH")?.[1];
-  return await resolveTrustedExecutable(command, searchPath ?? "");
+  return await resolveTrustedExecutable(command, hostEnvironment(env).PATH ?? "");
 }
 
 /** Resolve native host tooling; reject repository paths and POSIX world-writable entries. */

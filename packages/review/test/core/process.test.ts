@@ -4,7 +4,10 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { runProcess } from "../../src/cli/execution.js";
+import { DEFAULT_CONFIG } from "../../src/core/index.js";
 import { runProcessGroup } from "../../src/core/process.js";
+import { ClaudeCodeHarnessAdapter } from "../../src/harness-claude-code/index.js";
+import { CodexHarnessAdapter } from "../../src/harness-codex/index.js";
 
 const { group, captured } = vi.hoisted(() => {
   const result = { code: 0, signal: null, stdout: "", stderr: "", timedOut: false, canceled: false };
@@ -28,7 +31,7 @@ beforeEach(async () => {
   // The temporary folder is world-writable on Linux, which only the POSIX rules refuse.
   for (const directory of [tools, checkout]) {
     await mkdir(directory);
-    for (const name of ["docker.exe", "git.exe"]) {
+    for (const name of ["docker.exe", "git.exe", "codex.exe", "claude.exe"]) {
       await writeFile(path.join(directory, name), "test program");
       await chmod(path.join(directory, name), 0o755);
     }
@@ -62,6 +65,13 @@ it("resolves the Git and Docker of the isolated test run the same way", async ()
     await runProcess(name, ["--version"], checkout, 1_000, 1_000);
     expect(captured).toHaveBeenLastCalledWith(path.join(tools, `${name}.exe`), ["--version"], expect.objectContaining({ cwd: checkout }), expect.anything());
   }
+});
+
+it.each([["codex", CodexHarnessAdapter], ["claude", ClaudeCodeHarnessAdapter]] as const)("finds %s when a copied Windows environment spells the variable Path", async (name, Adapter) => {
+  onPlatform("win32");
+  const adapter = new Adapter({ environment: { Path: [checkout, tools].join(path.delimiter) } });
+  await adapter.preflight(DEFAULT_CONFIG);
+  expect(group).toHaveBeenCalledExactlyOnceWith(path.join(tools, `${name}.exe`), ["--version"], expect.objectContaining({ env: expect.objectContaining({ PATH: expect.stringContaining(tools) }) }));
 });
 
 it("keeps absolute commands, and bare names on other systems, as they are", async () => {
