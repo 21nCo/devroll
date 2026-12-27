@@ -113,3 +113,20 @@ test("a release target depends only on workspace packages released before it, pi
     }
   }
 });
+
+test("the Devroll family releases in dependency order at one version", async () => {
+  const targets = await readJson("release-packages.json");
+  const names = ["@devroll/dev", "@devroll/harness", "@devroll/probe", "@devroll/review", "@devroll/tools", "@devroll/cli", "devroll"];
+  const family = targets.filter(({ name }) => name === "devroll" || name.startsWith("@devroll/"));
+  assert.deepEqual(family.map(({ name }) => name), names);
+  const manifests = await Promise.all(family.map(({ path }) => readJson(`${path}/package.json`)));
+  assert.equal(new Set(manifests.map(({ version }) => version)).size, 1);
+  const cli = manifests.at(-2);
+  const bare = manifests.at(-1);
+  for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+    assert.deepEqual(bare[field] ?? {}, {}, `devroll must have no ${field}`);
+  }
+  assert.equal(bare.devDependencies["@devroll/cli"], "workspace:*");
+  assert.deepEqual(bare.bin, { devroll: "./bin/devroll.mjs", devfn: "./bin/devfn.mjs" });
+  assert.deepEqual(cli.bin, { devroll: "./dist/bin.js", devfn: "./dist/devfn.js" });
+});

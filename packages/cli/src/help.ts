@@ -1,0 +1,19 @@
+export function help(version: string): string {
+  return `Devroll ${version}
+
+Usage: devroll <command> [options]
+
+  up       Start this worktree's development environment
+  down     Stop the selected runtime
+  ps       Show processes, services, ports and health
+  logs     Read process, task and service logs
+  doctor   Diagnose the development environment
+  dev      Configure local environments, routes and tunnels
+  probe    Run browser flows and inspect captured evidence
+  review   Review a change locally or gate it in CI
+  list     List Devroll products
+  mcp      Serve Devroll tools over stdio
+
+Run devroll <command> --help for options.
+`;
+}

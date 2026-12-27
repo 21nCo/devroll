@@ -3,6 +3,12 @@ name: Publish tagged package
 on:
   push:
     tags:
+      - 'devroll-dev-v*.*.*'
+      - 'devroll-harness-v*.*.*'
+      - 'devroll-probe-v*.*.*'
+      - 'devroll-review-v*.*.*'
+      - 'devroll-tools-v*.*.*'
+      - 'devroll-cli-v*.*.*'
       - 'devroll-v*.*.*'
       - 'diffpanel-v*.*.*'
       - 'diffpanel-generation-v*.*.*'
@@ -79,50 +85,54 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")"
 
-      - name: Require the workspace packages it depends on on npm at its version
-        if: steps.resolve.outputs.pkg_name == 'iterbar' || startsWith(steps.resolve.outputs.pkg_name, '@iterbar/') || steps.resolve.outputs.pkg_name == '@diffpanel/cli'
+      - name: Verify release family and published workspace dependencies
         shell: bash
         env:
           PACKAGE_PATH: ${{ steps.resolve.outputs.pkg_path }}
-          PACKAGE_VERSION: ${{ steps.resolve.outputs.pkg_version }}
-        # Every Iterbar package is released at one version, and pnpm packs a workspace reference as that exact version
-        # (iterbar also runs @iterbar/cli, its optional peer, at its own version). So each workspace package it depends
-        # on, or names as a peer, must be at this version and already on npm: release them first, in the order
-        # core, cli, variants, controls, bar, then vite, react and svelte, then iterbar (products/iterbar/RELEASE-FIRST-PUBLISH.md).
-        # @diffpanel/cli pins diffpanel the same way (diffpanel's command runs @diffpanel/cli at its own version), so
-        # diffpanel is released first at the same version, then @diffpanel/cli.
         run: |
           set -euo pipefail
-          # A separate assignment, so set -e stops the step if node fails instead of iterating over nothing.
-          dependency_list="$(node -e '
-            const manifest = require(require("node:path").resolve(process.argv[1], "package.json"));
-            for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
-              for (const [name, range] of Object.entries(manifest[field] ?? {})) {
-                if (String(range).startsWith("workspace:")) console.log(name);
+          dependency_list="$(node --input-type=module - "${PACKAGE_PATH}" <<'JS'
+          import { readFileSync } from "node:fs";
+          const read = (path) => JSON.parse(readFileSync(path, "utf8"));
+          const targets = read("release-packages.json");
+          const manifest = read(process.argv[2] + "/package.json");
+          const devroll = (name) => name === "devroll" || name.startsWith("@devroll/");
+          const iterbar = (name) => name === "iterbar" || name.startsWith("@iterbar/");
+          const diffpanel = (name) => name === "diffpanel" || name === "@diffpanel/cli";
+          for (const sameFamily of [devroll, iterbar, diffpanel]) {
+            if (!sameFamily(manifest.name)) continue;
+            for (const target of targets.filter(({ name }) => sameFamily(name))) {
+              const version = read(target.path + "/package.json").version;
+              if (version !== manifest.version) {
+                throw new Error(`${target.name}@${version} must share ${manifest.name}'s version ${manifest.version}`);
               }
-            }' "${PACKAGE_PATH}")"
-          dependencies=()
+            }
+          }
+          const dependencies = new Set();
+          for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
+            for (const [name, range] of Object.entries(manifest[field] ?? {})) {
+              if (range.startsWith("workspace:")) dependencies.add(name);
+            }
+          }
+          // The bare launcher resolves this package at execution time.
+          if (manifest.name === "devroll") dependencies.add("@devroll/cli");
+          for (const name of dependencies) {
+            const target = targets.find((entry) => entry.name === name);
+            if (!target) throw new Error(`${name} is not a release target`);
+            const { version } = read(target.path + "/package.json");
+            console.log(`${name} ${version} ${target.slug}`);
+          }
+          JS
+          )"
           if [[ -n "${dependency_list}" ]]; then
-            mapfile -t dependencies <<< "${dependency_list}"
+            while read -r name version slug; do
+              published="$(npm view "${name}@${version}" version 2>/dev/null || true)"
+              if [[ "${published}" != "${version}" ]]; then
+                echo "${name}@${version} is not on npm yet. Release it first (tag ${slug}-v${version}), then this tag." >&2
+                exit 1
+              fi
+            done <<< "${dependency_list}"
           fi
-          for name in ${dependencies[@]+"${dependencies[@]}"}; do
-            path="$(node -e '
-              const targets = require("./release-packages.json");
-              const target = targets.find((candidate) => candidate.name === process.argv[1]);
-              if (!target) { console.error(process.argv[1] + " is not a release target"); process.exit(1); }
-              console.log(target.path);' "${name}")"
-            local_version="$(node -p 'require(process.argv[1]).version' "./${path}/package.json")"
-            if [[ "${local_version}" != "${PACKAGE_VERSION}" ]]; then
-              echo "${name} is ${local_version} at this tag; ${PACKAGE_VERSION} needs the same version." >&2
-              exit 1
-            fi
-            published="$(npm view "${name}@${PACKAGE_VERSION}" version 2>/dev/null || true)"
-            if [[ "${published}" != "${PACKAGE_VERSION}" ]]; then
-              slug="$(node -p 'require("./release-packages.json").find((target) => target.name === process.argv[1]).slug' "${name}")"
-              echo "${name}@${PACKAGE_VERSION} is not on npm yet. Release it first (tag ${slug}-v${PACKAGE_VERSION}), then this tag." >&2
-              exit 1
-            fi
-          done
 
       - name: Install locked dependencies without lifecycle scripts
         run: pnpm install --frozen-lockfile --ignore-scripts
@@ -188,7 +198,20 @@ jobs:
             echo "The packed manifest still names a workspace package" >&2
             exit 1
           fi
-          if [[ "${{ steps.resolve.outputs.pkg_name }}" == "@iterbar/cli" ]]; then
+          if [[ "${{ steps.resolve.outputs.pkg_name }}" == "devroll" ]]; then
+            node --input-type=module --eval 'const { tools } = await import("devroll"); if (tools.length !== 2) throw new Error("Devroll catalog is incomplete")'
+            for name in @devroll playwright ajv @mcpfn; do
+              if [[ -e "node_modules/${name}" ]]; then
+                echo "Installing devroll must not install ${name}" >&2
+                exit 1
+              fi
+            done
+            test "$(node node_modules/devroll/bin/devroll.mjs --version)" = "${{ steps.resolve.outputs.pkg_version }}"
+            test "$(node node_modules/devroll/bin/devfn.mjs --version)" = "${{ steps.resolve.outputs.pkg_version }}"
+          elif [[ "${{ steps.resolve.outputs.pkg_name }}" == "@devroll/cli" ]]; then
+            test "$(node node_modules/@devroll/cli/dist/bin.js --version)" = "${{ steps.resolve.outputs.pkg_version }}"
+            test "$(node node_modules/@devroll/cli/dist/devfn.js --version)" = "${{ steps.resolve.outputs.pkg_version }}"
+          elif [[ "${{ steps.resolve.outputs.pkg_name }}" == "@iterbar/cli" ]]; then
             # The Iterbar CLI has no root export: run its command instead.
             node node_modules/@iterbar/cli/dist/cli.js --help
           elif [[ "${{ steps.resolve.outputs.pkg_name }}" == "iterbar" ]]; then
