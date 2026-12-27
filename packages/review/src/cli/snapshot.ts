@@ -42,7 +42,8 @@ export async function freezeReview(root: string, refs: { base: string; head: str
     resolve(refs.base),
     resolve(refs.head),
     refs.since === undefined ? undefined : resolve(refs.since),
-    refs.targetBranch === undefined ? git(["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", refs.base]) : "",
+    // After the base resolves, so that a base that does not exist is always reported by name.
+    refs.targetBranch === undefined ? resolve(refs.base).then(() => git(["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", refs.base])) : "",
     reviewRepository(root, signal),
     resolve("HEAD").catch(() => undefined),
   ]);

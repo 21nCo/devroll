@@ -1023,6 +1023,9 @@ function namesInstance(content: Buffer, instanceId: string): boolean {
   return entries.length === 1 && entries[0][1] === instanceId;
 }
 
+/** File timestamps can lag the clock that wrote the receipt: by a kernel tick on Linux, by up to a second on coarse file systems. */
+const TIMESTAMP_LAG_MS = 1_000;
+
 function legacyWriteWindow(receipt: LifecycleReceipt, readyAt: string | undefined): { start: bigint; end: bigint } | undefined {
   const time = (value: unknown) => typeof value === "string" ? Date.parse(value) : NaN;
   const start = time(receipt.startedAt);
@@ -1037,7 +1040,7 @@ function legacyWriteWindow(receipt: LifecycleReceipt, readyAt: string | undefine
   ].map(time).filter(Number.isFinite);
   const end = Math.min(...afterWrite);
   if (end <= start || end > Date.now()) return;
-  return { start: BigInt(start) * 1_000_000n, end: BigInt(end) * 1_000_000n };
+  return { start: BigInt(start - TIMESTAMP_LAG_MS) * 1_000_000n, end: BigInt(end) * 1_000_000n };
 }
 
 function unchangedLegacyOutput(info: BigIntStats, content: Buffer, instanceId: string, window: ReturnType<typeof legacyWriteWindow>): boolean {

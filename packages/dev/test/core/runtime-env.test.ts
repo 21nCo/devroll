@@ -153,7 +153,8 @@ it.each(["unchanged", "edited", "backdated edit", "missing startup timestamp"] a
     let expected = original;
     if (scenario === "edited" || scenario === "backdated edit") {
       const { atime, mtime } = await lstat(file);
-      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(Date.parse(ready.updatedAt)));
+      // Past the kernel tick by which a file's timestamp can lag the clock.
+      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(Date.parse(ready.updatedAt) + 50));
       const edit = "USER_SETTING=keep\n";
       await appendFile(file, edit);
       if (scenario === "backdated edit") await utimes(file, atime, mtime);
