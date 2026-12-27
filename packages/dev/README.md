@@ -4,9 +4,9 @@ Devroll, formerly DevFn, starts your local app processes and Docker Compose serv
 
 ## First run
 
-Install `devroll` on Node.js 22.13.0 or newer. From the project root, run `devroll dev init` to preview the manifest, then `devroll dev init --yes` to write `devroll.config.ts`. Review it before running `devroll up --trust`. Run `devroll dev setup` for local HTTPS names.
+Install `devroll` on Node.js 22.13.0 or newer. From the project root, run `devroll dev init` to preview the manifest, then `devroll dev init --yes` to write `devroll.config.ts`. Review it before running `devroll up --trust`. The app then runs on its own port.
 
-The default worktree address contains a hash. With local HTTPS set up and one local route, `devroll up --name shop` serves `https://shop.localhost`. Run `devroll ps` for health, `devroll logs` for output, and `devroll down` to stop the runtime.
+For a local HTTPS name, install Caddy and run `devroll dev setup`. Then add `hostnames: { web: { target: "app" } }` to the manifest and `proxy: true` to its profile, where `app` is the port to serve. With one local route, `devroll up --name shop` serves `https://shop.localhost`. Without `--name`, the address contains a hash that identifies the worktree. Run `devroll ps` for health, `devroll logs` for output, and `devroll down` to stop the runtime.
 
 ## Configuration and SDK
 

@@ -144,12 +144,13 @@ const HELP = LEGACY_HELP
 First-time setup:
   1. Preview a manifest with devroll dev init.
   2. Write it with devroll dev init --yes, review the file, then run devroll up --trust.
-  3. Run devroll dev setup for local HTTPS names.
+  3. Optional: for a local HTTPS name, run devroll dev setup and add a route.
   4. Run devroll probe browsers install to install browser binaries.
   5. Run devroll review init and set up Docker and the pinned test image for reviews.
 
-A worktree's default address contains a hash. For a single local route,
-devroll up --name shop serves https://shop.localhost.
+Local names need Caddy, an entry in the manifest's hostnames and proxy: true in
+the profile. A worktree's default address contains a hash. For a single local
+route, devroll up --name shop serves https://shop.localhost.
 `;
 
 const TUNNEL_OPTIONS = { "--provider": "provider", "--domain": "domain", "--account-id": "accountId", "--zone-id": "zoneId", "--tunnel-id": "tunnelId", "--credentials-file": "credentialsFile",

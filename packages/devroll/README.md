@@ -20,7 +20,8 @@ To try a command without a global install, use `npx devroll list`. To pin it for
 2. Write it with `devroll dev init --yes`.
 3. Review `devroll.config.ts`, including the commands it will run.
 4. Start the environment with `devroll up --trust`. Trust records this file's path and contents.
-5. Run `devroll dev setup` to configure local HTTPS names. Review the requested system changes before accepting.
+   The app is now on its own port, such as `http://127.0.0.1:3000`. `devroll ps` prints the address.
+5. Optional: serve the app at `https://shop.localhost` instead. See [Local HTTPS names](#local-https-names).
 6. Run `devroll probe browsers install` to install Chromium. Add `firefox` or `webkit` to select a different browser.
 7. Run `devroll review init` to write Review config and policy. Review needs Git and Docker with the pinned test image below, even when there are no configured tests. The local template uses Codex and reads its API key from `CODEX_API_KEY`.
 
@@ -28,12 +29,27 @@ To try a command without a global install, use `npx devroll list`. To pin it for
 docker pull node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
 ```
 
-A worktree's default address contains a hash. For a project with one local route, `devroll up --name shop` serves `https://shop.localhost` when local HTTPS is set up. Stop an existing runtime before starting it with a different name.
+### Local HTTPS names
+
+The manifest from `devroll dev init` has no local name. To add one:
+
+1. Install [Caddy](https://caddyserver.com/docs/install) so that `caddy` is on your `PATH`.
+2. Run `devroll dev setup`. Review the requested system changes before accepting.
+3. Add a route to `devroll.config.ts` that points at a port, and turn the proxy on in the profile. For the generated `app` port:
+
+   ```ts
+   hostnames: { web: { target: "app" } },
+   profiles: { default: { processes: ["app"], services: [], proxy: true } },
+   ```
+
+4. Stop the running environment with `devroll down`, then run `devroll up --trust --name shop`. It serves `https://shop.localhost`.
+
+Without `--name`, each worktree gets its own address, which contains a hash.
 
 ## Development environments
 
 ```sh
-devroll up --name shop
+devroll up
 devroll ps
 devroll logs --tail 50
 devroll doctor
@@ -47,7 +63,7 @@ Use `devroll dev ports` to inspect port leases, `devroll dev ports gc` to reclai
 
 ## Browser flows and evidence
 
-Start a session against your running app. Copy the printed session ID into `SESSION`.
+Start a session against your running app. These examples use `https://shop.localhost`; without a local name, use the address `devroll ps` prints. No config file is needed. Copy the printed session ID into `SESSION`.
 
 ```sh
 devroll probe session start --url https://shop.localhost
@@ -102,6 +118,7 @@ Use `devroll probe help` for page actions, checkpoints, design audits, visual ba
 ```sh
 devroll review preflight --base main --head HEAD
 devroll review --base main --head HEAD
+devroll review --base main --head HEAD --gate
 devroll review report
 ```
 

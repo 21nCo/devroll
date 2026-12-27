@@ -43,7 +43,7 @@ await connection.closed;
 ## First-time Devroll setup
 
 1. Preview the manifest with `devroll dev init`, write it with `devroll dev init --yes`, then review the file and run `devroll up --trust`.
-2. Run `devroll dev setup` for local HTTPS names. A worktree's default address contains a hash. Use `devroll up --name shop` to serve `https://shop.localhost`.
+2. Optional: for a local HTTPS name, follow [Local HTTPS names](https://github.com/21nCo/devroll/blob/main/packages/devroll/README.md#local-https-names).
 3. Install Probe browsers with `devroll probe browsers install`.
 4. Run `devroll review init` and set up Docker with the pinned test image specified by the review policy.
 
