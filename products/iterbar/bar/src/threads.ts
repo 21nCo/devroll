@@ -380,6 +380,11 @@ export class ThreadsPanel {
     this.#render();
   }
 
+  /** Where the scrolling list starts on screen, below the filters and the selection row. */
+  get listTop(): number {
+    return this.#scroller.getBoundingClientRect().top;
+  }
+
   /** Focuses the inbox's first control: the button of the filter shown. */
   focusFirst(): void {
     this.#filterButtons.get(this.#filter)?.focus();
