@@ -140,7 +140,7 @@ it("publishes only one daemon when two starts race", async () => {
 it("recovers a dead owner's lock and replaces its discovery record", async () => {
   await runChild(process.execPath, ["--input-type=module", "--eval", `
     import { writeFile } from "node:fs/promises";
-    import { withFileLock } from "@devfn/ports";
+    import { withFileLock } from "@devroll/dev/ports";
     await withFileLock(process.argv[1], async () => {
       await writeFile(process.argv[2], JSON.stringify({ pid: process.pid, token: "test-stale-token" }));
       // Exit without giving the lock callback a chance to release ownership.

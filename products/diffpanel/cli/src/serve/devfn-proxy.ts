@@ -6,14 +6,14 @@ import {
   ADMIN_PORT_ENV, allocateEphemeralPort, defaultStateDir, effectiveProxySettings, FilePortRegistry, HTTP_PORT_ENV,
   HTTPS_PORT_ENV, isAttachLocalNameClaim, type ProxySettings, readLocalNameClaims, type StoredLocalNameClaim,
   withFileLock, withRoutingLock, writeLocalNameClaims,
-} from "@devfn/ports";
+} from "@devroll/dev/ports";
 import {
   processGroupStatus, processIdentityStatus, startedProcessBirthSignature, stopProcessGroup,
-} from "@devfn/processes";
-import { CaddyProxyController, readSupervisorRecord } from "@devfn/proxy";
+} from "@devroll/dev/processes";
+import { CaddyProxyController, readSupervisorRecord } from "@devroll/dev/proxy";
 import {
   attach, AttachError, type AttachFallback, type AttachHandle, type AttachOptions, type PlainNames, validateAttachName,
-} from "@devfn/proxy/attach";
+} from "@devroll/dev/proxy/attach";
 
 /** The https port of the address without DevFn's setup. No administrator is needed to use it. */
 const FALLBACK_HTTPS_PORT = 8443;
@@ -141,7 +141,7 @@ async function inspectStateDirClaims(stateDir: string, hostname: string): Promis
     if (!recorded || await registry.instanceMayRun(held.instanceId)) {
       const where = held.holder
         ? `the DevFn lifecycle in ${held.holder}${held.holderRuntime ? ` (runtime ${held.holderRuntime})` : ""}`
-        : `DevFn instance ${held.instanceId}${recorded ? "" : ", which has no lifecycle record; run devfn ports gc if it has ended"}`;
+        : `DevFn instance ${held.instanceId}${recorded ? "" : ", which has no lifecycle record; run devroll dev ports gc if it has ended"}`;
       return { holder: `${hostname} is held by ${where}.`, keptClaims };
     }
   }
@@ -176,8 +176,8 @@ async function assertTargetPortNotLeased(registry: FilePortRegistry, port: numbe
 
 /**
  * Reserves `hostname` in DevFn's shared state the way DevFn's own attach does, without touching its shared proxy or
- * settings, while Diffpanel's separate 8443 proxy serves the route. It takes both records: `devfn attach` honours the
- * claim in `local-names.json` alone, but `devfn up` only one whose invocation is live in `registry.json`.
+ * settings, while Diffpanel's separate 8443 proxy serves the route. It takes both records: `devroll dev attach` honours the
+ * claim in `local-names.json` alone, but `devroll up` only one whose invocation is live in `registry.json`.
  */
 async function reserveSharedName(
   sharedDir: string, name: string, hostname: string, target: Target,

@@ -2,13 +2,13 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type * as DevfnAttach from "@devfn/proxy/attach";
+import type * as DevfnAttach from "@devroll/dev/proxy/attach";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { stopStartedDaemon } from "../testing/stop-started-daemon.js";
 import { serve } from "./index.js";
 
 // A start that ignored the variable must not claim a name or start a proxy on this computer either.
-vi.mock("@devfn/proxy/attach", async (original) => ({
+vi.mock("@devroll/dev/proxy/attach", async (original) => ({
   ...await original<typeof DevfnAttach>(),
   ensurePlainNames: vi.fn().mockRejectedValue(new Error("no plain name (test)")),
   attach: vi.fn().mockRejectedValue(new Error("no proxy (test)")),

@@ -123,8 +123,8 @@ vi.mock("node:fs/promises", async (original) => {
 });
 
 // Without hard links the lock of the library fails everywhere, also in a home folder.
-vi.mock("@devfn/ports", async (original) => {
-  const ports = await original<typeof import("@devfn/ports")>();
+vi.mock("@devroll/dev/ports", async (original) => {
+  const ports = await original<typeof import("@devroll/dev/ports")>();
   return {
     ...ports,
     withFileLock: ((lock, ...rest) => drive.hardLinks
