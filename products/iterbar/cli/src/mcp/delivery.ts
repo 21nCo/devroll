@@ -1,0 +1,119 @@
+import {
+  feedbackDelivery,
+  feedbackEvents,
+  type EventRef,
+  type Feedback,
+} from "@iterbar/core";
+import { DAEMON_REQUEST_TIMEOUT_MS, type ChangedFeedback, type DaemonClient } from "./daemon-client.js";
+import { IterbarToolError } from "./errors.js";
+
+/**
+ * Reported next to the result of a call that did its work but could not store its delivery or acknowledgement marks.
+ * The events stay pending, so nothing is lost: they are only listed as unhandled for longer.
+ */
+export interface MarkFailure {
+  readonly code: string;
+  readonly message: string;
+}
+
+function markFailure(error: unknown, consequence: string): MarkFailure {
+  const reason = error instanceof Error ? error.message : String(error);
+  return { code: error instanceof IterbarToolError ? error.code : "internal", message: `${consequence} ${reason}` };
+}
+
+/** Reported next to a status change that an older daemon made without keeping the thread's earlier delivery state. */
+const UNREAD_REPLIES_NOT_KEPT: MarkFailure = {
+  code: "daemon_outdated",
+  message: "Your change was stored, so do not repeat it. The running Iterbar daemon is older than this MCP server and does not keep "
+    + "unread user replies: they may now count as handled, so read the thread for any you have not seen. The thread was not acknowledged. "
+    + "Ask the user to update Iterbar in the project and restart the dev server.",
+};
+
+const toRef = ({ feedbackId, key }: EventRef): EventRef => ({ feedbackId, key });
+
+/**
+ * The delivery and acknowledgement marks of one agent's MCP connection.
+ *
+ * It remembers which events this connection returned to the agent, because the stored marks only name the last agent to
+ * receive an event: they do not tell whether this agent read a user reply before it answered the thread.
+ */
+export class DeliveryMarks {
+  readonly #client: DaemonClient;
+  /** The name delivery is recorded under; known once the MCP client has said who it is. */
+  readonly #agent: () => string | null;
+  /** Keys of the events this connection returned to the agent. */
+  readonly #shown = new Set<string>();
+
+  constructor(client: DaemonClient, agent: () => string | null) {
+    this.#client = client;
+    this.#agent = agent;
+  }
+
+  /** Remembers that the agent was shown every event of `items`, without recording a delivery. */
+  show(items: readonly Feedback[]): void {
+    for (const { key } of items.flatMap((item) => feedbackEvents(item))) this.#shown.add(key);
+  }
+
+  /**
+   * Records that the agent received every event of `items`, handled or not. Call it once the result that holds them is
+   * ready, so that a call that fails records nothing. The store keeps an event's first `deliveredAt` and its
+   * acknowledgement. Events that already name this agent are sent too: the store then only confirms that an earlier
+   * mark reached the disk.
+   *
+   * When `cancelled` aborts, the agent gets no result, so the events do not count as shown to it, even if their marks
+   * were stored. When `limit` aborts, the marks are given up and the result is still returned.
+   *
+   * A failure never costs the agent what it read: it is returned, to be reported with the result.
+   */
+  async record(
+    items: readonly Feedback[], cancelled: AbortSignal, limit = AbortSignal.timeout(DAEMON_REQUEST_TIMEOUT_MS),
+  ): Promise<{ deliveryNotRecorded?: MarkFailure }> {
+    if (!items.length) return {};
+    let failure: MarkFailure | undefined;
+    try {
+      const received = items.flatMap((item) => feedbackEvents(item)).map(toRef);
+      await this.#client.markDelivered(received, this.#agent(), AbortSignal.any([cancelled, limit]));
+    } catch (error) {
+      failure = markFailure(error, "This result is complete; only the record that you received it was not stored.");
+    }
+    if (!cancelled.aborted) this.show(items);
+    return failure ? { deliveryNotRecorded: failure } : {};
+  }
+
+  /**
+   * Runs `change`, the agent's reply or status change, acknowledges the events it addresses, and returns the thread
+   * with those marks. `change` resolves with the thread as the daemon stored it.
+   *
+   * The action addresses the thread's own feedback, whoever received it, and the user replies this connection had
+   * returned to the agent when the action began: a read that finishes while `change` runs came too late for it. Any
+   * other user reply stays pending until the agent reads it, also when it is marked as delivered: another agent may
+   * have received it without acting on it, or the read that stored the mark was cancelled, and acknowledging it would
+   * hide it from everyone.
+   *
+   * The acknowledgement is always stored: a status such as `done` only implies one while the item has no marks, and
+   * reopening the thread would undo it. The exception is a status change whose daemon did not keep the thread's earlier
+   * delivery state (`deliveryNotKept`): on a thread without marks, the first one stores what the new status implies for
+   * every event, so `done` would acknowledge unread user replies for good. It gets no mark, and the result says so.
+   *
+   * When `change` fails, so does this call. Once it is stored, a failure is returned with it instead of failing the
+   * call, which would make the agent post it again.
+   */
+  async acknowledge(
+    change: () => Promise<ChangedFeedback>,
+  ): Promise<{ feedback: Feedback; acknowledgementNotRecorded?: MarkFailure; unreadRepliesNotKept?: MarkFailure }> {
+    const shown = new Set(this.#shown);
+    const { deliveryNotKept, ...feedback } = await change();
+    if (deliveryNotKept) return { feedback, unreadRepliesNotKept: UNREAD_REPLIES_NOT_KEPT };
+    const addressed = feedbackEvents(feedback).filter(({ key, kind }) => kind === "created" || shown.has(key)).map(toRef);
+    const delivery = feedbackDelivery(feedback);
+    try {
+      for (const marked of await this.#client.acknowledge(addressed)) delivery[marked.key] = marked.delivery;
+      return { feedback: { ...feedback, delivery } };
+    } catch (error) {
+      return {
+        feedback,
+        acknowledgementNotRecorded: markFailure(error, "Your change was stored, so do not repeat it; only the acknowledgement of the thread was not."),
+      };
+    }
+  }
+}

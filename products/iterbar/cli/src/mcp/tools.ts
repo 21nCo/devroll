@@ -21,8 +21,9 @@ import { attachmentPath } from "@iterbar/core/node";
 import { z } from "zod";
 import { cursorProvenBy, decodeCursor, encodeCursor, observe, type FeedbackEvent } from "./cursor.js";
 import type { DaemonClient } from "./daemon-client.js";
+import { DeliveryMarks } from "./delivery.js";
 import { IterbarToolError } from "./errors.js";
-import { DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS, waitForFeedback } from "./wait.js";
+import { DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS, MIN_WAIT_REQUEST_MS, waitForFeedback } from "./wait.js";
 import { reconcileSlot } from "./winner-picks.js";
 
 /**
@@ -167,9 +168,14 @@ function sameAnnouncement(a: Announcement, b: Announcement): boolean {
   return a.note === b.note && a.announcedAt === b.announcedAt && a.expiresAt === b.expiresAt;
 }
 
+/** A read that stores who received the feedback: it writes, removes nothing, and repeating it changes nothing more. */
+const RECORDS_DELIVERY = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
+
 /** Registers the nine Iterbar feedback tools on `context.server`; each one is a client of the project's daemon. */
 export function registerTools(context: ToolContext): void {
   const { server, client } = context;
+  /** Delivery is recorded under the name this connection's replies carry. */
+  const marks = new DeliveryMarks(client, () => agentAuthor(server).name);
 
   server.registerTool("list_feedback", {
     title: "List Iterbar feedback",
@@ -190,8 +196,8 @@ export function registerTools(context: ToolContext): void {
       ),
       cursor: cursorInput.describe("Your latest cursor from list_feedback or wait_for_feedback."),
     },
-    annotations: { readOnlyHint: true, openWorldHint: false },
-  }, (input) => run(context, async () => {
+    annotations: RECORDS_DELIVERY,
+  }, (input, { signal }) => run(context, async () => {
     const cursor = input.cursor === undefined ? undefined : decodeCursor(input.cursor);
     const filtered = input.status !== undefined || input.kind !== undefined || input.since !== undefined
       || input.batchId !== undefined;
@@ -203,13 +209,15 @@ export function registerTools(context: ToolContext): void {
       if (cursor) {
         // Every listed event is shown to the agent, so the cursor may move past all of them.
         const observed = await observe(cursor, items, relist);
+        const delivery = await marks.record(observed.items, signal);
         return success({
-          items: observed.items, events: describeEvents(observed.events), controlRuns, cursor: encodeCursor(observed.cursor),
+          items: observed.items, events: describeEvents(observed.events), controlRuns, cursor: encodeCursor(observed.cursor), ...delivery,
         });
       }
       // A second listing proves when the first was committed, so the cursor keeps only the newest events by key.
       const observed = await observe(cursorProvenBy(items), await client.listFeedback(), relist);
-      return success({ items: observed.items, controlRuns, cursor: encodeCursor(observed.cursor) });
+      const delivery = await marks.record(observed.items, signal);
+      return success({ items: observed.items, controlRuns, cursor: encodeCursor(observed.cursor), ...delivery });
     }
     // The agent sees only the filtered items, so the cursor must not count anything else as seen: an agent's cursor
     // comes back unchanged. Without one, the cursor starts now; it is taken before the filtered listing, so an item
@@ -223,6 +231,8 @@ export function registerTools(context: ToolContext): void {
     });
     // A daemon from before batches ignores the batchId filter, so it is applied here as well.
     const items = input.batchId ? inBatch(listed, input.batchId) : listed;
+    // A lookup is not a delivery, but the agent has read these threads.
+    if (!signal.aborted) marks.show(items);
     return success({ items, cursor: encodeCursor(next) });
   }));
 
@@ -238,11 +248,11 @@ export function registerTools(context: ToolContext): void {
       feedbackId,
       includeAttachments: z.boolean().default(true).describe("Return the screenshot and evidence contents (default true)."),
     },
-    annotations: { readOnlyHint: true, openWorldHint: false },
-  }, (input) => run(context, async () => {
+    annotations: RECORDS_DELIVERY,
+  }, (input, { signal }) => run(context, async () => {
     const feedback = await client.getFeedback(input.feedbackId);
     const { attachments, blocks } = await readAttachments(client, feedback, input.includeAttachments);
-    return success({ feedback, attachments }, blocks);
+    return success({ feedback, attachments, ...await marks.record([feedback], signal) }, blocks);
   }));
 
   server.registerTool("get_batch", {
@@ -266,8 +276,8 @@ export function registerTools(context: ToolContext): void {
       batchId: idSchema.describe("The batch's id: the batchId of any item in it."),
       includeAttachments: z.boolean().default(true).describe("Return each item's screenshot and evidence contents (default true)."),
     },
-    annotations: { readOnlyHint: true, openWorldHint: false },
-  }, (input) => run(context, async () => {
+    annotations: RECORDS_DELIVERY,
+  }, (input, { signal }) => run(context, async () => {
     // A daemon from before batches ignores the filter and lists everything, so membership is checked here too.
     const items = inBatch(await client.listFeedback({ batchId: input.batchId }), input.batchId);
     if (items.length === 0) throw new IterbarToolError("not_found", `No feedback has batchId ${input.batchId}`);
@@ -304,6 +314,7 @@ export function registerTools(context: ToolContext): void {
       complete: expectedCount === null ? null : arrived >= expectedCount,
       lastArrivedAt,
       items: entries,
+      ...await marks.record(items, signal),
     }, blocks);
   }));
 
@@ -318,8 +329,7 @@ export function registerTools(context: ToolContext): void {
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, (input) => run(context, async () => {
-    const feedback = await client.reply(input.feedbackId, agentAuthor(server), input.text);
-    return success({ feedback });
+    return success({ ...await marks.acknowledge(() => client.reply(input.feedbackId, agentAuthor(server), input.text)) });
   }));
 
   server.registerTool("set_status", {
@@ -341,8 +351,7 @@ export function registerTools(context: ToolContext): void {
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, (input) => run(context, async () => {
-    const feedback = await client.setStatus(input.feedbackId, input.status, input.expectedStatus);
-    return success({ feedback });
+    return success({ ...await marks.acknowledge(() => client.setStatus(input.feedbackId, input.status, input.expectedStatus)) });
   }));
 
   server.registerTool("get_slot_picks", {
@@ -446,14 +455,16 @@ export function registerTools(context: ToolContext): void {
       timeoutSeconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).default(DEFAULT_WAIT_SECONDS)
         .describe(`How long to wait, in seconds (default ${DEFAULT_WAIT_SECONDS}, at most ${MAX_WAIT_SECONDS}).`),
     },
-    annotations: { readOnlyHint: true, openWorldHint: false },
+    annotations: RECORDS_DELIVERY,
   }, (input, extra) => run(context, async () => {
     const cursor = input.cursor === undefined ? undefined : decodeCursor(input.cursor);
     const progressToken = extra._meta?.progressToken;
+    const deadline = Date.now() + input.timeoutSeconds * 1000;
+    const ended = AbortSignal.any([extra.signal, context.closing]);
     const result = await waitForFeedback(client, {
       ...(cursor ? { cursor } : {}),
       timeoutMs: input.timeoutSeconds * 1000,
-      signal: AbortSignal.any([extra.signal, context.closing]),
+      signal: ended,
       heartbeatMs: context.heartbeatMs,
       // Progress keeps clients that reset their request timeout on progress waiting for the whole timeout.
       ...(progressToken === undefined ? {} : {
@@ -471,12 +482,16 @@ export function registerTools(context: ToolContext): void {
         },
       }),
     });
+    // Bounded like the wait's own requests, so a slow mark cannot hold back what the wait found.
+    const markTime = AbortSignal.timeout(Math.max(deadline - Date.now(), MIN_WAIT_REQUEST_MS));
+    const delivery = await marks.record(result.items, ended, markTime);
     return success({
       outcome: result.outcome,
       items: result.items,
       events: describeEvents(result.events),
       // Missing only when a wait without a cursor timed out before its baseline listings: nothing was handed over.
       ...(result.cursor ? { cursor: encodeCursor(result.cursor) } : {}),
+      ...delivery,
     });
   }));
 }
