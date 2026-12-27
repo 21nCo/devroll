@@ -32,9 +32,12 @@
   const confirmingSave = $derived(confirmed !== null && confirmed === movedUnder?.actionId);
   const commentMissing = $derived(!locked && !!decision && required.includes(decision.actionId) && !comment.trim());
 
-  // Another bar for this item may update the shared draft or save its comment, and a locked bar takes no comment.
+  // Hidden rather than cleared while locked: a failed Submit unlocks the bar, and the comment is still missing.
+  const refusal = $derived(locked ? null : refused);
+
+  // Another bar for this item may update the shared draft or save its comment.
   $effect(() => {
-    if (refused !== null && (locked || comment.trim())) refused = null;
+    if (refused !== null && comment.trim()) refused = null;
   });
   $effect(() => {
     if (!movedUnder || !commentChanged) confirmed = null;
@@ -140,10 +143,10 @@
       <textarea
         bind:this={textarea}
         rows={comment ? 2 : 1}
-        {placeholder}
+        placeholder={locked ? undefined : placeholder}
         value={comment}
         disabled={locked}
-        aria-invalid={refused !== null || commentMissing}
+        aria-invalid={refusal !== null || commentMissing}
         oninput={(event) => ondraft(event.currentTarget.value)}
       ></textarea>
     </label>
@@ -157,8 +160,8 @@
   {#if confirmingSave && movedUnder}
     <p class="warn xs" role="alert"><Icon name="warning" size={12} /> This comment was started while the decision was {draftAction ? actionLabel(item, draftAction) : "not made"}. It is now {actionLabel(item, movedUnder.actionId)}. Save it with {actionLabel(item, movedUnder.actionId)}?</p>
   {/if}
-  {#if refused !== null}
-    <p class="warn xs" role="alert"><Icon name="warning" size={12} /> Add a comment to choose {actionLabel(item, refused)}, so the agent knows what to change.</p>
+  {#if refusal !== null}
+    <p class="warn xs" role="alert"><Icon name="warning" size={12} /> Add a comment to choose {actionLabel(item, refusal)}, so the agent knows what to change.</p>
   {:else if commentMissing}
     <p class="warn xs" role="alert"><Icon name="warning" size={12} /> {decision ? actionLabel(item, decision.actionId) : ""} needs a comment.</p>
   {/if}
@@ -181,7 +184,7 @@
   .act:disabled { cursor: default; opacity: .75; }
   .act:disabled.chosen { opacity: 1; }
   /* The marker moves below a label that leaves it no room. */
-  .label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; min-width: 0; }
+  .label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; min-width: 0; overflow-wrap: anywhere; }
   .recmark { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; background: var(--k-soft); color: var(--k-text); }
   .chosen .recmark { background: var(--k-wash); color: var(--dp-on-fill); }
   .clear { margin-left: auto; }

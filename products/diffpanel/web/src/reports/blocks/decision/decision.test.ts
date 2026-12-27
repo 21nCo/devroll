@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
-import { createReviewDecisions, reduceReviewDecisions, type ReviewDecisionOperation, type ReviewReportItem, type ReviewRequest } from "diffpanel";
+import { createReviewDecisions, reduceReviewDecisions, type ReviewDecisionItem, type ReviewDecisionOperation, type ReviewReportItem, type ReviewRequest } from "diffpanel";
 import { afterEach, expect, it } from "vitest";
 import { createReviewClient, type StoredReview } from "../../../lib/api";
 import { reviewPath } from "../../../lib/route";
+import DecisionBar from "../../../review/DecisionBar.svelte";
 import Shell from "../../../shell/Shell.svelte";
 
 const AT = "2026-12-16T09:30:00.000Z";
@@ -199,4 +200,26 @@ it("hides the required-comment prompt once the review is submitted", async () =>
   await fireEvent.click(reportBlock().getByRole("button", { name: "Revise" }));
   expect(reportBlock().getByRole("alert").textContent).toContain("Add a comment to choose Revise");
   expect(writes.filter(({ body }) => body.itemId === ITEM_ID)).toEqual([]);
+});
+
+it("asks for no comment while the bar is locked, and asks again when a failed Submit unlocks it", async () => {
+  const item = sampleRequest.items[1] as ReviewDecisionItem;
+  const changes: unknown[] = [];
+  const props = { item, decision: undefined, busy: false, error: null, draft: null, ondraft: () => {}, onchange: (change: unknown) => changes.push(change) };
+  const { rerender } = render(DecisionBar, { ...props, locked: false });
+  const comment = screen.getByRole("textbox", { name: "Comment for the agent" });
+  expect(comment.getAttribute("placeholder")).toContain("needed for Revise");
+  await fireEvent.click(screen.getByRole("button", { name: "Revise" }));
+  expect(screen.getByRole("alert").textContent).toContain("Add a comment to choose Revise");
+
+  await rerender({ locked: true });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(comment.getAttribute("aria-invalid")).toBe("false");
+  expect(comment.getAttribute("placeholder")).toBeNull();
+
+  await rerender({ locked: false });
+  expect(screen.getByRole("alert").textContent).toContain("Add a comment to choose Revise");
+  expect(comment.getAttribute("aria-invalid")).toBe("true");
+  expect(comment.getAttribute("placeholder")).toContain("needed for Revise");
+  expect(changes).toEqual([]);
 });
