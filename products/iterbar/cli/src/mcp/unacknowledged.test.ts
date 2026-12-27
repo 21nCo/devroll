@@ -5,9 +5,8 @@ import { DAEMON_FEATURES, feedbackEventKey, replyEventKey, type Feedback } from 
 import { iterbarPaths } from "@iterbar/core/node";
 import { describe, expect, it, vi } from "vitest";
 import type { RunningDaemon } from "../daemon/index.js";
-import { commentDraft } from "../store/test-support/helpers.js";
+import { chooseVariantDraft, commentDraft } from "../store/test-support/helpers.js";
 import { DaemonClient } from "./daemon-client.js";
-import { daemonUnavailable } from "./errors.js";
 import { createIterbarMcpServer } from "./server.js";
 import { useMcpProject } from "./test-support/agent.js";
 import { ok, plainStatus, sendFeedback, userReply } from "./test-support/calls.js";
@@ -144,61 +143,72 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
     }
   });
 
-  it.each(["feedback", "timeout"] as const)("returns a completed %s wait even when the backlog count fails", async (outcome) => {
+  it("skips acknowledged open winner picks and keeps the older pending choice", async () => {
+    const daemon = await project.startDaemon();
+    const older = await sendFeedback(daemon, chooseVariantDraft, false);
+    const newer = await sendFeedback(daemon, {
+      ...chooseVariantDraft, choice: { slot: "pricing", variant: "v3" },
+    }, false);
+    const alreadyRead = await comment(daemon);
+    const agent = await project.connectAgent();
+    await ok(agent, "acknowledge_feedback", { feedbackId: newer.id });
+    await ok(agent, "acknowledge_feedback", { feedbackId: alreadyRead.id });
+
+    const nextAgent = await project.connectAgent({ name: "other-test-agent", version: "1.0.0" });
+    const input = { slot: "pricing", pageUrls: [older.pageUrl, alreadyRead.pageUrl] };
+    expect(await ok(nextAgent, "get_slot_picks", input)).toMatchObject({
+      action: "apply", next: { feedbackId: older.id }, fallback: [], unread: [],
+      events: [{ feedbackId: older.id, state: "eligible" }, { feedbackId: newer.id, state: "acknowledged" }],
+    });
+
+    await userReply(daemon, newer.id, "Please use this variant after all");
+    expect(await ok(nextAgent, "get_slot_picks", input)).toMatchObject({
+      action: "review", next: { feedbackId: newer.id }, fallback: [older.id],
+    });
+  });
+
+  it.each(["feedback", "timeout"] as const)("counts the project in the same listing that completes a %s wait", async (outcome) => {
     const daemon = await project.startDaemon();
     await comment(daemon);
     const agent = await project.connectAgent();
-    const first = await ok<{ cursor: string }>(agent, "list_feedback");
+    const { cursor } = await ok<{ cursor: string }>(agent, "list_feedback");
     const later = outcome === "feedback" ? await comment(daemon) : undefined;
-    const listFeedback = DaemonClient.prototype.listFeedback;
-    const listings = vi.spyOn(DaemonClient.prototype, "listFeedback").mockImplementation(function (this: DaemonClient, query, signal) {
-      if (!query?.since) return Promise.reject(daemonUnavailable("Could not list the backlog."));
-      return listFeedback.call(this, query, signal);
-    });
-    let cursor: string;
+    const listings = vi.spyOn(DaemonClient.prototype, "listFeedback");
     try {
-      const result = await ok<{ cursor: string }>(agent, "wait_for_feedback", { cursor: first.cursor, timeoutSeconds: 0 });
+      const result = await ok(agent, "wait_for_feedback", { cursor, timeoutSeconds: 0 });
       expect(result).toMatchObject({
         outcome,
         items: later ? [{ id: later.id }] : [],
         events: later ? [{ feedbackId: later.id, kind: "created" }] : [],
         cursor: expect.any(String) as string,
-        unacknowledged: null,
+        unacknowledged: later ? 2 : 1,
+      });
+      expect(listings).toHaveBeenCalledTimes(1);
+      expect(listings.mock.calls[0]?.[0]).toEqual({});
+    } finally {
+      listings.mockRestore();
+    }
+  });
+
+  it("returns the input cursor and an unknown count when the wait's listing stalls", async () => {
+    const daemon = await project.startDaemon();
+    await comment(daemon);
+    const agent = await project.connectAgent();
+    const { cursor } = await ok<{ cursor: string }>(agent, "list_feedback");
+    const feedback = await comment(daemon);
+    const listings = vi.spyOn(DaemonClient.prototype, "listFeedback").mockImplementation((_query, signal) => stallUntilAborted(signal));
+    try {
+      expect(await ok(agent, "wait_for_feedback", { cursor, timeoutSeconds: 0 })).toMatchObject({
+        outcome: "timeout", items: [], events: [], cursor, unacknowledged: null,
         unacknowledgedUnavailable: expect.stringContaining("list_unacknowledged_feedback") as string,
       });
-      cursor = result.cursor;
+      expect(listings).toHaveBeenCalledTimes(1);
     } finally {
       listings.mockRestore();
     }
     expect(await ok(agent, "wait_for_feedback", { cursor, timeoutSeconds: 0 })).toMatchObject({
-      outcome: "timeout", items: [], events: [], unacknowledged: later ? 2 : 1,
+      outcome: "feedback", items: [{ id: feedback.id }], unacknowledged: 2,
     });
-  });
-
-  it("bounds a stalled backlog count after finding feedback", async () => {
-    const daemon = await project.startDaemon();
-    await comment(daemon);
-    const agent = await project.connectAgent();
-    const first = await ok<{ cursor: string }>(agent, "list_feedback");
-    const feedback = await comment(daemon);
-    const listFeedback = DaemonClient.prototype.listFeedback;
-    const listings = vi.spyOn(DaemonClient.prototype, "listFeedback").mockImplementation(function (this: DaemonClient, query, signal) {
-      return query?.since ? listFeedback.call(this, query, signal) : stallUntilAborted(signal);
-    });
-    try {
-      const result = await agent.callTool({ name: "wait_for_feedback", arguments: { cursor: first.cursor, timeoutSeconds: 0 } }, undefined, {
-        timeout: 5_000,
-      });
-      expect(result.structuredContent).toMatchObject({
-        outcome: "feedback",
-        items: [{ id: feedback.id }],
-        events: [{ feedbackId: feedback.id, kind: "created" }],
-        cursor: expect.any(String) as string,
-        unacknowledged: null,
-      });
-    } finally {
-      listings.mockRestore();
-    }
   });
 
   it("leaves a user reply pending when its wait is cancelled after delivery is recorded", async () => {
@@ -208,9 +218,10 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
     const first = await ok<{ cursor: string }>(agent, "list_feedback");
     const thread = await userReply(daemon, feedback.id, "This reply still needs an answer");
     const key = replyEventKey(thread.replies[0]!.id);
-    const listFeedback = DaemonClient.prototype.listFeedback;
-    const listings = vi.spyOn(DaemonClient.prototype, "listFeedback").mockImplementation(function (this: DaemonClient, query, signal) {
-      return query?.since ? listFeedback.call(this, query, signal) : stallUntilAborted(signal);
+    const markDelivered = DaemonClient.prototype.markDelivered;
+    const marks = vi.spyOn(DaemonClient.prototype, "markDelivered").mockImplementation(async function (this: DaemonClient, events, to, signal) {
+      await markDelivered.call(this, events, to, signal);
+      return stallUntilAborted(signal);
     });
     const controller = new AbortController();
     try {
@@ -224,14 +235,14 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
       await rejected;
     } finally {
       controller.abort();
-      listings.mockRestore();
+      marks.mockRestore();
     }
     await ok(agent, "acknowledge_feedback", { feedbackId: feedback.id });
     expect(await ok(agent, "list_unacknowledged_feedback"))
       .toMatchObject({ items: [{ id: feedback.id, pendingKeys: [key] }] });
   });
 
-  it("sends progress while reading the backlog after the event wait has timed out", async () => {
+  it("sends progress while reading the event and count snapshot", async () => {
     const daemon = await project.startDaemon();
     await comment(daemon);
     const mcp = createIterbarMcpServer({ projectRoot: project.root, heartbeatMs: 25, onError: (error) => project.unexpected.push(error) });

@@ -236,7 +236,8 @@ Result:
 - `events`: every pick, oldest first (by when it was made, then id), each with `feedbackId`, `source`
   (`choose_variant` or `comment`), `variant`, `pageUrl`, `status`, `createdAt`, `state`, `marker` (the agent's newest
   record: `rendering`, `applied`, `not-applying`, `asking`, `put-back`, `cleaned-up` or `null`) and
-  `userReplyPending` (a user reply no `Read up to reply` line covers). `state` is `eligible` (open or working), `waiting` (needs-info), `applied` (done, resolved or
+  `userReplyPending` (a user reply no `Read up to reply` line covers). `state` is `eligible` (working or open with
+  a pending event), `acknowledged` (open with no pending events), `waiting` (needs-info), `applied` (done, resolved or
   archived, with a counted `Applied` line as the agent's newest decision), `closed` (done or resolved without being applied:
   declined, decided by a later pick, or marked done by the user), `withdrawn` (archived before it was applied) or
   `replaced` (an earlier copy in the same batch place, with `replacedBy`).
@@ -250,8 +251,8 @@ Result:
 - `unrecorded`: picks, newest first, whose newest `Rendering` line has no counted `Applied` line and no `Put back`
   line after it, whatever their status.
 - `unread`: comments on the pages to read first: open or working ones in neither `commentPicks` nor `readComments`,
-  and ones of any status (not picks, and not recorded for another slot) whose newest reply is the user's, read before
-  or not.
+  and comments whose newest reply is the user's. This excludes picks, comments recorded for another slot, and open
+  comments with no pending events.
 - `action`: `read` (read the `unread` comments first), `apply`, `review` (read `next`'s user reply first), `clarify`
   (change no code), `close` (only `superseded` is left) or `none`.
 

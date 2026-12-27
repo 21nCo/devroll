@@ -50,7 +50,10 @@ export type ChangedFeedback = Feedback & { readonly deliveryNotKept?: true };
 /** How long one daemon request may take before the daemon counts as unavailable. */
 export const DAEMON_REQUEST_TIMEOUT_MS = 30_000;
 
-/** The explicit acknowledgement tools need both the delivery routes and status changes that preserve pending keys. */
+/**
+ * Gate the explicit tools on daemon capabilities. Published 0.7.0 has the delivery routes but lacks keepDelivery;
+ * builds that advertise both can safely store acknowledgements even if their own MCP server lacks these tools.
+ */
 export const DELIVERY_STATE_FEATURES = ["delivery", "keepDelivery"] as const;
 
 /** Connection failures that mean nothing (or nothing that answers) listens at the address in `daemon.json`. */

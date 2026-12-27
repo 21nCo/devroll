@@ -24,7 +24,7 @@ import { cursorProvenBy, decodeCursor, encodeCursor, observe, type FeedbackEvent
 import { DAEMON_REQUEST_TIMEOUT_MS, DELIVERY_STATE_FEATURES, type DaemonClient } from "./daemon-client.js";
 import { DeliveryMarks } from "./delivery.js";
 import { IterbarToolError } from "./errors.js";
-import { DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS, MIN_WAIT_REQUEST_MS, waitForFeedback } from "./wait.js";
+import { countUnacknowledged, DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS, MIN_WAIT_REQUEST_MS, waitForFeedback } from "./wait.js";
 import { reconcileSlot } from "./winner-picks.js";
 
 /**
@@ -91,11 +91,6 @@ function describeEvents(events: readonly FeedbackEvent[]) {
     at: new Date(event.at).toISOString(),
     ...(event.replyId ? { replyId: event.replyId } : {}),
   }));
-}
-
-/** Counts pending events across the entire unfiltered listing, even when the cursor is past them. */
-function countUnacknowledged(items: readonly Feedback[]): number {
-  return items.reduce((count, item) => count + pendingEventKeys(item).length, 0);
 }
 
 /**
@@ -431,7 +426,8 @@ export function registerTools(context: ToolContext): void {
       "the line \"Read up to reply `<replyId>`.\": a user reply no such line covers is unread whoever wrote last, sends " +
       "the pick to review, and makes a later Applied line not count. A pick is applied once a counted Applied line " +
       "follows its done; otherwise done or resolved means closed without being applied, archived means withdrawn, " +
-      "needs-info means waiting for the user, and open or working means eligible. next is the newest eligible or " +
+      "needs-info means waiting for the user, working means eligible, and open means eligible while it has a pending " +
+      "event. An acknowledged open pick stays in the history. next is the newest eligible or " +
       "waiting pick after the newest applied one; applied is the variant the newest applied pick (appliedBy) set, and " +
       "cleanup says where its clean-up stands: ask, await the user's answer, answered (delete only on an explicit " +
       "yes, and only while cleanupReply, the newest user reply after the question, is still that yes, appliedBy is unchanged and the action is still none or close), or null. unrecorded lists picks whose render edit was never " +
@@ -545,23 +541,23 @@ export function registerTools(context: ToolContext): void {
           },
         }),
       }, async (result) => {
-        // The cursor listing can omit older threads. Give the optional count one poll allowance after the event wait.
-        const countTime = AbortSignal.any([ended, AbortSignal.timeout(MIN_WAIT_REQUEST_MS)]);
         const finishTime = AbortSignal.timeout(Math.min(Math.max(deadline - Date.now(), MIN_WAIT_REQUEST_MS), DAEMON_REQUEST_TIMEOUT_MS));
-        const [backlog, delivery] = await Promise.all([
-          client.listFeedback({}, countTime).then((items) => ({ unacknowledged: countUnacknowledged(items) }))
-            .catch(() => ({
-              unacknowledged: null,
-              unacknowledgedUnavailable: "The full feedback listing could not be read. Call list_unacknowledged_feedback to check pending work.",
-            })),
-          marks.recordDelivery(result.items, AbortSignal.any([ended, finishTime])),
-        ]);
+        const requests = AbortSignal.any([ended, finishTime]);
+        let unacknowledged = result.unacknowledged ?? null;
+        // A timed-out baseline has no observation to count and hands over no events. Try once for its count alone.
+        if (!result.cursor) {
+          unacknowledged = await client.listFeedback({}, requests).then(countUnacknowledged).catch(() => null);
+        }
+        const delivery = await marks.recordDelivery(result.items, requests);
         ended.throwIfAborted();
         const response = success({
           outcome: result.outcome,
           items: result.items,
           events: describeEvents(result.events),
-          ...backlog,
+          unacknowledged,
+          ...(unacknowledged === null ? {
+            unacknowledgedUnavailable: "The full feedback listing could not be read. Call list_unacknowledged_feedback to check pending work.",
+          } : {}),
           // Missing only when a wait without a cursor timed out before its baseline listings: nothing was handed over.
           ...(result.cursor ? { cursor: encodeCursor(result.cursor) } : {}),
           ...delivery,

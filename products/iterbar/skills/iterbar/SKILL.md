@@ -271,8 +271,9 @@ line. Claiming it `working` needs no line first: an open or working comment is l
 A pick counts as applied only once your `Applied` line follows its `done` with no unread user reply before it: a pick
 the user marks Done in the bar without one is closed, not applied, and archiving an applied pick only puts it away.
 When a session starts, run step 3 for every slot with a pick whose newest such line is `Rendering` or `Applied`,
-whatever its status, so an interrupted edit or clean-up is finished. `needs-info` means waiting for the user; `open` or
-`working`, eligible.
+whatever its status, so an interrupted edit or clean-up is finished. A `working` pick remains eligible, and a
+`needs-info` pick waits for the user. An `open` pick is eligible while it has a pending event. Leave an acknowledged
+open pick alone unless a new user reply makes it pending again.
 
 A slot is the `Variants` element that renders on the item's `pageUrl` under the name `choice.slot`; slot names are
 unique only within a page. Pass `get_slot_picks` the item's `pageUrl`, and also any other URL that you find renders
