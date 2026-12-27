@@ -2,7 +2,7 @@ import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { createContext, Script } from "node:vm";
 
-import type * as TypeScript from "typescript";
+import type TypeScript from "typescript";
 
 import { DevFnConfigError } from "./errors.js";
 import { resolveContainedPath } from "./paths.js";

@@ -277,8 +277,9 @@ export class ProcessSupervisor {
       // The IPC channel gates the command until its identity is recorded.
       stdio: ["ignore", logFd, logFd, "ipc"],
     });
-    let exited = false;
-    child.once("exit", () => { exited = true; });
+    let exitSeen = false;
+    const exited = (): boolean => exitSeen;
+    child.once("exit", () => { exitSeen = true; });
     closeSync(logFd);
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(resolve, 50);
