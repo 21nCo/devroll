@@ -37,10 +37,11 @@ vi.mock("../../src/core/outputs.js", async (importOriginal) => {
     const fail = releases.fail;
     releases.fail = undefined;
     if (fail) throw fail;
-    await actual.releaseEnvironmentOutputs(...args);
+    const warnings = await actual.releaseEnvironmentOutputs(...args);
     const after = releases.after;
     releases.after = undefined;
     await after?.();
+    return warnings;
   }, readClaims: async (...args: Parameters<typeof actual.readClaims>) => {
     // Lets a test publish a sibling right after a task-input revision read the claims, before its walk.
     // Only the test's own checkout consumes it, never a read from an earlier test's lingering work.

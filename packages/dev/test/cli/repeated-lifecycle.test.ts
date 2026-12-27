@@ -30,10 +30,19 @@ async function fixture(config: DevFnConfig, runtime?: string) {
     let output = "";
     const flags = ["--state-dir", selectedStateDir, ...(runtime ? ["--runtime", runtime] : []), ...(json ? ["--json"] : [])];
     const code = await runCli([...args, ...flags], { cwd, stdout: (chunk) => { output += chunk; }, stderr: (chunk) => { output += chunk; } });
-    return { code, result: json ? JSON.parse(output) : undefined };
+    return { code, output, result: json ? JSON.parse(output) : undefined };
   };
   return { cwd, stateDir, manifest, run };
 }
+
+it("says in plain output that down kept a changed runtime.env", async () => {
+  const { run } = await fixture({ version: 1, project: { id: "kept-runtime-env" }, processes: {}, profiles: { default: { processes: [] } } } as DevFnConfig);
+  const [file] = (await run(["up"])).result.environmentOutputs as string[];
+  await writeFile(file, "USER_FILE=keep\n");
+  const down = await run(["down"], false);
+  expect(down).toMatchObject({ code: 0, output: expect.stringContaining("was changed and kept") });
+  expect(down.output).toContain(file);
+}, 30_000);
 
 it.each([undefined, "review"])("keeps one verified invocation and reports lifecycle exit codes for runtime %s", async (runtime) => {
   const base = baseConfig("repeat-lifecycle");

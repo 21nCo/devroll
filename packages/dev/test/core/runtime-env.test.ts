@@ -4,10 +4,12 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 
 import { validateDevFnConfig } from "../../src/config/index.js";
-import { DevFnOrchestrator, readReceipt, writeReceipt } from "../../src/core/index.js";
+import { DevFnOrchestrator, readReceipt, resolveInstanceIdentity, runtimeDirectory, writeReceipt } from "../../src/core/index.js";
+import { claimEnvironmentOutputs } from "../../src/core/outputs.js";
 import { CaddyProxyController } from "../../src/proxy/index.js";
 
-const failures = vi.hoisted(() => ({ unlink: undefined as string | undefined, rename: undefined as string | undefined }));
+const failures = vi.hoisted(() => ({ unlink: undefined as string | undefined, rename: undefined as string | undefined,
+  afterRename: undefined as ((target: Parameters<typeof rename>[1]) => Promise<void>) | undefined }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -18,7 +20,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     },
     rename: async (...args: Parameters<typeof actual.rename>) => {
       if (args[1] === failures.rename) throw Object.assign(new Error("EACCES: claim rename refused"), { code: "EACCES" });
-      return await actual.rename(...args);
+      await actual.rename(...args);
+      await failures.afterRename?.(args[1]);
     },
   };
 });
@@ -37,6 +40,7 @@ async function withFixture(action: (fixture: { root: string; stateDir: string; o
   } finally {
     failures.unlink = undefined;
     failures.rename = undefined;
+    failures.afterRename = undefined;
     await rm(parent, { recursive: true, force: true });
   }
 }
@@ -78,6 +82,110 @@ it("keeps the default file and its claim when teardown degrades before release",
       expect(await readFile(claimPath(root, ready.instanceId))).toEqual(held);
     } finally { remove.mockRestore(); }
     expect(await orchestrator.down(options)).toMatchObject({ state: "stopped", environmentOutputs: [] });
+  });
+}, 30_000);
+
+it.each(["edit", "replacement", "sibling file"] as const)("keeps a changed default runtime.env (%s) and releases the claim", async (change) => {
+  await withFixture(async ({ root, stateDir, orchestrator }) => {
+    const options = { config: configFor(), root, stateDir };
+    const ready = await orchestrator.up(options);
+    const [file] = ready.environmentOutputs;
+    const siblingOptions = { ...options, runtime: "sibling" };
+    const sibling = change === "sibling file" ? await orchestrator.up(siblingOptions) : undefined;
+    if (sibling) await rename(sibling.environmentOutputs[0], file);
+    else if (change === "replacement") {
+      await rename(file, file + ".saved");
+      await writeFile(file, "USER_FILE=keep\n");
+    } else await writeFile(file, (await readFile(file, "utf8")) + "USER_EDIT=keep\n");
+    const changed = await readFile(file);
+
+    expect(await orchestrator.down(options)).toMatchObject({
+      state: "stopped", warnings: [expect.stringContaining("was changed and kept")],
+    });
+    expect(await readFile(file)).toEqual(changed);
+    expect(JSON.parse(await readFile(claimPath(root, ready.instanceId), "utf8"))).not.toHaveProperty("runtimeDirectory");
+    expect(await orchestrator.down(options)).toMatchObject({ state: "stopped", alreadyStopped: true });
+    expect(await readFile(file)).toEqual(changed);
+    if (sibling) expect(await orchestrator.down(siblingOptions)).toMatchObject({ state: "stopped" });
+  });
+}, 30_000);
+
+it.each(["missing", "different", "ambiguous"] as const)("keeps a legacy runtime.env with %s instance identity", async (identity) => {
+  await withFixture(async ({ root, stateDir, orchestrator }) => {
+    const options = { config: configFor(), root, stateDir };
+    const ready = await orchestrator.up(options);
+    const [file] = ready.environmentOutputs;
+    expect(await orchestrator.down(options)).toMatchObject({ state: "stopped" });
+    const stopped = await readReceipt(options.config, root, ready.instanceId);
+    if (!stopped) throw new Error("Missing stopped receipt");
+    const claim = claimPath(root, ready.instanceId);
+    if (identity === "different") {
+      const legacy = JSON.parse(await readFile(claim, "utf8"));
+      await writeFile(claim, JSON.stringify({ ...legacy, written: [] }));
+    } else await rm(claim);
+    const content = identity === "missing" ? "USER_FILE=keep\n" : "DEVFN_INSTANCE_ID=other-instance\n" +
+      (identity === "ambiguous" ? `DEVFN_INSTANCE_ID=${ready.instanceId}\n` : "");
+    await writeFile(file, content);
+    await writeReceipt({ ...stopped, environmentOutputs: [file] });
+
+    expect(await orchestrator.down(options)).toMatchObject({
+      state: "stopped", alreadyStopped: true, warnings: [expect.stringContaining("was changed and kept")],
+    });
+    expect(await readFile(file, "utf8")).toBe(content);
+  });
+}, 30_000);
+
+it.each([
+  { priorReceipt: false, settled: false, command: "down" },
+  { priorReceipt: true, settled: false, command: "down" },
+  { priorReceipt: true, settled: true, command: "down" },
+  { priorReceipt: true, settled: false, command: "up" },
+] as const)("recovers an interrupted default write with $command (prior receipt: $priorReceipt, settled journal: $settled)", async ({ priorReceipt, settled, command }) => {
+  await withFixture(async ({ root, stateDir, orchestrator }) => {
+    const options = { config: configFor(), root, stateDir };
+    const identity = await resolveInstanceIdentity(options.config.project.id, root);
+    if (priorReceipt) {
+      await orchestrator.up(options);
+      expect(await orchestrator.down(options)).toMatchObject({ state: "stopped", environmentOutputs: [] });
+    }
+    const file = path.join(runtimeDirectory(options.config, root, identity.instanceId), "runtime.env");
+    const journal = claimPath(root, identity.instanceId);
+    const claim = await claimEnvironmentOutputs(options.config, root, identity, stateDir);
+    const snapshots: { afterRename?: Buffer } = {};
+    failures.afterRename = async (target) => {
+      if (target === file) snapshots.afterRename = await readFile(journal);
+    };
+    await claim.writeDefault(`DEVFN_INSTANCE_ID=${identity.instanceId}\n`, 0o600);
+    failures.afterRename = undefined;
+    const { afterRename } = snapshots;
+    if (!afterRename) throw new Error("Missing journal at runtime.env rename");
+    expect(JSON.parse(afterRename.toString()).pending).toEqual([expect.objectContaining({ target: file })]);
+    if (!settled) await writeFile(journal, afterRename);
+
+    if (command === "up") {
+      const declared = { ...options, config: configFor("exports/app.env") };
+      expect(await orchestrator.up(declared)).toMatchObject({ state: "ready" });
+      await expect(lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await orchestrator.down(declared)).toMatchObject({ state: "stopped" });
+    } else {
+      expect(await orchestrator.down(options)).toMatchObject({ state: "stopped", alreadyStopped: true });
+      await expect(lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(JSON.parse(await readFile(journal, "utf8"))).not.toHaveProperty("runtimeDirectory");
+    }
+  });
+}, 30_000);
+
+it.each([false, true])("uses the current declaration only for the path it names (same path: %s)", async (samePath) => {
+  await withFixture(async ({ root, stateDir, orchestrator }) => {
+    const options = { config: configFor(), root, stateDir };
+    const ready = await orchestrator.up(options);
+    const [file] = ready.environmentOutputs;
+    const content = await readFile(file);
+    const changed = { ...options, config: configFor(samePath ? path.relative(root, file) : "exports/app.env") };
+
+    expect(await orchestrator.down(changed)).toMatchObject({ state: "stopped", environmentOutputs: samePath ? [file] : [] });
+    if (samePath) expect(await readFile(file)).toEqual(content);
+    else await expect(lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
   });
 }, 30_000);
 

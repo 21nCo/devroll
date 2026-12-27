@@ -280,45 +280,51 @@ async function recordsAnotherInstance(file: string, instanceId: string): Promise
 
 function dotenv(value: string): string { return /^[A-Za-z0-9_./:@-]*$/.test(value) ? value : JSON.stringify(value); }
 
+export async function writeRuntimeEnvFile(target: string, content: string, mode: number): Promise<void> {
+  await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+  const temp = `${target}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temp, content, { encoding: "utf8", mode, flag: "wx" });
+    await chmod(temp, mode);
+    await rename(temp, target);
+  } finally { await unlink(temp).catch(() => undefined); }
+}
+
 /**
  * Write the environment outputs, or runtime.env in the instance's runtime
  * directory when none are declared. `write` writes a declared output (the
- * output claim attributes it); `runtimePath` gives a start's checked path of
- * runtime.env. runtime.env is written as a new file renamed into place, so a
- * link left at its name (to another runtime's file) is replaced, never
- * written through. `written` collects each path as soon as it is written, so
- * a failure partway still records the files that exist.
+ * output claim attributes it); `writeDefault` journals the start's write to
+ * its checked runtime.env path. A rename puts the new file in place of any
+ * link at that name. `written` collects each path as soon as it is written,
+ * so a failure partway still records the files that exist.
  */
 export async function writeEnvironmentOutputs(root: string, runtimeDir: string, outputs: readonly EnvironmentOutput[], environment: Record<string, string>, runtime: string = DEFAULT_RUNTIME,
-  options: { write?: (target: string, content: string, mode: number) => Promise<void>; runtimePath?: RuntimePath; written?: string[] } = {}): Promise<string[]> {
+  options: { write?: (target: string, content: string, mode: number) => Promise<void>; writeDefault?: (content: string, mode: number) => Promise<string>; runtimePath?: RuntimePath; written?: string[] } = {}): Promise<string[]> {
   const effective = outputs.length
     ? await Promise.all(outputs.map(async (output) => ({ output, target: await resolveContainedPath(root, runtimeOutputPath(output.path, runtime), "environmentOutputs.path"), declared: true })))
-    : [{ output: { path: DEFAULT_RUNTIME_ENV, format: "dotenv" as const, mode: 0o600 }, target: options.runtimePath ? await options.runtimePath(DEFAULT_RUNTIME_ENV) : path.join(runtimeDir, DEFAULT_RUNTIME_ENV), declared: false }];
+    : [{ output: { path: DEFAULT_RUNTIME_ENV, format: "dotenv" as const, mode: 0o600 }, target: path.join(runtimeDir, DEFAULT_RUNTIME_ENV), declared: false }];
   const written = options.written ?? [];
   const ordered = Object.entries(environment).sort(([a], [b]) => {
     if (a < b) return -1;
     if (a > b) return 1;
     return 0;
   });
-  for (const { output, target, declared } of effective) {
+  for (const { output, target: outputPath, declared } of effective) {
     const content = output.format === "json"
       ? JSON.stringify(Object.fromEntries(ordered), null, 2) + "\n"
       : ordered.map(([key, value]) => `${key}=${dotenv(value)}`).join("\n") + "\n";
     const mode = output.mode ?? 0o600;
+    if (!declared && options.writeDefault) {
+      written.push(await options.writeDefault(content, mode));
+      continue;
+    }
+    const target = !declared && options.runtimePath ? await options.runtimePath(DEFAULT_RUNTIME_ENV) : outputPath;
     if (declared && options.write) await options.write(target, content, mode);
     else if (declared) {
       await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
       await writeFile(target, content, { encoding: "utf8", mode });
       await chmod(target, mode);
-    } else {
-      await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-      const temp = `${target}.${randomUUID()}.tmp`;
-      try {
-        await writeFile(temp, content, { encoding: "utf8", mode, flag: "wx" });
-        await chmod(temp, mode);
-        await rename(temp, target);
-      } finally { await unlink(temp).catch(() => undefined); }
-    }
+    } else await writeRuntimeEnvFile(target, content, mode);
     written.push(target);
   }
   return written;

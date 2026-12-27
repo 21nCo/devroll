@@ -11,4 +11,6 @@ Interrupting a start: SIGINT, SIGTERM or SIGHUP received by `up` or `restart` at
 
 Several named runtimes of one checkout can run side by side: `--runtime <name>` selects one, `npx devroll dev runtimes` lists them, and each has its own receipt, lock, logs, leases, routes and Compose project, so stopping, restarting or reconfiguring one never touches another. Without `--runtime`, commands act on the default runtime exactly as before. The [configuration reference](/docs/reference/configuration#named-runtimes) describes what a named runtime refuses to share.
 
+On a clean stop, `down` removes the instance's default `runtime.env` if its contents match the recorded digest. If the contents differ, `down` keeps the file, releases the claim, and includes a warning in its JSON result. For older receipts without a digest, the file must identify the same instance. Configured environment outputs are kept.
+
 Ordinary `down` does not delete persistent Docker volumes. It is also not a general reset command. Explicit configured environment outputs may have overwritten files that existed before adoption; inspect them before manual cleanup. The [core package](/docs/reference/core), [process supervisor](/docs/reference/processes), and [migration guide](/docs/reference/migration) describe lifecycle boundaries.

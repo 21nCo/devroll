@@ -107,7 +107,7 @@ export interface LifecycleReceipt {
   error?: { code: string; message: string };
 }
 
-export type DownResult = LifecycleReceipt | {
+export type DownResult = (LifecycleReceipt | {
   state: "stopped";
   alreadyStopped: true;
   runtime: string;
@@ -117,7 +117,7 @@ export type DownResult = LifecycleReceipt | {
   state: "degraded";
   runtime: string;
   cleanup: CleanupResult;
-};
+}) & { warnings?: string[] };
 
 export type UpResult = LifecycleReceipt & { alreadyRunning?: true };
 

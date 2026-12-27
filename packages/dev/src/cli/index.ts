@@ -1086,7 +1086,7 @@ function renderResult(args: ParsedArgs, result: unknown, output: ReturnType<type
     for (const diagnostic of (result as { diagnostics: Array<{ severity: string; code: string; message: string }> }).diagnostics) output[diagnostic.severity === "error" ? "error" : diagnostic.severity === "warning" ? "warn" : "info"](`${diagnostic.code}: ${diagnostic.message}`);
     return;
   }
-  const lifecycle = safe as { state?: string; alreadyRunning?: boolean; alreadyStopped?: boolean; runtime?: string; otherRuntimes?: string[];
+  const lifecycle = safe as { state?: string; alreadyRunning?: boolean; alreadyStopped?: boolean; runtime?: string; otherRuntimes?: string[]; warnings?: string[];
     cleanup?: { errors?: string[]; publicOutstanding?: string[] } };
   const product = options.legacyHelp ? "DevFn" : "Devroll";
   if (lifecycle.alreadyRunning) output.success(`The selected ${product} runtime is already running.`, safe);
@@ -1099,6 +1099,7 @@ function renderResult(args: ParsedArgs, result: unknown, output: ReturnType<type
     if (lifecycle.cleanup?.publicOutstanding?.length) output.warn(`Public routes awaiting withdrawal: ${lifecycle.cleanup.publicOutstanding.join(", ")}.`);
   }
   else output.success(`${args.command} completed.`, safe);
+  if (args.command === "down") for (const warning of lifecycle.warnings ?? []) output.warn(warning);
 }
 
 function resultExitCode(command: string, result: { ok?: boolean; state?: string }): number {

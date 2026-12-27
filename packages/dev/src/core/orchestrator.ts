@@ -1259,6 +1259,11 @@ export class DevFnOrchestrator {
       const stateDir = await realpath(requestedStateDir).catch(() => path.resolve(requestedStateDir));
       if (receipt && receipt.state !== "stopped") assertReceiptStateDir(receipt, stateDir);
       await endAbandonedClaims(stateDir, options.root, identity, receipt, this.tunnelOverrides);
+      if (!liveReceipt(receipt)) {
+        await releaseEnvironmentOutputs(options.root, identity.instanceId, {
+          config: options.config, runtime: runtimeOf(identity), alreadyStopped: true, interruptedStart: true,
+        });
+      }
       if (!options.replace && receipt && receipt.state !== "stopped" && !rolledBack(receipt)) {
         const reused = await this.reuseExisting(options, plan, identity, receipt, stateDir);
         checkpoint("DevFn startup was cancelled during verification; nothing was started.");
@@ -1567,7 +1572,7 @@ export class DevFnOrchestrator {
         // runtime directory the claim bound (claim.runtimePath).
         await claim.assertRuntimeDirectory();
         await writeEnvironmentOutputs(options.root, runtimeDir, options.config.environmentOutputs ?? [], environment, runtimeOf(identity),
-          { write: claim.write, runtimePath: claim.runtimePath, written: receipt.environmentOutputs });
+          { write: claim.write, writeDefault: claim.writeDefault, written: receipt.environmentOutputs });
         await save();
         // From here this receipt holds the output claim until down.
         await claim.commit();
@@ -1867,8 +1872,11 @@ export class DevFnOrchestrator {
         const cleanup = await endAbandonedClaims(requestedStateDir, options.root, identity, receipt, this.tunnelOverrides, true);
         if (cleanup) return { state: "degraded", runtime: runtimeOf(identity), cleanup };
         const outputs = receipt?.environmentOutputs;
+        let warnings: string[];
         try {
-          await releaseEnvironmentOutputs(options.root, identity.instanceId, receipt ? { config: options.config, receipt, alreadyStopped: true } : undefined);
+          warnings = await releaseEnvironmentOutputs(options.root, identity.instanceId, {
+            config: options.config, runtime: runtimeOf(identity), ...(receipt ? { receipt } : {}), alreadyStopped: true,
+          });
         } catch (error) {
           const failed: CleanupResult = { stoppedProcesses: [], stoppedServices: [], ...receipt?.cleanup,
             removedProxy: true, releasedPorts: true, errors: [outputReleaseError(identity, error, true)] };
@@ -1881,11 +1889,11 @@ export class DevFnOrchestrator {
         }
         if (receipt && (retryRelease || receipt.environmentOutputs !== outputs)) {
           await writeReceipt(receipt, { runtimeCopy: false });
-          if (retryRelease) return receipt;
+          if (retryRelease) return warnings.length ? { ...receipt, warnings } : receipt;
         }
         const otherRuntimes = (await listRuntimeReceipts(options.config, options.root))
           .filter((item) => item.instanceId !== identity.instanceId && item.state !== "stopped").map((item) => item.runtime);
-        return { state: "stopped", alreadyStopped: true, runtime: runtimeOf(identity), ...(otherRuntimes.length ? { otherRuntimes } : {}) };
+        return { state: "stopped", alreadyStopped: true, runtime: runtimeOf(identity), ...(warnings.length ? { warnings } : {}), ...(otherRuntimes.length ? { otherRuntimes } : {}) };
       }
       assertReceiptStateDir(receipt, await realpath(requestedStateDir).catch(() => path.resolve(requestedStateDir)));
       await makeStateDirectory(options.config, options.root, identity, requestedStateDir);
@@ -1909,7 +1917,7 @@ export class DevFnOrchestrator {
     });
   }
 
-  private async downLocked(options: { root: string; config: DevFnConfig }, stateDir: string, identity: InstanceIdentity, receipt: LifecycleReceipt): Promise<LifecycleReceipt> {
+  private async downLocked(options: { root: string; config: DevFnConfig }, stateDir: string, identity: InstanceIdentity, receipt: LifecycleReceipt): Promise<DownResult> {
     const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
     // Siblings honour a stopping claim only while it is refreshed; an
     // interrupted down expires and the next lifecycle command completes it.
@@ -1932,9 +1940,10 @@ export class DevFnOrchestrator {
     // A stopped runtime no longer holds its environment-output files or its runtime directory. Its last write there, the receipt copy, lands while the claim still holds the directory;
     // the claim is released before the stable receipt says stopped, so a failed release, or a down that dies before that write, leaves a live receipt that a retried down releases.
     const writeRuntimeCopy = receipt.state === "degraded";
+    let warnings: string[] = [];
     if (receipt.state === "stopped") {
       try {
-        await releaseEnvironmentOutputs(options.root, identity.instanceId, { config: options.config, receipt });
+        warnings = await releaseEnvironmentOutputs(options.root, identity.instanceId, { config: options.config, runtime: runtimeOf(identity), receipt });
       } catch (error) {
         cleanup.errors.push(outputReleaseError(identity, error));
         receipt.state = "degraded";
@@ -1950,7 +1959,7 @@ export class DevFnOrchestrator {
       return [{ name: managed.name, orphan }];
     }))).flat();
     if (orphans.length) receipt.cleanup = { ...cleanup, errors, orphans };
-    return receipt;
+    return warnings.length ? { ...receipt, warnings } : receipt;
   }
 
   public async status(options: { config: DevFnConfig; root: string; runtime?: string; stateDir?: string; probeRoutes?: boolean }): Promise<Record<string, unknown>> {
