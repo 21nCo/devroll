@@ -3,14 +3,6 @@
   font-family: var(--vscode-font-family);
   color: var(--vscode-foreground);
   background: var(--vscode-sideBar-background);
-  /* The UiFn tokens the screenshots use. No UiFn theme is loaded here, because the editor's theme gives the colors. */
-  --uifn-space-1: 4px;
-  --uifn-space-2: 8px;
-  --uifn-radius-sm: 4px;
-  --uifn-radius-full: 9999px;
-  --uifn-border-width-default: 1px;
-  --uifn-border-width-strong: 2px;
-  --uifn-typography-size-sm: 13px;
 }
 
 * { box-sizing: border-box; }

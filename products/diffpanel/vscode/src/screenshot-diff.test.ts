@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -87,13 +88,13 @@ describe("an image that changed after its path was checked", () => {
 
   beforeEach(() => {
     folder = mkdtempSync(join(home, "library-"));
-    path = join(folder, "ab", "image.png");
+    path = join(folder, "ab", `${createHash("sha256").update(image).digest("hex")}.png`);
     mkdirSync(dirname(path));
     writeFileSync(path, image);
     expect(compareFiles(path, path).changedPixels).toBe(0);
   });
 
-  it("is not read through a link in its place", () => {
+  it.skipIf(process.platform === "win32")("is not read through a link in its place", () => {
     renameSync(path, join(home, "outside.png"));
     symlinkSync(join(home, "outside.png"), path);
     expect(() => compareFiles(path, path)).toThrow("no longer the image file");

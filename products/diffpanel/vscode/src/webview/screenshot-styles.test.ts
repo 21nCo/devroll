@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { getTheme, listFirstPartyThemes, themeToVars } from "@uifn/theme";
 import { describe, expect, it } from "vitest";
 
 const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
@@ -7,16 +8,8 @@ const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]
   declarations: body!.split(";").map((line) => line.trim()).filter(Boolean),
 }));
 const screenshotRules = rules.filter(({ selector }) => /\.(screenshots|shot-)/.test(selector));
-/** The values UiFn gives these tokens at the browser's own text size. */
-const TOKENS = {
-  "--uifn-space-1": "4px",
-  "--uifn-space-2": "8px",
-  "--uifn-radius-sm": "4px",
-  "--uifn-radius-full": "9999px",
-  "--uifn-border-width-default": "1px",
-  "--uifn-border-width-strong": "2px",
-  "--uifn-typography-size-sm": "13px",
-};
+// A build script without types, so it is loaded by its address.
+const { withUifnTokens } = await import(new URL("../../scripts/uifn-tokens.mjs", import.meta.url).href) as { withUifnTokens: (css: string) => string };
 
 describe("screenshot styles", () => {
   it("use the UiFn token wherever one has the value", () => {
@@ -36,10 +29,20 @@ describe("screenshot styles", () => {
     expect(rules.find(({ selector }) => selector === ".shot-heading strong")?.declarations).toContain("font-size: var(--uifn-typography-size-sm)");
   });
 
-  it("have every token they use, since no UiFn theme is loaded in the editor", () => {
-    const root = rules.find(({ selector }) => selector === ":root")!.declarations;
-    expect(root).toEqual(expect.arrayContaining(Object.entries(TOKENS).map(([name, value]) => `${name}: ${value}`)));
-    const used = new Set([...css.matchAll(/var\((--uifn-[\w-]+)/g)].map(([, name]) => name));
-    expect([...used].sort()).toEqual(Object.keys(TOKENS).sort());
+  it("get the value of every token they use from UiFn, and none of its colors", () => {
+    const used = [...new Set([...css.matchAll(/var\((--uifn-[\w-]+)/g)].map(([, name]) => name!))];
+    expect(used).toEqual(expect.arrayContaining(["--uifn-space-1", "--uifn-radius-sm", "--uifn-border-width-default", "--uifn-typography-size-sm"]));
+    expect(css).not.toMatch(/--uifn-[\w-]+\s*:/);
+    const added = withUifnTokens(css).slice(0, -css.length);
+    const declared = Object.fromEntries([...added.matchAll(/(--[\w-]+): (.+);/g)].map(([, name, value]) => [name, value]));
+    for (const theme of listFirstPartyThemes()) {
+      const values: Record<string, string> = themeToVars(getTheme(theme));
+      expect(declared).toEqual(Object.fromEntries(used.map((name) => [name, values[name]])));
+    }
+    expect(Object.keys(declared).filter((name) => name.includes("color"))).toEqual([]);
+  });
+
+  it("fail the build for a token UiFn does not have", () => {
+    expect(() => withUifnTokens("p { gap: var(--uifn-space-made-up); }")).toThrow("UiFn has no token --uifn-space-made-up");
   });
 });

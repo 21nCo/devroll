@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
+import { uifnTokens } from "./scripts/uifn-tokens.mjs";
 
 const watch = process.argv.includes("--watch");
 const shared = {
@@ -43,6 +44,7 @@ const webview = {
   format: "iife",
   platform: "browser",
   target: "es2022",
+  plugins: [uifnTokens],
 };
 
 const diagramEditor = { ...webview, entryPoints: ["src/webview/diagram-editor.tsx"], outfile: "dist/diagram-editor.js" };
