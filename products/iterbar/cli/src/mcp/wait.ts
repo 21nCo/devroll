@@ -2,6 +2,7 @@ import { daemonEventSchema, pendingEventKeys, safeParseMessage, type Feedback } 
 import type WebSocket from "ws";
 import {
   baselineCursor,
+  cursorSince,
   encodeCursor,
   observe,
   type FeedbackCursor,
@@ -225,7 +226,7 @@ class FeedbackWait {
     return this.recheck();
   }
 
-  /** Observes events and the project backlog from the same listing. */
+  /** Observes new events. Only a full listing can also supply the project-wide count. */
   private async check(from: FeedbackCursor): Promise<WaitResult | null> {
     this.unacknowledged = undefined;
     const checked = await checkFrom(this.client, from, this.requests, this.signal);
@@ -249,7 +250,7 @@ function startHeartbeat(options: WaitOptions, started: number): ReturnType<typeo
 }
 
 /**
- * Lists all feedback under the wait deadline so the event scan also supplies the project-wide count. A listing
+ * Lists what can be new after `from`, bounded by `requests` (cancellation and the deadline). A listing
  * that needs compacting found new events (an issued cursor is small, and only new events grow it), so the wait is about
  * to return them. The extra listings that compact the cursor obey the deadline too: one that it cuts short ends the
  * compaction, and {@link observe} then forgets the keys the cursor cannot hold, so the events found so far are
@@ -261,7 +262,7 @@ async function checkFrom(
   from: FeedbackCursor,
   requests: AbortSignal,
   signal: AbortSignal,
-): Promise<{ result: WaitResult | null; cursor: FeedbackCursor; unacknowledged: number }> {
+): Promise<{ result: WaitResult | null; cursor: FeedbackCursor; unacknowledged?: number }> {
   const list = (since: string | undefined) => client.listFeedback(since === undefined ? {} : { since }, requests);
   const relist = async (since: string | undefined): Promise<Feedback[] | undefined> => {
     try {
@@ -272,13 +273,14 @@ async function checkFrom(
       return undefined;
     }
   };
-  const { events, cursor, items } = await observe(from, await list(undefined), relist);
-  const unacknowledged = countUnacknowledged(items);
-  if (!events.length) return { result: null, cursor, unacknowledged };
+  const since = cursorSince(from);
+  const { events, cursor, items } = await observe(from, await list(since), relist);
+  const count = since === undefined ? { unacknowledged: countUnacknowledged(items) } : {};
+  if (!events.length) return { result: null, cursor, ...count };
   const ids = new Set(events.map((event) => event.feedbackId));
   return {
-    result: { outcome: "feedback", items: items.filter((item) => ids.has(item.id)), events, cursor, unacknowledged },
-    cursor, unacknowledged,
+    result: { outcome: "feedback", items: items.filter((item) => ids.has(item.id)), events, cursor, ...count },
+    cursor, ...count,
   };
 }
 

@@ -543,12 +543,12 @@ export function registerTools(context: ToolContext): void {
       }, async (result) => {
         const finishTime = AbortSignal.timeout(Math.min(Math.max(deadline - Date.now(), MIN_WAIT_REQUEST_MS), DAEMON_REQUEST_TIMEOUT_MS));
         const requests = AbortSignal.any([ended, finishTime]);
-        let unacknowledged = result.unacknowledged ?? null;
-        // A timed-out baseline has no observation to count and hands over no events. Try once for its count alone.
-        if (!result.cursor) {
-          unacknowledged = await client.listFeedback({}, requests).then(countUnacknowledged).catch(() => null);
-        }
-        const delivery = await marks.recordDelivery(result.items, requests);
+        // The event scan and cursor are already complete. If the scan was filtered, count separately within the
+        // response budget. A slow count cannot discard that result or consume the time allowed for delivery marks.
+        const [unacknowledged, delivery] = await Promise.all([
+          result.unacknowledged ?? client.listFeedback({}, requests).then(countUnacknowledged).catch(() => null),
+          marks.recordDelivery(result.items, requests),
+        ]);
         ended.throwIfAborted();
         const response = success({
           outcome: result.outcome,

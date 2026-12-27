@@ -1,4 +1,4 @@
-import { pendingEventKeys, type Feedback, type FeedbackStatus } from "@iterbar/core";
+import { pendingEventKeys, replyEventKey, type Feedback, type FeedbackStatus } from "@iterbar/core";
 
 /**
  * Where a pick stands in its slot's history:
@@ -59,8 +59,7 @@ export interface PickEvent {
   /** The agent's newest record on the pick, or null. */
   readonly marker: MarkerKind | null;
   /**
-   * The thread has a user reply that no agent reply has read: one named in a "Read up to reply" line, or one before
-   * it. Who wrote last does not count, so the agent's own reply never hides a user's decline.
+   * The thread has a user reply without a stored acknowledgement or a covering "Read up to reply" line.
    */
   readonly userReplyPending: boolean;
   /** For a `replaced` pick, the copy that replaced it. */
@@ -313,7 +312,8 @@ export function reconcileSlot(
       createdAt: madeBy?.createdAt ?? item.createdAt,
       state: replaced ? "replaced" : state,
       marker: markers.at(-1)?.kind ?? null,
-      userReplyPending: thread.unreadReplies.length > 0,
+      userReplyPending: thread.unreadReplies.some((at) =>
+        item.delivery?.[replyEventKey(item.replies[at]!.id)]?.acknowledgedAt === undefined),
       ...(replaced ? { replacedBy: newest } : {}),
     });
   }

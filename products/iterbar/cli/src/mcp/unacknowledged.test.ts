@@ -169,7 +169,33 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
     });
   });
 
-  it.each(["feedback", "timeout"] as const)("counts the project in the same listing that completes a %s wait", async (outcome) => {
+  it.each(["needs-info", "working"] as const)("does not reprocess an acknowledged reply on a %s pick", async (status) => {
+    const daemon = await project.startDaemon();
+    const draft = chooseVariantDraft;
+    if (draft.kind !== "choose_variant") throw new Error("Expected a winner-pick draft");
+    const pick = await sendFeedback(daemon, draft);
+    const agent = await project.connectAgent();
+    await ok(agent, "set_status", { feedbackId: pick.id, status });
+    await userReply(daemon, pick.id, "For context, the same preference applies on mobile.");
+
+    const other = await project.connectAgent({ name: "other-test-agent", version: "1.0.0" });
+    const input = { slot: draft.choice.slot, pageUrls: [pick.pageUrl] };
+    expect(await ok(other, "get_slot_picks", input)).toMatchObject({
+      action: "review", next: { feedbackId: pick.id, userReplyPending: true },
+    });
+    await ok(agent, "list_unacknowledged_feedback");
+    await ok(agent, "acknowledge_feedback", { feedbackId: pick.id });
+    expect(await ok(other, "get_slot_picks", input)).toMatchObject({
+      action: status === "needs-info" ? "clarify" : "apply",
+      next: { feedbackId: pick.id, userReplyPending: false },
+    });
+    await userReply(daemon, pick.id, "Actually, please use the other variant.");
+    expect(await ok(other, "get_slot_picks", input)).toMatchObject({
+      action: "review", next: { feedbackId: pick.id, userReplyPending: true },
+    });
+  });
+
+  it.each(["feedback", "timeout"] as const)("counts the entire project after a filtered %s wait", async (outcome) => {
     const daemon = await project.startDaemon();
     await comment(daemon);
     const agent = await project.connectAgent();
@@ -185,31 +211,39 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
         cursor: expect.any(String) as string,
         unacknowledged: later ? 2 : 1,
       });
-      expect(listings).toHaveBeenCalledTimes(1);
-      expect(listings.mock.calls[0]?.[0]).toEqual({});
+      expect(listings).toHaveBeenCalledTimes(2);
+      expect(listings.mock.calls[0]?.[0]).toEqual({ since: expect.any(String) as string });
+      expect(listings.mock.calls[1]?.[0]).toEqual({});
     } finally {
       listings.mockRestore();
     }
   });
 
-  it("returns the input cursor and an unknown count when the wait's listing stalls", async () => {
+  it("returns new feedback and advances the cursor when only the full listing stalls", async () => {
     const daemon = await project.startDaemon();
     await comment(daemon);
     const agent = await project.connectAgent();
     const { cursor } = await ok<{ cursor: string }>(agent, "list_feedback");
     const feedback = await comment(daemon);
-    const listings = vi.spyOn(DaemonClient.prototype, "listFeedback").mockImplementation((_query, signal) => stallUntilAborted(signal));
+    const listFeedback = DaemonClient.prototype.listFeedback;
+    const listings = vi.spyOn(DaemonClient.prototype, "listFeedback").mockImplementation(function (this: DaemonClient, query, signal) {
+      return query?.since ? listFeedback.call(this, query, signal) : stallUntilAborted(signal);
+    });
+    let nextCursor: string;
     try {
-      expect(await ok(agent, "wait_for_feedback", { cursor, timeoutSeconds: 0 })).toMatchObject({
-        outcome: "timeout", items: [], events: [], cursor, unacknowledged: null,
+      const result = await ok<{ cursor: string }>(agent, "wait_for_feedback", { cursor, timeoutSeconds: 0 });
+      expect(result).toMatchObject({
+        outcome: "feedback", items: [{ id: feedback.id }], events: [{ feedbackId: feedback.id, kind: "created" }],
+        unacknowledged: null,
         unacknowledgedUnavailable: expect.stringContaining("list_unacknowledged_feedback") as string,
       });
-      expect(listings).toHaveBeenCalledTimes(1);
+      expect(result.cursor).not.toBe(cursor);
+      nextCursor = result.cursor;
     } finally {
       listings.mockRestore();
     }
-    expect(await ok(agent, "wait_for_feedback", { cursor, timeoutSeconds: 0 })).toMatchObject({
-      outcome: "feedback", items: [{ id: feedback.id }], unacknowledged: 2,
+    expect(await ok(agent, "wait_for_feedback", { cursor: nextCursor, timeoutSeconds: 0 })).toMatchObject({
+      outcome: "timeout", items: [], events: [], unacknowledged: 2,
     });
   });
 
@@ -244,7 +278,7 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
       .toMatchObject({ items: [{ id: feedback.id, pendingKeys: [key] }] });
   });
 
-  it("sends progress while reading the event and count snapshot", async () => {
+  it("sends progress while reading the separate project-wide count", async () => {
     const daemon = await project.startDaemon();
     await comment(daemon);
     const mcp = createIterbarMcpServer({ projectRoot: project.root, heartbeatMs: 25, onError: (error) => project.unexpected.push(error) });

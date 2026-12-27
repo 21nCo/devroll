@@ -236,7 +236,8 @@ Result:
 - `events`: every pick, oldest first (by when it was made, then id), each with `feedbackId`, `source`
   (`choose_variant` or `comment`), `variant`, `pageUrl`, `status`, `createdAt`, `state`, `marker` (the agent's newest
   record: `rendering`, `applied`, `not-applying`, `asking`, `put-back`, `cleaned-up` or `null`) and
-  `userReplyPending` (a user reply no `Read up to reply` line covers). `state` is `eligible` (working or open with
+  `userReplyPending` (a user reply with neither a stored acknowledgement nor a covering `Read up to reply` line).
+  `state` is `eligible` (working or open with
   a pending event), `acknowledged` (open with no pending events), `waiting` (needs-info), `applied` (done, resolved or
   archived, with a counted `Applied` line as the agent's newest decision), `closed` (done or resolved without being applied:
   declined, decided by a later pick, or marked done by the user), `withdrawn` (archived before it was applied) or
@@ -295,9 +296,10 @@ working, even when your own reply now comes after it.
 The event wait ends at its timeout however much else changes meanwhile: every event request it makes, including both
 baseline listings and the extra listings after a burst, is cut short at the timeout. The returned cursor stays at the
 last listing that finished, so nothing a cut-short listing would have found counts as seen: a later call returns it.
-A `timeoutSeconds` of 0 checks once. After waiting for events, the tool reads the project-wide count with
-the normal daemon request timeout (30 seconds). If the count fails, the wait still returns its items, events
-and cursor. Continue with that cursor and call `list_unacknowledged_feedback` to check for pending work.
+A `timeoutSeconds` of 0 checks once. The wait uses a full event listing for the project-wide count when one is
+available. Otherwise it tries a separate count, with at least one second and at most the normal daemon request
+timeout (30 seconds) from the remaining budget. If the count fails, the wait still returns its items, events and
+cursor. Continue with that cursor and call `list_unacknowledged_feedback` to check for pending work.
 
 Result: `{ outcome, items, events, cursor, unacknowledged }`:
 
