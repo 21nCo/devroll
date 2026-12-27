@@ -220,7 +220,7 @@ describe.sequential('mcp server', () => {
       const sessionStart = await client!.request('tools/call', {
         name: 'probefn_session_start',
         arguments: {
-          configPath: 'test/fixtures/vite-console-error/probefn.config.ts',
+          configPath: 'test/fixtures/vite-console-error/devroll.probe.config.ts',
           mode: 'mixed',
           browser: 'chromium',
           sessionId: 'sess_console_error_flow',

@@ -1,11 +1,13 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { BrowserEngine, DeterministicSettings, SessionMode } from '../contracts/config.js';
 import { createProbefnError } from '../contracts/errors.js';
 import { persistedMacosTarget, type PersistedMacosTarget } from '../contracts/flow.js';
+import { SCHEMA_VERSION, type RunManifest } from '../contracts/manifests.js';
 import type { ReportJsonDocument } from '../session-reporter/index.js';
 import { ArtifactStore, assertArtifactIdentifier } from '../storage/index.js';
+import { openContainedFile } from '../storage/contained-read.js';
 
 import { ReportService } from './report-service.js';
 import { createSessionState, type SessionArtifactsState, type SessionLifecycleStatus, type SessionState } from './session-state.js';
@@ -100,6 +102,39 @@ export class SessionManager {
         cause: error,
       });
     }
+  }
+
+  /** Read the manifest for an owned stop without trusting persisted path overrides. */
+  public async readStopManifest(sessionId: string, session: SessionState): Promise<RunManifest> {
+    const mismatch = () => createProbefnError({
+      code: 'E_STORAGE_WRITE_FAILED',
+      message: 'Stored session and run manifest do not identify the owned run.',
+      retryable: false,
+      details: { sessionId },
+    });
+    const { runRoot, sessionManifestPath } = this.artifactStore.getRunPaths(session.runId);
+    if (session.sessionId !== sessionId || session.schemaVersion !== SCHEMA_VERSION
+      || session.artifactRoot !== runRoot || session.artifacts?.manifestPath !== sessionManifestPath
+      || typeof session.startedAt !== 'string' || !session.startedAt
+      || !['starting', 'running', 'completed', 'failed'].includes(session.status)) throw mismatch();
+
+    const root = await realpath(this.repoRoot);
+    const readRecord = async <T>(relativePath: string): Promise<T> => {
+      const file = await openContainedFile(root, path.resolve(root, relativePath));
+      try { return JSON.parse(await file.readFile('utf8')) as T; }
+      finally { await file.close(); }
+    };
+    const current = await readRecord<SessionState>(this.getStatePath(sessionId));
+    if (!current || current.schemaVersion !== SCHEMA_VERSION || current.sessionId !== sessionId
+      || current.runId !== session.runId || current.artifactRoot !== runRoot
+      || current.artifacts?.manifestPath !== sessionManifestPath
+      || current.startedAt !== session.startedAt || current.status !== session.status) throw mismatch();
+
+    const manifest = await readRecord<RunManifest>(sessionManifestPath);
+    if (!manifest || manifest.schemaVersion !== SCHEMA_VERSION || manifest.sessionId !== sessionId
+      || manifest.runId !== session.runId || manifest.artifactRoot !== runRoot || manifest.startedAt !== session.startedAt
+      || !['running', 'completed', 'failed'].includes(manifest.status)) throw mismatch();
+    return manifest;
   }
 
   public async markRunning(

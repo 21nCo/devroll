@@ -477,7 +477,7 @@ async function main(): Promise<void> {
   const devServer = config.devServers.web ?? Object.values(config.devServers)[0];
 
   if (!devServer) {
-    throw new Error('No dev server found in probefn config.');
+    throw new Error('No dev server found in devroll.probe.config.ts.');
   }
 
   const sessionId = `sess_${Date.now()}`;

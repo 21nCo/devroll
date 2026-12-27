@@ -5,7 +5,7 @@ import type { ReportJsonDocument } from './report-json.js';
 export function renderReportMarkdown(report: ReportJsonDocument): string {
   const { total, failed, interrupted, httpErrors, sinkPath, partial, outcomeUnavailable } = report.networkSummary;
   const lines = [
-    '# Probefn Run Report',
+    '# Devroll probe report',
     '',
     `- Session: \`${report.runMetadata.sessionId}\``,
     `- Run: \`${report.runMetadata.runId}\``,

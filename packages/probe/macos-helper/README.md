@@ -1,6 +1,6 @@
 # probefn-macos-helper
 
-A macOS 14+ command-line helper that drives a native app through the Accessibility API (`AXUIElement`) and `CGEvent`, over the line-delimited JSON protocol in [PROTOCOL.md](./PROTOCOL.md). The TypeScript adapter that spawns it, and its CI-built arm64 and x86_64 binaries, come in later changes.
+A macOS 14+ command-line helper that drives a native app through the Accessibility API (`AXUIElement`) and `CGEvent`, over the line-delimited JSON protocol in [PROTOCOL.md](./PROTOCOL.md). The `@devroll/probe` SDK looks for the executable at `macos-helper/<arch>/probefn-macos-helper` in its package directory. If the packaged executable is unavailable, the resolver accepts an explicit fallback path or `PROBEFN_MACOS_HELPER`.
 
 ## Layout
 
@@ -12,7 +12,7 @@ A macOS 14+ command-line helper that drives a native app through the Accessibili
 ## Test
 
 ```sh
-swift test --package-path probefn/macos-helper
+swift test --package-path packages/probe/macos-helper
 ```
 
 This needs Xcode's toolchain for XCTest; with only the Command Line Tools installed, run it as `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test ...`. The tests run no real app and need no permission.

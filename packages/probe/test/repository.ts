@@ -11,8 +11,8 @@ export async function createFixtureRepository(): Promise<string> {
   const root = await mkdtemp(path.join(os.tmpdir(), 'probefn-test-repository-'));
   try {
     await cp(path.join(fixtureSourceRoot, 'test', 'fixtures'), path.join(root, 'test', 'fixtures'), { recursive: true });
-    // Fixture configs import defineConfig from the checked-out contracts package.
-    // Keep that code reference while all mutable fixture state lives under root.
+    // Fixture configs import defineConfig from Probe's src/contracts directory.
+    // Keep the copied fixture tree's relative import pointed at that source.
     await symlink(path.join(fixtureSourceRoot, 'src'), path.join(root, 'src'), 'dir');
   } catch (error) {
     await rm(root, { recursive: true, force: true });

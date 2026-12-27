@@ -2,6 +2,7 @@ import { open, readdir, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createProbefnError } from '../contracts/errors.js';
+import { assertContainedRegularFile, openContainedFile, readContainedDirectory } from './contained-read.js';
 import { assertRepositoryRelativePath } from './manifest-writer.js';
 
 export interface StoredEvent {
@@ -16,6 +17,8 @@ export interface EventReadOptions {
   start?: EventPosition;
   /** Bounds a single encoded NDJSON record, excluding its newline. Never truncates. */
   maxRecordBytes?: number;
+  /** Require an owned tree below a canonical repoRoot and valid UTF-8 records. */
+  requireContainedFiles?: boolean;
 }
 
 export const DEFAULT_MAX_EVENT_RECORD_BYTES = 64 * 1024 * 1024;
@@ -37,11 +40,18 @@ export async function* iterateEventSinkFamily(
   const stem = name.endsWith('.ndjson') ? name.slice(0, -7) : name;
   const escaped = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = new RegExp(`^${escaped}-(\\d{4,})\\.ndjson$`);
+  const contained = options.requireContainedFiles === true;
+  const openSegment = (file: string) => {
+    const filename = path.resolve(repoRoot, file);
+    return contained ? openContainedFile(repoRoot, filename) : open(filename, 'r');
+  };
+  const directoryPath = path.resolve(repoRoot, directory);
+  const decoder = contained ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }) : undefined;
   // Open the anchor before listing siblings: a missing anchor is never an empty sink.
-  const initial = await open(path.resolve(repoRoot, relativePath), 'r');
+  const initial = await openSegment(relativePath);
   let siblings: Array<{ name: string; index: number }>;
   try {
-    siblings = (await readdir(path.resolve(repoRoot, directory)))
+    siblings = (await (contained ? readContainedDirectory(repoRoot, directoryPath) : readdir(directoryPath)))
       .map(name => ({ name, index: Number(pattern.exec(name)?.[1]) }))
       .filter(entry => Number.isSafeInteger(entry.index) && entry.index >= 2)
       .sort((left, right) => left.index - right.index);
@@ -53,8 +63,9 @@ export async function* iterateEventSinkFamily(
           message: 'Stored event rollover sequence is incomplete or ambiguous.', retryable: false,
           details: { relativePath, expectedSegment: expectedName } });
       }
+      if (contained) await assertContainedRegularFile(repoRoot, path.join(directoryPath, sibling.name));
     }
-    if (!options.start || options.start.relativePath === relativePath) yield* iterateFile(initial, relativePath, maxRecordBytes, options.start);
+    if (!options.start || options.start.relativePath === relativePath) yield* iterateFile(initial, relativePath, maxRecordBytes, options.start, decoder);
     else if (!siblings.some(sibling => path.posix.join(directory, sibling.name) === options.start!.relativePath)) throw createProbefnError({ code: 'E_MCP_INVALID_ARGS', message: 'Event cursor segment is unavailable.', retryable: false });
   } catch (error) {
     throw missingSegmentError(error, relativePath);
@@ -66,9 +77,9 @@ export async function* iterateEventSinkFamily(
     const file = path.posix.join(directory, sibling.name);
     if (!resumed && file !== options.start?.relativePath) continue;
     resumed = true;
-    const handle = await open(path.resolve(repoRoot, file), 'r').catch(error => { throw missingSegmentError(error, file); });
+    const handle = await openSegment(file).catch(error => { throw missingSegmentError(error, file); });
     try {
-      yield* iterateFile(handle, file, maxRecordBytes, options.start?.relativePath === file ? options.start : undefined);
+      yield* iterateFile(handle, file, maxRecordBytes, options.start?.relativePath === file ? options.start : undefined, decoder);
     } catch (error) {
       throw missingSegmentError(error, file);
     } finally {
@@ -88,7 +99,7 @@ export async function readEventSinkFamily(
   return records;
 }
 
-async function* iterateFile(handle: FileHandle, relativePath: string, maxRecordBytes: number, start?: EventPosition): AsyncGenerator<StoredEvent> {
+async function* iterateFile(handle: FileHandle, relativePath: string, maxRecordBytes: number, start?: EventPosition, decoder?: TextDecoder): AsyncGenerator<StoredEvent> {
   // Bound each segment to its size at open/read time so a live writer cannot prolong the scan forever.
   const { size, dev, ino, mtimeMs } = await handle.stat();
   const identity = `${dev}:${ino}`;
@@ -128,11 +139,13 @@ async function* iterateFile(handle: FileHandle, relativePath: string, maxRecordB
     const guardHash = createHash('sha256').update(encoded).digest('hex');
     const guardBytes = recordBytes;
     const guardOffset = byteOffset - recordBytes - (terminated ? 1 : 0);
-    const line = encoded.toString('utf8');
     parts = []; recordBytes = 0;
-    if (!line.trim()) return undefined;
     let payload: unknown;
-    try { payload = JSON.parse(line); } catch {
+    try {
+      const line = decoder ? decoder.decode(encoded) : encoded.toString('utf8');
+      if (!line.trim()) return undefined;
+      payload = JSON.parse(line);
+    } catch {
       throw createProbefnError({ code: 'E_STORAGE_WRITE_FAILED',
         message: 'Stored event is not valid JSON.', retryable: false,
         details: { relativePath, lineNumber } });

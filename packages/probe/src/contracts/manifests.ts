@@ -25,6 +25,7 @@ export interface RunManifest {
     resolvedUrl?: string;
     readyPattern?: string;
     pid?: number;
+    birthSignature?: string;
   };
 }
 

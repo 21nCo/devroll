@@ -19,7 +19,7 @@ import { parseArgs } from 'node:util';
 
 // Everything comes from the package entry points, so error classes are the ones `runMacosFlow` throws.
 import { isProbefnError } from '../src/contracts/errors.js';
-import { MACOS_HELPER_PROTOCOL_VERSION, runMacosFlow } from '../src/core/index.js';
+import { MACOS_HELPER_PROTOCOL_VERSION, resolveMacosHelperPath, runMacosFlow } from '../src/core/index.js';
 import { ArtifactStore } from '../src/storage/index.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -30,7 +30,13 @@ const { values } = parseArgs({ options: {
 const FIXTURE = 'dev.probefn.fixture';
 const ARTIFACT_ROOT = 'artifacts';
 const arch = process.arch;
-const helperPath = path.resolve(values.helper ?? path.join(root, 'macos-helper', arch, 'probefn-macos-helper'));
+let helperPath: string;
+try {
+  helperPath = values.helper === undefined ? resolveMacosHelperPath() : path.resolve(values.helper);
+} catch (error) {
+  console.error(`acceptance: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+}
 const fixtureApp = path.join(root, 'macos-helper', 'fixture', 'ProbeFnFixture.app') // the build from build-app.sh, so the process name is known;
 const outDir = path.resolve(values.out ?? path.join(os.tmpdir(), `probefn-macos-acceptance-${Date.now()}`));
 for (const [label, file] of [['helper', helperPath], ['fixture app', fixtureApp]] as const) {

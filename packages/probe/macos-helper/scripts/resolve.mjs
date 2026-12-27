@@ -1,5 +1,5 @@
 // Where the packaged macOS helper binaries live, and which one a process runs. The layout is shared by the build
-// script, the CI job and the adapter's resolver (packages/core/src/macos-helper-path.ts); resolve.test.mjs keeps the
+// script, the CI job and the adapter's resolver (src/core/macos-helper-path.ts); resolve.test.mjs keeps the
 // adapter and this file in step.
 import path from 'node:path';
 

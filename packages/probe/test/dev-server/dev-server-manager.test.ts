@@ -83,6 +83,9 @@ describe('DevServerManager', () => {
       `${artifactRoot}/runs/run_healthy/devserver/stderr.ndjson`,
     );
 
+    const runningManifest = JSON.parse(await readFile(path.resolve(repoRoot, startedSession.manifestPath), 'utf8'));
+    expect(runningManifest.devServer).toMatchObject({ pid: expect.any(Number), birthSignature: expect.any(String) });
+
     await new Promise((resolve) => setTimeout(resolve, 250));
     await manager.stopSession('sess_healthy');
 
@@ -118,6 +121,8 @@ describe('DevServerManager', () => {
         name: 'web',
         url: 'http://127.0.0.1:4173',
         resolvedUrl: 'http://127.0.0.1:4173/',
+        pid: runningManifest.devServer.pid,
+        birthSignature: runningManifest.devServer.birthSignature,
         readyPattern: 'Local:\\s+(https?:\\/\\/[^\\s]+)',
       },
     });

@@ -13,7 +13,7 @@ const repoRoot = path.resolve(__dirname, '../..');
 
 describe('loadConfig', () => {
   it('loads a valid config file and applies defaults', async () => {
-    const config = await loadConfig('test/fixtures/vite-healthy/probefn.config.ts', {
+    const config = await loadConfig('test/fixtures/vite-healthy/devroll.probe.config.ts', {
       cwd: repoRoot,
     });
 
@@ -42,18 +42,18 @@ describe('loadConfig', () => {
 
   it('rejects an invalid browser engine', async () => {
     await expect(
-      loadConfig('test/fixtures/invalid-browser/probefn.config.ts', {
+      loadConfig('test/fixtures/invalid-browser/devroll.probe.config.ts', {
         cwd: repoRoot,
       }),
     ).rejects.toMatchObject({
       code: 'E_CONFIG_INVALID',
-      message: 'Invalid browser engine "safari" in probefn config.',
+      message: 'Invalid browser engine "safari" in devroll.probe.config.ts.',
     });
   });
 
   it('rejects absolute artifact roots', async () => {
     await expect(
-      loadConfig('test/fixtures/absolute-artifact-root/probefn.config.ts', {
+      loadConfig('test/fixtures/absolute-artifact-root/devroll.probe.config.ts', {
         cwd: repoRoot,
       }),
     ).rejects.toMatchObject({
@@ -64,7 +64,7 @@ describe('loadConfig', () => {
 
   it('rejects malformed timeout values', async () => {
     try {
-      await loadConfig('test/fixtures/invalid-timeout/probefn.config.ts', {
+      await loadConfig('test/fixtures/invalid-timeout/devroll.probe.config.ts', {
         cwd: repoRoot,
       });
 
@@ -73,7 +73,7 @@ describe('loadConfig', () => {
       expect(isProbefnError(error)).toBe(true);
       expect(error).toMatchObject({
         code: 'E_CONFIG_INVALID',
-        message: 'timeoutMs must be a positive integer in probefn config.',
+        message: 'timeoutMs must be a positive integer in devroll.probe.config.ts.',
       });
     }
   });

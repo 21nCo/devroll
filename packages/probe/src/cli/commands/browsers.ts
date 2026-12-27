@@ -7,15 +7,14 @@ const SUPPORTED_BROWSERS = ['chromium', 'firefox', 'webkit'];
 const INSTALLER_FLAGS = ['--with-deps', '--dry-run'];
 
 /**
- * `probefn browsers install [browser...]`: runs the installer of the Playwright that the browser runner resolves, so the
- * browser revision downloaded is the one ProbeFn launches (a project's own, different Playwright would fetch another).
+ * Install the browser revision used by the Devroll browser runner.
  * Returns the installer's exit code.
  */
 export async function runBrowsersCommand(args: string[]): Promise<number> {
   if (args[0] !== 'install') {
     throw createProbefnError({
       code: 'E_CONFIG_INVALID',
-      message: 'Usage: probefn browsers install [--with-deps] [--dry-run] [chromium|firefox|webkit]',
+      message: 'Usage: devroll probe browsers install [--with-deps] [--dry-run] [chromium|firefox|webkit]',
       retryable: false,
     });
   }

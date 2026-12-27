@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
+import { startedProcessBirthSignature } from '@devroll/dev/processes';
 
 import type {
   BrowserEngine,
@@ -21,6 +22,7 @@ import {
   type DevServerSinkEvent,
 } from './process-events.js';
 import { compileReadyPattern, detectReadiness } from './readiness.js';
+import { signalDevServer, snapshotDevServerGroup, staleDevServer, type DevServerProcess } from './process-ownership.js';
 
 export interface StartSessionOptions {
   sessionId: string;
@@ -51,6 +53,7 @@ export interface ManagedSessionState {
   closed?: Promise<void>;
   outputFailure?: unknown;
   cleanupFailure?: unknown;
+  groupWitnesses?: DevServerProcess[];
   startupAbort: AbortController;
   startupDone: Promise<void>;
   manifest: RunManifest;
@@ -208,10 +211,10 @@ export class DevServerManager {
       if (session.cleanupFailure) throw session.cleanupFailure;
       return;
     }
-    if (session.child) await terminateChildProcessGroup(session.child, session.closed!, this.shutdownTimeoutMs);
+    await terminateChildProcessGroup(session, this.shutdownTimeoutMs);
     await session.exitMonitor;
     const integrity = await this.artifactStore.recoverEventWrites(session.runId);
-    if (options.failed || session.outputFailure || integrity.failed) session.manifest.status = 'failed';
+    if (options.failed || !session.ready || session.outputFailure || integrity.failed) session.manifest.status = 'failed';
 
     session.manifest.status = session.manifest.status === 'failed' ? 'failed' : 'completed';
     session.manifest.endedAt = this.now();
@@ -242,6 +245,10 @@ export class DevServerManager {
         cause: failure,
       });
     }
+  }
+
+  public hasSession(sessionId: string): boolean {
+    return this.sessions.has(sessionId);
   }
 
   private async startAttachedSession(
@@ -330,16 +337,12 @@ export class DevServerManager {
     });
     session.child = child;
     session.closed = new Promise<void>(resolve => child.once('close', () => resolve()));
-    if (typeof child.pid === 'number') {
-      session.manifest.devServer = {
-        ...(session.manifest.devServer ?? {
-          mode: devServer.mode,
-          name: devServer.name,
-          url: configuredUrl,
-        }),
-        pid: child.pid,
-      };
-    }
+    const pid = child.pid;
+    const identify = pid === undefined ? Promise.resolve(undefined) : startedProcessBirthSignature(pid).then(birthSignature => {
+      if (!birthSignature || child.exitCode !== null || child.signalCode !== null) return undefined;
+      Object.assign(session.manifest.devServer!, { pid, birthSignature });
+      return birthSignature;
+    });
 
     let resolvedUrl = configuredUrl;
     let settled = false;
@@ -354,6 +357,7 @@ export class DevServerManager {
 
 
     const onLine = async (line: string, stream: 'stdout' | 'stderr'): Promise<void> => {
+      await identify;
       const event: DevServerSinkEvent = toDevServerSinkEvent(this.now(), stream, line);
       const appendResult =
         stream === 'stdout'
@@ -379,6 +383,7 @@ export class DevServerManager {
           url: configuredUrl,
           resolvedUrl,
           ...(currentDevServer?.pid ? { pid: currentDevServer.pid } : {}),
+          ...(currentDevServer?.birthSignature ? { birthSignature: currentDevServer.birthSignature } : {}),
           ...(currentDevServer?.readyPattern || devServer.readyPattern
             ? { readyPattern: currentDevServer?.readyPattern ?? devServer.readyPattern! }
             : {}),
@@ -475,8 +480,10 @@ export class DevServerManager {
         }),
       ]);
 
+      if (!await identify && pid !== undefined) throw staleDevServer(pid, 'the spawned process could not be identified');
       return readyUrl;
     } finally {
+      await identify;
       probeAbort.abort(new Error('Readiness verification finished'));
       await healthCheck?.catch(() => undefined);
       clearTimeout(readinessTimer);
@@ -486,19 +493,19 @@ export class DevServerManager {
 
   private async failSession(session: ManagedSessionState): Promise<void> {
     session.stopping = true;
-    let processCleanupComplete = false;
+    try { await terminateChildProcessGroup(session, this.shutdownTimeoutMs); }
+    catch (error) {
+      try { await this.persistManifest(session); }
+      catch (writeError) { throw new AggregateError([error, writeError], 'Dev server cleanup and manifest persistence failed'); }
+      throw error;
+    }
+    await session.exitMonitor;
+    session.manifest.status = 'failed';
+    session.manifest.endedAt = this.now();
     try {
-      if (session.child) await terminateChildProcessGroup(session.child, session.closed!, this.shutdownTimeoutMs);
-      await session.exitMonitor;
-      processCleanupComplete = true;
+      await this.persistManifest(session);
     } finally {
-      session.manifest.status = 'failed';
-      session.manifest.endedAt = this.now();
-      try {
-        await this.persistManifest(session);
-      } finally {
-        if (processCleanupComplete && this.sessions.get(session.sessionId) === session) this.sessions.delete(session.sessionId);
-      }
+      if (this.sessions.get(session.sessionId) === session) this.sessions.delete(session.sessionId);
     }
   }
 
@@ -551,17 +558,11 @@ export function linuxGroupHasLiveMembers(groupId: number, procRoot = '/proc', pl
   return false;
 }
 
-async function terminateChildProcessGroup(child: ChildProcess, closed: Promise<void>, timeoutMs: number): Promise<void> {
-  const signal = (value: NodeJS.Signals) => {
-    try {
-      if (process.platform !== 'win32' && typeof child.pid === 'number') process.kill(-child.pid, value);
-      else child.kill(value);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-    }
-  };
+async function terminateChildProcessGroup(session: ManagedSessionState, timeoutMs: number): Promise<void> {
+  const child = session.child;
+  if (!child) return;
   let processClosed = false;
-  void closed.then(() => { processClosed = true; });
+  void session.closed!.then(() => { processClosed = true; });
   let lastProbeError: NodeJS.ErrnoException | undefined;
   const groupExists = (): boolean => {
     if (process.platform === 'win32' || typeof child.pid !== 'number') return false;
@@ -592,8 +593,21 @@ async function terminateChildProcessGroup(child: ChildProcess, closed: Promise<v
     } while (Date.now() < deadline);
     return processClosed && !groupExists();
   };
-  signal('SIGTERM');
+  const { pid, birthSignature } = session.manifest.devServer ?? {};
+  const owner = pid !== undefined && birthSignature ? { pid, birthSignature } : undefined;
+  const signal = async (value: NodeJS.Signals) => {
+    if (process.platform === 'win32' || !owner) {
+      // The live child handle cannot authorize a signal to the rest of a group.
+      return child.pid !== undefined && child.exitCode === null && child.signalCode === null && child.kill(value);
+    }
+    return signalDevServer(owner, value, session.groupWitnesses);
+  };
+  if (owner && !session.groupWitnesses) session.groupWitnesses = await snapshotDevServerGroup(owner);
+  await signal('SIGTERM');
   if (await waitForClose()) return;
-  signal('SIGKILL');
-  if (!await waitForClose()) throw lastProbeError ?? new Error('Dev server process did not close after SIGKILL');
+  const signalled = await signal('SIGKILL');
+  if (await waitForClose()) return;
+  if (lastProbeError) throw lastProbeError;
+  if (!signalled && child.pid !== undefined) throw staleDevServer(child.pid, 'the owned process group could not be verified');
+  throw new Error('Dev server process did not close.');
 }

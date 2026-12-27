@@ -196,7 +196,7 @@ function formatConfigError(error: z.ZodError, input: unknown): ProbefnError {
 
     return createProbefnError({
       code: 'E_CONFIG_INVALID',
-      message: `Invalid browser engine "${browserValue}" in probefn config.`,
+      message: `Invalid browser engine "${browserValue}" in devroll.probe.config.ts.`,
       retryable: false,
       details: {
         path: issuePath,
@@ -207,7 +207,7 @@ function formatConfigError(error: z.ZodError, input: unknown): ProbefnError {
   if (issuePath.endsWith('timeoutMs')) {
     return createProbefnError({
       code: 'E_CONFIG_INVALID',
-      message: 'timeoutMs must be a positive integer in probefn config.',
+      message: 'timeoutMs must be a positive integer in devroll.probe.config.ts.',
       retryable: false,
       details: {
         path: issuePath,

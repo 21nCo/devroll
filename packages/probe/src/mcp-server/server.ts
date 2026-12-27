@@ -60,6 +60,7 @@ import {
   type SessionState,
 } from '../core/index.js';
 import { DevServerManager } from '../dev-server/index.js';
+import { staleDevServer, stopRecordedDevServer } from '../dev-server/process-ownership.js';
 import { ArtifactStore, SessionOwnership, type StorageCaps } from '../storage/index.js';
 import { compareBaseline, DEFAULT_BASELINE_ROOT, recordBaseline } from '../visual-baselines/index.js';
 
@@ -437,6 +438,7 @@ export class ProbefnRuntime {
   private readonly playbackOwners = new Set<string>();
   private readonly flowPlayback = new AsyncLocalStorage<FlowPlayback>();
   private readonly requestSignal = new AsyncLocalStorage<AbortSignal>();
+  private readonly rejectedArguments = new AsyncLocalStorage<true>();
   private readonly activeFlows = new Map<string, { controller: AbortController; done: Promise<void>; cleanupError?: unknown }>();
 
   public async cancelFlow(sessionId: string): Promise<void> {
@@ -502,6 +504,11 @@ export class ProbefnRuntime {
     ];
   }
 
+  /** Preserve Probe's argument diagnostics without dispatching a rejected request. */
+  public async handleInvalidToolArguments(name: string, args: unknown, signal?: AbortSignal): Promise<McpToolResponse> {
+    return this.rejectedArguments.run(true, () => this.callTool(name, args, signal));
+  }
+
   public async callTool(name: string, args: unknown, signal?: AbortSignal): Promise<McpToolResponse> {
     if (signal) return this.requestSignal.run(signal, () => this.callTool(name, args));
     const tool = this.listTools().find((candidate) => candidate.name === name);
@@ -519,6 +526,11 @@ export class ProbefnRuntime {
 
     try {
       const parsedArgs = parseToolArgs(tool.schema, args);
+      if (this.rejectedArguments.getStore()) throw createProbefnError({
+        code: 'E_MCP_INVALID_ARGS',
+        message: 'Invalid MCP tool arguments.',
+        retryable: false,
+      });
       const envelope = await tool.execute(parsedArgs, {
         runtime: this,
       });
@@ -868,8 +880,10 @@ export class ProbefnMcpServer {
           const execute = () => this.runtime.callTool(tool.name, args, extra.signal);
           return await (transport ? this.runtime.withTransport(transport, execute) : execute()) as unknown as CallToolResult;
         },
-        handleInvalidArguments: async (args) =>
-          await this.runtime.callTool(tool.name, args) as unknown as CallToolResult,
+        handleInvalidArguments: async (args, _issues, _context, extra) => {
+          const execute = () => this.runtime.handleInvalidToolArguments(tool.name, args, extra.signal);
+          return await (transport ? this.runtime.withTransport(transport, execute) : execute()) as unknown as CallToolResult;
+        },
       });
     }
     return registry;
@@ -1058,7 +1072,7 @@ export async function startSessionFromConfig(
   if (!selectedDevServer) {
     throw createProbefnError({
       code: 'E_CONFIG_INVALID',
-      message: 'No dev server found in probefn config.',
+      message: 'No dev server found in devroll.probe.config.ts.',
       retryable: false,
     });
   }
@@ -1079,10 +1093,15 @@ export async function startSessionFromConfig(
   signal?.addEventListener('abort', cancelStart, { once: true });
   if (signal?.aborted) cancelStart();
   let startedSession: Awaited<typeof startingSession>;
-  try { startedSession = await startingSession; signal?.throwIfAborted(); }
-  finally {
-    signal?.removeEventListener('abort', cancelStart);
-    if (stopping) await stopping.catch(error => { if (toErrorEnvelope(error).error.code !== 'E_SESSION_NOT_FOUND') throw error; });
+  try {
+    try { startedSession = await startingSession; signal?.throwIfAborted(); }
+    finally {
+      signal?.removeEventListener('abort', cancelStart);
+      if (stopping) await stopping.catch(error => { if (toErrorEnvelope(error).error.code !== 'E_SESSION_NOT_FOUND') throw error; });
+    }
+  } catch (error) {
+    if (scope.devServerManager.hasSession(sessionId)) runtime.retainSessionOwner(sessionId);
+    throw error;
   }
   let stateInitialized = false;
   try {
@@ -1234,6 +1253,7 @@ export async function stopSession(
   // Set when the server exited but stopping reported a failure (its output or
   // manifest write was cut short): the run then ends as failed.
   let stoppedWithFailure = false;
+  let persistedManifest: RunManifest | undefined;
   try {
     await scope.devServerManager.stopSession(sessionId, { failed: session.status === 'starting' });
   } catch (error) {
@@ -1241,7 +1261,8 @@ export async function stopSession(
     if (processCleanupCompleted(error)) {
       stoppedWithFailure = true;
     } else if (!envelope.ok && envelope.error.code === 'E_SESSION_NOT_FOUND') {
-      await stopPersistedSpawnedDevServer(runtime, scope, session).catch(stopError => { cleanupErrors.push(stopError); });
+      try { persistedManifest = await stopPersistedSpawnedDevServer(scope, sessionId, session); }
+      catch (stopError) { cleanupErrors.push(stopError); }
     } else if (!envelope.ok) {
       cleanupErrors.push(error);
     }
@@ -1260,7 +1281,7 @@ export async function stopSession(
         ? session
         : await scope.sessionManager.markCompleted(sessionId);
 
-    const manifest = JSON.parse(await readFile(path.resolve(runtime.getRepoRoot(), nextState.artifacts.manifestPath), 'utf8')) as RunManifest;
+    const manifest = persistedManifest ?? JSON.parse(await readFile(path.resolve(runtime.getRepoRoot(), nextState.artifacts.manifestPath), 'utf8')) as RunManifest;
     await scope.artifactStore.writeRunManifest(nextState.runId, { ...manifest,
       status: nextState.status === 'failed' ? 'failed' : 'completed', ...(nextState.endedAt ? { endedAt: nextState.endedAt } : {}) });
   } catch (error) {
@@ -1693,61 +1714,32 @@ function deriveSessionSuffix(projectName: string | undefined): string | null {
 }
 
 async function stopPersistedSpawnedDevServer(
-  repoRoot: string | ProbefnRuntime,
   scope: SessionScope,
+  sessionId: string,
   session: SessionState,
-): Promise<boolean> {
-  const root = typeof repoRoot === 'string' ? repoRoot : repoRoot.getRepoRoot();
-  const manifest = await readRunManifest(root, session.artifacts.manifestPath);
-  const pid = manifest.devServer?.pid;
-
-  if (manifest.devServer?.mode !== 'spawn' || typeof pid !== 'number') {
-    return false;
+): Promise<RunManifest> {
+  const manifest = await scope.sessionManager.readStopManifest(sessionId, session);
+  const server = manifest.devServer;
+  if (server?.mode === 'spawn' && typeof server.pid === 'number'
+    && (typeof server.birthSignature !== 'string' || !server.birthSignature)) {
+    throw staleDevServer(server.pid, 'the birth signature is missing');
   }
   // A finalized run (for example a failed start that already stopped its
   // server) must not be signalled: the recorded pid may have been reused.
   // A terminal session state counts too, in case its manifest could not be
   // rewritten after the process exited.
-  if (manifest.endedAt || manifest.status !== 'running' || session.status === 'failed' || session.status === 'completed') {
-    return false;
+  if (manifest.status !== 'running' || session.status === 'failed' || session.status === 'completed') {
+    return manifest;
   }
-
-  const target = process.platform === 'win32' ? pid : -pid;
-  try {
-    process.kill(target, 'SIGTERM');
-  } catch (error) {
-    const code =
-      error &&
-      typeof error === 'object' &&
-      'code' in error
-        ? (error as { code?: string }).code
-        : undefined;
-    if (code !== 'ESRCH') {
-      throw error;
-    }
+  if (manifest.endedAt !== undefined) {
+    throw createProbefnError({ code: 'E_STORAGE_WRITE_FAILED', message: 'The running manifest has an end time.', retryable: false });
   }
-
-  await finalizeRunManifest(root, scope, session, 'completed');
-  return true;
-}
-
-async function finalizeRunManifest(
-  repoRoot: string,
-  scope: SessionScope,
-  session: SessionState,
-  status: 'completed' | 'failed',
-): Promise<void> {
-  const manifest = await readRunManifest(repoRoot, session.artifacts.manifestPath);
-  const integrity = await scope.artifactStore.recoverEventWrites(session.runId);
-  manifest.status = integrity.failed ? 'failed' : status;
-  manifest.endedAt = new Date().toISOString();
-  await scope.artifactStore.writeRunManifest(session.runId, manifest);
-}
-
-async function readRunManifest(repoRoot: string, manifestPath: string): Promise<RunManifest> {
-  return JSON.parse(
-    await readFile(path.resolve(repoRoot, manifestPath), 'utf8'),
-  ) as RunManifest;
+  if (server === undefined || server.mode === 'attach') return manifest;
+  if (server?.mode !== 'spawn' || typeof server.pid !== 'number') {
+    throw createProbefnError({ code: 'E_STORAGE_WRITE_FAILED', message: 'The run manifest lacks a usable dev server PID.', retryable: false });
+  }
+  await stopRecordedDevServer(server.pid, server.birthSignature, 1000);
+  return manifest;
 }
 
 export async function runFlow(

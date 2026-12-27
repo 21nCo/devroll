@@ -10,7 +10,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { resolveHelper } from './resolve.mjs';
 
-const packageRoot = path.resolve(process.argv[2] ?? path.join(import.meta.dirname, '..', '..', 'bare'));
+const packageRoot = path.resolve(process.argv[2] ?? path.join(import.meta.dirname, '..', '..'));
 const helperPath = resolveHelper(packageRoot);
 if (!existsSync(helperPath)) {
   console.error(`fixture-flow: no helper at ${helperPath}`);

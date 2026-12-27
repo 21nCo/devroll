@@ -46,7 +46,7 @@ describe.sequential('cli', () => {
     const result = await runCli(['--help']);
 
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain('Usage: probefn <command>');
+    expect(result.stdout).toContain('Usage: devroll probe <command>');
     expect(result.stderr).toBe('');
   });
 
@@ -54,7 +54,7 @@ describe.sequential('cli', () => {
     const result = await runCli(['session', 'stop', '--session', 'sess_missing', '--help']);
 
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain('Usage: probefn <command>');
+    expect(result.stdout).toContain('Usage: devroll probe <command>');
     expect(result.stderr).toBe('');
   });
 
@@ -68,6 +68,51 @@ describe.sequential('cli', () => {
     const report = JSON.parse(await readFile(path.join(projectRoot, envelope.data.reportPath), 'utf8'));
     expect(report).toHaveProperty('eventIndex.console');
     expect(report).toHaveProperty('runMetadata');
+  });
+
+  it('lists the persisted session without including its private state', async () => {
+    const result = await runCli(['session', 'list', '--json']);
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(JSON.parse(result.stdout)).toEqual({
+      ok: true,
+      schemaVersion: '1.0',
+      data: {
+        sessions: [{
+          sessionId: 'sess_healthy',
+          runId: 'run_healthy',
+          status: 'completed',
+          mode: 'debug',
+          browser: 'chromium',
+          startedAt: '2026-04-16T10:00:00Z',
+          endedAt: '2026-04-16T10:00:00Z',
+        }],
+      },
+      warnings: [],
+    });
+  });
+
+  it('reads an empty recorded event sink', async () => {
+    const result = await runCli(['events', 'console', '--session', 'sess_healthy', '--json']);
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(JSON.parse(result.stdout)).toEqual({
+      ok: true,
+      schemaVersion: '1.0',
+      data: { events: [], provenance: [], nextOffset: null },
+      warnings: [],
+    });
+  });
+
+  it('exports Markdown under the Devroll Probe report title', async () => {
+    const result = await runCli(['report', 'export', '--session', 'sess_healthy', '--format', 'markdown']);
+    expect(result).toEqual({
+      exitCode: 0,
+      stdout: '.artifacts/runs/run_healthy/report.md\n',
+      stderr: '',
+    });
+    const report = await readFile(path.join(projectRoot, result.stdout.trimEnd()), 'utf8');
+    expect(report.startsWith('# Devroll probe report\n')).toBe(true);
   });
 
   it('emits the canonical success envelope for page find', async () => {

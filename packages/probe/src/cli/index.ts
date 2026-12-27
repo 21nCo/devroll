@@ -18,17 +18,19 @@ import { runPageCommand } from './commands/page.js';
 import { runReportCommand } from './commands/report.js';
 import { runFlowCommand } from './commands/flow.js';
 import { runSessionCommand } from './commands/session.js';
+import { runEventsCommand, runSessionListCommand } from './commands/session-reads.js';
 import { writeJsonEnvelope } from './output/json.js';
 import { formatHumanError, writeHumanOutput } from './output/human.js';
 
-export const CLI_PACKAGE_NAME = '@probefn/cli';
+export const CLI_PACKAGE_NAME = '@devroll/probe';
 
-const HELP_TEXT = `probefn: local-first browser evidence for web apps
+const HELP_TEXT = `Devroll Probe captures browser evidence for web apps
 
-Usage: probefn <command> [options]
+Usage: devroll probe <command> [options]
 
 Commands:
-  session     start and stop browser sessions
+  session     start, stop and list browser sessions
+  events      read recorded console, network or page-error events
   page        open, find and act on page elements
   checkpoint  capture evidence checkpoints
   audit       run design audits
@@ -36,16 +38,20 @@ Commands:
   report      export session reports
   auth        save auth profiles
   run         run flow files
-  browsers    install the browser ProbeFn drives (probefn browsers install [--with-deps] [--dry-run])
-  mcp         serve the MCP tools (probefn mcp serve --stdio)
+  browsers    install browsers (devroll probe browsers install [--with-deps] [--dry-run])
+  mcp         serve the MCP tools (devroll probe mcp serve --stdio)
 
 Options:
   --json      emit the canonical JSON envelope (not for browsers install, which prints the installer's text)
   --help      show this help
 
-Browsers are not downloaded when probefn is installed. Run
-  probefn browsers install
+Browsers are not downloaded when Devroll is installed. Run
+  devroll probe browsers install
 once before starting a browser session.
+
+  devroll probe session start --config devroll.probe.config.ts
+  devroll probe session list [--artifact-root PATH]
+  devroll probe events console|network|page-errors --session ID [--limit N] [--offset N] [--artifact-root PATH]
 `;
 
 export interface CliIo {
@@ -61,6 +67,7 @@ export interface CliCommandContext {
 export interface CliCommandResult {
   envelope: ProbefnEnvelope<JsonValue>;
   human: string;
+  humanWarnings?: string[];
 }
 
 export async function executeCli(
@@ -101,8 +108,18 @@ export async function executeCli(
     let result: CliCommandResult;
     switch (args[0]) {
       case 'session':
-        result = await runSessionCommand(args.slice(1), context);
+        if (args[1] === 'list') {
+          const { listSessions } = await import('../core/session-reads.js');
+          result = await runSessionListCommand(args.slice(2), repoRoot, listSessions);
+        } else {
+          result = await runSessionCommand(args.slice(1), context);
+        }
         break;
+      case 'events': {
+        const { readSessionEvents } = await import('../core/session-reads.js');
+        result = await runEventsCommand(args.slice(1), repoRoot, readSessionEvents);
+        break;
+      }
       case 'page':
         result = await runPageCommand(args.slice(1), context);
         break;
@@ -137,6 +154,9 @@ export async function executeCli(
       await writeJsonEnvelope(target, result.envelope);
     } else if (result.envelope.ok) {
       await writeHumanOutput(io.stdout, result.human);
+      for (const warning of result.humanWarnings ?? []) {
+        await writeHumanOutput(io.stderr, warning);
+      }
     } else {
       await writeHumanOutput(io.stderr, formatHumanError(result.envelope));
     }

@@ -1,11 +1,10 @@
 #!/bin/sh
 # Builds probefn-macos-helper for arm64 and x86_64 and stages both in the package layout under <out>/<process.arch>/.
-# Usage: build.sh <out-dir>   (default: probefn/bare/macos-helper). Needs macOS with Xcode's toolchain.
-# Each architecture is a separate release build, not a universal binary, so a consumer downloads only what it runs.
+# Usage: build.sh <out-dir>   (default: packages/probe/macos-helper). Needs macOS with Xcode's toolchain.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 package="$here/.."
-out="${1:-$here/../../bare/macos-helper}"
+out="${1:-$package}"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 

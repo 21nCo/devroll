@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { parseToolArgs } from '../../src/mcp-server/server.js';
+import { createSuccessEnvelope, type JsonObject } from '../../src/contracts/envelopes.js';
+import { defineTool, jsonToolSchema, parseToolArgs, ProbefnMcpServer, ProbefnRuntime } from '../../src/mcp-server/index.js';
 import { strictObjectSchema } from '../../src/mcp-server/schema.js';
 
 describe('tool schema compatibility', () => {
@@ -24,4 +27,47 @@ describe('tool schema compatibility', () => {
       }
     }
   });
+});
+
+it('uses the connection owner and request signal for invalid arguments without executing the tool', async () => {
+  const runtime = new ProbefnRuntime(process.cwd());
+  const execute = vi.fn(async () => createSuccessEnvelope({ result: 'ok' }));
+  const tool = defineTool({
+    name: 'probefn_test',
+    description: 'Test schema disagreement',
+    inputSchema: jsonToolSchema({ required: ['name'], properties: { name: { type: 'string' } } }),
+    schema: strictObjectSchema({ name: z.string(), extra: z.boolean().optional() }) as z.ZodType<JsonObject>,
+    execute,
+  });
+  vi.spyOn(runtime, 'listTools').mockReturnValue([tool]);
+  const owners = vi.spyOn(runtime, 'withTransport');
+  const invalid = vi.spyOn(runtime, 'handleInvalidToolArguments');
+  const closed = vi.spyOn(runtime, 'closeTransport');
+  const client = new Client({ name: 'test-client', version: '1.0.0' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const serving = new ProbefnMcpServer(runtime).serveTransport(serverTransport);
+  try {
+    await client.connect(clientTransport);
+    const args = { name: 'test', extra: true };
+    const rejected = await client.callTool({ name: tool.name, arguments: args });
+    expect(invalid).toHaveBeenCalledWith(tool.name, args, expect.any(AbortSignal));
+    expect(rejected).toMatchObject({ isError: true, structuredContent: { ok: false, error: { code: 'E_MCP_INVALID_ARGS' } } });
+    expect(execute).not.toHaveBeenCalled();
+
+    const missing = await client.callTool({ name: tool.name, arguments: {} });
+    expect(missing).toMatchObject({ isError: true, structuredContent: { error: { message: 'Missing required field name.' } } });
+
+    await expect(client.callTool({ name: tool.name, arguments: { name: 'test' } }))
+      .resolves.toMatchObject({ isError: false, structuredContent: { ok: true, data: { result: 'ok' } } });
+    expect(execute).toHaveBeenCalledOnce();
+    expect(owners).toHaveBeenCalledTimes(3);
+    const [owner] = owners.mock.calls[0]!;
+    expect(owner.closed).toBe(false);
+    expect(owners.mock.calls.every(([connection]) => connection === owner)).toBe(true);
+  } finally {
+    await client.close();
+    await serving;
+  }
+  expect(closed).toHaveBeenCalledExactlyOnceWith(owners.mock.calls[0]![0]);
+  expect(owners.mock.calls[0]![0].closed).toBe(true);
 });
