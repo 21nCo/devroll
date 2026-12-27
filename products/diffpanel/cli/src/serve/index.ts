@@ -166,20 +166,21 @@ export async function startReviewDaemon({
         }
       }
       for (const error of errors.slice(1)) {
-        let reason = "an error that cannot be shown as text";
+        // The whole report is guarded: nothing in it may replace the first error, which still has to be thrown.
         try {
-          // All control characters and the two Unicode separators: which of them break a line depends on the reader.
-          reason = String(error).replace(/[\p{Cc}\u2028\u2029]+\s*/gu, " ");
-        } catch { /* Keep the fallback. */ }
-        // A closed pipe fails later, as an event that ends the process when nothing listens. The listener goes
-        // only after a good write: a failed one calls back before its event.
-        const ignore = () => undefined;
-        process.stderr.on("error", ignore);
-        try {
+          let reason = "an error that cannot be shown as text";
+          try {
+            // All control characters and the two Unicode separators: which of them break a line depends on the reader.
+            reason = String(error).replace(/[\p{Cc}\u2028\u2029]+\s*/gu, " ");
+          } catch { /* Keep the fallback. */ }
+          // A closed pipe fails later, as an event that ends the process when nothing listens. The listener goes
+          // only after a good write: a failed one calls back before its event.
+          const ignore = () => undefined;
+          process.stderr.on("error", ignore);
           process.stderr.write(`diffpanel: closing also failed: ${reason}\n`, (error) => {
             if (!error) process.stderr.off("error", ignore);
           });
-        } catch { /* The first error still has to be thrown. */ }
+        } catch { /* This report is lost; the first error is not. */ }
       }
       if (errors.length > 0) throw errors[0];
     },

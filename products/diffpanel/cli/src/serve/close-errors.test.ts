@@ -89,6 +89,24 @@ it("still reports the callback's error when stderr cannot be written", async () 
   expect(closeStore).toHaveBeenCalledTimes(1);
 });
 
+it("still reports the callback's error when listening on stderr fails", async () => {
+  const closeStore = failStoreClose(new Error("store failed (test)"));
+  const daemon = await startReviewDaemon({
+    home, port: 0, assets: join(home, "web"), onClose: () => Promise.reject(new Error("callback failed (test)")),
+  });
+  const refuse = vi.fn((event: string | symbol) => {
+    if (event === "error") throw new Error("listener refused (test)");
+  });
+  process.stderr.on("newListener", refuse);
+  try {
+    await expect(daemon.close()).rejects.toThrow("callback failed (test)");
+  } finally {
+    process.stderr.off("newListener", refuse);
+  }
+  expect(refuse).toHaveBeenCalledWith("error", expect.any(Function));
+  expect(closeStore).toHaveBeenCalledTimes(1);
+});
+
 it("still reports the callback's error when the stderr pipe turns out to be closed", async () => {
   const closeStore = failStoreClose(new Error("store failed (test)"));
   const daemon = await startReviewDaemon({
