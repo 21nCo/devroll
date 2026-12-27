@@ -122,6 +122,44 @@ describe("screenshot refs", () => {
 });
 
 describe("details panel", () => {
+  it("starts without an image resource root when the configured home cannot be resolved", () => {
+    settings.home = join(root, "missing-home");
+    const { view, messages, receive } = openPanel();
+    expect(roots(view)).toEqual(["/fake-extension/dist"]);
+    receive({ type: "resolveImages", refs: [REF] });
+    expect(messages.at(-1)).toEqual({ type: "images", images: {} });
+  });
+
+  it.runIf(process.platform === "linux")("revokes image access when the canonical home is not valid UTF-8", () => {
+    const { view, messages, receive } = openPanel();
+    const rawHome = Buffer.concat([Buffer.from(join(root, "home-")), Buffer.from([0xff])]);
+    const unicodeHome = join(root, "home-\uFFFD");
+    const linkedHome = join(root, "linked-home");
+    mkdirSync(unicodeHome);
+    mkdirSync(rawHome);
+    try {
+      symlinkSync(rawHome, linkedHome);
+      expect(realpathSync.native(linkedHome, { encoding: "buffer" })).toEqual(rawHome);
+      changeHome(linkedHome);
+      expect(screenshotLibrary(linkedHome, root)).toBeNull();
+      expect(roots(view)).toEqual(["/fake-extension/dist"]);
+
+      messages.length = 0;
+      receive({ type: "resolveImages", refs: [REF] });
+      receive({ type: "compareImages", before: REF, after: REF });
+      // The comparison answers immediately because no file is handed to the worker.
+      expect(messages).toEqual([
+        { type: "images", images: {} },
+        { type: "comparison", before: REF, after: REF, diff: null },
+      ]);
+
+      changeHome(unicodeHome);
+      expect(roots(view)).toEqual(["/fake-extension/dist", join(unicodeHome, "assets")]);
+    } finally {
+      rmSync(rawHome, { recursive: true });
+    }
+  });
+
   it("allows only the extension's dist and the image library", () => {
     const { provider, view, optionsSet } = openPanel();
     expect(roots(view)).toEqual(["/fake-extension/dist", library]);

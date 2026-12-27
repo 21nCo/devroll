@@ -13,7 +13,7 @@ export interface DetailsSelection {
 export class DetailsProvider implements vscode.WebviewViewProvider {
   private view: vscode.WebviewView | undefined;
   private selection: DetailsSelection | undefined;
-  private library: string | undefined;
+  private library: string | null | undefined;
   private readonly compare: ReturnType<typeof screenshotComparer>;
 
   constructor(
@@ -39,8 +39,9 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
     view.webview.onDidReceiveMessage((message: { type?: string; runId?: string; itemId?: string; chapterId?: string; refs?: unknown; before?: unknown; after?: unknown }) => {
       // The page asks for the selection once it listens, so one sent while it was loading is not lost.
       if (message.type === "ready") this.pushSelection();
-      if (message.type === "resolveImages" && this.library) {
-        void view.webview.postMessage({ type: "images", images: screenshotUris(view.webview, this.library, message.refs) });
+      if (message.type === "resolveImages") {
+        const images = this.library ? screenshotUris(view.webview, this.library, message.refs) : {};
+        void view.webview.postMessage({ type: "images", images });
       }
       if (message.type === "compareImages" && typeof message.before === "string" && typeof message.after === "string") {
         void this.sendComparison(view, message.before, message.after);
@@ -89,10 +90,9 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
     );
     if (library === this.library) return;
     this.library = library;
-    webview.options = {
-      enableScripts: true,
-      localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "dist"), vscode.Uri.file(library)],
-    };
+    const localResourceRoots = [vscode.Uri.joinPath(this.extensionUri, "dist")];
+    if (library !== null) localResourceRoots.push(vscode.Uri.file(library));
+    webview.options = { enableScripts: true, localResourceRoots };
   }
 
   private html(webview: vscode.Webview): string {

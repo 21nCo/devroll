@@ -10,11 +10,11 @@ const EXTENSIONS = ["png", "jpg", "webp"];
 
 /**
  * The image library's folder, `<home>/assets`, in the home the CLI uses: the `diffpanel.home` setting, or the default
- * home. A relative home is read from `workingDirectory`, where the CLI runs.
+ * home. A relative home is read from `workingDirectory`, where the CLI runs. An unresolved home has no library.
  */
-export function screenshotLibrary(configuredHome: string, workingDirectory: string): string {
-  const home = resolve(workingDirectory, configuredHome.trim() || defaultDiffpanelHome());
-  return join(realPath(home) ?? home, "assets");
+export function screenshotLibrary(configuredHome: string, workingDirectory: string): string | null {
+  const home = realPath(resolve(workingDirectory, configuredHome.trim() || defaultDiffpanelHome()));
+  return home === null ? null : join(home, "assets");
 }
 
 /**
@@ -49,7 +49,11 @@ export function screenshotUris(webview: Pick<vscode.Webview, "asWebviewUri">, li
 
 function realPath(path: string): string | null {
   try {
-    return realpathSync(path);
+    if (process.platform !== "linux") return realpathSync(path);
+    // Linux pathnames can contain non-UTF-8 bytes. Refuse a name whose decoded form could identify another folder.
+    const bytes = realpathSync.native(path, { encoding: "buffer" });
+    const text = bytes.toString("utf8");
+    return Buffer.from(text, "utf8").equals(bytes) ? text : null;
   } catch {
     return null;
   }
