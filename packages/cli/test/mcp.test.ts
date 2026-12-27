@@ -334,20 +334,25 @@ describe("unified MCP over stdio", () => {
     const storageStatePath = path.posix.join(artifactStore.getRunPaths("default-run").runRoot, "session-storage", "storage-state.json");
     await artifactStore.writeArtifact(storageStatePath, JSON.stringify({ cookies: [], origins: [] }));
     await sessionManager.markRunning("same", { artifacts: { storageStatePath } });
+    const config = path.join(cwd, "config.cjs");
+    await writeFile(config, "module.exports = {};");
+    await trustProject(cwd, config, defaultStateDir({ XDG_STATE_HOME: path.join(folder, "state") }));
     const outside = path.join(folder, "outside");
     const linked = path.join(cwd, ".artifacts", name);
     await mkdir(outside);
     await mkdir(path.dirname(linked), { recursive: true });
     await symlink(outside, linked, "junction");
     await start();
-    const refused = { isError: true, structuredContent: { error: { code: "E_CONFIG_INVALID" } } };
+    const refused = { isError: true, structuredContent: { error: { code: "E_CONFIG_INVALID", message: expect.stringMatching(/^Session artifact /) as string } } };
     expect(await call("devroll_probe_auth_profile_save", { sessionId: "same", profileId: "test-profile" })).toMatchObject(refused);
     expect(await readdir(outside)).toEqual([]);
 
     const login = name === "auth-profiles" ? path.join(outside, "test-profile") : outside;
     await mkdir(login, { recursive: true });
     await writeFile(path.join(login, "storage-state.json"), JSON.stringify({ cookies: [], origins: [] }));
-    expect(await call("devroll_probe_session_start", { url: "http://localhost:1", authProfileId: "test-profile" })).toMatchObject(refused);
+    expect(await call("devroll_probe_session_start", {
+      configPath: "config.cjs", url: "http://localhost:1", authProfileId: "test-profile",
+    })).toMatchObject(refused);
   });
 
   it("does not reuse another workspace's trust for the same canonical Probe config", async () => {
