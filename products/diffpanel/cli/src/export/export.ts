@@ -296,8 +296,7 @@ export async function writeBundle(
     let source = await stage(sourceName, built.json);
 
     for (let number = 1; ; number += 1) {
-      const name = number === 1 ? stem : `${stem} (${number})`;
-      const html = join(target, `${name}.zip`);
+      const html = join(target, `${stem} (${number}).zip`);
       const json = `${html}.json`;
       if (await pathExists(html) || await pathExists(json)) continue;
       if (!await publishExclusive(source, json, fs.link)) continue;

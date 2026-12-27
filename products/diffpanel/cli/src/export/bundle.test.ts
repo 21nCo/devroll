@@ -11,10 +11,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startReviewDaemon } from "../serve/index.js";
 import { TINY_PNGS } from "../testing/tiny-pngs.js";
 import { exportOnSubmit } from "./backup.js";
-import { writeBundle, type ExportRenderer } from "./export.js";
+import { writeBundle, writeExport, type ExportRenderer } from "./export.js";
 import { librarySource } from "./screenshots.js";
 import { runExport } from "./export-command.js";
-import { clock, mondayBundle, renderer, reportId } from "./fixture.js";
+import { clock, mondayBundle, otherReport, renderer, reportId } from "./fixture.js";
 
 // An export whose images are over 25 MB, through the command and the daemon. The two images of the library are tiny; the
 // renderer here makes each 15 MB, as a review with many screenshots would.
@@ -66,7 +66,7 @@ const names = () => readdir(join(home, "exports"));
 
 describe("diffpanel export over the image budget", () => {
   it("writes the ZIP file and the JSON source, prints both paths, and records them for the backup", async () => {
-    const stem = `${request.reviewId}-r1`;
+    const stem = `${request.reviewId}-r1 (1)`;
     const paths = { html: join(home, "exports", `${stem}.zip`), json: join(home, "exports", `${stem}.zip.json`) };
     expect(await run()).toBe(`${paths.html}\n${paths.json}\n`);
     expect((await names()).sort()).toEqual([`${stem}.zip`, `${stem}.zip.json`]);
@@ -84,9 +84,9 @@ describe("diffpanel export over the image budget", () => {
   it("prints the form and the screenshot count with --json, for either form and for no screenshots", async () => {
     const over = JSON.parse(await run({ json: true }));
     expect(over).toMatchObject({ reviewId: request.reviewId, revision: 1, directory: join(home, "exports"), form: "bundle", screenshots: 2 });
-    expect(over.files.html).toBe(`${request.reviewId}-r1.zip`);
+    expect(over.files.html).toBe(`${request.reviewId}-r1 (1).zip`);
     expect(over.paths.html).toBe(join(home, "exports", over.files.html));
-    expect(over.files.json).toBe(`${request.reviewId}-r1.zip.json`);
+    expect(over.files.json).toBe(`${request.reviewId}-r1 (1).zip.json`);
     expect(over.imageBytes).toBeGreaterThan(30_000_000);
     imageSize = 1_000;
     const under = JSON.parse(await run({ json: true }));
@@ -99,6 +99,7 @@ describe("diffpanel export over the image budget", () => {
     const oldZip = await readFile(first.paths.html);
     const oldSource = await readFile(first.paths.json);
     const stem = `${request.reviewId}-r1`;
+    expect(first.files).toEqual({ html: `${stem} (1).zip`, json: `${stem} (1).zip.json` });
     const olderReport = `${request.reviewId}-r2-build-health.json`;
     await writeFile(join(first.directory, olderReport), "{}");
     await writeFile(join(first.directory, `${request.reviewId}-similar-r1.zip`), "unrelated");
@@ -132,7 +133,7 @@ describe("diffpanel export over the image budget", () => {
     imageSize = zipFirst ? 1_000 : 15_000_000;
     const second = JSON.parse(await run({ json: true }));
     const stem = `${request.reviewId}-r1`;
-    expect((await names()).sort()).toEqual([`${stem}.html`, `${stem}.json`, `${stem}.zip`, `${stem}.zip.json`]);
+    expect((await names()).sort()).toEqual([`${stem} (1).zip`, `${stem} (1).zip.json`, `${stem}.html`, `${stem}.json`]);
     expect(second.form).toBe(zipFirst ? "file" : "bundle");
     expect((await readFile(first.paths.html)).equals(oldPage)).toBe(true);
     expect((await readFile(first.paths.json)).equals(oldSource)).toBe(true);
@@ -179,16 +180,62 @@ describe("exclusive ZIP publication", () => {
   }
 
   it("takes the first pair with neither name present", async () => {
-    await writeFile(join(directory, "a.zip.json"), "taken source");
+    await writeFile(join(directory, "a (1).zip.json"), "taken source");
     await writeFile(join(directory, "a (3).zip"), "taken archive");
     const saved = await writeBundle(built(), directory);
     expect(saved.paths).toEqual({ html: join(directory, "a (2).zip"), json: join(directory, "a (2).zip.json") });
-    expect(await readFile(join(directory, "a.zip.json"), "utf8")).toBe("taken source");
+    expect(await readFile(join(directory, "a (1).zip.json"), "utf8")).toBe("taken source");
     expect(await readFile(join(directory, "a (3).zip"), "utf8")).toBe("taken archive");
     await expectPair("test", "a (2).zip");
   });
 
-  it.each(["a.zip", "a.zip.json"])("leaves a racing writer's %s intact and saves under the next number", async (name) => {
+  it("keeps legacy unnumbered files and starts new pairs at one", async () => {
+    await writeFile(join(directory, "a.zip"), "legacy archive");
+    await writeFile(join(directory, "a.zip.json"), "legacy source");
+    await writeBundle(built(), directory);
+    await expectPair("test", "a (1).zip");
+    expect(await readFile(join(directory, "a.zip"), "utf8")).toBe("legacy archive");
+    expect(await readFile(join(directory, "a.zip.json"), "utf8")).toBe("legacy source");
+  });
+
+  it.each([true, false])("keeps a build ZIP beside a build.zip HTML export (ZIP first: %s)", async (zipFirst) => {
+    request.items.find((item) => item.id === reportId)!.id = "build";
+    request.items.find((item) => item.id === otherReport)!.id = "build.zip";
+    const { renderExport } = await renderer();
+    const input = { request, decisions: createReviewDecisions(request, "0".repeat(64), []), exportedAt: EXPORTED_AT, revisioned: true } as const;
+    const html = renderExport({ ...input, reportId: "build.zip" });
+    const zip = renderExport({ ...input, reportId: "build", screenshots: {
+      images: { sample: `data:image/webp;base64,${Buffer.alloc(25_000_001).toString("base64")}` }, diffs: {},
+    } });
+    const saveBundle = () => writeBundle({ ...zip, html: zip.bundle! }, directory);
+    const savePage = () => writeExport(html, directory);
+    const [first, second] = zipFirst ? [saveBundle, savePage] : [savePage, saveBundle];
+    await first();
+    await second();
+
+    const stem = `${request.reviewId}-r1-build`;
+    expect((await names()).sort()).toEqual([`${stem} (1).zip`, `${stem} (1).zip.json`, `${stem}.zip.html`, `${stem}.zip.json`]);
+    expect((await readFile(join(directory, `${stem} (1).zip`))).equals(zip.bundle!)).toBe(true);
+    expect(await readFile(join(directory, `${stem} (1).zip.json`), "utf8")).toBe(zip.json);
+    expect(await readFile(join(directory, `${stem}.zip.html`), "utf8")).toBe(html.html);
+    expect(await readFile(join(directory, `${stem}.zip.json`), "utf8")).toBe(html.json);
+    expect(zip.json).not.toBe(html.json);
+  });
+
+  it("keeps the pair number's spaces and brackets out of names made from IDs", async () => {
+    request.reviewId = "Weekly [build] (1)";
+    const report = request.items.find((item) => item.type === "report")!;
+    report.id = "Build report [CI] (2)";
+    const { renderExport } = await renderer();
+    const { files } = renderExport({
+      request, decisions: createReviewDecisions(request, "0".repeat(64), []), reportId: report.id,
+      exportedAt: EXPORTED_AT, revisioned: true,
+    });
+    expect(files.html).toMatch(/^[A-Za-z0-9._~-]+\.html$/);
+    expect(files.json).toMatch(/^[A-Za-z0-9._~-]+\.json$/);
+  });
+
+  it.each(["a (1).zip", "a (1).zip.json"])("leaves a racing writer's %s intact and saves under the next number", async (name) => {
     const racing = join(directory, name);
     const saved = await writeBundle(built(), directory, {
       writeFile,
@@ -199,17 +246,17 @@ describe("exclusive ZIP publication", () => {
     });
     expect(basename(saved.paths.html)).toBe("a (2).zip");
     expect(await readFile(racing, "utf8")).toBe("another program");
-    if (name === "a.zip") expect(await readFile(join(directory, "a.zip.json"), "utf8")).toBe(built().json);
+    if (name === "a (1).zip") expect(await readFile(join(directory, "a (1).zip.json"), "utf8")).toBe(built().json);
     await expectPair("test", "a (2).zip");
-    expect((await names()).sort()).toEqual(["a (2).zip", "a (2).zip.json", "a.zip.json", ...(name === "a.zip" ? ["a.zip"] : [])].sort());
+    expect((await names()).sort()).toEqual(["a (1).zip.json", "a (2).zip", "a (2).zip.json", ...(name === "a (1).zip" ? [name] : [])].sort());
   });
 
   it("uses a fresh source when another program edits the JSON left by a ZIP collision", async () => {
-    const orphan = join(directory, "a.zip.json");
+    const orphan = join(directory, "a (1).zip.json");
     await writeBundle(built(), directory, {
       writeFile,
       link: async (from, to) => {
-        if (to === join(directory, "a.zip")) {
+        if (to === join(directory, "a (1).zip")) {
           await writeFile(to, "another program", { flag: "wx" });
           await writeFile(orphan, "edited orphan");
         }
@@ -232,8 +279,8 @@ describe("exclusive ZIP publication", () => {
         await writeFile(path, data, options);
       },
     })).rejects.toMatchObject({ code: "ENOSPC" });
-    expect((await names()).sort()).toEqual(["a.zip", "a.zip.json"]);
-    await expectPair("old", "a.zip");
+    expect((await names()).sort()).toEqual(["a (1).zip", "a (1).zip.json"]);
+    await expectPair("old", "a (1).zip");
   });
 
   it.each(["writing", "linking"])("can save after a process exits while %s", async (stage) => {
@@ -260,15 +307,15 @@ describe("exclusive ZIP publication", () => {
       cwd: fileURLToPath(new URL("../..", import.meta.url)), encoding: "utf8", timeout: 30_000,
     });
     expect(child.status, child.stderr).toBe(7);
-    expect((await names()).filter((name) => !name.startsWith("."))).toEqual(stage === "linking" ? ["a.zip.json"] : []);
-    if (stage === "linking") expect(await readFile(join(directory, "a.zip.json"), "utf8")).toBe('{"complete":true}');
+    expect((await names()).filter((name) => !name.startsWith("."))).toEqual(stage === "linking" ? ["a (1).zip.json"] : []);
+    if (stage === "linking") expect(await readFile(join(directory, "a (1).zip.json"), "utf8")).toBe('{"complete":true}');
     await writeBundle(built(), directory);
-    await expectPair("test", stage === "linking" ? "a (2).zip" : "a.zip");
+    await expectPair("test", stage === "linking" ? "a (2).zip" : "a (1).zip");
   });
 
   it("keeps two simultaneous exports in separate complete pairs", async () => {
     const [one, two] = await Promise.all([writeBundle(built("one"), directory), writeBundle(built("two"), directory)]);
-    expect([basename(one.paths.html), basename(two.paths.html)].sort()).toEqual(["a (2).zip", "a.zip"]);
+    expect([basename(one.paths.html), basename(two.paths.html)].sort()).toEqual(["a (1).zip", "a (2).zip"]);
     await expectPair("one", basename(one.paths.html));
     await expectPair("two", basename(two.paths.html));
   });
@@ -277,12 +324,12 @@ describe("exclusive ZIP publication", () => {
     await expect(writeBundle(built(), directory, {
       writeFile,
       link: async (from, to) => {
-        if (to === join(directory, "a.zip")) throw errno("EIO");
+        if (to === join(directory, "a (1).zip")) throw errno("EIO");
         await link(from, to);
       },
     })).rejects.toMatchObject({ code: "EIO" });
-    expect(await names()).toEqual(["a.zip.json"]);
-    expect(await readFile(join(directory, "a.zip.json"), "utf8")).toBe(built().json);
+    expect(await names()).toEqual(["a (1).zip.json"]);
+    expect(await readFile(join(directory, "a (1).zip.json"), "utf8")).toBe(built().json);
   });
 
   it("asks for a different drive if hard links are unavailable", async () => {
@@ -302,8 +349,9 @@ describe("exclusive ZIP publication", () => {
     });
     const zip = files.html.replace(/\.html$/, ".zip");
     const exportData = { ...built(), files: { ...files, html: zip } };
-    await writeBundle(exportData, directory);
+    const first = await writeBundle(exportData, directory);
     const second = await writeBundle(exportData, directory);
+    expect(basename(first.paths.json)).toBe(zip.replace(/\.zip$/, " (1).zip.json"));
     expect(basename(second.paths.json)).toBe(zip.replace(/\.zip$/, " (2).zip.json"));
     await expectPair("test", basename(second.paths.html));
   });
@@ -330,7 +378,9 @@ describe("the daemon", () => {
     expect(page.headers.get("content-type")).toBe("application/zip");
     expect(page.headers.get("content-disposition")).toBe(`attachment; filename="${request.reviewId}-r1.zip"`);
     expect(Buffer.from(await page.arrayBuffer()).toString("latin1", 0, 2)).toBe("PK");
-    expect(await (await call("?format=json&revision=1&pair=sheet-1")).json()).toMatchObject({ exportedAt: time });
+    const source = await call("?format=json&revision=1&pair=sheet-1");
+    expect(source.headers.get("content-disposition")).toBe(`attachment; filename="${request.reviewId}-r1.json"`);
+    expect(await source.json()).toMatchObject({ exportedAt: time });
     expect(reads).toBe(1);
     // Another sheet reads them again.
     await call("?format=form&revision=1&pair=sheet-2");
@@ -339,7 +389,7 @@ describe("the daemon", () => {
 
   it("answers a save with the form and the count", async () => {
     const saved = await call("", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision: 1 }) });
-    expect(await saved.json()).toMatchObject({ files: { html: `${request.reviewId}-r1.zip` }, form: "bundle", screenshots: 2 });
+    expect(await saved.json()).toMatchObject({ files: { html: `${request.reviewId}-r1 (1).zip`, json: `${request.reviewId}-r1 (1).zip.json` }, form: "bundle", screenshots: 2 });
   });
 
   it("reports the saved HTML form when every referenced screenshot is missing", async () => {
@@ -358,7 +408,7 @@ describe("the daemon", () => {
   it("answers a save with the numbered files on disk when the first name is taken", async () => {
     const directory = join(home, "exports");
     const stem = `${request.reviewId}-r1`;
-    const path = join(directory, `${stem}.zip`);
+    const path = join(directory, `${stem} (1).zip`);
     await mkdir(directory, { recursive: true });
     await writeFile(path, "PK unrelated archive");
 

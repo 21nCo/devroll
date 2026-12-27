@@ -54,7 +54,7 @@
         {/each}
       {/if}
     </nav>
-    <p class="xs muted foot">Exported <time datetime={exportedAt}>{formatExportedAt(exportedAt)}</time>. Source: <code>{files.json}</code>. This file opens without Diffpanel{single ? "" : ", and links between reports stay inside it"}.{#if bundled}{" "}Its images are in the <code>assets</code> folder: keep both together.{/if}</p>
+    <p class="xs muted foot">Exported <time datetime={exportedAt}>{formatExportedAt(exportedAt)}</time>. Source: {#if bundled}the JSON file paired with this ZIP{:else}<code>{files.json}</code>{/if}. This file opens without Diffpanel{single ? "" : ", and links between reports stay inside it"}.{#if bundled}{" "}Its images are in the <code>assets</code> folder: keep both together.{/if}</p>
   </aside>
 
   <main>

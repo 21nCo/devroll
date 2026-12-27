@@ -106,9 +106,12 @@ describe("the form of an export in the Export sheet", () => {
   });
 
   it("shows the saved filename while a download of unknown form stays neutral", async () => {
-    const dialog = await open(undefined, LARGE);
+    const zip = `${ID}-r1 (1).zip`;
+    const dialog = await open(undefined, LARGE, zip);
     await fireEvent.click(within(dialog).getByRole("button", { name: /Save to the exports folder/ }));
-    expect((await within(dialog).findByTestId("written")).textContent).toContain(`${ID}-r1.zip`);
+    const saved = await within(dialog).findByTestId("written");
+    expect(within(saved).getByText(zip)).toBeTruthy();
+    expect(within(saved).getByText(`${zip}.json`)).toBeTruthy();
     expect(reason(dialog)).toContain("Up to 25 MB");
     expect(within(dialog).getByRole("link", { name: "Download export" }).getAttribute("download")).toBe("");
   });
