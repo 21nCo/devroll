@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { imageHref } from "./compare/pair";
+  import type { ScreenshotLibrary } from "./library";
 
-  let { side, label, ref, missing, onfailure }: {
+  let { library, side, label, ref, missing, onfailure }: {
+    library: ScreenshotLibrary;
     side: "Before" | "After";
     label: string;
     ref: string | null;
@@ -15,12 +16,12 @@
   <figcaption class="xs muted">{side}</figcaption>
   <div class="frame" class:missing>
     {#if ref && !missing}
-      <img src={imageHref(ref)} alt="{label}, {side.toLowerCase()}" class:loaded onload={() => (loaded = true)}
+      <img src={library.image(ref)} alt="{label}, {side.toLowerCase()}" class:loaded onload={() => (loaded = true)}
         onerror={onfailure} />
     {:else if ref}
       <strong class="sm">The {side.toLowerCase()} image is missing from the library</strong>
       <code class="xs">{ref}</code>
-      <span class="xs muted">Add the image with <code>diffpanel assets add &lt;file&gt;</code>, then reload the review.</span>
+      <span class="xs muted">Add the image with <code>diffpanel assets add &lt;file&gt;</code>, then {library.retry}.</span>
     {:else}
       <strong class="sm">{side === "Before" ? "New screen" : "Screen removed"}</strong>
       <span class="xs muted">{side === "Before" ? "This screen didn't exist before the change." : "This screen is gone after the change."}</span>

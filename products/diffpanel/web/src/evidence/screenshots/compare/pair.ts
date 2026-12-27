@@ -58,23 +58,27 @@ export interface ScreenshotPair {
   diff: PairDiff;
 }
 
-/** The pair as `diffpanel serve` hands it out: two library images and their stored diff. */
+/** Where the viewer's images come from: the address of a library image, and of the mask of a pair. */
+export interface ScreenshotLinks {
+  image: (ref: string) => string;
+  mask: (before: string, after: string) => string;
+}
+
+/** Two library images and their stored diff, with their addresses from `links`. */
+export function linkedPair(links: ScreenshotLinks, label: string, before: LibraryImage, after: LibraryImage, diff: PairDiff): ScreenshotPair {
+  const image = ({ ref, width, height }: LibraryImage): PairImage => ({ src: links.image(ref), width, height });
+  return { label, before: image(before), after: image(after), mask: links.mask(before.ref, after.ref), diff };
+}
+
+/** The addresses `diffpanel serve` answers. */
+export const daemonLinks: ScreenshotLinks = {
+  image: (ref) => `/api/assets/${encodeURIComponent(ref)}`,
+  mask: (before, after) => `/api/assets/diff?${new URLSearchParams({ before, after })}`,
+};
+
+/** The pair as `diffpanel serve` hands it out. */
 export function libraryPair(label: string, before: LibraryImage, after: LibraryImage, diff: PairDiff): ScreenshotPair {
-  return {
-    label,
-    before: pairImage(before),
-    after: pairImage(after),
-    mask: `/api/assets/diff?${new URLSearchParams({ before: before.ref, after: after.ref })}`,
-    diff,
-  };
-}
-
-export function imageHref(ref: string): string {
-  return `/api/assets/${encodeURIComponent(ref)}`;
-}
-
-function pairImage({ ref, width, height }: LibraryImage): PairImage {
-  return { src: imageHref(ref), width, height };
+  return linkedPair(daemonLinks, label, before, after, diff);
 }
 
 /** Percent of pixels that must change before a pair counts as changed, unless its block sets `threshold`. */

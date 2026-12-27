@@ -3,7 +3,7 @@ import { createReviewDecisions, type ReviewRequest } from "diffpanel";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Evidence } from "../evidence/model";
 import type { ScreenshotsEvidence } from "../evidence/screenshots/compare/pair";
-import type { Shot } from "../evidence/screenshots/library";
+import { daemonLibrary, type Shot } from "../evidence/screenshots/library";
 import Screenshots from "../evidence/screenshots/Screenshots.svelte";
 import screenshotsSource from "../evidence/screenshots/Screenshots.svelte?raw";
 import type { DecisionClient, StoredReview } from "../lib/api";
@@ -208,7 +208,7 @@ it("keeps the divider and the mode while the viewport changes", async () => {
 });
 
 it("opens a tab that exists when a refresh brings other shots", async () => {
-  const props = { block: block("checkout"), switcher: "tabs" as const };
+  const props = { block: block("checkout"), library: daemonLibrary, switcher: "tabs" as const };
   const { rerender } = render(Screenshots, props);
   await fireEvent.click(tab(/^Phone/));
   expect(selected(tab(/^Phone/))).toBe("true");

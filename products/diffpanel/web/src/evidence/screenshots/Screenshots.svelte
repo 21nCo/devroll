@@ -4,18 +4,19 @@
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { plural } from "../../submit/model";
   import Compare from "./compare/Compare.svelte";
-  import { imageHref, isChanged, libraryPair, type CompareMode, type ScreenshotsEvidence } from "./compare/pair";
-  import { loadDiff, rememberMode, rememberedMode, shotDetails, shotKey, tabLabels, type LibraryDiff, type Shot } from "./library";
+  import { isChanged, linkedPair, type CompareMode, type ScreenshotsEvidence } from "./compare/pair";
+  import { rememberMode, rememberedMode, shotDetails, shotKey, tabLabels, type LibraryDiff, type ScreenshotLibrary, type Shot } from "./library";
   import ScreenshotSide from "./ScreenshotSide.svelte";
 
-  let { block, switcher = "strip" }: {
+  let { block, library, switcher = "strip" }: {
     block: ScreenshotsEvidence;
+    library: ScreenshotLibrary;
     /** Tabs above the images, as in a decision review, which also opens in Slider and caps the image height. */
     switcher?: "strip" | "tabs";
   } = $props();
   const tabs = $derived(switcher === "tabs");
 
-  // The screenshot viewer uses the local daemon. The standalone HTML export has its own rendering path.
+  // The viewer needs a script to run. An HTML export carries this same viewer and its images (export/screenshots).
   let interactive = $state(false);
   onMount(() => { interactive = true; });
 
@@ -34,7 +35,7 @@
   const compared = new SvelteMap<string, LibraryDiff>();
   const diff = $derived(key ? compared.get(key) ?? (result?.key === key ? result.diff : undefined) : undefined);
   const pair = $derived(diff && before && after
-    ? libraryPair(label, { ref: before, ...diff.beforeSize }, { ref: after, ...diff.afterSize }, diff)
+    ? linkedPair(library, label, { ref: before, ...diff.beforeSize }, { ref: after, ...diff.afterSize }, diff)
     : null);
   const missingImages = new SvelteSet<string>();
   const missing = $derived((!!before && missingImages.has(before)) || (!!after && missingImages.has(after)));
@@ -43,7 +44,7 @@
     if (!key || !before || !after || untrack(() => compared.has(key))) return;
     const current = key;
     const controller = new AbortController();
-    void loadDiff(before, after, controller.signal).then((nextDiff) => {
+    void library.diff(before, after, controller.signal).then((nextDiff) => {
       if (controller.signal.aborted) return;
       result = { key: current, diff: nextDiff };
       if (nextDiff) compared.set(current, nextDiff);
@@ -64,7 +65,7 @@
       for (const view of views) {
         if (controller.signal.aborted) return;
         if (untrack(() => compared.has(shotKey(view)))) continue;
-        const loaded = await loadDiff(view.before!, view.after!, controller.signal).catch(() => null);
+        const loaded = await library.diff(view.before!, view.after!, controller.signal).catch(() => null);
         if (loaded && !controller.signal.aborted) compared.set(shotKey(view), loaded);
       }
     })();
@@ -113,7 +114,7 @@
   {#if tabs || (pair && !missing)}
     <!-- A stored diff can outlive either image. Check both sources even in modes that draw only one. -->
     {#each sources as ref (ref)}
-      {#if ref}<img src={imageHref(ref)} alt="" hidden onerror={() => missingImages.add(ref)} />{/if}
+      {#if ref}<img src={library.image(ref)} alt="" hidden onerror={() => missingImages.add(ref)} />{/if}
     {/each}
   {/if}
   {#if pair && !missing}
@@ -131,7 +132,7 @@
       <div class="sides" class:capped={tabs}>
         {#each sides as side}
           {@const ref = side === "Before" ? before : after}
-          <ScreenshotSide {side} label={shot.label} ref={ref ?? null} missing={!!ref && missingImages.has(ref)}
+          <ScreenshotSide {library} {side} label={shot.label} ref={ref ?? null} missing={!!ref && missingImages.has(ref)}
             onfailure={() => ref && missingImages.add(ref)} />
         {/each}
       </div>
@@ -180,7 +181,7 @@
             <button type="button" class="thumb" aria-pressed={shot.id === view.id} onclick={() => (selectedId = view.id)}>
               <span class="preview" aria-hidden="true">
                 {#if thumbnail}
-                  {#key thumbnail}<img src={imageHref(thumbnail)} alt="" loading="lazy" onerror={() => missingImages.add(thumbnail)} />{/key}
+                  {#key thumbnail}<img src={library.image(thumbnail)} alt="" loading="lazy" onerror={() => missingImages.add(thumbnail)} />{/key}
                 {/if}
               </span>
               <span class="name xs">

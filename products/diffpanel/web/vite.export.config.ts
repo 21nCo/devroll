@@ -1,11 +1,12 @@
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { defineConfig } from "vite";
+import { screenshotViewer } from "./src/export/screenshots/bundle";
 
 // The server-side build of the HTML export (src/export/render.ts): one self-contained module for Node, with Svelte's
 // server runtime bundled in and each component's styles injected into the rendered page. Runs after the app's own
 // build, which empties dist/ first.
 export default defineConfig({
-  plugins: [svelte({ compilerOptions: { css: "injected" } })],
+  plugins: [svelte({ compilerOptions: { css: "injected" } }), screenshotViewer()],
   ssr: { noExternal: true },
   build: {
     ssr: "src/export/render.ts",
