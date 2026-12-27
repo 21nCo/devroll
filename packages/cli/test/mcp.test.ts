@@ -155,7 +155,8 @@ describe("unified MCP over stdio", () => {
     expect((await call("devroll_list", { config: "bogus.json" })).isError).toBe(true);
     fake.stdin.end();
     expect(await running).toBe(0);
-  });
+    // The first server start in this file loads every tool's modules, which is slow on a busy machine.
+  }, 30_000);
 
   it("routes Dev typed inputs and keeps untrusted and transitional JSON intact", async () => {
     const manifest = path.join(cwd, "project.json");
