@@ -4,6 +4,7 @@ import {
 } from "diffpanel";
 import { isReportItem } from "../reports/model";
 import { actionLabel } from "../review/model";
+import type { InlineScreenshots } from "./screenshots/model";
 
 // What an HTML export holds, and the names of its two files. Plain functions, so the page component only renders.
 
@@ -18,6 +19,8 @@ export interface ExportInput {
   reportId?: string;
   /** Name the files after the revision too (`<review>-r<revision>`), so exports of two revisions sit side by side. */
   revisioned?: boolean;
+  /** The images of the screenshots the file shows, from `inlineScreenshots`. Without them, each image shows as missing. */
+  screenshots?: InlineScreenshots;
 }
 
 export interface ExportScope {

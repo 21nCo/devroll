@@ -1,6 +1,7 @@
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { svelteTesting } from "@testing-library/svelte/vite";
 import { defineConfig } from "vitest/config";
+import { screenshotViewer } from "./src/export/screenshots/bundle";
 
 // `diffpanel serve` serves index.html for the review, item and schema routes, and files under /assets only.
 export default defineConfig({
@@ -22,7 +23,7 @@ export default defineConfig({
       },
       {
         // Server-compiled components in Node.js with their styles injected, as the HTML export renders them.
-        plugins: [svelte({ compilerOptions: { css: "injected" } })],
+        plugins: [svelte({ compilerOptions: { css: "injected" } }), screenshotViewer()],
         // The export inlines app.css, which Vitest otherwise hands back empty.
         test: { name: "server", environment: "node", include: ["src/export/**/*.test.ts"], css: { include: /app\.css/ } },
       },

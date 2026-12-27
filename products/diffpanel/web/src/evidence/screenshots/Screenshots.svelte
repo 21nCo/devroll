@@ -3,13 +3,13 @@
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { plural } from "../../submit/model";
   import Compare from "./compare/Compare.svelte";
-  import { imageHref, isChanged, libraryPair, type CompareMode, type ScreenshotsEvidence } from "./compare/pair";
-  import { loadDiff, rememberMode, rememberedMode, shotDetails, shotKey, type LibraryDiff } from "./library";
+  import { isChanged, linkedPair, type CompareMode, type ScreenshotsEvidence } from "./compare/pair";
+  import { rememberMode, rememberedMode, shotDetails, shotKey, type LibraryDiff, type ScreenshotLibrary } from "./library";
   import ScreenshotSide from "./ScreenshotSide.svelte";
 
-  let { block }: { block: ScreenshotsEvidence } = $props();
+  let { block, library }: { block: ScreenshotsEvidence; library: ScreenshotLibrary } = $props();
 
-  // The screenshot viewer uses the local daemon. The standalone HTML export has its own rendering path.
+  // The viewer needs a script to run. An HTML export carries this same viewer and its images (export/screenshots).
   let interactive = $state(false);
   onMount(() => { interactive = true; });
 
@@ -27,7 +27,7 @@
   let result = $state.raw<{ key: string; diff: LibraryDiff | null }>();
   const diff = $derived(result?.key === key ? result?.diff : undefined);
   const pair = $derived(diff && before && after
-    ? libraryPair(label, { ref: before, ...diff.beforeSize }, { ref: after, ...diff.afterSize }, diff)
+    ? linkedPair(library, label, { ref: before, ...diff.beforeSize }, { ref: after, ...diff.afterSize }, diff)
     : null);
   const compared = new SvelteMap<string, LibraryDiff>();
   const missingImages = new SvelteSet<string>();
@@ -37,7 +37,7 @@
     if (!key || !before || !after) return;
     const current = key;
     const controller = new AbortController();
-    void loadDiff(before, after, controller.signal).then((nextDiff) => {
+    void library.diff(before, after, controller.signal).then((nextDiff) => {
       if (controller.signal.aborted) return;
       result = { key: current, diff: nextDiff };
       if (nextDiff) compared.set(current, nextDiff);
@@ -82,7 +82,7 @@
       {#if pair && !missing}
         <!-- A stored diff can outlive either image. Check both sources even in modes that draw only one. -->
         {#each new Set([before, after]) as ref (ref)}
-          {#if ref}<img src={imageHref(ref)} alt="" hidden onerror={() => missingImages.add(ref)} />{/if}
+          {#if ref}<img src={library.image(ref)} alt="" hidden onerror={() => missingImages.add(ref)} />{/if}
         {/each}
         <Compare {pair} threshold={block.threshold} bind:mode={() => pickedMode ?? block.mode ?? rememberedMode(), pickMode} bind:marked />
       {:else if before && after && !missing && diff === undefined}
@@ -95,7 +95,7 @@
           <div class="sides">
             {#each sides as side}
               {@const ref = side === "Before" ? before : after}
-              <ScreenshotSide {side} label={shot.label} ref={ref ?? null} missing={!!ref && missingImages.has(ref)}
+              <ScreenshotSide {library} {side} label={shot.label} ref={ref ?? null} missing={!!ref && missingImages.has(ref)}
                 onfailure={() => ref && missingImages.add(ref)} />
             {/each}
           </div>
@@ -113,7 +113,7 @@
             <button type="button" class="thumb" aria-pressed={shot.id === view.id} onclick={() => (selectedId = view.id)}>
               <span class="preview" aria-hidden="true">
                 {#if thumbnail}
-                  {#key thumbnail}<img src={imageHref(thumbnail)} alt="" loading="lazy" onerror={() => missingImages.add(thumbnail)} />{/key}
+                  {#key thumbnail}<img src={library.image(thumbnail)} alt="" loading="lazy" onerror={() => missingImages.add(thumbnail)} />{/key}
                 {/if}
               </span>
               <span class="name xs">

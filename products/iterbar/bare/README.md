@@ -63,6 +63,21 @@ also covers Codex and Cursor.
 
 Stop Vite with Ctrl+C when you finish.
 
+### Reloads and unsent comments
+
+You can keep commenting while your agent edits the code:
+
+- A comment you are writing comes back after a page reload in the same tab, and drafts saved in the tray come back too,
+  for up to 7 days, without their screenshot and dev state. They stay in your browser until you send them. Unsaved
+  changes to a draft and replies in a thread are not kept.
+- If a reload or a daemon error cuts a send short, the comment stays open with **Retry**. Retrying an unchanged comment
+  doesn't file it twice while the same daemon runs and remembers it (its last 1,000 sends).
+- When an edit needs a full reload while a comment is open, waiting in the tray or being sent, the bar holds it and
+  shows **Update ready, reload**. Click it when you're ready. Hot updates still apply at once, and a restart of the dev
+  server still reloads the page.
+
+The [bar's README](https://github.com/21nCo/devroll/blob/main/products/iterbar/bar/README.md) has the details and limits.
+
 ## Add the bar to your app
 
 The plugin requires Vite `^7.3.8`. In a compatible app, install it as a dev dependency:
@@ -160,6 +175,8 @@ A SvelteKit example is in
 - **`iterbar dev` says `.iterbar/store.lock is held by process <pid>`.** Another daemon already serves the project:
   another `iterbar dev`, or a dev server with the Vite plugin. Use that one, or stop it first. If that process isn't
   Iterbar, an Iterbar process died and its pid was reused: delete the lock file it names.
+- **The daemon doesn't start and names a symbolic link in `.iterbar`.** The feedback store must stay inside the project:
+  remove the link, or make `.iterbar` a real folder (or a link to a folder inside the project).
 - **Claude Code doesn't show the `iterbar` tools.** A server from `.mcp.json` needs your approval once. Run
   `claude mcp get iterbar` in the project (it starts the server it shows, so read the `iterbar` entry in `.mcp.json`
   first): `Pending approval` means start `claude` there and accept it, and
@@ -237,6 +254,10 @@ const { selections } = parseVariantParam(new URL(location.href).searchParams.get
 // Switch a slot through the page API that the variants registry installs on window.__ITERBAR__.
 readPageApi()?.select({ schemaVersion: 2, slot: "hero", variant: "b" });
 ```
+
+`feedbackEvents` lists a record's events (the item, then the user's replies), `feedbackDelivery` gives each one's
+delivery and acknowledgement, and `pendingEventKeys` lists those not acknowledged yet. On a record without delivery
+data, the events of a done, resolved or archived item count as acknowledged.
 
 `parseMessage` throws `UnsupportedSchemaVersionError` (`code: "unsupported_schema_version"`) for another major protocol
 version and `InvalidMessageError` (`code: "invalid_message"`) for any other mismatch. The Node.js path helpers for

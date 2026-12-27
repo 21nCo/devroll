@@ -4,6 +4,7 @@ import { defaultDiffpanelHome } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { exportAndNotify, type ExportNotificationTarget } from "./backup.js";
 import { ExportError, type ExportRenderer } from "./export.js";
+import { librarySource } from "./screenshots.js";
 
 export interface ExportCommandOptions {
   reviewId: string;
@@ -40,7 +41,7 @@ export async function runExport(options: ExportCommandOptions, dependencies: Exp
   try {
     const { paths } = (await exportAndNotify(
       store,
-      { renderer, now, directory: options.out ?? join(home, "exports") },
+      { renderer, now, directory: options.out ?? join(home, "exports"), screenshots: () => librarySource(home) },
       { reviewId: options.reviewId, reportId: options.report },
     ))!;
     return `${paths.html}\n${paths.json}\n`;

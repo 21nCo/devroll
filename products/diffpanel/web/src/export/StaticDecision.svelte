@@ -5,6 +5,7 @@
   import { anchorId, getRenderContext, itemTitle } from "../reports/model";
   import { actionLabel } from "../review/model";
   import Icon from "../shell/Icon.svelte";
+  import StaticScreenshots from "./screenshots/StaticScreenshots.svelte";
 
   // A decision as it stood when the file was exported: read-only, with no controls. `full` adds the actions, the proposal,
   // the sources and the evidence, and is the decision's anchor; the short form sits inside a report.
@@ -51,7 +52,11 @@
         {#each item.related as source, index (index)}<a href={source.url} target="_blank" rel="noopener noreferrer">{source.label}</a>{#if source.note}<span class="muted"> · {source.note}</span>{/if}{#if index < item.related.length - 1}, {/if}{/each}
       </p>
     {/if}
-    {#if item.evidence?.length}<EvidenceList evidence={item.evidence} />{/if}
+    {#if item.evidence?.length}
+      <EvidenceList evidence={item.evidence}>
+        {#snippet screenshots(block)}<StaticScreenshots {block} />{/snippet}
+      </EvidenceList>
+    {/if}
   {/if}
 </section>
 
