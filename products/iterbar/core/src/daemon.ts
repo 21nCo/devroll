@@ -170,6 +170,12 @@ export const statusRequestSchema = z.object({
    * answers `409 status_changed` and changes nothing. Absent from clients that predate it.
    */
   expectedStatus: feedbackStatusSchema.optional(),
+  /**
+   * On an item without a `delivery` record, stores what was pending and what was acknowledged before the change in the
+   * same write, so the new status does not decide it. An older daemon ignores the field, also one that lists the
+   * `delivery` feature. `DAEMON_FEATURES` has no name for it yet: ROLL-325 adds one.
+   */
+  keepDelivery: z.boolean().optional(),
 });
 
 /** Bar -> daemon: how many comments a batch holds, now that it is all sent. Answered with the comments it changed. */

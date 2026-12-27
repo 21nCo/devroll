@@ -1,5 +1,5 @@
 import * as fs from "node:fs/promises";
-import { readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import {
   acknowledgeResponseSchema,
   daemonPath,
@@ -26,7 +26,7 @@ import { formatId } from "./ids.js";
 import { openFeedbackStore, type FeedbackStore, type OpenFeedbackStoreOptions } from "./store.js";
 import { chooseVariantDraft, commentDraft, temporaryProject } from "./test-support/helpers.js";
 
-const disk = vi.hoisted(() => ({ failFlushOf: null as RegExp | null }));
+const disk = vi.hoisted(() => ({ failFlushOf: null as RegExp | null, failRenameTo: null as string | null }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof fs>();
@@ -39,6 +39,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       }
       return actual.open(path, flags, mode);
     }) as typeof actual.open,
+    rename: (async (from: string, to: string) => {
+      if (disk.failRenameTo !== null && disk.failRenameTo === to) {
+        disk.failRenameTo = null;
+        throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+      }
+      return actual.rename(from, to);
+    }) as typeof actual.rename,
   };
 });
 
@@ -62,6 +69,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   disk.failFlushOf = null;
+  disk.failRenameTo = null;
   for (const client of eventClients.splice(0)) client.close();
   await Promise.all(daemons.splice(0).map((daemon) => daemon.close()));
   await Promise.all(stores.splice(0).map((store) => store.close()));
@@ -971,5 +979,200 @@ describe("daemon delivery routes", () => {
     ]);
     await expect(stream.next(250)).rejects.toThrow("No daemon event arrived");
     expect(errors).toHaveLength(2);
+  });
+});
+
+/** Rewrites an item's record on disk as `change` returns it, and gives back the bytes now stored. */
+async function rewriteRecord(feedbackId: string, change: (raw: Record<string, unknown>) => Record<string, unknown>): Promise<Buffer> {
+  const file = feedbackRecordPath(root, feedbackId);
+  await writeFile(file, JSON.stringify(change(JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>)));
+  return readFile(file);
+}
+
+async function storedRecord(feedbackId: string): Promise<Record<string, unknown>> {
+  return JSON.parse(await readFile(feedbackRecordPath(root, feedbackId), "utf8")) as Record<string, unknown>;
+}
+
+/** The record as stored before delivery was recorded: `undefined` leaves the field out of the JSON. */
+const withoutDelivery = (raw: Record<string, unknown>) => ({ ...raw, delivery: undefined });
+
+describe("status changes with keepDelivery", () => {
+  /** An open thread with a user reply, stored as before delivery was recorded. */
+  async function legacyThread(store: FeedbackStore) {
+    const item = await store.create(plainDraft);
+    setClock("2026-11-05T10:01:00.000Z");
+    const replied = await store.reply(item.id, { author: userAuthor, text: "Made-up reply nobody read" });
+    const bytes = await rewriteRecord(item.id, withoutDelivery);
+    expect((await store.get(item.id)).delivery).toBeUndefined();
+    return { id: item.id, key: feedbackEventKey(item.id), replyKey: replyEventKey(replied.replies[0]!.id), bytes };
+  }
+
+  it("keepDelivery: keeps an unread user reply pending when an open thread is set to done", async () => {
+    let store = await openStore();
+    const { id, key, replyKey } = await legacyThread(store);
+
+    setClock("2026-11-05T10:02:00.000Z");
+    const done = await store.setStatus(id, "done", "open", { keepDelivery: true });
+    expect(pendingEventKeys(done)).toEqual([key, replyKey]);
+    expect(await storedRecord(id)).toMatchObject({ status: "done", updatedAt: "2026-11-05T10:02:00.000Z" });
+    expect((await storedRecord(id)).delivery).toEqual({ [key]: {}, [replyKey]: {} });
+
+    setClock("2026-11-05T10:03:00.000Z");
+    await store.markDelivered([{ feedbackId: id, key }], "agent-a");
+    store = await reopenStore(store);
+    expect(pendingEventKeys(await store.get(id))).toEqual([key, replyKey]);
+    expect(pendingEventKeys(await store.setStatus(id, "open"))).toEqual([key, replyKey]);
+  });
+
+  it("keepDelivery: keeps a done thread's events acknowledged at its earlier update when it is reopened", async () => {
+    const store = await openStore();
+    const { id, key, replyKey } = await legacyThread(store);
+    setClock("2026-11-05T10:02:00.000Z");
+    await store.setStatus(id, "done");
+
+    setClock("2026-11-05T10:03:00.000Z");
+    const working = await store.setStatus(id, "working", undefined, { keepDelivery: true });
+    const acknowledged = { acknowledgedAt: "2026-11-05T10:02:00.000Z" };
+    expect(pendingEventKeys(working)).toEqual([]);
+    expect(await storedRecord(id)).toMatchObject({ status: "working", updatedAt: "2026-11-05T10:03:00.000Z" });
+    expect((await storedRecord(id)).delivery).toEqual({ [key]: acknowledged, [replyKey]: acknowledged });
+  });
+
+  it("keepDelivery: leaves the file untouched when the expected status no longer holds or the status is already set", async () => {
+    const store = await openStore();
+    const { id } = await legacyThread(store);
+    await store.setStatus(id, "archived");
+    const before = await readFile(feedbackRecordPath(root, id));
+
+    await expect(store.setStatus(id, "done", "open", { keepDelivery: true })).rejects.toMatchObject({ code: "status_changed" });
+    expect((await readFile(feedbackRecordPath(root, id))).equals(before)).toBe(true);
+
+    await store.setStatus(id, "archived", undefined, { keepDelivery: true });
+    expect((await readFile(feedbackRecordPath(root, id))).equals(before)).toBe(true);
+  });
+
+  it("keepDelivery: leaves the file untouched when the record cannot be replaced", async () => {
+    const store = await openStore();
+    const { id, bytes } = await legacyThread(store);
+
+    disk.failRenameTo = feedbackRecordPath(root, id);
+    await expect(store.setStatus(id, "done", "open", { keepDelivery: true })).rejects.toMatchObject({ code: "EIO" });
+    expect(disk.failRenameTo).toBeNull();
+    expect((await readFile(feedbackRecordPath(root, id))).equals(bytes)).toBe(true);
+    expect(await readdir(store.paths.tmpDirectory)).toEqual([]);
+  });
+
+  // The flush failure is handed in when the folder is opened, so these cases need no platform that can flush folders.
+  describe.each([
+    { again: "in the same store", reopen: false },
+    { again: "after reopening the store", reopen: true },
+  ])("when only the last flush fails and the call is made again $again", ({ reopen }) => {
+    /** Sets `status` with a failing flush of the item's folder, and gives back the store for the next call. */
+    async function setUnflushed(store: FeedbackStore, id: string, status: "done" | "working") {
+      disk.failFlushOf = new RegExp(`[/\\\\]feedback[/\\\\]${id}$`);
+      await expect(store.setStatus(id, status, undefined, { keepDelivery: true })).rejects.toMatchObject({ code: "EIO" });
+      expect(disk.failFlushOf).toBeNull();
+      return reopen ? reopenStore(store) : store;
+    }
+
+    it("keepDelivery: the new status and the unread reply stand together, and the same call changes nothing", async () => {
+      let store = await openStore();
+      const { id, key, replyKey } = await legacyThread(store);
+      setClock("2026-11-05T10:02:00.000Z");
+      store = await setUnflushed(store, id, "done");
+      const stored = await storedRecord(id);
+      expect(stored).toMatchObject({ status: "done", updatedAt: "2026-11-05T10:02:00.000Z" });
+      expect(stored.delivery).toEqual({ [key]: {}, [replyKey]: {} });
+
+      setClock("2026-11-05T10:03:00.000Z");
+      const again = await store.setStatus(id, "done", undefined, { keepDelivery: true });
+      expect(pendingEventKeys(again)).toEqual([key, replyKey]);
+      await expect(store.setStatus(id, "done", "open", { keepDelivery: true })).rejects.toMatchObject({ code: "status_changed" });
+      expect(await storedRecord(id)).toEqual(stored);
+
+      await store.markDelivered([{ feedbackId: id, key }], "agent-a");
+      store = await reopenStore(store);
+      expect(pendingEventKeys(await store.get(id))).toEqual([key, replyKey]);
+    });
+
+    it("keepDelivery: another status keeps the unread reply pending", async () => {
+      let store = await openStore();
+      const { id, key, replyKey } = await legacyThread(store);
+      store = await setUnflushed(store, id, "done");
+
+      const working = await store.setStatus(id, "working", "done", { keepDelivery: true });
+      expect(pendingEventKeys(working)).toEqual([key, replyKey]);
+      expect(await storedRecord(id)).toMatchObject({ status: "working" });
+      expect((await storedRecord(id)).delivery).toEqual({ [key]: {}, [replyKey]: {} });
+    });
+
+    it("keepDelivery: handled events keep their first acknowledgement time", async () => {
+      let store = await openStore();
+      const { id, key, replyKey } = await legacyThread(store);
+      setClock("2026-11-05T10:02:00.000Z");
+      await store.setStatus(id, "done");
+      setClock("2026-11-05T10:03:00.000Z");
+      store = await setUnflushed(store, id, "working");
+
+      setClock("2026-11-05T10:04:00.000Z");
+      await store.setStatus(id, "working", undefined, { keepDelivery: true });
+      await store.setStatus(id, "done", "working", { keepDelivery: true });
+      const acknowledged = { acknowledgedAt: "2026-11-05T10:02:00.000Z" };
+      expect((await storedRecord(id)).delivery).toEqual({ [key]: acknowledged, [replyKey]: acknowledged });
+    });
+  });
+
+  it.each([undefined, { keepDelivery: false }])("keepDelivery: stores no delivery record when it is not asked for (%j)", async (options) => {
+    const store = await openStore();
+    const { id } = await legacyThread(store);
+    const before = await storedRecord(id);
+
+    setClock("2026-11-05T10:02:00.000Z");
+    await store.setStatus(id, "done", undefined, options);
+    expect(await storedRecord(id)).toEqual({ ...before, status: "done", updatedAt: "2026-11-05T10:02:00.000Z" });
+  });
+
+  it("keepDelivery: leaves an existing delivery record unchanged, with entries the reader does not know", async () => {
+    const store = await openStore();
+    const { id, key } = await legacyThread(store);
+    const delivery = {
+      [key]: { deliveredAt: "2026-11-05T10:01:00.000Z", deliveredTo: "agent-a", seenCount: 2 },
+      "reply:rp_made_up": { acknowledgedAt: "2026-11-05T10:01:00.000Z", note: "not an event of this thread" },
+    };
+    await rewriteRecord(id, (raw) => ({ ...raw, delivery }));
+
+    await store.setStatus(id, "done", undefined, { keepDelivery: true });
+    const stored = await storedRecord(id);
+    expect(stored.status).toBe("done");
+    expect(stored.delivery).toEqual(delivery);
+  });
+
+  it("keepDelivery: the daemon's status route keeps an unread user reply pending", async () => {
+    let store = await openStore();
+    const { id, key, replyKey } = await legacyThread(store);
+    await store.close();
+
+    const daemon = await startTestDaemon();
+    const stream = await openEvents(daemon);
+    const response = await fetch(`${daemon.url}${daemonPath("setStatus", { feedbackId: id })}`, {
+      method: "POST",
+      headers: { ...bearer(daemon.info.token), ...json },
+      body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, status: "done", expectedStatus: "open", keepDelivery: true }),
+    });
+    expect(response.status).toBe(200);
+    const done = parseMessage(feedbackSchema, await response.json(), "done feedback");
+    expect(pendingEventKeys(done)).toEqual([key, replyKey]);
+    expect(await stream.next()).toMatchObject({ type: "feedback.updated", feedback: { status: "done", delivery: { [key]: {}, [replyKey]: {} } } });
+    expect(await storedRecord(id)).toMatchObject({ status: "done", delivery: { [key]: {}, [replyKey]: {} } });
+
+    const marked = await postDelivery(daemon, "markDelivered", {
+      schemaVersion: SCHEMA_VERSION,
+      events: [{ feedbackId: id, key }],
+      deliveredTo: "agent-a",
+    });
+    expect(marked.status).toBe(200);
+    await daemon.close();
+    store = await openStore();
+    expect(pendingEventKeys(await store.setStatus(id, "open"))).toEqual([key, replyKey]);
   });
 });
