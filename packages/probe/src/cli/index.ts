@@ -92,11 +92,11 @@ export async function executeCli(
     }
 
     if (args[0] === 'browsers') {
-      return await runBrowsersCommand(args.slice(1));
+      return await runBrowsersCommand(args.slice(1), { cwd: repoRoot, io });
     }
 
     if (args[0] === 'mcp') {
-      await runMcpCli(args.slice(1), { repoRoot });
+      await runMcpCli(args.slice(1), { repoRoot, io });
       return 0;
     }
 

@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -70,7 +70,7 @@ describe("compiled Devroll CLI", () => {
     const args = ["review", "init", "--root", cwd];
     const created = cli(args);
     expect(created.status, created.stderr).toBe(0);
-    const files = [".reviewfn/config.json", ".reviewfn/policy.json"];
+    const files = [".devroll/review/config.json", ".devroll/review/policy.json"];
     expect(created.stdout.trim().split(/\r?\n/).map(file => file.replaceAll("\\", "/"))).toEqual(files);
     const before = await Promise.all(files.map(file => readFile(path.join(cwd, file), "utf8")));
     expect(cli(args).status).toBe(1);
@@ -78,17 +78,27 @@ describe("compiled Devroll CLI", () => {
     expect(cli(["review", "--gate", "--help"]).status).toBe(1);
   });
 
-  it("passes through Probe help and explicitly refuses unavailable operations", () => {
+  it("passes through Probe help and lists an empty session store", () => {
     const probe = cli(["probe", "help"]);
     expect(probe.status, probe.stderr).toBe(0);
     expect(probe.stdout).toContain("browsers install");
     const list = cli(["probe", "session", "list", "--json"]);
-    expect(list.status).toBe(1);
-    expect(JSON.parse(list.stderr)).toMatchObject({ ok: false, error: { code: "E_PROBE_UNAVAILABLE" } });
+    expect(list.status, list.stderr).toBe(0);
+    expect(list.stderr).toBe("");
+    expect(JSON.parse(list.stdout)).toEqual({ ok: true, schemaVersion: "1.0", data: { sessions: [] }, warnings: [] });
   });
 
-  it("initializes MCP, lists and calls the catalog, and exits at EOF", async () => {
-    const child = spawn(process.execPath, [bin, "mcp", "--stdio"], { cwd, stdio: ["pipe", "pipe", "pipe"] });
+  it("serves the catalog over MCP, excludes parent manifests, and exits at EOF", async () => {
+    const workspace = path.join(cwd, "workspace");
+    await mkdir(workspace);
+    await writeFile(path.join(cwd, "devroll.config.json"), JSON.stringify({
+      version: 1, project: { id: "test-parent" }, profiles: { default: { proxy: false } },
+    }));
+    const child = spawn(process.execPath, [bin, "mcp", "--stdio"], {
+      cwd: workspace,
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, XDG_STATE_HOME: path.join(cwd, "state") },
+    });
     const exited = once(child, "close");
     void exited.catch(() => {});
     const timer = setTimeout(() => child.kill("SIGTERM"), 8_000);
@@ -121,6 +131,10 @@ describe("compiled Devroll CLI", () => {
         ok: true, tools: [{ id: "diffpanel" }, { id: "iterbar" }],
       });
       expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent);
+      const status = await request(4, "tools/call", { name: "devroll_ps", arguments: {} });
+      expect(status).toMatchObject({
+        isError: true, structuredContent: { ok: false, error: { code: "DEVFN_CONFIG_NOT_FOUND" } },
+      });
       child.stdin.end();
       expect(await exited, stderr).toEqual([0, null]);
     } finally {

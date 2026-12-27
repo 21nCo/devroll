@@ -3,7 +3,7 @@ import path from "node:path";
 import { defineTool } from "@devroll/tools";
 import { z } from "zod";
 import type { MountedTools } from "../contracts.js";
-import { argumentValue, executeJson, jsonResult, pathValue, valueOption, type Executor, type ExecutorContext } from "./executor.js";
+import { argumentValue, executeJson, jsonResult, pathValue, valueOption, type ExecutorContext } from "./executor.js";
 import { isMissingPath, workspacePath, WorkspacePathError } from "./workspace.js";
 
 const configOnly = { config: pathValue.optional() };
@@ -81,14 +81,8 @@ export async function mountTools(context: ExecutorContext): Promise<MountedTools
           if (!(error instanceof WorkspacePathError)) throw error;
           return jsonResult({ ok: false, error: { code: "DEVFN_CONFIG_PATH_ESCAPE", message: error.message } }, true);
         }
-        const cli = await import("@devroll/dev/cli");
-        // A missing manifest must never make the ordinary CLI search the workspace's parents.
-        const { runWorkspaceCli } = cli as typeof cli & { runWorkspaceCli?: Executor };
-        const execute = manifest === undefined ? runWorkspaceCli : cli.runCli;
-        if (!execute) {
-          return jsonResult({ ok: false, error: { code: "DEVFN_CONFIG_NOT_FOUND", message: `No Devroll manifest found from ${cwd}.` } }, true);
-        }
-        return executeJson(execute, [
+        const { runCli, runWorkspaceCli } = await import("@devroll/dev/cli");
+        return executeJson(manifest === undefined ? runWorkspaceCli : runCli, [
           ...args(value), ...valueOption("config", manifest),
         ], cwd, env, extra.signal);
       },

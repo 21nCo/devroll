@@ -67,10 +67,8 @@ type CheckedConfig = { filename: string; config: ProbefnConfig };
 export async function mountTools(context: ExecutorContext): Promise<MountedTools> {
   const { cwd, env = process.env } = context;
   const checkedConfig = new AsyncLocalStorage<CheckedConfig>();
-  // The runtime may ask for configuration more than once during one call.
-  // Every load receives the exact same object that passed the workspace checks.
   class WorkspaceProbeRuntime extends ProbefnRuntime {
-    async loadConfiguration(filename: string): Promise<ProbefnConfig> {
+    override async loadConfiguration(filename: string): Promise<ProbefnConfig> {
       const checked = checkedConfig.getStore();
       if (checked === undefined || checked.filename !== filename) {
         throw createProbefnError({ code: "E_CONFIG_INVALID", message: "Probe configuration was not verified for this request." });
@@ -120,10 +118,6 @@ export async function mountTools(context: ExecutorContext): Promise<MountedTools
               : args;
             if (typeof data.configPath === "string") {
               const filename = await workspacePath(cwd, data.configPath, "configPath", { kind: "file" });
-              // Refuse to dispatch if the underlying runtime still has an unscoped loader.
-              if (!("loadConfiguration" in ProbefnRuntime.prototype)) {
-                throw createProbefnError({ code: "E_CONFIG_INVALID", message: "The workspace Probe configuration loader is unavailable." });
-              }
               const config = await loadIsolatedProbeConfig(cwd, filename, env, signal);
               await validateConfigPaths(cwd, config);
               signal.throwIfAborted();

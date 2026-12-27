@@ -32,6 +32,7 @@ interface ManifestPathOptions {
   cwd?: string;
   configPath?: string;
   stderr?: (text: string) => void;
+  discoverAncestors?: boolean;
 }
 
 async function exists(filePath: string): Promise<boolean> {
@@ -74,7 +75,9 @@ export async function resolveDevFnManifestPath(options: ManifestPathOptions = {}
       return { root, path: path.join(root, selected) };
     }
     const parent = path.dirname(root);
-    if (parent === root) throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", `No Devroll manifest found from ${start}.`);
+    if (options.discoverAncestors === false || parent === root) {
+      throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", `No Devroll manifest found from ${start}.`);
+    }
     root = parent;
   }
 }

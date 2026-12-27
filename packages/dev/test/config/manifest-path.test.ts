@@ -8,6 +8,23 @@ const tempDir = temporaryDirectories(afterEach);
 const extensions = ["ts", "js", "mjs", "cjs", "json"];
 
 describe("manifest discovery", () => {
+  it("checks only the starting folder when ancestor discovery is disabled", async () => {
+    const parent = tempDir("devfn-manifest-boundary-");
+    const cwd = path.join(parent, "workspace");
+    const parentManifest = path.join(parent, "devroll.config.json");
+    const localManifest = path.join(cwd, "devfn.config.json");
+    await mkdir(cwd);
+    await writeFile(parentManifest, "");
+
+    await expect(resolveDevFnManifestPath({ cwd })).resolves.toEqual({ root: parent, path: parentManifest });
+    await expect(resolveDevFnManifestPath({ cwd, discoverAncestors: false }))
+      .rejects.toMatchObject({ code: "DEVFN_CONFIG_NOT_FOUND" });
+
+    await writeFile(localManifest, "");
+    await expect(resolveDevFnManifestPath({ cwd, discoverAncestors: false }))
+      .resolves.toEqual({ root: cwd, path: localManifest });
+  });
+
   it.each(["devroll", "devfn"])("tries %s manifest extensions in order", async (name) => {
     const root = tempDir("devfn-manifest-order-");
     const manifests = extensions.map((ext) => path.join(root, `${name}.config.${ext}`));

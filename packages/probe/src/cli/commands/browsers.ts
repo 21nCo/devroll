@@ -1,6 +1,9 @@
 import { spawn } from 'node:child_process';
+import { Writable, type Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { resolvePlaywrightCli } from '../../browser-runner/index.js';
 import { createProbefnError } from '../../contracts/index.js';
+import type { CliIo } from '../index.js';
 
 const SUPPORTED_BROWSERS = ['chromium', 'firefox', 'webkit'];
 // Installer options passed through to Playwright: --with-deps installs the system libraries a CI runner or container needs.
@@ -10,7 +13,7 @@ const INSTALLER_FLAGS = ['--with-deps', '--dry-run'];
  * Install the browser revision used by the Devroll browser runner.
  * Returns the installer's exit code.
  */
-export async function runBrowsersCommand(args: string[]): Promise<number> {
+export async function runBrowsersCommand(args: string[], { cwd, io }: { cwd: string; io: CliIo }): Promise<number> {
   if (args[0] !== 'install') {
     throw createProbefnError({
       code: 'E_CONFIG_INVALID',
@@ -39,11 +42,21 @@ export async function runBrowsersCommand(args: string[]): Promise<number> {
     });
   }
   const playwrightCli = resolvePlaywrightCli();
-  return new Promise<number>((resolve, reject) => {
-    const child = spawn(process.execPath, [playwrightCli, 'install', ...flags, ...(browsers.length > 0 ? browsers : ['chromium'])], {
-      stdio: 'inherit',
-    });
-    child.on('error', reject);
-    child.on('close', code => resolve(code ?? 1));
+  const child = spawn(process.execPath, [playwrightCli, 'install', ...flags, ...(browsers.length > 0 ? browsers : ['chromium'])], {
+    cwd,
+    stdio: ['inherit', io.stdout === process.stdout ? 'inherit' : 'pipe', io.stderr === process.stderr ? 'inherit' : 'pipe'],
   });
+  const status = new Promise<number>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', code => resolve(code ?? 1));
+  });
+  const [code] = await Promise.all([status, forwardOutput(child.stdout, io.stdout), forwardOutput(child.stderr, io.stderr)]);
+  return code;
+}
+
+function forwardOutput(source: Readable | null, target: NodeJS.WritableStream): Promise<void> | undefined {
+  if (!source) return;
+  return pipeline(source, new Writable({
+    write(chunk, _encoding, callback) { target.write(chunk, callback); },
+  }));
 }

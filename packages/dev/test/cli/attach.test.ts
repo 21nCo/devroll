@@ -97,6 +97,18 @@ async function startUpstream(): Promise<number> {
 }
 
 describe("devfn attach CLI", () => {
+  it.each([[false, "devroll dev attach"], [true, "devfn attach"]] as const)("names the invoked command in attach usage errors (%s)", async (legacyHelp, command) => {
+    const cwd = tempDir("devfn-attach-usage-");
+    let stderr = "";
+    const options = { cwd, legacyHelp, stdout: () => undefined, stderr: (text: string) => { stderr += text; } };
+    expect(await runCli(["attach"], options)).toBe(1);
+    expect(stderr).toContain(`Usage: ${command} <name>`);
+
+    stderr = "";
+    expect(await runCli(["attach", "test-site"], options)).toBe(1);
+    expect(stderr).toContain(`${command} requires --port <port>.`);
+  });
+
   it("runs a wrapped command, holds the name while it runs, exits with its status, and cleans up route and claim", async () => {
     const { cwd, stateDir, ports, invoke } = await setupCliFixture();
     const upstreamPort = await startUpstream();

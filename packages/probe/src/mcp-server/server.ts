@@ -3,7 +3,7 @@ import { settleAction } from '../browser-runner/action-settlement.js';
 import { readEventSinkFamily, readEventSinkPage, type EventPageOptions, assertArtifactIdentifier, childArtifactIdentifier, MAX_ARTIFACT_IDENTIFIER_LENGTH } from '../storage/index.js';
 import { createServer, type Server as NetServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
-import type { Readable, Writable } from 'node:stream';
+import { Writable, type Readable } from 'node:stream';
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
@@ -51,6 +51,7 @@ import {
   type ErrorEnvelope,
   type JsonObject,
   type JsonValue,
+  type ProbefnConfig,
   type SessionMode,
   type ProbefnEnvelope,
 } from '../contracts/index.js';
@@ -99,6 +100,7 @@ export interface ServeMcpServerOptions {
   transport: 'stdio' | 'tcp';
   tcpPort?: number;
   signal?: AbortSignal;
+  io?: { stdout: NodeJS.WritableStream; stderr: NodeJS.WritableStream };
 }
 
 export interface McpTextContent {
@@ -552,6 +554,10 @@ export class ProbefnRuntime {
     return this.repoRoot;
   }
 
+  public loadConfiguration(filename: string): Promise<ProbefnConfig> {
+    return loadConfig(filename, { cwd: this.getRepoRoot() });
+  }
+
   public nowIso(): string {
     return this.now();
   }
@@ -814,10 +820,15 @@ export async function serveMcpServer(options: ServeMcpServerOptions): Promise<vo
   const runtime = new ProbefnRuntime(options.repoRoot);
   const server = new ProbefnMcpServer(runtime);
   const toolNames = server.listTools().map((tool) => tool.name);
+  const stderr = options.io?.stderr ?? process.stderr;
 
   if (options.transport === 'stdio') {
-    process.stderr.write(`probefn mcp stdio ready: ${toolNames.join(', ')}\n`);
-    await server.serveTransport(new StdioServerTransport(), options.signal);
+    const stdout = options.io?.stdout ?? process.stdout;
+    const output = stdout instanceof Writable ? stdout : new Writable({
+      write(chunk, _encoding, callback) { stdout.write(chunk, callback); },
+    });
+    stderr.write(`probefn mcp stdio ready: ${toolNames.join(', ')}\n`);
+    await server.serveTransport(new StdioServerTransport(process.stdin, output), options.signal);
     return;
   }
 
@@ -830,14 +841,14 @@ export async function serveMcpServer(options: ServeMcpServerOptions): Promise<vo
       // clients: report it and keep serving.
       server.serveTransport(transport, options.signal).catch((error: unknown) => {
         const envelope = toErrorEnvelope(error);
-        process.stderr.write(`probefn mcp tcp connection cleanup failed: ${envelope.ok ? String(error) : `${envelope.error.code} ${envelope.error.message}`}\n`);
+        stderr.write(`probefn mcp tcp connection cleanup failed: ${envelope.ok ? String(error) : `${envelope.error.code} ${envelope.error.message}`}\n`);
       });
     });
     listeningServer.once('error', reject);
     listeningServer.listen(port, '127.0.0.1', () => resolve(listeningServer));
   });
   const address = netServer.address() as AddressInfo;
-  process.stderr.write(
+  stderr.write(
     `probefn mcp tcp ready on 127.0.0.1:${address.port}: ${toolNames.join(', ')}\n`,
   );
 
@@ -997,35 +1008,40 @@ export function parseToolArgs<TArgs extends JsonObject>(
   });
 }
 
-export async function startSessionFromConfig(
-  runtime: ProbefnRuntime,
-  input: {
-    configPath: string;
-    mode?: SessionMode;
-    browser?: BrowserEngine;
-    devServerName?: string;
-    url?: string;
-    authProfileId?: string;
-    sessionId?: string;
-    runId?: string;
-  },
-): Promise<ProbefnEnvelope<JsonValue>> {
+interface ConfiguredSessionInput {
+  configPath: string;
+  mode?: SessionMode;
+  browser?: BrowserEngine;
+  devServerName?: string;
+  url?: string;
+  authProfileId?: string;
+  sessionId?: string;
+  runId?: string;
+}
+
+export async function startSessionFromConfig(runtime: ProbefnRuntime, input: ConfiguredSessionInput): Promise<ProbefnEnvelope<JsonValue>> {
   if (input.sessionId !== undefined) assertArtifactIdentifier(input.sessionId, 'Session id');
   if (input.runId !== undefined) assertArtifactIdentifier(input.runId, 'Run id');
-  const config = await loadConfig(input.configPath, {
-    cwd: runtime.getRepoRoot(),
-  });
+  const config = await runtime.loadConfiguration(input.configPath);
   const artifactRoot = config.artifactRoot;
   const derivedSuffix = deriveSessionSuffix(config.projectName);
   const sessionId = input.sessionId ?? (derivedSuffix ? `sess_${derivedSuffix}` : `sess_${Date.now()}`);
   const runId = input.runId ?? (derivedSuffix ? `run_${derivedSuffix}` : `run_${Date.now()}`);
   assertArtifactIdentifier(sessionId, 'Session id');
   assertArtifactIdentifier(runId, 'Run id');
-  if (!runtime.isSessionOperation(sessionId)) {
-    return runtime.withSessionOperation(sessionId, () => startSessionFromConfig(runtime, { ...input, sessionId, runId }), {
-      artifactRoot, runId, ...(config.storageCaps?.maxOwnershipSlots !== undefined ? { maxOwnershipSlots: config.storageCaps.maxOwnershipSlots } : {}),
-    });
-  }
+  return runtime.withSessionOperation(sessionId, () => startConfiguredSession(runtime, input, config, sessionId, runId), {
+    artifactRoot, runId, ...(config.storageCaps?.maxOwnershipSlots !== undefined ? { maxOwnershipSlots: config.storageCaps.maxOwnershipSlots } : {}),
+  });
+}
+
+async function startConfiguredSession(
+  runtime: ProbefnRuntime,
+  input: ConfiguredSessionInput,
+  config: ProbefnConfig,
+  sessionId: string,
+  runId: string,
+): Promise<ProbefnEnvelope<JsonValue>> {
+  const artifactRoot = config.artifactRoot;
   const storageCaps: Partial<StorageCaps> = {
     ...(config.storageCaps?.maxOwnershipSlots !== undefined ? { maxOwnershipSlots: config.storageCaps.maxOwnershipSlots } : {}),
     ...(config.storageCaps?.maxArtifactBytes !== undefined ? { maxArtifactBytes: config.storageCaps.maxArtifactBytes } : {}),
@@ -1542,9 +1558,7 @@ export async function auditDesign(
 
   let tokenMap;
   if (input.configPath) {
-    const config = await loadConfig(input.configPath, {
-      cwd: runtime.getRepoRoot(),
-    });
+    const config = await runtime.loadConfiguration(input.configPath);
     tokenMap = extractDesignTokenMap(config.analyzers);
   }
 
@@ -1569,7 +1583,7 @@ export async function recordVisualBaseline(
   if (!runtime.isSessionOperation(input.sessionId)) return runtime.withSessionOperation(input.sessionId, () => recordVisualBaseline(runtime, input));
   const { session } = await runtime.resolveSessionContext(input.sessionId);
   const baselineRoot = input.configPath
-    ? (await loadConfig(input.configPath, { cwd: runtime.getRepoRoot() })).baselineRoot
+    ? (await runtime.loadConfiguration(input.configPath)).baselineRoot
     : DEFAULT_BASELINE_ROOT;
   const result = await recordBaseline({
     repoRoot: runtime.getRepoRoot(),
@@ -1601,7 +1615,7 @@ export async function compareVisualBaseline(
   if (!runtime.isSessionOperation(input.sessionId)) return runtime.withSessionOperation(input.sessionId, () => compareVisualBaseline(runtime, input));
   const { session } = await runtime.resolveSessionContext(input.sessionId);
   const baselineRoot = input.configPath
-    ? (await loadConfig(input.configPath, { cwd: runtime.getRepoRoot() })).baselineRoot
+    ? (await runtime.loadConfiguration(input.configPath)).baselineRoot
     : DEFAULT_BASELINE_ROOT;
   const result = await compareBaseline({
     repoRoot: runtime.getRepoRoot(),

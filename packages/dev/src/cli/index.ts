@@ -68,6 +68,8 @@ export interface CliOptions {
   signal?: AbortSignal;
   /** Keep the original help for the compatibility executable. */
   legacyHelp?: boolean;
+  /** Set to false to limit implicit manifest discovery to cwd. */
+  discoverAncestors?: boolean;
 }
 
 const LEGACY_HELP = `DevFn — portable local development environments
@@ -238,8 +240,8 @@ function errorPayload(error: unknown): { code: string; message: string; details?
   return { code: "DEVFN_FAILED", message: String(error) };
 }
 
-async function trustedConfig(args: ParsedArgs, cwd: string, stateDir: string, stderr?: CliOptions["stderr"], signal?: AbortSignal) {
-  const manifest = await resolveDevFnManifestPath({ cwd, configPath: args.configPath, stderr });
+async function trustedConfig(args: ParsedArgs, cwd: string, stateDir: string, options: Pick<CliOptions, "stderr" | "discoverAncestors">, signal?: AbortSignal) {
+  const manifest = await resolveDevFnManifestPath({ cwd, configPath: args.configPath, stderr: options.stderr, discoverAncestors: options.discoverAncestors });
   signal?.throwIfAborted();
   if (args.trust) await trustProject(manifest.root, manifest.path, stateDir);
   try { return await loadTrustedDevFnConfig({ cwd, configPath: manifest.path, stateDir, signal }); }
@@ -372,12 +374,12 @@ async function addRuntimeIgnore(ignorePath: string): Promise<void> {
   finally { await writer.handle.close(); }
 }
 
-async function initCommand(args: ParsedArgs, cwd: string, stderr?: CliOptions["stderr"]): Promise<Record<string, unknown>> {
+async function initCommand(args: ParsedArgs, cwd: string, options: Pick<CliOptions, "stderr" | "discoverAncestors">): Promise<Record<string, unknown>> {
   const configName = args.configPath ?? DEVFN_CONFIG_CANDIDATES[0];
   if (path.extname(configName).toLowerCase() !== ".ts") throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `devroll dev init can only generate a TypeScript manifest. ${configName} must end in .ts.`);
   if (path.isAbsolute(configName) || path.dirname(configName) !== ".") throw new DevFnConfigError("DEVFN_CONFIG_INVALID", "devroll dev init can only generate a manifest at the repository root.");
   try {
-    const existing = await resolveDevFnManifestPath({ cwd, stderr });
+    const existing = await resolveDevFnManifestPath({ cwd, stderr: options.stderr, discoverAncestors: options.discoverAncestors });
     throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `A Devroll manifest already exists at ${existing.path}. Init will not overwrite it.`);
   } catch (error) { if (!(error instanceof DevFnConfigError) || error.code !== "DEVFN_CONFIG_NOT_FOUND") throw error; }
   // The lookup above follows links, so a dangling link at the target reads as missing; lstat sees the entry itself.
@@ -458,11 +460,12 @@ async function attachCommand(
   options: CliOptions,
   output: ReturnType<typeof createOutput>,
 ): Promise<number> {
+  const command = options.legacyHelp ? "devfn attach" : "devroll dev attach";
   if (args.positionals.length !== 1) {
-    throw new DevFnError("DEVFN_RUNTIME_INVALID", "Usage: devfn attach <name> --port <port> [--host <addr>] [--tls none|internal] [--json] [-- <command> ...].");
+    throw new DevFnError("DEVFN_RUNTIME_INVALID", `Usage: ${command} <name> --port <port> [--host <addr>] [--tls none|internal] [--json] [-- <command> ...].`);
   }
   if (args.port === undefined) {
-    throw new DevFnError("DEVFN_RUNTIME_INVALID", "devfn attach requires --port <port>.");
+    throw new DevFnError("DEVFN_RUNTIME_INVALID", `${command} requires --port <port>.`);
   }
   const hasCommand = args.commandArgs.length > 0;
   const env = options.env ?? process.env;
@@ -1104,6 +1107,10 @@ function packageVersion(): string {
   return manifest.version;
 }
 
+export function runWorkspaceCli(argv: readonly string[], options: CliOptions & { cwd: string }): Promise<number> {
+  return runCli(argv, { ...options, discoverAncestors: false });
+}
+
 export async function runCli(argv: readonly string[], options: CliOptions = {}): Promise<number> {
   const cwd = path.resolve(options.cwd ?? process.cwd());
   const separatorIndex = argv.indexOf("--");
@@ -1116,7 +1123,7 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
   }
   const output = createOutput({ mode: args.json ? "json" : "text", stdout: options.stdout, stderr: options.stderr, color: false });
   const env = options.env ?? process.env;
-  const stateDir = path.resolve(args.stateDir ?? defaultStateDir(env));
+  const stateDir = args.stateDir === undefined ? path.resolve(defaultStateDir(env)) : path.resolve(cwd, args.stateDir);
   try {
     // Before any command dispatches, so none silently ignores it.
     if (args.timeoutSeconds !== undefined && args.command !== "up" && args.command !== "restart") throw new DevFnError("DEVFN_RUNTIME_INVALID", "--timeout applies only to up and restart.");
@@ -1134,7 +1141,7 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
     if (args.command === "version") { const version = packageVersion(); if (args.json) output.json({ ok: true, version }); else { const line = `${version}\n`; options.stdout ? options.stdout(line) : process.stdout.write(line); } return 0; }
     if (args.command === "help") { const help = options.legacyHelp ? LEGACY_HELP : HELP; if (args.json) output.json({ ok: true, help }); else options.stdout ? options.stdout(help) : process.stdout.write(help); return 0; }
     if (args.command === "init") {
-      const result = await initCommand(args, cwd, options.stderr); if (args.json) output.json(result); else { if (!result.written) output.info(String(result.preview)); output.success(result.written ? `Created ${result.manifest}` : String(result.confirmationRequired)); } return 0;
+      const result = await initCommand(args, cwd, options); if (args.json) output.json(result); else { if (!result.written) output.info(String(result.preview)); output.success(result.written ? `Created ${result.manifest}` : String(result.confirmationRequired)); } return 0;
     }
     if (args.command === "attach") {
       return await attachCommand(args, cwd, stateDir, options, output);
@@ -1156,7 +1163,7 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
       return exitCode;
     }
     const cancellation = args.command === "up" || args.command === "restart" ? startCancellation(args, options.signal) : undefined;
-    const load = () => trustedConfig(args, cwd, stateDir, options.stderr, cancellation?.signal);
+    const load = () => trustedConfig(args, cwd, stateDir, options, cancellation?.signal);
     try {
       cancellation?.signal.throwIfAborted();
       let result: unknown;

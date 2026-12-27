@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FilePortRegistry, isPortAvailable } from "../../src/ports/index.js";
-import { processBirthSignature, processExists, validateDevFnConfig } from "../../src/config/index.js";
+import { processBirthSignature, processExists, trustProject, validateDevFnConfig } from "../../src/config/index.js";
 import { DevFnOrchestrator, readReceipt, resolveInstanceIdentity, writeReceipt } from "../../src/core/index.js";
 import { runCli } from "../../src/cli/index.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
@@ -1185,6 +1185,24 @@ describe("devfn CLI", () => {
       await invoke(["down"]).catch(() => undefined);
     }
   }, 15_000);
+
+  it("resolves an explicit relative state directory from the caller's folder", async () => {
+    const cwd = tempDir("devfn-embedded-state-");
+    const manifest = path.join(cwd, "devroll.config.json");
+    await writeFile(manifest, JSON.stringify({
+      version: 1, project: { id: "test-embedded" }, profiles: { default: { proxy: false } },
+    }));
+    await trustProject(cwd, manifest, path.join(cwd, "state"));
+    let stdout = "";
+    let stderr = "";
+    const exit = await runCli(["status", "--json", "--state-dir", "state"], {
+      cwd,
+      stdout: text => { stdout += text; },
+      stderr: text => { stderr += text; },
+    });
+    expect(exit, stderr).toBe(0);
+    expect(JSON.parse(stdout)).toMatchObject({ ok: true, state: "stopped" });
+  });
 
   it("does not execute an untrusted TypeScript manifest", async () => {
     const cwd = tempDir("devfn-trust-");

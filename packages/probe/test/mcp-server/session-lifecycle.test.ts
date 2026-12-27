@@ -4,6 +4,7 @@ import type { EventEmitter } from 'node:events';
 import path from 'node:path';
 import os from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
+import { validateConfig } from '../../src/contracts/index.js';
 import { SessionManager } from '../../src/core/index.js';
 import { ArtifactStore } from '../../src/storage/index.js';
 import { DevServerManager } from '../../src/dev-server/index.js';
@@ -42,6 +43,28 @@ async function spawnFixture() {
 async function reachable(url: string): Promise<boolean> {
   try { await fetch(url, { signal: AbortSignal.timeout(1_000) }); return true; } catch { return false; }
 }
+
+it('loads the configured session once per MCP request through the runtime', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'probe-request-config-'));
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const runtime = new ProbefnRuntime(root);
+  const load = vi.spyOn(runtime, 'loadConfiguration').mockResolvedValue(validateConfig({ artifactRoot: 'test-artifacts' }));
+  const owner = { closed: false };
+  try {
+    for (const sessionId of ['test-first', 'test-second']) {
+      load.mockClear();
+      const started = await runtime.withTransport(owner, () => runtime.callTool('probefn_session_start', {
+        configPath: 'test-config.cjs', url: 'data:text/html,test-page', sessionId, runId: sessionId,
+      }));
+      expect(started).toMatchObject({
+        isError: false, structuredContent: { data: { artifactRoot: `test-artifacts/runs/${sessionId}` } },
+      });
+      expect(load.mock.calls).toEqual([['test-config.cjs']]);
+    }
+  } finally {
+    await runtime.closeTransport(owner);
+  }
+});
 
 it('keeps session ownership valid for a spawned dev server that keeps writing output', async () => {
   const { runtime } = await spawnFixture();
