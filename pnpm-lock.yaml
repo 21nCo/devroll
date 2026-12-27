@@ -285,12 +285,18 @@ importers:
 
   products/diffpanel/vscode:
     dependencies:
+      '@cwasm/webp':
+        specifier: 0.1.5
+        version: 0.1.5
       '@diffpanel/presentation':
         specifier: workspace:*
         version: link:../presentation
       '@diffpanel/storage':
         specifier: workspace:*
         version: link:../storage
+      '@uifn/react':
+        specifier: 0.0.34
+        version: 0.0.34(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       diffpanel:
         specifier: workspace:*
         version: link:../core
@@ -307,6 +313,9 @@ importers:
         specifier: ^19.1.0
         version: 19.2.8(react@19.2.8)
     devDependencies:
+      '@diffpanel/web':
+        specifier: workspace:*
+        version: link:../web
       '@playwright/test':
         specifier: 1.58.2
         version: 1.58.2
@@ -322,12 +331,18 @@ importers:
       '@types/vscode':
         specifier: ^1.105.0
         version: 1.125.0
+      '@uifn/theme':
+        specifier: 0.0.14
+        version: 0.0.14
       '@vscode/vsce':
         specifier: ^3.6.0
         version: 3.9.2(supports-color@7.2.0)
       esbuild:
         specifier: ^0.27.0
         version: 0.27.7
+      jsdom:
+        specifier: ^29.1.1
+        version: 29.1.1(@noble/hashes@1.8.0)
       typescript:
         specifier: ^5.8.3
         version: 5.9.3
@@ -2233,6 +2248,13 @@ packages:
   '@uifn/dom@0.0.32':
     resolution: {integrity: sha512-QJMc4LWYme1GICsfWzu5rHO2j7mZSGt3LBoVnSdQbEqBikSuGObqB7g39LdtAVbryB/dEJHytwaWP45q4nrKFA==}
     engines: {node: '>=20 <25'}
+
+  '@uifn/react@0.0.34':
+    resolution: {integrity: sha512-KfRDyYEIf9hkEpzebZ2d1BwcQCL4awlixPGyJAV8pj07pSHJ1gsRdgbQ4HL7pbf4P1A3Hak48jAHw3FQtrnClQ==}
+    engines: {node: '>=20 <25'}
+    peerDependencies:
+      react: '>=18.3.0 <20'
+      react-dom: '>=18.3.0 <20'
 
   '@uifn/recipes@0.0.15':
     resolution: {integrity: sha512-UbLMxwX2uIX6/9ScaIvd5LJWUczldi2B/UrVYSHV2W8+/7yEDKb2yS1Wk3jwme8bbM833my5Q+TSH64MJeF/yg==}
@@ -6375,6 +6397,14 @@ snapshots:
       '@floating-ui/dom': 1.8.1
       '@uifn/core': 0.0.33
       tabbable: 6.5.3
+
+  '@uifn/react@0.0.34(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
+    dependencies:
+      '@uifn/adapter-kit': 0.0.32
+      '@uifn/core': 0.0.33
+      '@uifn/dom': 0.0.32
+      react: 19.2.8
+      react-dom: 19.2.8(react@19.2.8)
 
   '@uifn/recipes@0.0.15':
     dependencies:

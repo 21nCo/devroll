@@ -10,6 +10,7 @@ import {
 } from "@diffpanel/presentation";
 import { FileList, ReviewEvidence } from "./review-evidence.js";
 import { CaptureCoverage, DiagramDirectory } from "./review-overview.js";
+import { LibraryImagesContext, useLibraryImages } from "./screenshots.js";
 import "./styles.css";
 
 interface DetailsSelection {
@@ -44,6 +45,8 @@ function App(): React.JSX.Element {
     return () => window.removeEventListener("message", listener);
   }, []);
 
+  const images = useLibraryImages(selection?.run.review, (message) => vscodeApi.postMessage(message));
+
   if (!selection) {
     return <main className="empty"><div className="mark">◇</div><h2>Select a review</h2><p>Generated reviews appear here after an agent publishes them.</p></main>;
   }
@@ -59,6 +62,7 @@ function App(): React.JSX.Element {
   const labels = review ? chapterLabels(review.chapters) : new Map<string, string>();
   return (
     <Navigation.Provider value={{ chapters: review?.chapters ?? [], onChapter: (next) => { setSelection({ run, chapter: next }); setAllFiles(false); } }}>
+    <LibraryImagesContext.Provider value={images}>
     <main key={`${run.summary.runId}:${chapter?.id ?? "overview"}`}>
       <header>
         <div className="eyebrow">{run.summary.repositoryName}</div>
@@ -145,6 +149,7 @@ function App(): React.JSX.Element {
       ))}
       </>}
     </main>
+    </LibraryImagesContext.Provider>
     </Navigation.Provider>
   );
 }
@@ -218,7 +223,7 @@ function ItemList({
 }): React.JSX.Element | null {
   const navigation = useContext(Navigation);
   if (itemRefs.length === 0) return null;
-  return <ReviewEvidence key={`${runId}:${chapterId ?? "all"}:${itemRefs.join(",")}`} matches={itemRefs.flatMap((ref) => { const match = items.get(ref); return match ? [match] : []; })} chapters={navigation.chapters} chapterId={chapterId} onChapter={navigation.onChapter} onOpen={(itemId) => vscodeApi.postMessage({ type: "openItem", runId, itemId })} />;
+  return <ReviewEvidence visuals={navigation.chapters.find(({ id }) => id === chapterId)?.visuals} key={`${runId}:${chapterId ?? "all"}:${itemRefs.join(",")}`} matches={itemRefs.flatMap((ref) => { const match = items.get(ref); return match ? [match] : []; })} chapters={navigation.chapters} chapterId={chapterId} onChapter={navigation.onChapter} onOpen={(itemId) => vscodeApi.postMessage({ type: "openItem", runId, itemId })} />;
 }
 
 createRoot(document.getElementById("root")!).render(<App />);

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Uri } from "vscode";
 import type * as vscode from "vscode";
 import { DetailsProvider } from "./details.js";
+import { provesOpenFile } from "./library-file.js";
 import { screenshotLibrary, screenshotUri, screenshotUris } from "./screenshot-assets.js";
 
 const settings = vi.hoisted(() => ({
@@ -44,6 +45,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   settings.listeners.clear();
   rmSync(root, { recursive: true, force: true });
 });
@@ -121,23 +123,103 @@ describe("screenshot refs", () => {
   });
 });
 
+const onSystem = (platform: NodeJS.Platform) => vi.stubGlobal("process", Object.create(process, { platform: { value: platform } }));
+
 describe("details panel", () => {
-  it("allows only the extension's dist and the image library", () => {
+  it("starts without an image resource root when the configured home cannot be resolved", () => {
+    settings.home = join(root, "missing-home");
+    const { view, messages, receive } = openPanel();
+    expect(roots(view)).toEqual(["/fake-extension/dist"]);
+    receive({ type: "resolveImages", refs: [REF] });
+    expect(messages.at(-1)).toEqual({ type: "images", images: {}, done: true });
+  });
+
+  it.runIf(process.platform === "linux")("revokes image access when the canonical home is not valid UTF-8", () => {
+    const { view, messages, receive } = openPanel();
+    const rawHome = Buffer.concat([Buffer.from(join(root, "home-")), Buffer.from([0xff])]);
+    const unicodeHome = join(root, "home-\uFFFD");
+    const linkedHome = join(root, "linked-home");
+    mkdirSync(unicodeHome);
+    mkdirSync(rawHome);
+    try {
+      symlinkSync(rawHome, linkedHome);
+      expect(realpathSync.native(linkedHome, { encoding: "buffer" })).toEqual(rawHome);
+      changeHome(linkedHome);
+      expect(screenshotLibrary(linkedHome, root)).toBeNull();
+      expect(roots(view)).toEqual(["/fake-extension/dist"]);
+
+      messages.length = 0;
+      receive({ type: "resolveImages", refs: [REF] });
+      receive({ type: "compareImages", before: REF, after: REF });
+      // The comparison answers immediately because no file is handed to the worker.
+      expect(messages).toEqual([
+        { type: "images", images: {}, done: true },
+        { type: "comparison", before: REF, after: REF, diff: null },
+      ]);
+
+      changeHome(unicodeHome);
+      onSystem("win32");
+      changeHome(home);
+      changeHome(unicodeHome);
+      expect(roots(view)).toEqual(["/fake-extension/dist", join(unicodeHome, "assets")]);
+    } finally {
+      rmSync(rawHome, { recursive: true });
+    }
+  });
+
+  it.each([
+    { system: "win32", folders: () => ["/fake-extension/dist", library], images: "fake-csp-source" },
+    { system: "linux", folders: () => ["/fake-extension/dist"], images: "fake-csp-source blob:" },
+    { system: "darwin", folders: () => ["/fake-extension/dist"], images: "fake-csp-source blob:" },
+  ] as const)("allows only the extension's dist on $system, and the image library where the page gets file addresses", ({ system, folders, images }) => {
+    onSystem(system);
     const { provider, view, optionsSet } = openPanel();
-    expect(roots(view)).toEqual(["/fake-extension/dist", library]);
-    expect(view.webview.html).toContain("default-src 'none'; img-src fake-csp-source; style-src");
+    expect(roots(view)).toEqual(folders());
+    expect(view.webview.html).toContain(`default-src 'none'; img-src ${images}; style-src`);
     provider.show(fakeSelection);
     expect(optionsSet()).toBe(1);
   });
 
-  it("answers the page with the URIs of the images it asks for", () => {
+  it("answers the page on Windows with the URIs of the images it asks for", () => {
+    onSystem("win32");
     const path = put(imagePath(HEX));
     const { messages, receive } = openPanel();
-    receive({ type: "resolveImages", refs: [REF, "sha256:../../secret"] });
-    expect(messages.at(-1)).toEqual({ type: "images", images: { [REF]: `file:///webview${path}` } });
+    receive({ type: "resolveImages", request: 7, refs: [REF, "sha256:../../secret"] });
+    expect(messages.at(-1)).toEqual({ type: "images", request: 7, images: { [REF]: `file:///webview${path}` }, done: true });
   });
 
-  it("replaces the library root when the home setting changes, and sends the selection again when the page is ready", () => {
+  it.runIf(provesOpenFile())("answers only the last request, and tells the page when nothing more comes", async () => {
+    put(imagePath(HEX));
+    const { messages, receive } = openPanel();
+    messages.length = 0;
+    receive({ type: "resolveImages", request: 1, refs: [REF, "sha256:../../secret", 7] });
+    receive({ type: "resolveImages", request: 2, refs: [REF] });
+    await vi.waitFor(() => expect(messages).toEqual([{ type: "images", request: 2, images: {}, done: true }]));
+  });
+
+  it.runIf(provesOpenFile())("loads the page again when the home setting changes, and stops answering the page before it", async () => {
+    put(imagePath(HEX));
+    const { view, messages, receive } = openPanel();
+    const { html } = view.webview;
+    messages.length = 0;
+    receive({ type: "resolveImages", request: 1, refs: [REF] });
+    mkdirSync(join(root, "other-home"));
+    changeHome(join(root, "other-home"));
+    expect(view.webview.html).not.toBe(html);
+    receive({ type: "resolveImages", request: 2, refs: [REF] });
+    await vi.waitFor(() => expect(messages).toEqual([{ type: "images", request: 2, images: {}, done: true }]));
+  });
+
+  it("answers a pair it cannot compare with no comparison", async () => {
+    put(imagePath(HEX));
+    const { messages, receive } = openPanel();
+    messages.length = 0;
+    receive({ type: "compareImages", before: REF, after: "sha256:../../secret" });
+    await vi.waitFor(() => expect(messages).toEqual([{ type: "comparison", before: REF, after: "sha256:../../secret", diff: null }]));
+  });
+
+  it("replaces the library root on Windows when the home setting changes, and sends the selection again when the page is ready", () => {
+    onSystem("win32");
     const { provider, view, messages, receive, optionsSet } = openPanel();
     provider.show(fakeSelection);
     const otherLibrary = join(root, "other-home", "assets");
@@ -146,7 +228,7 @@ describe("details panel", () => {
     expect(roots(view)).toEqual(["/fake-extension/dist", otherLibrary]);
     expect(optionsSet()).toBe(2);
     receive({ type: "resolveImages", refs: [REF] });
-    expect(messages.at(-1)).toEqual({ type: "images", images: { [REF]: `file:///webview${path}` } });
+    expect(messages.at(-1)).toEqual({ type: "images", images: { [REF]: `file:///webview${path}` }, done: true });
 
     messages.length = 0;
     receive({ type: "ready" });

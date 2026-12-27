@@ -3,13 +3,17 @@ import { dirname, sep } from "node:path";
 import { AssetError } from "./errors.js";
 
 /**
- * A real path, or null when its name is not valid UTF-8: decoding such a name could turn it into the name of another
- * folder, so it is never compared or used as text.
+ * The text of a path's bytes, or null when they are not valid UTF-8: decoding such a name could turn it into the name of
+ * another folder, so it is never compared or used as text.
  */
-export async function canonicalPath(path: string): Promise<string | null> {
-  const bytes = await realpath(path, { encoding: "buffer" });
+export function pathText(bytes: Buffer): string | null {
   const text = bytes.toString("utf8");
   return Buffer.from(text, "utf8").equals(bytes) ? text : null;
+}
+
+/** A real path, or null when `pathText` refuses its name. */
+export async function canonicalPath(path: string): Promise<string | null> {
+  return pathText(await realpath(path, { encoding: "buffer" }));
 }
 
 /**

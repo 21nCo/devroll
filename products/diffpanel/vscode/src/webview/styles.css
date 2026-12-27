@@ -35,7 +35,7 @@ p { line-height: 1.5; color: var(--vscode-descriptionForeground); }
 .severity-critical, .severity-high { color: var(--vscode-errorForeground); background: var(--vscode-inputValidation-errorBackground); }
 .severity-medium { color: var(--vscode-editorWarning-foreground); background: var(--vscode-inputValidation-warningBackground); }
 .severity-info { color: var(--vscode-textLink-foreground); background: var(--vscode-textCodeBlock-background); }
-.files { display: grid; min-width: 0; gap: 5px; margin-top: 10px; }
+.files { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 5px; margin-top: 10px; }
 .files button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-width: 0; max-width: 100%; overflow: hidden; padding: 7px 8px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; color: var(--vscode-foreground); background: var(--vscode-editor-background); cursor: pointer; text-align: left; }
 .files button:hover { background: var(--vscode-list-hoverBackground); }
 .file-path { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -80,6 +80,47 @@ details { margin-top: 8px; min-width: 0; }
 .diagram-directory > button { display: block; width: 100%; text-align: left; margin-top: 5px; }
 .diagram-directory p, .compression-summary { font-size: 12px; }
 .capture-coverage p { overflow-wrap: anywhere; }
+
+.screenshots { display: grid; gap: var(--uifn-space-2); min-width: 0; margin: var(--uifn-space-2) 0 var(--uifn-space-1); padding: 10px; border-left: 3px solid var(--vscode-focusBorder); background: var(--vscode-editor-background); color: var(--vscode-foreground); font-size: 11px; overflow-wrap: anywhere; }
+.screenshots p { margin: 0; }
+.screenshots figure { display: grid; grid-template-rows: auto 1fr; gap: var(--uifn-space-1); min-width: 0; margin: 0; }
+.screenshots figcaption, .shot-bar, .shot-ends, .shot-fade { color: var(--vscode-descriptionForeground); }
+.shot-heading, .shot-bar, .shot-ends, .shot-name { display: flex; align-items: center; justify-content: space-between; gap: var(--uifn-space-1) var(--uifn-space-2); }
+.shot-heading strong { font-size: var(--uifn-typography-size-sm); }
+.shot-heading span { flex: none; }
+.shot-bar, .shot-name { flex-wrap: wrap; }
+.shot-changed { color: var(--vscode-foreground); }
+.screenshots .shot-choices { display: flex; flex-wrap: wrap; gap: var(--uifn-space-1); }
+.screenshots .shot-choices button, .screenshots .shot-bar button { width: auto; margin: 0; padding: 3px var(--uifn-space-2); font-size: 11px; }
+.screenshots button:is([aria-pressed="true"], [aria-checked="true"]) { border-color: var(--vscode-focusBorder); box-shadow: inset 0 0 0 var(--uifn-border-width-default) var(--vscode-focusBorder); }
+.screenshots button:disabled { opacity: .5; cursor: default; }
+.shot-compare { display: grid; gap: var(--uifn-space-2); min-width: 0; }
+.shot-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.shot-stack { position: relative; display: grid; min-width: 0; }
+.shot-stack > div { grid-area: 1 / 1; min-width: 0; }
+.shot-frame { position: relative; min-width: 0; background: var(--vscode-textCodeBlock-background); box-shadow: 0 0 0 var(--uifn-border-width-default) var(--vscode-panel-border); }
+.shot-frame img { display: block; height: auto; image-orientation: none; }
+.shot-frame .shot-back { opacity: .35; filter: grayscale(1); }
+.shot-frame canvas, .shot-frame svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.shot-frame path { fill: none; stroke: var(--vscode-errorForeground); stroke-width: var(--uifn-border-width-strong); }
+.shot-stack > .shot-divider { position: absolute; inset: 0; overflow: hidden; }
+.shot-divider:has(:focus-visible) { outline: var(--uifn-border-width-strong) solid var(--vscode-focusBorder); outline-offset: var(--uifn-border-width-strong); }
+.shot-divider span { position: absolute; inset-block: 0; width: var(--uifn-border-width-strong); margin-left: calc(var(--uifn-border-width-strong) / -2); background: var(--vscode-focusBorder); }
+/* The middle of a range's thumb stops half a thumb from each end, so the range is one thumb wider than the images. */
+.shot-divider input { position: absolute; top: 0; left: calc(var(--uifn-space-6) / -2); width: calc(100% + var(--uifn-space-6)); height: 100%; margin: 0; appearance: none; background: transparent; outline: 0; cursor: ew-resize; touch-action: pan-y; }
+.shot-divider input::-webkit-slider-runnable-track { height: 100%; background: transparent; }
+.shot-divider input::-webkit-slider-thumb { appearance: none; width: var(--uifn-space-6); height: 100%; background: transparent; }
+.shot-fade { display: flex; align-items: center; gap: var(--uifn-space-2); }
+.shot-fade input { flex: 0 1 240px; min-width: 0; margin: 0; accent-color: var(--vscode-focusBorder); }
+.shot-side { display: grid; align-content: center; justify-items: center; gap: 6px; min-height: 110px; padding: 10px; border: var(--uifn-border-width-default) solid var(--vscode-panel-border); border-radius: var(--uifn-radius-sm); background: var(--vscode-textCodeBlock-background); text-align: center; }
+.shot-side:has(img) { padding: 0; }
+.shot-side img { display: block; width: 100%; max-height: 420px; object-fit: contain; }
+.screenshots .shot-missing { color: var(--vscode-foreground); border-color: var(--vscode-inputValidation-warningBorder, var(--vscode-editorWarning-foreground)); background: var(--vscode-inputValidation-warningBackground); }
+.shot-strip { display: flex; align-items: stretch; gap: var(--uifn-space-2); min-width: 0; padding: var(--uifn-border-width-strong); overflow-x: auto; }
+.screenshots .shot-strip button { display: grid; align-content: start; justify-content: stretch; gap: var(--uifn-space-1); flex: none; width: 150px; max-width: 85%; margin: 0; padding: var(--uifn-space-1); }
+.shot-thumbnail { height: 56px; border-radius: 3px; overflow: hidden; background: var(--vscode-textCodeBlock-background); }
+.shot-thumbnail img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top left; }
+.shot-name small { padding: 0 5px; border: var(--uifn-border-width-default) solid var(--vscode-panel-border); border-radius: var(--uifn-radius-full); }
 
 @media (max-width: 260px) {
   .line-label { display: none; }
