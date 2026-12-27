@@ -52,6 +52,7 @@ async function withZombieLeader(check: (pids: { leader: number; member: number; 
     await expect(eventually(() => processIdentityStatus(leaderPid), "exited")).resolves.toBe("exited");
     await check({ leader: leaderPid, member, stopMember: () => signalFixtureProcess(memberOwner, "SIGKILL") });
   } finally {
+    procFiles.clear(); // The cleanup reads the real /proc.
     await signalFixtureProcess(memberOwner, "SIGKILL");
     if (parent.exitCode === null && parent.signalCode === null) parent.kill("SIGCONT");
     parent.kill("SIGKILL");
