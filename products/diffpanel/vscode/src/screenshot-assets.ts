@@ -1,7 +1,8 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { defaultDiffpanelHome } from "@diffpanel/storage";
 import * as vscode from "vscode";
+import { isUnlinkedFile } from "./library-file.js";
 
 const REF_PATTERN = /^sha256:([0-9a-f]{64})$/;
 /** The file extensions the image library gives PNG, JPEG and WebP images. */
@@ -51,14 +52,5 @@ function realPath(path: string): string | null {
     return realpathSync(path);
   } catch {
     return null;
-  }
-}
-
-/** Whether a regular file is at exactly this path, with no link on the way. */
-function isUnlinkedFile(path: string): boolean {
-  try {
-    return realpathSync(path) === path && lstatSync(path).isFile();
-  } catch {
-    return false;
   }
 }

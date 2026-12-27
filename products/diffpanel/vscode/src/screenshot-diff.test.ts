@@ -1,8 +1,9 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AssetStore } from "../../storage/src/assets/asset-store.js";
 import { compareFiles } from "./screenshot-diff.js";
 
@@ -22,7 +23,7 @@ let home: string;
 let store: AssetStore;
 
 beforeAll(async () => {
-  home = mkdtempSync(join(tmpdir(), "diffpanel-compare-"));
+  home = realpathSync(mkdtempSync(join(tmpdir(), "diffpanel-compare-")));
   store = await AssetStore.open(home);
 });
 
@@ -76,5 +77,49 @@ describe("comparing two stored images for the editor", () => {
 
   it("refuses a file that is not an image", () => {
     expect(() => compareFiles(join(home, "assets.sqlite"), join(home, "assets.sqlite"))).toThrow();
+  });
+});
+
+describe("an image that changed after its path was checked", () => {
+  const image = png(() => [1, 2, 3, 255]);
+  let folder: string;
+  let path: string;
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(home, "library-"));
+    path = join(folder, "ab", "image.png");
+    mkdirSync(dirname(path));
+    writeFileSync(path, image);
+    expect(compareFiles(path, path).changedPixels).toBe(0);
+  });
+
+  it("is not read through a link in its place", () => {
+    renameSync(path, join(home, "outside.png"));
+    symlinkSync(join(home, "outside.png"), path);
+    expect(() => compareFiles(path, path)).toThrow("no longer the image file");
+  });
+
+  it("is not read through a linked folder", () => {
+    renameSync(dirname(path), join(folder, "elsewhere"));
+    symlinkSync(join(folder, "elsewhere"), dirname(path), "junction");
+    expect(() => compareFiles(path, path)).toThrow("no longer the image file");
+  });
+
+  it.skipIf(process.platform === "win32")("is not read from a pipe in its place", () => {
+    const source = join(folder, "source.png");
+    renameSync(path, source);
+    execFileSync("mkfifo", [path]);
+    // Writes the image twice, so that reading the pipe would succeed instead of waiting forever.
+    const writer = spawn("sh", ["-c", 'cat "$1" > "$2"; sleep 0.2; cat "$1" > "$2"', "sh", source, path], { stdio: "ignore" });
+    try {
+      expect(() => compareFiles(path, path)).toThrow("no longer the image file");
+    } finally {
+      writer.kill("SIGKILL");
+    }
+  });
+
+  it("is refused by its size before it is read", () => {
+    truncateSync(path, 3 * 1024 ** 3);
+    expect(() => compareFiles(path, path)).toThrow("the limit is");
   });
 });

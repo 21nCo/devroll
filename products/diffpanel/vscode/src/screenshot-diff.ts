@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
 import webp from "@cwasm/webp";
 import { assertDiffable, changedAreas, decodeImage, diffImages, type DiffArea } from "../../storage/src/assets/diff.js";
 import { inspectImage } from "../../storage/src/assets/format.js";
+import { readLibraryFile } from "./library-file.js";
 
 /** What the image library stores and serves for a before/after pair, with its mask. */
 export interface ScreenshotDiff {
@@ -19,7 +19,7 @@ export interface ScreenshotDiff {
 /** Compares two stored images with the library's own decoders and rules, so the editor and the web viewer agree. */
 export function compareFiles(beforePath: string, afterPath: string): ScreenshotDiff {
   const [before, after] = [beforePath, afterPath].map((path) => {
-    const bytes = readFileSync(path);
+    const bytes = readLibraryFile(path);
     return { ...inspectImage(bytes), bytes };
   }) as [StoredImage, StoredImage];
   assertDiffable([before, after]);
