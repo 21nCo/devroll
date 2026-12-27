@@ -22,8 +22,9 @@ export const ITERBAR_MCP_INSTRUCTIONS = `Iterbar collects UI feedback that users
 variants) and shows your replies and statuses in its dev bar. Every tool talks to the project's Iterbar daemon; when it
 is not running, tools fail with error code daemon_unavailable and you should ask the user to run \`iterbar dev\`.
 Loop: start with list_feedback without filters, keep its cursor, and read list_unacknowledged_feedback for pending work.
-After that, use list_feedback without filters or wait_for_feedback with your latest cursor to see what arrived. Use the
-pending keys to decide which events still need handling. For each item: get_feedback, set_status "working", change the code, read the thread again, reply with what
+After that, for events arriving since your cursor, take new work only from list_feedback without filters and with
+your latest cursor or from wait_for_feedback with your latest cursor. Use the pending keys to decide which events
+still need handling, including earlier work your cursor already passed. For each item: get_feedback, set_status "working", change the code, read the thread again, reply with what
 you did, set_status "done" (or reply with a question and set_status "needs-info"). Always continue with the newest cursor, including one that a failed wait_for_feedback returns next to
 its error. An unfiltered list_feedback or any wait_for_feedback counts pending event keys in unacknowledged. Check
 list_unacknowledged_feedback when it is positive, including on a timeout. Items the user sent together from the bar's
