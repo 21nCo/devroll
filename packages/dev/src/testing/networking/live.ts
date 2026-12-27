@@ -31,7 +31,7 @@ export const QUALIFICATION_PROJECT_ID = "qualification";
 const STATUS_EXIT_CODES: ReadonlyMap<unknown, number> = new Map([["ready", 0], ["stopped", 0], ["degraded", 2], ["failed", 2], ["planning", 3], ["starting", 3], ["stopping", 3]]);
 
 /** A devfn status that answered for the owner it was asked about. */
-export type OwnedStatus = CliJson & { state: "planning" | "starting" | "ready" | "stopping" | "degraded" | "failed" | "stopped"; instanceId: string };
+export type OwnedStatus = CliJson & { state: "planning" | "starting" | "ready" | "stopping" | "degraded" | "failed" | "stopped"; instanceId: string; publicUrls?: Record<string, string> };
 
 /**
  * The status result when it is a readable answer for owner: a lifecycle

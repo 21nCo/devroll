@@ -1,8 +1,22 @@
 import { readdirSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { defineConfig } from "vitest/config";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
+
+/** Source under test starts its child scripts from the build: Node cannot run them from TypeScript. */
+const builtChildScripts = {
+  name: "built-child-scripts",
+  enforce: "pre" as const,
+  transform(code: string, id: string) {
+    const file = path.relative(path.join(root, "src"), path.normalize(id.split("?")[0]!));
+    if (file.startsWith("..") || path.isAbsolute(file)) return;
+    const built = pathToFileURL(path.join(root, "dist", path.dirname(file), path.sep)).href;
+    const result = code.replace(/new URL\("\.\/([\w-]+\.js)", import\.meta\.url\)/g, (_match, script: string) => `new URL(${JSON.stringify(built + script)})`);
+    return result === code ? undefined : { code: result, map: null };
+  },
+};
 const modules = ["cli", "compose", "config", "core", "ports", "processes", "proxy", "testing"] as const;
 type Module = typeof modules[number];
 
@@ -12,6 +26,7 @@ const supervisorOff = new Set<Module>(["cli", "core", "proxy", "testing"]);
 function project(module: Module, include = `test/${module}/**/*.test.ts`, groupOrder = 0) {
   return {
     root,
+    plugins: [builtChildScripts],
     test: {
       name: groupOrder ? `${module}:${include.slice(`test/${module}/`.length)}` : module,
       environment: "node" as const,
