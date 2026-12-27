@@ -16,7 +16,7 @@ import {
 } from "../../src/proxy/oauth-relay/index.js";
 import { createFakeProvider, createOAuthClientApp, FixtureBrowser } from "./fixtures/oauth.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
-import { fixtureProcess, signalFixtureProcess, stopChild } from "../../test-support/child-processes.mjs";
+import { fixtureGroup, fixtureProcess, signalFixtureProcess, stopChild } from "../../test-support/child-processes.mjs";
 
 const DOMAIN = "dev.example.test";
 const loopback = (async () => [{ address: "127.0.0.1", family: 4 }]) as never;
@@ -512,7 +512,7 @@ spawn(process.argv[2], process.argv.slice(3), { stdio: "inherit" });
     ...proxy,
     async upsert() {
       const service = (await readRelayService(stateDir))!;
-      cleanup.push(async () => { await signalFixtureProcess(service, "SIGKILL", true); });
+      cleanup.push((await fixtureGroup(service)).stop);
       expect(await signalFixtureProcess(service, "SIGKILL")).toBe(true);
       for (let attempt = 0; attempt < 100 && await processIdentityStatus(service.pid, service.birthSignature) === "running"; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 20));
       throw Object.assign(new Error("The route state could not be committed."), { code: "DEVFN_PROXY_RELOAD_FAILED" });
@@ -724,8 +724,7 @@ wait();
   const second = await start("member-2");
   const service = (await readRelayService(stateDir))!;
   const survivor = Number(await readFile(path.join(stateDir, "member-2"), "utf8"));
-  const survivorOwner = { pid: survivor, birthSignature: await processBirthSignature(survivor) };
-  cleanup.push(async () => { await signalFixtureProcess(survivorOwner, "SIGKILL"); });
+  cleanup.push((await fixtureGroup(service)).stop);
   const record = await readFile(path.join(stateDir, "oauth-relay", "service.json"), "utf8");
   expect(second.pid).toBe(service.pid);
   expect(await signalFixtureProcess(service, "SIGKILL")).toBe(true);

@@ -18,7 +18,15 @@ export async function fixtureProcess(child) {
 export async function signalFixtureProcess(owner, signal, group = false) {
   if (!owner?.birthSignature || !await matchesProcessIdentity(owner.pid, owner.birthSignature)) return false;
   try { return process.kill(group && process.platform !== "win32" ? -owner.pid : owner.pid, signal); }
-  catch (error) { if (error?.code !== "ESRCH") throw error; return false; }
+  catch (error) {
+    if (error?.code === "ESRCH") return false;
+    // macOS answers EPERM for a group that has only exited, unreaped processes.
+    for (let attempt = 0; error?.code === "EPERM" && attempt < 50; attempt += 1) {
+      if (!await matchesProcessIdentity(owner.pid, owner.birthSignature)) return false;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw error;
+  }
 }
 
 /** Capture original members while the detached leader still identifies the group. */
@@ -37,6 +45,12 @@ export async function fixtureGroupMembers(owner) {
   }
   const remaining = await list();
   return await matchesProcessIdentity(owner.pid, owner.birthSignature) ? members.filter(member => remaining.has(member.pid)) : [];
+}
+
+/** Record a detached group while its leader lives, so a test that ends the leader first can still stop the rest. */
+export async function fixtureGroup(owner) {
+  const members = [owner, ...await fixtureGroupMembers(owner)];
+  return { stop: async () => { for (const member of members) await signalFixtureProcess(member, "SIGKILL"); } };
 }
 
 /** Force-stop a spawned test child process and wait for it to exit. */

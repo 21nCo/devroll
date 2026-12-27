@@ -1,8 +1,8 @@
-import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
+import { fixtureGroup, signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { access, chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { ProcessSupervisor, processGroupStatus } from "../../src/processes/index.js";
 import { registerDomain } from "../../src/proxy/domains.js";
@@ -74,6 +74,9 @@ const interruptPublish = async (names: string[], createdDns: string[]) => {
 /** A connector crash: its process group is SIGKILLed, and only once the group is gone as DevFn judges it (zombies left unreaped count as gone) does the test go on. */
 const crash = async (record: ConnectorRecord): Promise<void> => {
   expect(await signalFixtureProcess(record, "SIGKILL", true)).toBe(true);
+  await exited(record);
+};
+const exited = async (record: ConnectorRecord): Promise<void> => {
   await vi.waitFor(async () => expect(await processGroupStatus(record.pid, record.birthSignature, record.startedAt)).toBe("exited"), { timeout: 5_000 });
 };
 
@@ -506,6 +509,8 @@ describe("tunnel lifecycle", { timeout: 30_000 }, () => {
     await publishTunnelRoutes(options, "owner-b", [B]);
     const connector = (await readTunnelState(dir, "preview")).connector!;
     // The wrapper that leads the group is gone; its connector child remains, so the group is unverifiable.
+    const group = await fixtureGroup(connector);
+    onTestFinished(group.stop);
     expect(await signalFixtureProcess(connector, "SIGKILL")).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 200));
     await expect(withdrawTunnelRoutes(options, "owner-a")).rejects.toThrow(`${A}: a connector that may route them has not stopped`);
@@ -522,7 +527,8 @@ describe("tunnel lifecycle", { timeout: 30_000 }, () => {
     await expect(recoverTunnel(options)).rejects.toThrow(`connector (PID ${connector.pid}) may still run`);
     expect(provider.calls).not.toContain("launch");
     expect((await readTunnelState(dir, "preview")).hostnames).toMatchObject([{ hostname: B, ownerId: "owner-b" }]);
-    await crash(connector);
+    await group.stop();
+    await exited(connector);
     await publishTunnelRoutes(options, "owner-b", [B]);
     expect(provider.calls.filter((call) => call === "launch")).toHaveLength(1);
     expect(await connectorHostnames()).toEqual([B]);
@@ -586,13 +592,16 @@ describe("tunnel lifecycle", { timeout: 30_000 }, () => {
     await publishTunnelRoutes(options, "owner-a", [A]);
     const connector = (await readTunnelState(dir, "preview")).connector!;
     // The wrapper that leads the group is gone; its connector child remains, so the group is unverifiable.
+    const group = await fixtureGroup(connector);
+    onTestFinished(group.stop);
     expect(await signalFixtureProcess(connector, "SIGKILL")).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 200));
     await expect(withdrawTunnelRoutes(options, "owner-a")).rejects.toThrow(`${A}: a connector that may route them has not stopped`);
     expect(provider.records.size).toBe(0);
     await expect(withdrawTunnelRoutes(options, "owner-a")).rejects.toThrow(`${A}: a connector that may route them has not stopped`);
     expect(await readOwnerBindings(dir, "owner-a")).toEqual(["preview"]);
-    await crash(connector);
+    await group.stop();
+    await exited(connector);
     expect(await withdrawTunnelRoutes(options, "owner-a")).toEqual({ withdrawn: [], outstanding: [] });
     expect(await readOwnerBindings(dir, "owner-a")).toEqual([]);
   });
