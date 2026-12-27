@@ -58,6 +58,10 @@ async function startProcess() {
   return child;
 }
 
+/** Whether the shutdown has begun with every state file in place. It may then go on after the call that began it has ended. */
+const shutdownMayStillRun = () => fakes.stopProcessGroup.mock.calls.length > 0 || fakes.release.mock.calls.length > 0
+  || fakes.attach.mock.settledResults.some(({ type, value }) => type === "rejected" && value instanceof AttachError);
+
 /** Keeps the stop of the processes pending until the returned function is called. For a stop that keeps the shared name. */
 function holdStop() {
   let endStop = () => {};
@@ -65,6 +69,8 @@ function holdStop() {
   const looks = vi.spyOn(CaddyProxyController.prototype, "routedInstanceIds");
   finishHeldStop = async () => {
     endStop();
+    // A test that failed earlier, such as in its setup, has no shutdown to wait for.
+    if (!shutdownMayStillRun()) return;
     // The routes are read once before the stop and once after it, each under DevFn's lock. The second is the last step.
     await vi.waitFor(() => expect(looks).toHaveBeenCalledTimes(2), { timeout: 5_000 });
     await withRoutingLock(ownDir, () => Promise.resolve());
@@ -260,15 +266,17 @@ describe("when DevFn's release fails", () => {
     expect(performance.now() - startedAt).toBeLessThan(3_000);
     await expectNameClaimed();
 
-    let nextCommandRan = false;
-    const nextCommand = withRoutingLock(ownDir, async () => { nextCommandRan = true; });
+    let outcome: unknown = "waiting";
+    const nextCommand = withRoutingLock(ownDir, () => Promise.resolve())
+      .then(() => { outcome = "ran"; }, (error: unknown) => { outcome = error; });
     try {
       await sleep(300);
-      expect(nextCommandRan).toBe(false);
+      expect(outcome).toBe("waiting");
     } finally {
       endStop();
       await nextCommand;
     }
+    expect(outcome).toBe("ran");
     await expectNameClaimed();
   }, 20_000);
 
