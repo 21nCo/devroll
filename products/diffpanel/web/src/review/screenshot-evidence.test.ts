@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Evidence } from "../evidence/model";
 import type { ScreenshotsEvidence } from "../evidence/screenshots/compare/pair";
 import type { Shot } from "../evidence/screenshots/library";
+import Screenshots from "../evidence/screenshots/Screenshots.svelte";
 import type { DecisionClient, StoredReview } from "../lib/api";
 import ReviewScreen from "./ReviewScreen.svelte";
 
@@ -39,9 +40,10 @@ function show(evidence: Evidence[]) {
 }
 
 const cards = () => screen.getAllByRole("region", { name: /^Screenshots: / });
-const tab = (name: string | RegExp) => within(screen.getByRole("group", { name: "Viewports" })).getByRole("button", { name });
+const tab = (name: string | RegExp) => within(screen.getByRole("tablist", { name: "Viewports" })).getByRole("tab", { name });
 const mode = (name: string) => screen.findByRole("button", { name });
 const pressed = (element: HTMLElement) => element.getAttribute("aria-pressed");
+const selected = (element: HTMLElement) => element.getAttribute("aria-selected");
 
 let fetched: string[];
 beforeEach(() => {
@@ -81,9 +83,9 @@ it("shows a card per block, each with its own viewport", async () => {
   show([block("option A"), block("option B")]);
   const [a, b] = cards();
   expect(cards().map((card) => card.getAttribute("aria-label"))).toEqual(["Screenshots: Sample option A", "Screenshots: Sample option B"]);
-  await fireEvent.click(within(a!).getByRole("button", { name: /^Phone/ }));
-  expect(pressed(within(a!).getByRole("button", { name: /^Phone/ }))).toBe("true");
-  expect(pressed(within(b!).getByRole("button", { name: /^Desktop/ }))).toBe("true");
+  await fireEvent.click(within(a!).getByRole("tab", { name: /^Phone/ }));
+  expect(selected(within(a!).getByRole("tab", { name: /^Phone/ }))).toBe("true");
+  expect(selected(within(b!).getByRole("tab", { name: /^Desktop/ }))).toBe("true");
 });
 
 it("opens in Slider, whatever mode was picked last, and offers the other modes and Mark changes", async () => {
@@ -113,12 +115,65 @@ it("switches viewports by tab and by [ and ], and loads each comparison once", a
   expect(await screen.findByAltText("Phone, before")).toBeTruthy();
   expect(screen.queryByAltText("Desktop, before")).toBeNull();
   await fireEvent.keyDown(tab(/^Phone/), { key: "]" });
-  expect(pressed(tab(/^Desktop/))).toBe("true");
+  expect(selected(tab(/^Desktop/))).toBe("true");
   expect(document.activeElement).toBe(tab(/^Desktop/));
   await fireEvent.keyDown(tab(/^Desktop/), { key: "[" });
-  expect(pressed(tab(/^Phone/))).toBe("true");
+  expect(selected(tab(/^Phone/))).toBe("true");
   expect(document.activeElement).toBe(tab(/^Phone/));
   expect(fetched.sort()).toEqual([`${BEFORE} ${BEFORE}`, `${BEFORE} ${AFTER}`].sort());
+});
+
+it("ties each tab to the panel it opens, and moves between tabs with the arrow keys", async () => {
+  // Two ids that differ only in signs still give two tabs.
+  show([block("checkout", { shots: [desktop, { ...phone, id: "a b" }, { ...added, id: "a-b" }] })]);
+  await mode("Slider");
+  const tabs = within(screen.getByRole("tablist", { name: "Viewports" })).getAllByRole("tab");
+  const opened = async (index: number) => {
+    await waitFor(() => expect(tabs.map(selected)).toEqual(tabs.map((_, at) => String(at === index))));
+    // One tab stop for the whole row.
+    await waitFor(() => expect(tabs.map(({ tabIndex }) => tabIndex)).toEqual(tabs.map((_, at) => (at === index ? 0 : -1))));
+    const panel = screen.getByRole("tabpanel");
+    await waitFor(() => expect(panel.getAttribute("aria-labelledby")).toBe(tabs[index]!.id));
+    await waitFor(() => expect(tabs[index]!.getAttribute("aria-controls")).toBe(panel.id));
+    return panel;
+  };
+  expect(new Set(tabs.map(({ id }) => id)).size).toBe(3);
+  expect((await opened(0)).contains(await screen.findByAltText("Desktop, before"))).toBe(true);
+  tabs[0]!.focus();
+  await fireEvent.keyDown(tabs[0]!, { key: "ArrowRight" });
+  expect((await opened(1)).contains(await screen.findByAltText("Phone, before"))).toBe(true);
+  await waitFor(() => expect(document.activeElement).toBe(tabs[1]));
+  await fireEvent.keyDown(tabs[1]!, { key: "End" });
+  expect((await opened(2)).contains(screen.getByText("New screen"))).toBe(true);
+  await waitFor(() => expect(document.activeElement).toBe(tabs[2]));
+  await fireEvent.keyDown(tabs[2]!, { key: "]" });
+  await opened(0);
+  expect(document.activeElement).toBe(tabs[0]);
+});
+
+it("keeps the divider and the mode while the viewport changes", async () => {
+  show([block("checkout")]);
+  const slider = await screen.findByRole<HTMLInputElement>("slider", { name: "Divider between before and after" });
+  await waitFor(() => expect(tab("Phone Same")).toBeTruthy());
+  await fireEvent.input(slider, { target: { value: "20" } });
+  await fireEvent.click(tab(/^Phone/));
+  expect(await screen.findByAltText("Phone, before")).toBeTruthy();
+  expect(screen.getByRole<HTMLInputElement>("slider").value).toBe("20");
+  await fireEvent.click(await mode("Toggle"));
+  await fireEvent.click(tab(/^Desktop/));
+  expect(await screen.findByRole("button", { name: "Toggle", pressed: true })).toBeTruthy();
+});
+
+it("opens a tab that exists when a refresh brings other shots", async () => {
+  const props = { block: block("checkout"), switcher: "tabs" as const };
+  const { rerender } = render(Screenshots, props);
+  await fireEvent.click(tab(/^Phone/));
+  expect(selected(tab(/^Phone/))).toBe("true");
+  await rerender({ ...props, block: block("checkout", { shots: [added, desktop, { ...phone, label: "Handset" }] }) });
+  await waitFor(() => expect(selected(tab(/^Handset/))).toBe("true"));
+  await rerender({ ...props, block: block("checkout", { shots: [added, desktop] }) });
+  await waitFor(() => expect(selected(tab(/^Settings/))).toBe("true"));
+  expect(screen.getByRole("tabpanel").contains(screen.getByText("New screen"))).toBe(true);
 });
 
 it("marks each tab as changed, same, new or missing before it is opened", async () => {
@@ -129,7 +184,7 @@ it("marks each tab as changed, same, new or missing before it is opened", async 
   expect(tab("Tablet")).toBeTruthy();
   await fireEvent.error(container.querySelector(`img[hidden][src="/api/assets/${encodeURIComponent(GONE)}"]`)!);
   expect(tab("Tablet Missing")).toBeTruthy();
-  expect(pressed(tab("Desktop Changed"))).toBe("true");
+  expect(selected(tab("Desktop Changed"))).toBe("true");
 });
 
 it("tells tabs with the same label apart", async () => {

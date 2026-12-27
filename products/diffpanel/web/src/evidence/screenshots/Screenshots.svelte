@@ -1,7 +1,7 @@
 <script lang="ts">
+  import { Tabs } from "@uifn/components-svelte/tabs";
   import { onMount, tick, untrack } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
-  import Segments from "../../shell/Segments.svelte";
   import { plural } from "../../submit/model";
   import Compare from "./compare/Compare.svelte";
   import { imageHref, isChanged, libraryPair, type CompareMode, type ScreenshotsEvidence } from "./compare/pair";
@@ -72,7 +72,10 @@
   });
 
   const labels = $derived(tabLabels(block.shots));
-  const tabOptions = $derived(block.shots.map(({ id }, index) => ({ id, label: labels[index]! })));
+  // A tab's value is its position: UIfn builds element ids from it, and two shot ids can come out as the same element id.
+  const tabValues = $derived(block.shots.map((_, index) => String(index)));
+  /** The tabs start afresh when the shots change, because UIfn takes a new value before it knows the new tabs. */
+  const shotIds = $derived(JSON.stringify(block.shots.map(({ id }) => id)));
   /** The images to check for a missing file. Tabs check every shot, for their dots; the filmstrip has thumbnails. */
   const sources = $derived([...new Set((tabs ? block.shots : shot ? [shot] : []).flatMap((view) => [view.before, view.after]))]);
 
@@ -99,11 +102,42 @@
     const next = (at + (event.key === "]" ? 1 : -1) + block.shots.length) % block.shots.length;
     selectedId = block.shots[next]?.id;
     await tick();
-    const selected = strip?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+    const selected = strip?.querySelectorAll("button")[next];
     selected?.focus({ preventScroll: true });
     selected?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
 </script>
+
+{#snippet comparison(shot: Shot)}
+  <p class="xs muted"><strong>{shot.label}</strong> · {shotDetails(shot)}</p>
+  {#if tabs || (pair && !missing)}
+    <!-- A stored diff can outlive either image. Check both sources even in modes that draw only one. -->
+    {#each sources as ref (ref)}
+      {#if ref}<img src={imageHref(ref)} alt="" hidden onerror={() => missingImages.add(ref)} />{/if}
+    {/each}
+  {/if}
+  {#if pair && !missing}
+    <div class="shown" class:capped={tabs} style:--ratio={pair.diff.width / pair.diff.height}>
+      <Compare {pair} threshold={block.threshold}
+        bind:mode={() => pickedMode ?? block.mode ?? (tabs ? "slider" : rememberedMode()), pickMode} bind:marked />
+    </div>
+  {:else if before && after && !missing && diff === undefined}
+    <p class="loading xs muted" role="status">Loading comparison…</p>
+  {:else}
+    {#if before && after && !missing}
+      <p class="xs muted">Comparison unavailable</p>
+    {/if}
+    {#key key}
+      <div class="sides" class:capped={tabs}>
+        {#each sides as side}
+          {@const ref = side === "Before" ? before : after}
+          <ScreenshotSide {side} label={shot.label} ref={ref ?? null} missing={!!ref && missingImages.has(ref)}
+            onfailure={() => ref && missingImages.add(ref)} />
+        {/each}
+      </div>
+    {/key}
+  {/if}
+{/snippet}
 
 {#if interactive && shot}
   <!-- The shortcut is scoped to focus within this viewer, including the controls of the selected comparison. -->
@@ -116,44 +150,25 @@
     <div class="body">
       {#if block.caption}<p class="muted sm">{block.caption}</p>{/if}
       {#if tabs && block.shots.length > 1}
-        <div class="tabs" bind:this={strip}>
-          <Segments label="Viewports" options={tabOptions} value={shot.id} onpick={(id) => (selectedId = id)}>
-            {#snippet marker(id)}
-              {@const status = statusOf(block.shots.find((view) => view.id === id)!)}
-              {#if status}
-                {" "}<span class="dot" class:same={status === "Same"} class:missing={status === "Missing"} title={status} aria-hidden="true"></span><span class="sr">{status}</span>
-              {/if}
-            {/snippet}
-          </Segments>
-        </div>
-      {/if}
-      <p class="xs muted"><strong>{shot.label}</strong> · {shotDetails(shot)}</p>
-      {#if tabs || (pair && !missing)}
-        <!-- A stored diff can outlive either image. Check both sources even in modes that draw only one. -->
-        {#each sources as ref (ref)}
-          {#if ref}<img src={imageHref(ref)} alt="" hidden onerror={() => missingImages.add(ref)} />{/if}
-        {/each}
-      {/if}
-      {#if pair && !missing}
-        <div class="shown" class:capped={tabs} style:--ratio={pair.diff.width / pair.diff.height}>
-          <Compare {pair} threshold={block.threshold}
-            bind:mode={() => pickedMode ?? block.mode ?? (tabs ? "slider" : rememberedMode()), pickMode} bind:marked />
-        </div>
-      {:else if before && after && !missing && diff === undefined}
-        <p class="loading xs muted" role="status">Loading comparison…</p>
-      {:else}
-        {#if before && after && !missing}
-          <p class="xs muted">Comparison unavailable</p>
-        {/if}
-        {#key key}
-          <div class="sides" class:capped={tabs}>
-            {#each sides as side}
-              {@const ref = side === "Before" ? before : after}
-              <ScreenshotSide {side} label={shot.label} ref={ref ?? null} missing={!!ref && missingImages.has(ref)}
-                onfailure={() => ref && missingImages.add(ref)} />
-            {/each}
-          </div>
+        {#key shotIds}
+          <Tabs.Root unstyled class="tab-root" items={tabValues} value={String(at)}
+            onValueChange={(value: string) => (selectedId = block.shots[Number(value)]?.id)}>
+            <div class="tabs" bind:this={strip}>
+              <Tabs.List unstyled aria-label="Viewports">
+                {#each block.shots as view, index (view.id)}
+                  {@const status = statusOf(view)}
+                  <Tabs.Trigger unstyled type="button" value={String(index)}>{labels[index]}{#if status}
+                      {" "}<span class="dot" class:same={status === "Same"} class:missing={status === "Missing"} title={status} aria-hidden="true"></span><span class="sr">{status}</span>
+                    {/if}</Tabs.Trigger>
+                {/each}
+              </Tabs.List>
+            </div>
+            <!-- One panel that follows the open tab, so the comparison keeps its place. Its controls are the tab stops. -->
+            <Tabs.Content unstyled class="tab-panel" value={String(at)} tabindex={-1}>{@render comparison(shot)}</Tabs.Content>
+          </Tabs.Root>
         {/key}
+      {:else}
+        {@render comparison(shot)}
       {/if}
 
       {#if !tabs && block.shots.length > 1}
@@ -195,8 +210,13 @@
   .capped { --cap: min(360px, 50vh); }
   .shown.capped :global(:is(.stack, .ends, .compare > .frame, .sides > figure)) { width: 100%; max-width: calc(var(--cap) * var(--ratio)); margin-inline: auto; }
   .sides.capped :global(img) { max-height: var(--cap); }
+  .body :global(:is(.tab-root, .tab-panel)) { display: grid; gap: 8px; min-width: 0; }
   .tabs { min-width: 0; }
-  .tabs :global(button) { height: auto; min-height: 24px; }
+  /* The look of shell/Segments.svelte, with buttons that grow with a wrapped label. */
+  .tabs :global([role="tablist"]) { display: inline-flex; flex-wrap: wrap; justify-self: start; gap: 2px; padding: 2px; border: 1px solid var(--dp-border); border-radius: 8px; background: var(--dp-sunken); }
+  .tabs :global([role="tab"]) { min-height: 24px; padding: 0 9px; border: 0; border-radius: 6px; background: transparent; color: var(--dp-muted); font-size: var(--dp-text-xs); cursor: pointer; }
+  .tabs :global([role="tab"]:hover) { color: var(--dp-strong); }
+  .tabs :global([role="tab"][aria-selected="true"]) { background: var(--dp-card); color: var(--dp-strong); box-shadow: 0 0 0 1px var(--dp-border); }
   .dot { display: inline-block; width: 6px; height: 6px; margin-left: 3px; border-radius: 50%; vertical-align: middle; background: var(--dp-accent); }
   .dot.same { background: var(--dp-ok); }
   .dot.missing { background: var(--dp-warn); }
