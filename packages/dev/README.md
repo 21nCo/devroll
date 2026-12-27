@@ -1,24 +1,34 @@
-# DevFn
+# Devroll development environments
 
-<!-- region:intro -->
-DevFn is the local-development counterpart to HostFn: a portable command contract for native application processes, Docker-backed infrastructure, deterministic worktree identity, machine-local port leases, readiness, logs, diagnostics, and stable `.localhost` URLs.
+Devroll, formerly DevFn, starts your local app processes and Docker Compose services. Each worktree can have its own ports, state, and addresses. Devroll waits for declared readiness and records what it started so it can stop that runtime later.
 
-**Status:** stable. The packages are 0.x, so a minor release can change the manifest and commands.
-<!-- endregion:intro -->
+## First run
 
-## Packages
+Install `devroll` on Node.js 22.13.0 or newer. From the project root, run `devroll dev init` to preview the manifest, then `devroll dev init --yes` to write `devroll.config.ts`. Review it before running `devroll up --trust`. Run `devroll dev setup` for local HTTPS names.
 
-- `@devfn/cli` — independently installable CLI exposing the `devfn` command.
-- `@devfn/core` — planning, lifecycle journals, receipts, rollback, and diagnostics.
-- `@devfn/config` — manifest/policy validation, discovery, and trust.
-- `@devfn/ports` — concurrency-safe allocations, leases, reconciliation, and inventory.
-- `@devfn/processes` — neutral native process supervision and readiness.
-- `@devfn/compose` — worktree-scoped Compose infrastructure.
-- `@devfn/proxy` — shared Caddy route control.
-- `@devfn/testing` — deterministic fixtures and fake listeners.
+The default worktree address contains a hash. With local HTTPS set up and one local route, `devroll up --name shop` serves `https://shop.localhost`. Run `devroll ps` for health, `devroll logs` for output, and `devroll down` to stop the runtime.
 
-macOS and Linux are the validated v0.1 hosts. On Windows, a finite command's descendants are not contained once its wrapper exits; that containment, with a Windows CI lane, is tracked in DEV-47 (see `@devfn/processes`).
+## Configuration and SDK
 
-DevFn does not replace HostFn deployment, ProbeFn browser evidence, ExtFn extension semantics, Docker Compose, Wrangler, or Xcode. It coordinates those local runtimes through explicit adapters.
+Devroll still reads `devfn.config.*` and preserves `.devfn/`, machine state, and `DEVFN_*` names. Trust attaches to the path and contents. Inspect and trust the file again after moving it.
 
-See [the configuration reference](./docs/configuration.md), [the v0.1 contract](./SPEC.md), and the CLI package's security and migration guides.
+Use `@devroll/dev` for the lifecycle API. Old modules are now subpaths of one package.
+
+| Subpath | What it does |
+| --- | --- |
+| `/core` | Runs lifecycle operations and records receipts. |
+| `/config` | Resolves, validates, and loads manifests. |
+| `/ports`, `/processes` | Manages port leases, process identity, and readiness. |
+| `/compose` | Starts and stops selected Docker Compose services. |
+| `/proxy`, `/proxy/attach` | Manages Caddy routes and holds a local name. |
+| `/proxy/forward-443`, `/proxy/oauth-relay`, `/proxy/tunnel` | Supports HTTPS forwarding, an OAuth relay, and tunnel bindings. |
+| `/testing`, `/testing/networking` | Provides fixtures and networking qualification. |
+| `/cli` | Runs the Dev command executor for integrations. |
+
+The port, process, proxy, and attach entry points do not need the optional TypeScript or CliFn peers. For SDK manifest loading, install `@clifn/core@0.13.2`. Executable manifests also need TypeScript. The CLI supplies both peers.
+
+- [CLI reference](docs/content/docs/reference/cli.md)
+- [Migration](docs/modules/cli/MIGRATION.md)
+- [Security](docs/modules/cli/SECURITY.md)
+- [Networking qualification](docs/networking-qualification.md)
+- [Lifecycle and compatibility contract](SPEC.md)

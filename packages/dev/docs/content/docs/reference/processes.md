@@ -1,9 +1,9 @@
 ---
-title: "@devfn/processes"
+title: "@devroll/dev/processes"
 description: "Native process groups, logs, readiness checks and graceful shutdown."
 ---
 
-Native process groups, durable logs, HTTP/TCP/command/log readiness, PID-birth ownership checks, and graceful termination. It knows nothing about browsers or build artifacts, so other tools can use it without DevFn orchestration.
+Native process groups, durable logs, HTTP/TCP/command/log readiness, PID-birth ownership checks, and graceful termination. It knows nothing about browsers or build artifacts, so other tools can use it without Devroll orchestration.
 
 ## Gated launches
 
@@ -22,7 +22,7 @@ Native process groups, durable logs, HTTP/TCP/command/log readiness, PID-birth o
 ## Start identities
 
 - Start identities do not depend on the caller's environment: on macOS the `ps` start time is read with `TZ=UTC0` and `LC_ALL=C`.
-- A signature recorded by an earlier release in the caller's time zone and locale is never compared as text. It is decided by the record's own UTC time (a receipt process's `startedAt`, a lock's or trust ticket's `createdAt`, a Caddy owner's `startedAt`, a port lease owner's `recordedAt`), which DevFn writes only after reading a live owner's identity:
+- A signature recorded by an earlier release in the caller's time zone and locale is never compared as text. It is decided by the record's own UTC time (a receipt process's `startedAt`, a lock's or trust ticket's `createdAt`, a Caddy owner's `startedAt`, a port lease owner's `recordedAt`), which Devroll writes only after reading a live owner's identity:
   - a process whose pinned UTC start is later than that time by more than two seconds is another process reusing the PID;
   - one that started no later than that time is the recorded process;
   - a record without a time, or a start later than it by at most two seconds (the allowance for wall-clock adjustment), is `unverified`.

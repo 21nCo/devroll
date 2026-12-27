@@ -1,19 +1,19 @@
 # Baselines
 
-Probefn stores visual baselines locally and compares new checkpoints against those local references.
+Devroll Probe stores visual baselines locally and compares new checkpoints against those local references.
 
 ## Record A Baseline
 
 First create a checkpoint:
 
 ```bash
-npm run --silent probefn --workspace=@probefn/workspace -- checkpoint create --session sess_healthy --name landing --include-trace --include-styles --json
+devroll probe checkpoint create --session sess_healthy --name landing --include-trace --include-styles --json
 ```
 
 Then record a baseline:
 
 ```bash
-npm run --silent probefn --workspace=@probefn/workspace -- baseline record \
+devroll probe baseline record \
   --session sess_healthy \
   --checkpoint chk_landing \
   --key home.desktop.chromium.light.1440x900.utc \
@@ -23,7 +23,7 @@ npm run --silent probefn --workspace=@probefn/workspace -- baseline record \
 ## Compare Against A Baseline
 
 ```bash
-npm run --silent probefn --workspace=@probefn/workspace -- baseline compare \
+devroll probe baseline compare \
   --session sess_healthy \
   --checkpoint chk_landing \
   --key home.desktop.chromium.light.1440x900.utc \

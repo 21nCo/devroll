@@ -1,7 +1,7 @@
 # macOS app flows
 
 A flow file whose `target` is `{ kind: macos-app, bundleId }` drives a native application through the
-[macOS helper](../macos-helper/PROTOCOL.md) instead of a browser. `runMacosFlow` in `@probefn/core` runs it and
+[macOS helper](../macos-helper/PROTOCOL.md) instead of a browser. `runMacosFlow` in `@devroll/probe/core` runs it and
 writes the same session state, run manifest, action event log (`events/actions.ndjson`) as a browser run. The report is written only for a flow with a
 `report.export` step, or when a step fails.
 
@@ -31,7 +31,7 @@ steps:
 Steps: `app.click`, `app.type`, `app.press`, `app.read`, `app.wait`, `app.screenshot`, `app.tree`, `app.quit`,
 `report.export`. Elements are matched by `AXIdentifier` only. Typed text is never written to the event log.
 
-The helper binary is resolved by the `helperPath` option; packaging is separate. A failing step ends the run as
+On macOS 14 or newer, Probe first checks the installed architecture-specific `macos-helper/<arch>/probefn-macos-helper`. It falls back to `helperPath` or `PROBEFN_MACOS_HELPER`. A failing step ends the run as
 `failed`, still writes the report, and throws a `ProbefnError` whose `details` carry `runId`, `failedStep` and
 `reportPath`. Helper `element_not_found` maps to `E_ACTION_TARGET_NOT_FOUND`, `timeout` to `E_ACTION_SETTLE_TIMEOUT`,
 `permission_denied` to `E_MACOS_PERMISSION_DENIED` and other helper errors to `E_MACOS_ACTION_FAILED`. A helper that
@@ -40,10 +40,10 @@ or `E_MACOS_HELPER_TIMEOUT`.
 
 ## Acceptance run on a real Mac
 
-`npm run test:macos-acceptance` (from `probefn/`) drives the fixture app through the packaged helper: one flow whose
+`pnpm --filter @devroll/probe run test:macos-acceptance` (from the repository root) drives the fixture app through the packaged helper: one flow whose
 `app.wait` expectation passes and one whose expectation fails. Build the workspace packages
-(`npx turbo run build --filter=@probefn/workspace...`), the fixture and the helper first
-(`sh macos-helper/fixture/build-app.sh`, `sh macos-helper/scripts/build.sh`), and grant the macOS Accessibility
+(`pnpm exec turbo run build --filter=@devroll/probe...`), the fixture and the helper first
+(`sh packages/probe/macos-helper/fixture/build-app.sh`, `sh packages/probe/macos-helper/scripts/build.sh packages/probe/macos-helper`), and grant the macOS Accessibility
 permission (and Screen Recording, for `app.screenshot`) to the terminal or host that runs it. Options: `--helper`,
 `--out` (a folder that does not exist yet), and `--flow <file.json>` to also run another flow file (JSON, same shape as the YAML flows) against
 the app it names, for example the Subset Breaks flow once its accessibility identifiers exist.

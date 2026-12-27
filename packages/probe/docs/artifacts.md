@@ -1,6 +1,6 @@
 # Artifacts
 
-Probefn writes evidence to repository-relative paths under `.artifacts/`.
+Devroll Probe writes evidence to repository-relative paths under `.artifacts/`.
 
 ## Run Layout
 
@@ -78,7 +78,7 @@ of completed responses and the previous redirect URL when available. The sink
 redacts URL values and stores request metadata only. Failure rows used by action
 and checkpoint deltas are also written to this sink.
 
-In Chromium, ProbeFn also records WebSocket handshakes and favicon requests
+In Chromium, Devroll Probe also records WebSocket handshakes and favicon requests
 through Playwright's existing debugging sessions for the page, nested
 out-of-process iframes and dedicated workers. Playwright enables Network before
 resuming its targets, so these sessions see the worker's startup traffic.
@@ -91,15 +91,15 @@ provides an encoded body byte count. An
 established WebSocket contributes one completed handshake. A handshake still
 pending at capture end is interrupted.
 
-When Chromium reports that a worker main script loaded, ProbeFn gives Network
+When Chromium reports that a worker main script loaded, Devroll Probe gives Network
 events a brief window to supply the status and body size before falling back to
-the load observation. If the target detaches or capture ends first, ProbeFn uses
+the load observation. If the target detaches or capture ends first, Devroll Probe uses
 the load observation immediately. When a favicon request completes or a worker
 main script load is recorded without a response status, the request row sets
 `outcomeUnavailable` to `true` and preserves available metadata. Reports count
 these outcomes separately from failures and HTTP errors.
 
-ProbeFn writes a `network-capture-partial` row with the reason and target type
+Devroll Probe writes a `network-capture-partial` row with the reason and target type
 when a request outcome is unavailable or Chromium capture cannot initialize a
 target before it runs or detaches. JSON reports set `networkSummary.partial`
 to `true` and `total` to `null`. Markdown shows an unavailable total. Both

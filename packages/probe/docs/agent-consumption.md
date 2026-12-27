@@ -1,6 +1,6 @@
 # Agent Consumption
 
-Probefn is designed so coding agents can consume the framework in two ways:
+Devroll Probe is designed so coding agents can consume the framework in two ways:
 
 - `CLI` for shell-driven workflows and CI
 - `MCP` for long-lived tool-based interaction
@@ -18,10 +18,10 @@ Use CLI JSON mode when:
 Example:
 
 ```bash
-npm run --silent probefn --workspace=@probefn/workspace -- page find --session sess_healthy --query "Save button" --json
+devroll probe page find --session sess_healthy --query "Save button" --json
 ```
 
-CLI JSON always returns the canonical envelope:
+Session, flow, and evidence commands return a common JSON envelope. Success goes to stdout and errors go to stderr.
 
 - success: `{"ok": true, "schemaVersion": "1.0", "data": ..., "warnings": []}`
 - failure: `{"ok": false, "schemaVersion": "1.0", "error": ...}`
@@ -39,38 +39,41 @@ Use MCP when:
 Start the server from the repository root:
 
 ```bash
-npm run --silent probefn --workspace=@probefn/workspace -- mcp serve --stdio
+devroll mcp
 ```
 
-## MCP Tool Parity
+The compatibility server is `devroll probe mcp serve --stdio`. It serves the older `probefn_*` names.
+
+## MCP tools
 
 The MCP surface mirrors the core browser/session operations:
 
-- `probefn_session_start`
-- `probefn_session_stop`
-- `probefn_auth_profile_save`
-- `probefn_page_open`
-- `probefn_page_find`
-- `probefn_page_act`
-- `probefn_checkpoint_create`
-- `probefn_page_get_console`
-- `probefn_page_get_network`
-- `probefn_page_get_page_errors`
-- `probefn_page_get_layout_report`
-- `probefn_page_design_audit`
-- `probefn_baseline_record`
-- `probefn_baseline_compare`
-- `probefn_report_export`
-- `probefn_run_flow`
+- `devroll_probe_session_list`
+- `devroll_probe_session_start`
+- `devroll_probe_session_stop`
+- `devroll_probe_auth_profile_save`
+- `devroll_probe_page_open`
+- `devroll_probe_page_find`
+- `devroll_probe_page_act`
+- `devroll_probe_checkpoint_create`
+- `devroll_probe_page_get_console`
+- `devroll_probe_page_get_network`
+- `devroll_probe_page_get_page_errors`
+- `devroll_probe_page_get_layout_report`
+- `devroll_probe_page_design_audit`
+- `devroll_probe_baseline_record`
+- `devroll_probe_baseline_compare`
+- `devroll_probe_report_export`
+- `devroll_probe_run_flow`
 
 Tool results preserve the same logical fields that the CLI JSON mode returns, with MCP transport wrapping layered around that payload.
 
-That includes `probefn_run_flow`, so an agent can execute the same repo-relative flow files through either surface depending on whether it is operating through a shell or a long-lived MCP session.
+That includes `devroll_probe_run_flow`, so an agent can execute the same repo-relative flow files through either surface depending on whether it is operating through a shell or a long-lived MCP session.
 
 CLI example:
 
 ```bash
-npm run --silent probefn --workspace=@probefn/workspace -- run flow --session sess_console_error --file test/fixtures/vite-console-error/flows/trigger-error.yaml --json
+devroll probe run flow --session sess_console_error --file packages/probe/test/fixtures/vite-console-error/flows/trigger-error.yaml --json
 ```
 
 ## Recommended Agent Loop
@@ -97,7 +100,7 @@ For design review:
 Agents can save a reusable local auth profile from any session that has browser storage state:
 
 ```bash
-npm run --silent probefn --workspace=@probefn/workspace -- auth profile save --session sess_auth --profile customer-admin --json
+devroll probe auth profile save --session sess_auth --profile customer-admin --json
 ```
 
 That profile is stored locally under `.artifacts/auth-profiles/` and can be loaded into future config-backed sessions with `--auth-profile`.
@@ -112,4 +115,12 @@ Agents should assume:
 - design audits are local
 - session orchestration is local
 
-If the target app calls remote APIs, that is outside Probefn itself. The framework does not require a remote Probefn service.
+If the target app calls remote APIs, that is outside Devroll Probe itself. The framework does not require a remote Devroll Probe service.
+
+## Event paging
+
+The three MCP event tools accept `{sessionId, limit?, cursor?}`. They return `events`, parallel `provenance` entries with `relativePath` and `lineNumber`, and `nextCursor`. Use the returned cursor with the same tool and session until it is null. A cursor is valid only in the server process that issued it. A full final page can require an extra empty call.
+
+CLI event reads use `--offset` and return `nextOffset`. Both surfaces default to 100 events and accept 1–1,000. Pages are capped at 1 MiB. A record that cannot fit returns `E_STORAGE_CAP_EXCEEDED`. During paging, new appends may become visible.
+
+Use `devroll probe report export --session sess_example --format json --artifact-only --json` or set `artifactOnly: true` on `devroll_probe_report_export` to return a small result with the report path and inclusion details.

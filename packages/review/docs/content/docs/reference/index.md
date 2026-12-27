@@ -1,6 +1,6 @@
 ---
 title: Reference
-description: "The full ReviewFn contracts: configuration, security, the GitHub Action, report schemas, the panel CLI and evaluation."
+description: "The full Devroll Review contracts: configuration, security, the GitHub Action, report schemas, the panel CLI and evaluation."
 ---
 
 The detailed contracts:
