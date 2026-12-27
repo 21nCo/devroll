@@ -1,4 +1,4 @@
-import { appendFile, link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -110,66 +110,46 @@ it.each(["edit", "replacement", "sibling file"] as const)("keeps a changed defau
   });
 }, 30_000);
 
-it.each(["missing", "different", "ambiguous"] as const)("keeps a legacy runtime.env with %s instance identity", async (identity) => {
+const undocumented = (file: string) => `Environment output ${file} was kept: the start that wrote it did not record its contents.`;
+
+it.each(["running", "stopped"] as const)("keeps the runtime.env of a %s instance whose start recorded no digest", async (state) => {
   await withFixture(async ({ root, stateDir, orchestrator }) => {
     const options = { config: configFor(), root, stateDir };
     const ready = await orchestrator.up(options);
     const [file] = ready.environmentOutputs;
-    expect(await orchestrator.down(options)).toMatchObject({ state: "stopped" });
-    const stopped = await readReceipt(options.config, root, ready.instanceId);
-    if (!stopped) throw new Error("Missing stopped receipt");
-    const claim = claimPath(root, ready.instanceId);
-    if (identity === "different") {
-      const legacy = JSON.parse(await readFile(claim, "utf8"));
-      await writeFile(claim, JSON.stringify({ ...legacy, written: [] }));
-    } else await rm(claim);
-    const content = identity === "missing" ? "USER_FILE=keep\n" : "DEVFN_INSTANCE_ID=other-instance\n" +
-      (identity === "ambiguous" ? `DEVFN_INSTANCE_ID=${ready.instanceId}\n` : "");
-    await writeFile(file, content);
-    await writeReceipt({ ...stopped, environmentOutputs: [file] });
+    const content = await readFile(file);
+    await rm(claimPath(root, ready.instanceId));
+    if (state === "stopped") {
+      await writeReceipt({ ...ready, environmentOutputs: [] });
+      expect(await orchestrator.down(options)).toMatchObject({ state: "stopped" });
+      const stopped = await readReceipt(options.config, root, ready.instanceId);
+      if (!stopped) throw new Error("Missing stopped receipt");
+      await writeReceipt({ ...stopped, environmentOutputs: [file] });
+    }
 
-    expect(await orchestrator.down(options)).toMatchObject({
-      state: "stopped", alreadyStopped: true, warnings: [expect.stringContaining("was changed and kept")],
-    });
-    expect(await readFile(file, "utf8")).toBe(content);
+    expect(await orchestrator.down(options)).toMatchObject({ state: "stopped", warnings: [undocumented(file)] });
+    expect(await readFile(file)).toEqual(content);
+    expect((await orchestrator.down(options)).warnings).toBeUndefined();
+    expect(await orchestrator.up(options)).toMatchObject({ state: "ready" });
+    expect((await orchestrator.down(options)).warnings).toBeUndefined();
+    await expect(lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
   });
 }, 30_000);
 
-it.each(["unchanged", "edited", "backdated edit", "missing startup timestamp"] as const)("handles a legacy runtime.env that is %s", async (scenario) => {
+it("retries a runtime.env that could not be deleted", async () => {
   await withFixture(async ({ root, stateDir, orchestrator }) => {
     const options = { config: configFor(), root, stateDir };
     const ready = await orchestrator.up(options);
     const [file] = ready.environmentOutputs;
-    const legacy: Partial<typeof ready> = { ...ready };
-    delete legacy.runtime;
-    if (scenario === "missing startup timestamp") delete legacy.updatedAt;
-    await rm(claimPath(root, ready.instanceId));
-    for (const receipt of [stablePath(root, ready.instanceId), path.join(ready.runtimeDir, "receipt.json")]) {
-      await writeFile(receipt, JSON.stringify(legacy));
-    }
-
-    const original = await readFile(file, "utf8");
-    expect(original).toContain(`DEVFN_INSTANCE_ID=${ready.instanceId}\n`);
-    let expected = original;
-    if (scenario === "edited" || scenario === "backdated edit") {
-      const { atime, mtime } = await lstat(file);
-      // Past the kernel tick by which a file's timestamp can lag the clock.
-      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(Date.parse(ready.updatedAt) + 50));
-      const edit = "USER_SETTING=keep\n";
-      await appendFile(file, edit);
-      if (scenario === "backdated edit") await utimes(file, atime, mtime);
-      expected += edit;
-    }
-
-    const down = await orchestrator.down(options);
-    expect(down.state).toBe("stopped");
-    if (scenario === "unchanged") {
-      expect(down.warnings).toBeUndefined();
-      await expect(lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
-    } else {
-      expect(down.warnings).toEqual([`Environment output ${file} was changed and kept.`]);
-      expect(await readFile(file, "utf8")).toBe(expected);
-    }
+    const content = await readFile(file);
+    failures.unlink = file;
+    expect(await orchestrator.down(options)).toMatchObject({
+      state: "degraded", environmentOutputs: [file], cleanup: { errors: [expect.stringContaining("runtime.env unlink refused")] },
+    });
+    expect(await readFile(file)).toEqual(content);
+    failures.unlink = undefined;
+    expect(await orchestrator.down(options)).toMatchObject({ state: "stopped", environmentOutputs: [] });
+    await expect(lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
   });
 }, 30_000);
 
@@ -177,6 +157,7 @@ it.each([
   { priorReceipt: false, settled: false, command: "down" },
   { priorReceipt: true, settled: false, command: "down" },
   { priorReceipt: true, settled: true, command: "down" },
+  { priorReceipt: true, settled: false, command: "refused down" },
   { priorReceipt: true, settled: false, command: "up" },
 ] as const)("recovers an interrupted default write with $command (prior receipt: $priorReceipt, settled journal: $settled)", async ({ priorReceipt, settled, command }) => {
   await withFixture(async ({ root, stateDir, orchestrator }) => {
@@ -206,7 +187,14 @@ it.each([
       await expect(lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await orchestrator.down(declared)).toMatchObject({ state: "stopped" });
     } else {
-      expect(await orchestrator.down(options)).toMatchObject({ state: "stopped", alreadyStopped: true });
+      if (command === "refused down") {
+        failures.unlink = file;
+        expect(await orchestrator.down(options)).toMatchObject({
+          state: "degraded", cleanup: { errors: [expect.stringContaining("runtime.env unlink refused")] },
+        });
+        failures.unlink = undefined;
+        expect(await orchestrator.down(options)).toMatchObject({ state: "stopped" });
+      } else expect(await orchestrator.down(options)).toMatchObject({ state: "stopped", alreadyStopped: true });
       await expect(lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
       expect(JSON.parse(await readFile(journal, "utf8"))).not.toHaveProperty("runtimeDirectory");
     }
@@ -237,52 +225,6 @@ it.each(["fixture.env", "exports/runtime.env"])("keeps a manifest's declared out
     expect(await orchestrator.down(options)).toMatchObject({ state: "stopped", alreadyStopped: true });
     expect(await readFile(file)).toEqual(content);
     expect(await readReceipt(options.config, root, ready.instanceId)).toMatchObject({ state: "stopped", environmentOutputs: [file] });
-  });
-}, 30_000);
-
-it.each([
-  { scenario: "unchanged", edit: false, failFirst: false },
-  { scenario: "unlink initially fails", edit: false, failFirst: true },
-  { scenario: "edited before the old stop", edit: true, failFirst: false },
-])("handles a stopped legacy runtime on a second down ($scenario)", async ({ edit, failFirst }) => {
-  await withFixture(async ({ root, stateDir, orchestrator }) => {
-    const config = validateDevFnConfig({
-      ...configFor(),
-      processes: { app: { adapter: "command", command: [process.execPath, "-e", "setInterval(() => {}, 1000)"] } },
-      profiles: { default: { processes: ["app"] } },
-    });
-    const options = { config, root, stateDir };
-    const ready = await orchestrator.up(options);
-    const [file] = ready.environmentOutputs;
-    const content = await readFile(file);
-    await rm(claimPath(root, ready.instanceId));
-    if (edit) await appendFile(file, "USER_SETTING=keep\n");
-    await writeReceipt({ ...ready, environmentOutputs: [] });
-    expect(await orchestrator.down(options)).toMatchObject({ state: "stopped" });
-    const stopped = await readReceipt(config, root, ready.instanceId);
-    if (!stopped) throw new Error("Missing stopped receipt");
-    await writeReceipt({ ...stopped, environmentOutputs: [file] });
-
-    const legacyOptions = { ...options, stateDir: path.join(path.dirname(stateDir), "new-state") };
-    if (edit) {
-      expect(await orchestrator.down(legacyOptions)).toMatchObject({
-        state: "stopped", alreadyStopped: true, warnings: [`Environment output ${file} was changed and kept.`],
-      });
-      expect(await readFile(file, "utf8")).toBe(content.toString("utf8") + "USER_SETTING=keep\n");
-      return;
-    }
-    if (failFirst) {
-      failures.unlink = file;
-      expect(await orchestrator.down(legacyOptions)).toMatchObject({
-        state: "degraded", environmentOutputs: [file], cleanup: { errors: [expect.stringContaining("runtime.env unlink refused")] },
-      });
-      expect(await readReceipt(config, root, ready.instanceId)).toMatchObject({ state: "degraded", environmentOutputs: [file] });
-      expect(await readFile(file)).toEqual(content);
-      failures.unlink = undefined;
-    }
-    expect(await orchestrator.down(legacyOptions)).toMatchObject(failFirst ? { state: "stopped" } : { state: "stopped", alreadyStopped: true });
-    await expect(lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(await readReceipt(config, root, ready.instanceId)).toMatchObject({ state: "stopped", environmentOutputs: [] });
   });
 }, 30_000);
 

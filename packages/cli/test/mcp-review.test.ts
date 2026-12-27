@@ -156,6 +156,12 @@ it("refuses a different panel file from the head before loading a harness", asyn
     },
   });
   expect(harness.loaded).not.toHaveBeenCalled();
+
+  // Trusting the branch copy as the message says keeps the base copy trusted, so the run gets past the trust check.
+  await trust(panel);
+  expect(await call("devroll_review_panel", { base, head, pullRequest: 17 })).toMatchObject({
+    isError: true, structuredContent: { error: "REVIEWFN_PREFLIGHT_FAILED" },
+  });
 });
 
 it("reports without trust and runs plain Review preflight without a record", async () => {

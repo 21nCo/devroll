@@ -239,7 +239,7 @@ async function retryPageCheck(step: PageCheck, page: Page, signal: AbortSignal):
   const urlPattern = step.command === 'expect.url' && step.matches !== undefined ? new RegExp(step.matches) : undefined;
   try {
     while (!stop.aborted) {
-      const result = await Promise.race([observePage(step, page, urlPattern), expired]);
+      const result = await Promise.race([observePage(step, page, observation => { latest = observation; }, urlPattern), expired]);
       signal.throwIfAborted();
       if (!result || stop.aborted) break;
       latest = result;
@@ -260,13 +260,17 @@ async function readFormValues(page: Page, selector = ':root'): Promise<string[] 
   return (await readPageWithFormValues(page, selector, () => null, undefined).catch(() => undefined))?.formValues;
 }
 
-async function observePage(step: PageCheck, page: Page, urlPattern?: RegExp): Promise<BoundedObservation> {
+/** `remember` gets a result as soon as it is known, its text hidden, in case the step ends before the form values are read. */
+async function observePage(step: PageCheck, page: Page, remember: (observation: BoundedObservation) => void, urlPattern?: RegExp): Promise<BoundedObservation> {
   const observed = (formValues: string[] | undefined, actual: Observation['actual'], passed: boolean) =>
     boundObservation(step, { actual, passed, evidence: {} }, formValues);
   if (step.command === 'expect.url') {
+    const matches = (url: string) => urlPattern ? urlPattern.test(url) : matchesText(url, step);
+    const known = page.url();
+    remember(observed(undefined, known, matches(known)));
     const { value: url, formValues } = await readPageWithFormValues(page, ':root', () => document.URL, undefined)
       .catch(() => ({ value: page.url(), formValues: undefined }));
-    return observed(formValues, url, urlPattern ? urlPattern.test(url) : matchesText(url, step));
+    return observed(formValues, url, matches(url));
   }
   if (step.command === 'expect.text' && step.selector !== undefined) {
     const { value, formValues } = await readPageWithFormValues(page, step.selector, elements => elements[0]?.textContent ?? null, undefined);
@@ -289,6 +293,7 @@ async function observePage(step: PageCheck, page: Page, urlPattern?: RegExp): Pr
     } catch {
       return boundObservation(step, { actual: null, passed: false, evidence: {}, diagnostic: 'observation-failed' }, await readFormValues(page));
     }
+    remember(observed(undefined, actual, passed));
     return observed(await readFormValues(page, step.selector), actual, passed);
   }
   const { candidates, formValues } = await readSemanticFlowCheck(page, step.query!);

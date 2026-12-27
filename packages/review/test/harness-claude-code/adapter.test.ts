@@ -438,6 +438,27 @@ describe("ClaudeCodeHarnessAdapter trust and preflight", () => {
     }
   });
 
+  it("refuses a relative executable and never searches PATH in the checkout", async () => {
+    const paths: Array<string | undefined> = [];
+    const runner: CommandRunner = async (_command, _args, options) => {
+      paths.push(options.env?.PATH);
+      return { code: 1, signal: null, stdout: "", stderr: "test failure", timedOut: false, canceled: false };
+    };
+    const absolute = path.resolve("test-bin");
+    const adapter = new ClaudeCodeHarnessAdapter({ runner, environment: { ...environment, PATH: ["tools", "", absolute, "."].join(path.delimiter) } });
+    const relative = { ...configuration, harness: { ...configuration.harness, executable: "./tools/agent" } };
+    const result = await adapter.preflight(relative);
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result.diagnostics)).toContain("never a relative path");
+    await adapter.run({ ...baseInput, configuration: relative }).then((output) => expect(output.error).toContain("never a relative path"),
+      (error) => expect(String(error)).toContain("never a relative path"));
+    expect(paths).toEqual([]);
+    await adapter.preflight(configuration);
+    await adapter.run(baseInput);
+    expect(paths.length).toBeGreaterThan(1);
+    expect(new Set(paths)).toEqual(new Set([absolute]));
+  });
+
   it("reports an unavailable executable", async () => {
     const harness = new ClaudeCodeHarnessAdapter({ environment, runner: async () => { throw Object.assign(new Error("spawn claude ENOENT"), { code: "ENOENT" }); } });
     const result = await harness.preflight(configuration);

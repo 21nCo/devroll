@@ -13,6 +13,7 @@ import {
   type PanelHarnessAdapter, type PreflightDiagnostic, type PreflightResult, type ReviewFnConfig, type SlotHarnessInput, type SlotHarnessOutput,
   type SlotObservation, type SlotRunLimitation,
 } from "../core/index.js";
+import { harnessExecutable } from "../core/executable.js";
 import { runProcessGroup, type CommandResult, type CommandRunner } from "../core/process.js";
 
 export type { CommandResult, CommandRunner } from "../core/process.js";
@@ -439,8 +440,7 @@ export class CliHarnessAdapter implements PanelHarnessAdapter {
    * so no repository and no other user can supply the CLI that runs with the credentials.
    */
   private async resolveExecutable(config: ReviewFnConfig, workspace?: string): Promise<string> {
-    const configured = config.harness.executable ?? this.executable ?? "";
-    if (!path.isAbsolute(configured) && /[\\/]/.test(configured)) throw new Error("harness.executable must be an absolute path or a bare command name, never a relative path.");
+    const configured = harnessExecutable(config.harness.executable ?? this.executable ?? "");
     const executable = await realpath(path.isAbsolute(configured) ? configured : await resolveTrustedExecutable(configured, this.environment.PATH ?? ""));
     for (const root of [process.cwd(), ...(workspace === undefined ? [] : [workspace])]) {
       const canonical = await realpath(root);

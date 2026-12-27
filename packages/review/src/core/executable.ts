@@ -2,6 +2,17 @@ import { access, lstat, realpath, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
 
+/** A configured harness executable. A relative path would resolve inside the repository under review. */
+export function harnessExecutable(configured: string): string {
+  if (!path.isAbsolute(configured) && /[\\/]/.test(configured)) throw new Error("harness.executable must be an absolute path or a bare command name, never a relative path.");
+  return configured;
+}
+
+/** PATH without its relative entries, which would be searched in the checkout a harness runs in. */
+export function absoluteSearchPath(searchPath: string | undefined): string | undefined {
+  return searchPath?.split(path.delimiter).filter((directory) => path.isAbsolute(directory)).join(path.delimiter) || undefined;
+}
+
 /** Resolve native host tooling; reject repository paths and POSIX world-writable entries. */
 export async function resolveTrustedExecutable(name: string, searchPath = process.env.PATH ?? ""): Promise<string> {
   if (!/^[a-zA-Z0-9_.-]+$/.test(name)) throw new Error("Expected an executable name.");

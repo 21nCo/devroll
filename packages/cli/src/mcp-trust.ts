@@ -9,7 +9,7 @@ export async function recordMcpTrust(files: readonly string[], context: CommandC
     const { path, digest } = await readWorkspaceConfiguration(root, input, `FILE ${JSON.stringify(input)}`);
     return { path, digest };
   }));
-  for (const { path, digest } of checked) await trustProject(root, path, stateDir, digest);
+  for (const { path, digest } of checked) await trustProject(root, path, stateDir, digest, { keepPrevious: true });
   for (const { path } of checked) context.stdout.write(`Trusted ${projectRelativePath(root, path)} for agent tools in ${root}.\n`);
   context.stdout.write("Trust ends when a file changes.\n");
   return 0;

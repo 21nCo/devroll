@@ -8,6 +8,7 @@ import {
   type NormalizedRunEvent, type PreflightDiagnostic, type PreflightResult, type ReviewFnConfig, type SlotHarnessInput,
   type SlotHarnessOutput, type SlotObservation,
 } from "../core/index.js";
+import { absoluteSearchPath, harnessExecutable } from "../core/executable.js";
 import { runProcessGroup, type CommandResult, type CommandRunner } from "../core/process.js";
 
 export type { CommandResult, CommandRunner } from "../core/process.js";
@@ -120,8 +121,8 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     let version: string | undefined;
     const home = await this.temporaryHome(config);
     try {
-      const result = await this.runner(this.executableFor(config), ["--version"], { cwd: process.cwd(), env: harnessEnvironment(this.environment, config, home), timeoutMs: 10_000, maxOutputBytes: 64_000, signal })
-        .catch((error: unknown): CommandResult => ({ code: null, signal: null, stdout: "", stderr: message(error), timedOut: false, canceled: false }));
+      const probe = async () => await this.runner(this.executableFor(config), ["--version"], { cwd: process.cwd(), env: harnessEnvironment(this.environment, config, home), timeoutMs: 10_000, maxOutputBytes: 64_000, signal });
+      const result = await probe().catch((error: unknown): CommandResult => ({ code: null, signal: null, stdout: "", stderr: message(error), timedOut: false, canceled: false }));
       if (result.code !== 0) diagnostics.push({ code: "REVIEWFN_CLAUDE_CODE_UNAVAILABLE", level: "error", message: `Claude Code executable is unavailable: ${redactText(result.stderr.trim(), this.secrets(config)).slice(0, 500) || `exit ${String(result.code)}`}.` });
       else {
         version = parseClaudeCodeVersion(result.stdout);
@@ -222,13 +223,14 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     return credential ? [credential] : [];
   }
 
-  private executableFor(config: ReviewFnConfig): string { return config.harness.executable ?? this.executable; }
+  private executableFor(config: ReviewFnConfig): string { return harnessExecutable(config.harness.executable ?? this.executable); }
 }
 
 /** The harness environment allowlist: PATH, HOME (fresh unless `home` is undefined), LANG, TMPDIR and the credential. */
 function harnessEnvironment(source: NodeJS.ProcessEnv, config: ReviewFnConfig, home: string | undefined): NodeJS.ProcessEnv {
   const environment: NodeJS.ProcessEnv = {};
   for (const key of ["PATH", "LANG", "TMPDIR"]) if (source[key] !== undefined) environment[key] = source[key];
+  if (environment.PATH !== undefined) environment.PATH = absoluteSearchPath(environment.PATH);
   if (home !== undefined) environment.HOME = home;
   else if (source.HOME !== undefined) environment.HOME = source.HOME;
   const credential = config.inference.credentialEnv;

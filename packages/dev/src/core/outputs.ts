@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, type BigIntStats } from "node:fs";
+import { constants } from "node:fs";
 import { link, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -977,7 +977,6 @@ type StoppedOutputs = {
   config: DevFnConfig;
   runtime: string;
   receipt?: LifecycleReceipt;
-  readyAt?: string;
   alreadyStopped?: true;
   interruptedStart?: true;
 };
@@ -1018,38 +1017,8 @@ function defaultWrites(claim: OutputClaim | undefined, target: string): WrittenO
     .filter((entry) => entry.runtimeDefault !== undefined && pathKey(entry.target) === pathKey(target));
 }
 
-function namesInstance(content: Buffer, instanceId: string): boolean {
-  const entries = [...content.toString("utf8").matchAll(/^DEVFN_INSTANCE_ID=([^\r\n]*)\r?$/gm)];
-  return entries.length === 1 && entries[0][1] === instanceId;
-}
-
-/** File timestamps can lag the clock that wrote the receipt: by a kernel tick on Linux, by up to a second on coarse file systems. */
-const TIMESTAMP_LAG_MS = 1_000;
-
-function legacyWriteWindow(receipt: LifecycleReceipt, readyAt: string | undefined): { start: bigint; end: bigint } | undefined {
-  const time = (value: unknown) => typeof value === "string" ? Date.parse(value) : NaN;
-  const start = time(receipt.startedAt);
-  if (!Number.isFinite(start)) return;
-  // Startup writes the file before launching nodes. A later stop or a public URL refresh can overwrite updatedAt.
-  const afterWrite = [
-    readyAt,
-    ...(Array.isArray(receipt.processes) ? receipt.processes.map((process) => process?.startedAt) : []),
-    ...(Array.isArray(receipt.services) ? receipt.services.map((service) => service?.startedAt) : []),
-    ...(Array.isArray(receipt.tasks) ? receipt.tasks.flatMap((task) => Array.isArray(task?.attempts)
-      ? task.attempts.filter((attempt) => attempt?.invocationId === receipt.invocationId).map((attempt) => attempt.startedAt) : []) : []),
-  ].map(time).filter(Number.isFinite);
-  const end = Math.min(...afterWrite);
-  if (end <= start || end > Date.now()) return;
-  return { start: BigInt(start - TIMESTAMP_LAG_MS) * 1_000_000n, end: BigInt(end) * 1_000_000n };
-}
-
-function unchangedLegacyOutput(info: BigIntStats, content: Buffer, instanceId: string, window: ReturnType<typeof legacyWriteWindow>): boolean {
-  return window !== undefined && info.mtimeNs >= window.start && info.mtimeNs < window.end &&
-    info.ctimeNs >= info.mtimeNs && info.ctimeNs < window.end && namesInstance(content, instanceId);
-}
-
 /** Keep the open file and its content until the claim is released, so a failed release can restore its name. */
-async function removeDefaultOutput(runtimePath: RuntimePath, instanceId: string, digests: readonly string[], legacyWindow: ReturnType<typeof legacyWriteWindow>, kept: (file: string) => void,
+async function removeDefaultOutput(runtimePath: RuntimePath, digests: readonly string[], kept: (file: string) => void,
   release: () => Promise<void>): Promise<void> {
   const target = await runtimePath(DEFAULT_RUNTIME_ENV);
   const file = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch((error: NodeJS.ErrnoException) => {
@@ -1070,7 +1039,7 @@ async function removeDefaultOutput(runtimePath: RuntimePath, instanceId: string,
     const content = await file.readFile();
     const current = await currentFile();
     if (current.mtimeNs !== info.mtimeNs || current.ctimeNs !== info.ctimeNs ||
-      !(digests.length ? digests.includes(digest(content)) : unchangedLegacyOutput(info, content, instanceId, legacyWindow))) {
+      !digests.includes(digest(content))) {
       kept(target);
       return await release();
     }
@@ -1156,9 +1125,9 @@ export async function releaseEnvironmentOutputs(root: string, instanceId: string
       for (const { target, runtimePath } of files) {
         const next = finish;
         const digests = defaultWrites(current, target).filter((entry) => target === receiptTarget || entry.runtimeDefault === current?.createdAt).map((entry) => entry.sha256);
-        const legacyWindow = !digests.length && target === receiptTarget && receipt ? legacyWriteWindow(receipt, stop?.readyAt) : undefined;
-        finish = async () => await removeDefaultOutput(runtimePath, instanceId, digests, legacyWindow,
-          (file) => warnings.push(`Environment output ${file} was changed and kept.`), next);
+        finish = async () => await removeDefaultOutput(runtimePath, digests, (file) => warnings.push(digests.length
+          ? `Environment output ${file} was changed and kept.`
+          : `Environment output ${file} was kept: the start that wrote it did not record its contents.`), next);
       }
       await finish();
     } catch (error) {

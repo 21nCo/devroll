@@ -143,16 +143,22 @@ export async function matchProjectDigests(root: string, files: readonly { path: 
   return files.map(file => state.records.some(record => record?.root === root && record.configPath === file.path && record.digest === file.digest));
 }
 
-export async function trustProject(root: string, configPath: string, stateDir = defaultStateDir(), checkedDigest?: string): Promise<void> {
+/**
+ * Record trust for one version of a file, replacing earlier versions. With `keepPrevious` the version trusted before it
+ * stays trusted, so a review can use both the base commit's copy and a changed branch copy.
+ */
+export async function trustProject(root: string, configPath: string, stateDir = defaultStateDir(), checkedDigest?: string, { keepPrevious = false } = {}): Promise<void> {
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   await withTrustLock(stateDir, async () => {
     const filePath = path.join(stateDir, "trust.json");
     const state = await readTrust(filePath);
     const digest = checkedDigest ?? await configDigest(configPath);
+    const sameFile = (record: TrustState["records"][number]) => record.root === root && record.configPath === configPath;
     const next: TrustState = {
       version: 1,
       records: [
-        ...state.records.filter((record) => !(record.root === root && record.configPath === configPath)),
+        ...state.records.filter((record) => !sameFile(record)),
+        ...(keepPrevious ? state.records.filter((record) => sameFile(record) && record.digest !== digest).slice(-1) : []),
         { root, configPath, digest, trustedAt: new Date().toISOString() },
       ],
     };

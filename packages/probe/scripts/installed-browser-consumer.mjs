@@ -29,7 +29,10 @@ await writeFile(join(project, 'app.mjs'), `import {createServer} from 'node:http
 await writeFile(join(project, 'devroll.probe.config.ts'), `export default ${JSON.stringify({projectName:'installed-browser',storageCaps:{maxArtifactBytes:2097152,maxEventsPerSink:3},devServers:{web:{mode:'spawn',name:'web',command:`'${process.execPath}' app.mjs`,cwd:'.',url,readyPattern:'Ready (https?://[^\\s]+)',timeoutMs:10000}},deterministicDefaults:{networkIdleMs:100}})};`);
 const executable = chromium.executablePath();
 console.log(JSON.stringify({engine:'chromium',executable,version:execFileSync(executable,['--version'],{encoding:'utf8',timeout:10000}).trim()}));
-const transport = new StdioClientTransport({command: process.execPath, args: [bin, 'probe', 'mcp','serve','--stdio'],cwd:project,stderr:'pipe'});
+const env = {...process.env, XDG_STATE_HOME: join(process.cwd(), 'browser-state')};
+const trust = config => execFileSync(process.execPath, [bin, 'mcp', 'trust', config], { cwd: project, env, encoding: 'utf8', timeout: 10_000 });
+trust('devroll.probe.config.ts');
+const transport = new StdioClientTransport({command: process.execPath, args: [bin, 'probe', 'mcp','serve','--stdio'],cwd:project,env,stderr:'pipe'});
 const probe = (args, timeout = 10_000) => execFileSync(process.execPath, [bin, 'probe', ...args], { cwd: project, encoding: 'utf8', timeout });
 let diagnostics=''; transport.stderr?.on('data',chunk=>{diagnostics+=chunk;});
 const client = new Client({name:'installed-browser-acceptance',version:'1.0.0'});
@@ -138,10 +141,12 @@ try {
   const smallConfig = 'small/devroll.probe.config.ts';
   await mkdir(join(project, 'small'));
   await writeFile(join(project,smallConfig),`export default ${JSON.stringify({storageCaps:{maxArtifactBytes:1},devServers:{web:{mode:'spawn',name:'web',command:`'${process.execPath}' app.mjs`,cwd:'.',url}}})}`);
+  trust(smallConfig);
   const tooSmall=await client.callTool({name:'probefn_session_start',arguments:{configPath:smallConfig,sessionId:'too_small',runId:'too_small'}});
   assert.equal(tooSmall.isError,true);assert.equal(tooSmall.structuredContent.error.code,'E_STORAGE_CAP_EXCEEDED');
-  assert.equal(tooSmall.structuredContent.error.details.manifestFinalized,false);
-  await assert.rejects(readFile(join(project,'.artifacts/runs/too_small/session.json')),{code:'ENOENT'});
+  // The finalization reserve still records the run as failed beyond its cap.
+  const tooSmallRun=JSON.parse(await readFile(join(project,'.artifacts/runs/too_small/session.json'),'utf8'));
+  assert.equal(tooSmallRun.status,'failed');assert.equal(typeof tooSmallRun.endedAt,'string');
   console.log(JSON.stringify({installedCapProof:true,checkpointByteCap:1,runByteCap:policy.cap,eventCap:policy.max_events,eventsPreserved:records.length,rollovers:appends.filter(result=>result.warning).length}));
 
   const cli=JSON.parse(probe(['report','export','--session',sessionId,'--format','json','--artifact-only','--json']));assert.equal(cli.ok,true);

@@ -26,6 +26,22 @@ it("records the checked digest without reading later contents and binds it to th
   }
 });
 
+it("keeps the last two trusted versions only when asked", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "devroll-trust-versions-"));
+  try {
+    const file = path.join(root, "panel.json");
+    const trusted = async () => await Promise.all(["a", "b", "c"].map((digest) => isProjectDigestTrusted(root, file, digest, root)));
+    for (const digest of ["a", "b", "b"]) await trustProject(root, file, root, digest, { keepPrevious: true });
+    expect(await trusted()).toEqual([true, true, false]);
+    await trustProject(root, file, root, "c", { keepPrevious: true });
+    expect(await trusted()).toEqual([false, true, true]);
+    await trustProject(root, file, root, "a");
+    expect(await trusted()).toEqual([true, false, false]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("quotes shell-sensitive paths in the suggested command", () => {
   const root = path.resolve("test workspace");
   const file = path.join(root, "config folder", "project's config.ts");

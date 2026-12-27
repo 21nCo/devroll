@@ -86,6 +86,8 @@ A slot names its executable and a profile. The profile itself lives in the panel
 
 `harness.executable` is an absolute path or a bare command name. A bare name is found on the adapter's `PATH`, in a trusted directory and never inside the repository. A relative path is refused, because it would resolve inside the repository under review. Either form is resolved through every link before the version is read or the CLI runs. It is refused when it lands in the working directory or the review checkout, under a directory that is world-writable or has a world-writable or Git-repository ancestor (the rule bare names follow), or when it is a world-writable file. The resolved path is what runs.
 
+For the `codex` and `claude-code` adapters, `harness.executable` is likewise an absolute path or a bare command name. A relative path is refused, and relative `PATH` entries are ignored.
+
 ## Trust and limits
 
 - **Trusted profiles only.** Profiles come from the trusted panel policy. A repository copy that adds or changes a profile fails with `REVIEWFN_PANEL_POLICY_WEAKENED`. It may drop an unused one.

@@ -65,7 +65,7 @@ import {
   type SessionState,
 } from '../core/index.js';
 import { DevServerManager } from '../dev-server/index.js';
-import { staleDevServer, stopRecordedDevServer } from '../dev-server/process-ownership.js';
+import { stopRecordedDevServer } from '../dev-server/process-ownership.js';
 import { ArtifactStore, SessionOwnership, type StorageCaps } from '../storage/index.js';
 import { compareBaseline, DEFAULT_BASELINE_ROOT, recordBaseline } from '../visual-baselines/index.js';
 
@@ -1789,10 +1789,6 @@ async function stopPersistedSpawnedDevServer(
 ): Promise<RunManifest> {
   const manifest = await scope.sessionManager.readStopManifest(sessionId, session);
   const server = manifest.devServer;
-  if (server?.mode === 'spawn' && typeof server.pid === 'number'
-    && (typeof server.birthSignature !== 'string' || !server.birthSignature)) {
-    throw staleDevServer(server.pid, 'the birth signature is missing');
-  }
   // A finalized run (for example a failed start that already stopped its
   // server) must not be signalled: the recorded pid may have been reused.
   // A terminal session state counts too, in case its manifest could not be

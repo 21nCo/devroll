@@ -97,6 +97,16 @@ it('reports a legacy PID as stale and leaves the records open', async () => {
   expect(await fixture.manifest()).not.toHaveProperty('endedAt');
 });
 
+it('returns a completed legacy session on a second stop', async () => {
+  const fixture = await persistedSession();
+  const endedAt = '2026-01-01T00:01:00.000Z';
+  await writeFile(fixture.manifestPath, JSON.stringify({ ...await fixture.manifest(), status: 'completed', endedAt }));
+
+  await expect(stopSession(fixture.runtime, 'session')).resolves.toMatchObject({ ok: true, data: { status: 'completed' } });
+  expect(processGroupStatus).not.toHaveBeenCalled();
+  expect(fixture.signals).not.toHaveBeenCalled();
+});
+
 it('finalizes a confirmed-gone process without sending a signal', async () => {
   const fixture = await persistedSession(signature);
   processGroupStatus.mockResolvedValue('exited');

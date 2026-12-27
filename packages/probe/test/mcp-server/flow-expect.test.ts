@@ -117,6 +117,24 @@ it.each([
   }
 });
 
+it.each([
+  ['address', { command: 'expect.url', contains: '/orders', timeoutMs: 50 }],
+  ['count', { command: 'expect.count', selector: 'li', equals: 2, timeoutMs: 50 }],
+] as const)('keeps a passing %s when the form values are not read before the deadline', async (_name, step) => {
+  const page = Object.assign(samplePage(), {
+    mainFrame: () => ({ _connection: { toImpl: () => ({ selectors: {
+      _parseSelector: () => ({ world: 'utility' }), callOnSelector: () => new Promise(() => {}),
+    } }) } }),
+    url: () => 'https://test.local/orders',
+    locator: () => ({ count: async () => 2 }),
+  });
+  const result = await evaluateFlowCheck(step as FlowExpectStep, 0, {
+    page, signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+  });
+  expect(result.passed).toBe(true);
+  expect(JSON.stringify([result.expected, result.actual])).not.toContain('orders');
+});
+
 it('suppresses an excerpt containing a short control value after comparing it', async () => {
   const value = ['p', '1', 'n'].join('');
   const result = await evaluateFlowCheck({ command: 'expect.text', selector: 'main', contains: value }, 0, {

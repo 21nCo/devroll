@@ -29,7 +29,7 @@ The template starts with two Codex slots, each pinned to `codex-cli 0.154.0`. Co
 
 The [pull request Action](docs/github-action.md) runs a single Codex gate with a trusted base policy and an inference proxy. Publish a retained report with `devroll review publish` in a separate trusted job. GitHub publication uses a neutral check.
 
-Review tools served by `devroll mcp` require trust for `config.json` and `policy.json`. Panel review also requires `panel.json`. Review the files, then run `devroll mcp trust FILE...` from the server's starting directory. Trust applies to the exact contents, including when Review reads from the base commit. Saved reports and plain `devroll review` commands need no trust record.
+Review tools served by `devroll mcp` require trust for `config.json` and `policy.json`. Panel review also requires `panel.json`. Review the files, then run `devroll mcp trust FILE...` from the server's starting directory. Trust applies to the exact contents, including when Review reads from the base commit. `devroll mcp trust` keeps the last two versions you trusted, so a review can use a base commit and a branch that changes `panel.json`: check out and trust each one. Saved reports and plain `devroll review` commands need no trust record.
 
 ## Configuration and saved reports
 

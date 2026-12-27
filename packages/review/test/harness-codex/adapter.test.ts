@@ -35,6 +35,26 @@ describe("CodexHarnessAdapter", () => {
     expect(output.events).toHaveLength(2);
     expect(output.events[1].type).toBe("usage");
   });
+  it("refuses a relative executable and never searches PATH in the checkout", async () => {
+    const paths: Array<string | undefined> = [];
+    const runner: CommandRunner = async (_command, _args, options) => {
+      paths.push(options.env?.PATH);
+      return { code: 1, signal: null, stdout: "", stderr: "test failure", timedOut: false, canceled: false };
+    };
+    const absolute = path.resolve("test-bin");
+    const adapter = new CodexHarnessAdapter({ runner, environment: { PATH: ["tools", "", absolute, "."].join(path.delimiter) } });
+    const relative = { ...baseInput.configuration, harness: { ...baseInput.configuration.harness, executable: "./tools/agent" } };
+    const result = await adapter.preflight(relative);
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result.diagnostics)).toContain("never a relative path");
+    await adapter.run({ ...baseInput, configuration: relative }).then((output) => expect(output.error).toContain("never a relative path"),
+      (error) => expect(String(error)).toContain("never a relative path"));
+    expect(paths).toEqual([]);
+    await adapter.preflight(baseInput.configuration);
+    await adapter.run(baseInput);
+    expect(paths.length).toBeGreaterThan(1);
+    expect(new Set(paths)).toEqual(new Set([absolute]));
+  });
   it("fails before inference when PR changes auto-loaded instructions", async () => {
     let invoked = false;
     const adapter = new CodexHarnessAdapter({ runner: async () => { invoked = true; return { code: 0, signal: null, stdout: "", stderr: "", timedOut: false, canceled: false }; } });
