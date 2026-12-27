@@ -2,11 +2,14 @@ import { render } from "svelte/server";
 import { SCRIPT, STYLES } from "./assets";
 import ExportView from "./ExportView.svelte";
 import { exportFiles, exportJson, exportScope, type ExportFiles, type ExportInput } from "./model";
+import { screenshotBlocks } from "./screenshots/model";
+import { screenshotScripts } from "./screenshots/scripts";
 
 // The server-side entry of an HTML export (built by vite.export.config.ts): the same report renderer as the app, in
 // export mode, rendered to one self-contained page, and the JSON file that holds its source.
 
 export type { ExportFiles, ExportInput };
+export { inlineScreenshots } from "./screenshots/inline";
 
 export interface ExportResult {
   /** The page: styles, fonts and script inlined. */
@@ -25,6 +28,7 @@ export function renderExport(input: ExportInput): ExportResult {
   const { head, body } = render(ExportView, {
     props: { request: input.request, decisions: input.decisions, scope, exportedAt: input.exportedAt, files },
   });
+  const viewer = screenshotBlocks(scope).length ? screenshotScripts(input.screenshots) : "";
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -38,7 +42,7 @@ ${head}
 </head>
 <body>
 ${body}
-<script>${SCRIPT}</script>
+${viewer}<script>${SCRIPT}</script>
 </body>
 </html>
 `;
