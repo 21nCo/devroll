@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { tools } from "./catalog.js";
 import type { CommandContext, GroupLoader, GroupName } from "./contracts.js";
-import { help } from "./help.js";
+import { commandHelp, help } from "./help.js";
 
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
   version: string;
@@ -22,8 +22,8 @@ export async function run(argv: readonly string[], context?: Partial<CommandCont
     signal: context?.signal,
   };
   const [command = "help", ...args] = argv;
-  const separator = args.indexOf("--");
-  const json = command === "--json" || (separator === -1 ? args : args.slice(0, separator)).includes("--json");
+  const separator = argv.indexOf("--");
+  const json = (separator === -1 ? argv : argv.slice(0, separator)).includes("--json");
   const error = (code: string, message: string): number => {
     io.stderr.write(json ? `${JSON.stringify({ ok: false, error: { code, message } })}\n` : `${message}\n`);
     return 1;
@@ -39,12 +39,11 @@ export async function run(argv: readonly string[], context?: Partial<CommandCont
 
     if (command === "mcp") {
       if (args.length === 1 && args[0] === "--help") {
-        io.stdout.write("Usage: devroll mcp [--stdio]\n");
+        io.stdout.write(commandHelp.mcp);
         return 0;
       }
       if (args.length > 1 || (args.length === 1 && args[0] !== "--stdio")) {
-        io.stderr.write("Usage: devroll mcp [--stdio]\n");
-        return 1;
+        return error("DEVROLL_INVALID_ARGUMENTS", commandHelp.mcp.trimEnd());
       }
       return await (await import("./mcp.js")).serveMcp(io, version);
     }
@@ -57,11 +56,11 @@ export async function run(argv: readonly string[], context?: Partial<CommandCont
       case "list": {
         const isHelp = command === "help" || command === "--help";
         const isList = command === "list";
-        if (isList && args.length === 1 && args[0] === "--help") {
-          io.stdout.write("Usage: devroll list [--json]\n");
+        if ((command === "help" || command === "version" || command === "list") && args.length === 1 && args[0] === "--help") {
+          io.stdout.write(commandHelp[command]);
           return 0;
         }
-        if (args.length > 1 || (args.length === 1 && !json)) {
+        if (args.length > 1 || (args.length === 1 && args[0] !== "--json")) {
           return error("DEVROLL_INVALID_ARGUMENTS", `Invalid arguments for devroll ${command}.`);
         }
         const payload = isHelp ? { help: help(version) } : isList ? { tools } : { version };

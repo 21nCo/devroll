@@ -1,3 +1,10 @@
+export const commandHelp = {
+  help: "Usage: devroll help [--json]\n",
+  version: "Usage: devroll version [--json]\n",
+  list: "Usage: devroll list [--json]\n",
+  mcp: "Usage: devroll mcp [--stdio]\n",
+};
+
 export function help(version: string): string {
   return `Devroll ${version}
 
