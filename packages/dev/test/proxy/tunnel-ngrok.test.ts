@@ -688,25 +688,42 @@ describe("ngrok connector lifecycle", () => {
     } finally { fixtureOrigin.server.close(); }
   });
 
-  /** SIGKILL only the connector process, which runs no code then, and wait until its wrapper exited too; returns the agent it left running. */
-  async function killConnectorOnly(stateDir: string, name: string): Promise<number> {
-    const record = (await readTunnelState(stateDir, name)).connector!;
-    const agent = JSON.parse(await readFile(tunnelPaths(stateDir, name).agent(record.launchId!), "utf8")) as { pid: number };
-    const connector = Number(execFileSync("ps", ["-o", "ppid=", "-p", String(agent.pid)], { encoding: "utf8" }).trim());
-    expect([record.pid, agent.pid]).not.toContain(connector);
-    const owner = (await fixtureGroupMembers(record)).find(member => member.pid === connector);
-    expect(await signalFixtureProcess(owner, "SIGKILL")).toBe(true);
-    await vi.waitFor(() => expect(processExists(record.pid)).toBe(false), { timeout: 5_000 });
-    expect(processExists(agent.pid)).toBe(true);
-    return agent.pid;
+  /** The launch's wrapper, its connector and its agent, each with the identity read while all three ran. */
+  async function launched(stateDir: string, name: string) {
+    const wrapper = (await readTunnelState(stateDir, name)).connector!;
+    const agent = JSON.parse(await readFile(tunnelPaths(stateDir, name).agent(wrapper.launchId!), "utf8")) as { pid: number };
+    const pid = Number(execFileSync("ps", ["-o", "ppid=", "-p", String(agent.pid)], { encoding: "utf8" }).trim());
+    expect([wrapper.pid, agent.pid]).not.toContain(pid);
+    return { wrapper, connector: (await fixtureGroupMembers(wrapper)).find(member => member.pid === pid), agent: agent.pid };
   }
+
+  /** SIGKILL the wrapper and then the connector, so neither runs any code; returns the agent they left running. */
+  async function killConnectorAndWrapper(stateDir: string, name: string): Promise<number> {
+    const { wrapper, connector, agent } = await launched(stateDir, name);
+    expect(await signalFixtureProcess(wrapper, "SIGKILL")).toBe(true);
+    expect(await signalFixtureProcess(connector, "SIGKILL")).toBe(true);
+    await vi.waitFor(() => expect([wrapper.pid, connector!.pid].some(processExists)).toBe(false), { timeout: 5_000 });
+    expect(processExists(agent)).toBe(true);
+    return agent;
+  }
+
+  posixIt("ends the agent of a connector that was killed while its wrapper still runs", { timeout: 120_000 }, async () => {
+    const { stateDir, options, fixtureOrigin } = await setup("reserved");
+    try {
+      await publishTunnelRoutes(options, "owner-a", [A]);
+      const { wrapper, connector, agent } = await launched(stateDir, "share");
+      expect(await signalFixtureProcess(connector, "SIGKILL")).toBe(true);
+      await vi.waitFor(() => expect([wrapper.pid, agent].some(processExists)).toBe(false), { timeout: 5_000 });
+      expect(await recoverTunnel(options)).toMatchObject({ connector: "running", routed: [A], outstanding: [] });
+    } finally { fixtureOrigin.server.close(); }
+  });
 
   posixIt("stops the agent a killed connector left behind before relaunching or reporting its names unrouted (reserved)", { timeout: 120_000 }, async () => {
     const { stateDir, options, agents, record, fixtureOrigin } = await setup("reserved");
     try {
       await publishTunnelRoutes(options, "owner-a", [A]);
       await publishTunnelRoutes(options, "owner-b", [B]);
-      const orphan = await killConnectorOnly(stateDir, "share");
+      const orphan = await killConnectorAndWrapper(stateDir, "share");
       // The orphaned agent may still route both names: nothing reports them unrouted or starts beside it.
       expect(await tunnelStatus(options)).toMatchObject({ connector: "unverified", routed: [] });
       const status = await recoverTunnel(options);
@@ -723,7 +740,7 @@ describe("ngrok connector lifecycle", () => {
     const a = `web-a-0123456789abcdef0123.${domain}`;
     try {
       await publishTunnelRoutes(options, "owner-a", [a]);
-      const orphan = await killConnectorOnly(stateDir, "eph");
+      const orphan = await killConnectorAndWrapper(stateDir, "eph");
       expect(await tunnelStatus(options)).toMatchObject({ connector: "unverified", urls: {} });
       expect(await withdrawTunnelRoutes(options, "owner-a")).toEqual({ withdrawn: [a], outstanding: [] });
       expect(processExists(orphan)).toBe(false);
@@ -737,7 +754,7 @@ describe("ngrok connector lifecycle", () => {
     try {
       await publishTunnelRoutes(options, "owner-a", [A]);
       const agentFile = tunnelPaths(stateDir, "share").agent((await readTunnelState(stateDir, "share")).connector!.launchId!);
-      const orphan = await killConnectorOnly(stateDir, "share");
+      const orphan = await killConnectorAndWrapper(stateDir, "share");
       await chmod(agentFile, 0o000);
       try {
         // An unreadable record is not an absent agent: nothing reports A unrouted, starts beside the agent or forgets it.
@@ -761,7 +778,7 @@ describe("ngrok connector lifecycle", () => {
     try {
       await publishTunnelRoutes(options, "owner-a", [a]);
       const agentFile = tunnelPaths(stateDir, "eph").agent((await readTunnelState(stateDir, "eph")).connector!.launchId!);
-      const orphan = await killConnectorOnly(stateDir, "eph");
+      const orphan = await killConnectorAndWrapper(stateDir, "eph");
       const original = await readFile(agentFile, "utf8");
       // A PID beyond int32 cannot be probed, so it is malformed, never an exited agent.
       for (const malformed of ["{", ...["not-a-pid", 2 ** 31].map((pid) => JSON.stringify({ ...JSON.parse(original) as object, pid }))]) {
@@ -808,7 +825,7 @@ describe("ngrok connector lifecycle", () => {
         expect(JSON.parse(await readFile(agentFile, "utf8"))).toMatchObject({ pid: agent.pid });
       }
       // The live connector's agent is still found once its connector is killed outright.
-      const orphan = await killConnectorOnly(stateDir, "share");
+      const orphan = await killConnectorAndWrapper(stateDir, "share");
       expect(orphan).toBe(agent.pid);
       expect(await tunnelStatus(options)).toMatchObject({ connector: "unverified", routed: [] });
       expect(await recoverTunnel(options)).toMatchObject({ connector: "running", routed: [A] });
