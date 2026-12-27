@@ -136,6 +136,19 @@ it("serves the JSON file without opening the image library", async () => {
   }
 });
 
+it("gives the page of an Export sheet its screenshots, also when the JSON file came first", async () => {
+  const daemon = await startReviewDaemon({ home, port: 0, renderer, now: clock(EXPORTED_AT) });
+  try {
+    const download = async (format: string) => (await fetch(`${daemon.url}/api/reviews/${encodeURIComponent(request.reviewId)}/export?format=${format}&pair=sheet-1`, {
+      headers: { authorization: `Bearer ${daemon.info.token}` }, signal: AbortSignal.timeout(8_000),
+    })).text();
+    expect(JSON.parse(await download("json"))).toMatchObject({ exportedAt: EXPORTED_AT });
+    expect(Object.keys(carried(await download("html")).images)).toEqual(refs);
+  } finally {
+    await daemon.close();
+  }
+});
+
 it("reads the screenshots of one build once, when its page is first asked for", async () => {
   const open = vi.fn(() => librarySource(home));
   const built = await buildExport({ getReview: async () => ({ request, decisions: { decisions: [] } as never }) }, renderer, request, clock(EXPORTED_AT), open);
