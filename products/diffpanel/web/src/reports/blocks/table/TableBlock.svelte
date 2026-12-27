@@ -11,12 +11,13 @@
   const context = getRenderContext();
   const uid = $props.id();
 
-  let sort = $state<TableSort | undefined>(undefined);
+  // The sort remembers its column's label: a revision may put another column in that place.
+  let sort = $state<(TableSort & { readonly label: string }) | undefined>(undefined);
   let query = $state("");
   let section = $state<HTMLElement>();
   // A live revision may drop the table's filter; a query typed before then no longer applies.
   const active = $derived(block.filter ? query : "");
-  const current = $derived(activeSort(block, sort));
+  const current = $derived(sort && block.columns[sort.column]?.label === sort.label ? activeSort(block, sort) : undefined);
   const rows = $derived(sortRows(block, current));
   const shown = $derived(block.rows.filter((row) => matchesFilter(row, active)).length);
   const filtering = $derived(active.trim() !== "");
@@ -89,7 +90,7 @@
           {#each block.columns as column, index (index)}
             <th scope="col" class:right={column.align === "right"} aria-sort={ariaSort(index)}>
               {#if column.sort}
-                <button type="button" class="sort" data-sort-col={index} data-sort-kind={column.sort} onclick={() => (sort = nextSort(block, sort, index))}>
+                <button type="button" class="sort" data-sort-col={index} data-sort-kind={column.sort} onclick={() => (sort = { ...nextSort(block, current, index), label: column.label })}>
                   {column.label}<span class="arr" aria-hidden="true">{arrow(index)}</span>
                 </button>
               {:else}{column.label}{/if}

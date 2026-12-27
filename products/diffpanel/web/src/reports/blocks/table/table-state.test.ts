@@ -81,6 +81,23 @@ describe("table state across revisions", () => {
     expect(page.names()).toEqual(["apple", "pear", "plum"]);
   });
 
+  it.each<[string, TableBlock]>([
+    ["removes the sorted column", { ...FRUIT, columns: [FRUIT.columns[1]!], rows: [{ cells: ["2"] }, { cells: ["3"] }, { cells: ["1"] }] }],
+    ["puts a column before the sorted one", { ...FRUIT, columns: [{ label: "Count", sort: "number" }, { label: "Name", sort: "text" }], rows: [{ cells: ["2", "pear"] }, { cells: ["3", "apple"] }, { cells: ["1", "plum"] }] }],
+  ])("does not hand the sort to another column when a revision %s", async (_case, next) => {
+    const page = draw(FRUIT);
+    await page.sortBy("Name");
+    await page.revise(next);
+    expect(page.sorted()).toBeNull();
+    expect(page.names()).toEqual(["2", "3", "1"]);
+    await page.revise(FRUIT);
+    expect(page.sorted()).toBeNull();
+    expect(page.names()).toEqual(["pear", "apple", "plum"]);
+    await page.sortBy("Count");
+    expect(page.sorted()).toBe("descending");
+    expect(page.names()).toEqual(["apple", "pear", "plum"]);
+  });
+
   it("tells an id from a title, and one label from two", () => {
     expect(tableKey({ ...FRUIT, title: "Renamed" })).toBe(tableKey(FRUIT));
     expect(tableKey(UNNAMED)).not.toBe(tableKey(FRUIT));
