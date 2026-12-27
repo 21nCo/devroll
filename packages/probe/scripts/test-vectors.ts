@@ -1,4 +1,5 @@
-import { rm } from 'node:fs/promises';
+import { cp, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -149,13 +150,13 @@ function buildGroups(): VectorGroup[] {
       name: 'contracts',
       vectorIds: ['TV-CONFIG-001'],
       fixtures: [],
-      run: () => runNpm(['test', 'test/contracts']),
+      run: () => runVitest(['test/contracts']),
     },
     {
       name: 'dev-server',
       vectorIds: ['TV-SESSION-001', 'TV-SESSION-002'],
       fixtures: ['vite-healthy', 'vite-hangs'],
-      run: () => runNpm(['test', 'test/dev-server']),
+      run: () => runVitest(['test/dev-server']),
     },
     {
       name: 'browser-runner',
@@ -167,7 +168,7 @@ function buildGroups(): VectorGroup[] {
         'TV-ACTION-004',
       ],
       fixtures: ['vite-healthy', 'vite-ambiguous', 'vite-overlay'],
-      run: () => runNpm(['test', 'test/browser-runner']),
+      run: () => runVitest(['test/browser-runner']),
     },
     {
       name: 'core',
@@ -177,43 +178,43 @@ function buildGroups(): VectorGroup[] {
         'TV-DETERMINISM-002',
       ],
       fixtures: ['vite-healthy', 'vite-auth'],
-      run: () => runNpm(['test', 'test/core']),
+      run: () => runVitest(['test/core']),
     },
     {
       name: 'storage',
       vectorIds: ['TV-STORAGE-001', 'TV-LIMITS-001'],
       fixtures: [],
-      run: () => runNpm(['test', 'test/storage']),
+      run: () => runVitest(['test/storage']),
     },
     {
       name: 'design-analyzers',
       vectorIds: ['TV-DESIGN-001', 'TV-DESIGN-002'],
       fixtures: ['vite-overflow', 'vite-token-drift'],
-      run: () => runNpm(['test', 'test/analyzers']),
+      run: () => runVitest(['test/analyzers']),
     },
     {
       name: 'visual-baselines',
       vectorIds: ['TV-BASELINE-001', 'TV-BASELINE-002', 'TV-BASELINE-003'],
       fixtures: ['vite-regression', 'vite-healthy'],
-      run: () => runNpm(['test', 'test/visual-baselines']),
+      run: () => runVitest(['test/visual-baselines']),
     },
     {
       name: 'session-reporter',
       vectorIds: ['TV-DEBUG-001', 'TV-REPORT-001', 'TV-OBS-001'],
       fixtures: ['vite-console-error', 'vite-healthy'],
-      run: () => runNpm(['test', 'test/session-reporter']),
+      run: () => runVitest(['test/session-reporter']),
     },
     {
       name: 'mcp-server',
       vectorIds: ['TV-MCP-001'],
       fixtures: ['vite-console-error'],
-      run: () => runNpm(['test', 'test/mcp-server']),
+      run: () => runVitest(['test/mcp-server']),
     },
     {
       name: 'cli',
       vectorIds: ['TV-CLI-001'],
       fixtures: ['vite-healthy'],
-      run: () => runNpm(['test', 'test/cli']),
+      run: () => runVitest(['test/cli']),
     },
     {
       name: 'cli-runtime-flows',
@@ -225,93 +226,77 @@ function buildGroups(): VectorGroup[] {
       name: 'deterministic-session-smoke',
       vectorIds: ['TV-DETERMINISM-001'],
       fixtures: ['vite-healthy'],
-      run: runDeterministicSmoke,
+      run: () => withFixtureRepository(runDeterministicSmoke),
     },
   ];
 }
 
-async function runDeterministicSmoke(): Promise<void> {
-  await Promise.all([
-    rm(path.resolve(repoRoot, '.artifacts', 'runs', 'run_healthy'), {
-      recursive: true,
-      force: true,
-    }),
-    rm(path.resolve(repoRoot, '.artifacts', 'session-state', 'sess_healthy.json'), {
-      force: true,
-    }),
-  ]);
-
-  const started = await runNpm([
-    'probefn',
-    'session',
-    'start',
-    '--config',
-    'test/fixtures/vite-healthy/probefn.config.ts',
-    '--mode',
-    'visual-regression',
-    '--browser',
-    'chromium',
-    '--json',
-  ]);
-  const payload = parseJsonDocument(started.stdout, started.stderr) as {
-    ok: boolean;
-    data?: {
-      sessionId?: string;
-      runId?: string;
-      deterministic?: {
-        enabled?: boolean;
-        viewport?: { width?: number; height?: number };
-      };
-    };
-  };
-
-  if (!payload.ok) {
-    throw new Error(`Expected deterministic session start to succeed: ${started.stdout || started.stderr}`);
-  }
-
-  if (payload.data?.sessionId !== 'sess_healthy' || payload.data?.runId !== 'run_healthy') {
-    throw new Error(`Expected deterministic fixture session ids, received ${JSON.stringify(payload.data)}`);
-  }
-
-  if (
-    payload.data?.deterministic?.enabled !== true ||
-    payload.data?.deterministic?.viewport?.width !== 1440 ||
-    payload.data?.deterministic?.viewport?.height !== 900
-  ) {
-    throw new Error(`Expected deterministic settings in session start output, received ${JSON.stringify(payload.data)}`);
-  }
-
-  await runNpm([
-    'probefn',
-    'session',
-    'stop',
-    '--session',
-    'sess_healthy',
-    '--json',
-  ]);
-}
-
-async function runCliRuntimeFlows(): Promise<void> {
-  await runConsoleErrorFlowVector();
-  await runConsoleErrorDeltaVector();
-  await runSecretLeakFlowVector();
-}
-
-async function runConsoleErrorFlowVector(): Promise<void> {
-  const sessionId = 'sess_console_error';
-  const runId = 'run_console_error';
-  const consoleErrorEnv = {
-    PROBEFN_VITE_CONSOLE_ERROR_PORT: '4277',
-  };
-  await cleanupSessionArtifacts(runId, sessionId);
-
+async function runDeterministicSmoke(project: string): Promise<void> {
+  let running = false;
   try {
-    await runNpm([
-      'probefn',
+    const started = await runProbe(project, [
       'session',
       'start',
       '--config',
-      'test/fixtures/vite-console-error/probefn.config.ts',
+      'test/fixtures/vite-healthy/devroll.probe.config.ts',
+      '--mode',
+      'visual-regression',
+      '--browser',
+      'chromium',
+      '--json',
+    ]);
+    running = true;
+    const payload = parseJsonDocument(started.stdout, started.stderr) as {
+      ok: boolean;
+      data?: {
+        sessionId?: string;
+        runId?: string;
+        deterministic?: {
+          enabled?: boolean;
+          viewport?: { width?: number; height?: number };
+        };
+      };
+    };
+
+    if (!payload.ok) {
+      throw new Error(`Expected deterministic session start to succeed: ${started.stdout || started.stderr}`);
+    }
+
+    if (payload.data?.sessionId !== 'sess_healthy' || payload.data?.runId !== 'run_healthy') {
+      throw new Error(`Expected deterministic fixture session ids, received ${JSON.stringify(payload.data)}`);
+    }
+
+    if (
+      payload.data?.deterministic?.enabled !== true ||
+      payload.data?.deterministic?.viewport?.width !== 1440 ||
+      payload.data?.deterministic?.viewport?.height !== 900
+    ) {
+      throw new Error(`Expected deterministic settings in session start output, received ${JSON.stringify(payload.data)}`);
+    }
+  } finally {
+    if (running) await runProbe(project, ['session', 'stop', '--session', 'sess_healthy', '--json']);
+    else await safeStopSession(project, 'sess_healthy');
+  }
+}
+
+async function runCliRuntimeFlows(): Promise<void> {
+  await withFixtureRepository(runConsoleErrorFlowVector);
+  await withFixtureRepository(runConsoleErrorDeltaVector);
+  await withFixtureRepository(runSecretLeakFlowVector);
+}
+
+async function runConsoleErrorFlowVector(project: string): Promise<void> {
+  const sessionId = 'sess_console_error';
+  const consoleErrorEnv = {
+    PROBEFN_VITE_CONSOLE_ERROR_PORT: '4277',
+  };
+
+  try {
+    await runProbe(project, [
+      'session',
+      'start',
+      '--config',
+      'test/fixtures/vite-console-error/devroll.probe.config.ts',
       '--mode',
       'mixed',
       '--browser',
@@ -319,8 +304,7 @@ async function runConsoleErrorFlowVector(): Promise<void> {
       '--json',
     ], consoleErrorEnv);
 
-    const flowed = await runNpm([
-      'probefn',
+    const flowed = await runProbe(project, [
       'run',
       'flow',
       '--session',
@@ -361,26 +345,22 @@ async function runConsoleErrorFlowVector(): Promise<void> {
       throw new Error(`Expected sink paths and executed steps from run flow, received ${JSON.stringify(payload.data)}`);
     }
   } finally {
-    await safeStopSession(sessionId, consoleErrorEnv);
-    await cleanupSessionArtifacts(runId, sessionId);
+    await safeStopSession(project, sessionId, consoleErrorEnv);
   }
 }
 
-async function runConsoleErrorDeltaVector(): Promise<void> {
+async function runConsoleErrorDeltaVector(project: string): Promise<void> {
   const sessionId = 'sess_console_error';
-  const runId = 'run_console_error';
   const consoleErrorEnv = {
     PROBEFN_VITE_CONSOLE_ERROR_PORT: '4277',
   };
-  await cleanupSessionArtifacts(runId, sessionId);
 
   try {
-    await runNpm([
-      'probefn',
+    await runProbe(project, [
       'session',
       'start',
       '--config',
-      'test/fixtures/vite-console-error/probefn.config.ts',
+      'test/fixtures/vite-console-error/devroll.probe.config.ts',
       '--mode',
       'mixed',
       '--browser',
@@ -388,8 +368,7 @@ async function runConsoleErrorDeltaVector(): Promise<void> {
       '--json',
     ], consoleErrorEnv);
 
-    const acted = await runNpm([
-      'probefn',
+    const acted = await runProbe(project, [
       'page',
       'act',
       '--session',
@@ -427,23 +406,19 @@ async function runConsoleErrorDeltaVector(): Promise<void> {
       throw new Error(`Expected action deltas 1/0/1 from console fixture, received ${JSON.stringify(payload.data)}`);
     }
   } finally {
-    await safeStopSession(sessionId, consoleErrorEnv);
-    await cleanupSessionArtifacts(runId, sessionId);
+    await safeStopSession(project, sessionId, consoleErrorEnv);
   }
 }
 
-async function runSecretLeakFlowVector(): Promise<void> {
+async function runSecretLeakFlowVector(project: string): Promise<void> {
   const sessionId = 'sess_secret_leak';
-  const runId = 'run_secret_leak';
-  await cleanupSessionArtifacts(runId, sessionId);
 
   try {
-    await runNpm([
-      'probefn',
+    await runProbe(project, [
       'session',
       'start',
       '--config',
-      'test/fixtures/vite-secret-leak/probefn.config.ts',
+      'test/fixtures/vite-secret-leak/devroll.probe.config.ts',
       '--mode',
       'mixed',
       '--browser',
@@ -451,8 +426,7 @@ async function runSecretLeakFlowVector(): Promise<void> {
       '--json',
     ]);
 
-    const flowed = await runNpm([
-      'probefn',
+    const flowed = await runProbe(project, [
       'run',
       'flow',
       '--session',
@@ -477,41 +451,47 @@ async function runSecretLeakFlowVector(): Promise<void> {
       throw new Error(`Expected redacted report export from leak flow, received ${JSON.stringify(payload.data)}`);
     }
   } finally {
-    await safeStopSession(sessionId);
-    await cleanupSessionArtifacts(runId, sessionId);
+    await safeStopSession(project, sessionId);
   }
 }
 
 async function safeStopSession(
+  project: string,
   sessionId: string,
   envOverrides: Record<string, string> = {},
 ): Promise<void> {
-  await runNpm(['probefn', 'session', 'stop', '--session', sessionId, '--json'], envOverrides).catch(() => undefined);
+  await runProbe(project, ['session', 'stop', '--session', sessionId, '--json'], envOverrides).catch(() => undefined);
 }
 
-async function cleanupSessionArtifacts(runId: string, sessionId: string): Promise<void> {
-  await Promise.all([
-    rm(path.resolve(repoRoot, '.artifacts', 'runs', runId), {
-      recursive: true,
-      force: true,
-    }),
-    rm(path.resolve(repoRoot, '.artifacts', 'session-state', `${sessionId}.json`), {
-      force: true,
-    }),
-  ]);
+async function withFixtureRepository(run: (project: string) => Promise<void>): Promise<void> {
+  const project = await mkdtemp(path.join(tmpdir(), 'devroll-probe-vectors-'));
+  try {
+    await cp(path.join(repoRoot, 'test', 'fixtures'), path.join(project, 'test', 'fixtures'), { recursive: true });
+    await symlink(path.join(repoRoot, 'src'), path.join(project, 'src'), process.platform === 'win32' ? 'junction' : 'dir');
+    await run(project);
+  } finally {
+    await rm(project, { recursive: true, force: true });
+  }
 }
 
-async function runNpm(
+function runVitest(args: string[]): Promise<CommandResult> {
+  return runChecked([path.join(repoRoot, 'node_modules', 'vitest', 'vitest.mjs'), 'run', ...args], repoRoot, {}, 600_000);
+}
+
+function runProbe(project: string, args: string[], envOverrides: Record<string, string> = {}): Promise<CommandResult> {
+  return runChecked([path.resolve(repoRoot, '../cli/dist/bin.js'), 'probe', ...args], project, envOverrides, 150_000);
+}
+
+async function runChecked(
   args: string[],
-  envOverrides: Record<string, string> = {},
+  cwd: string,
+  envOverrides: Record<string, string>,
+  timeout: number,
 ): Promise<CommandResult> {
-  const cli = args[0] === 'probefn';
-  const command = cli ? process.execPath : process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const npmArgs = cli ? [path.join(repoRoot, 'dist', 'cli', 'bin.js'), ...args.slice(1)] : args;
-  const result = await runCommand(command, npmArgs, repoRoot, envOverrides);
+  const result = await runCommand(process.execPath, args, cwd, envOverrides, timeout);
   if (result.exitCode !== 0) {
     throw new Error([
-      `$ ${command} ${npmArgs.join(' ')}`,
+      `$ node ${args.join(' ')}`,
       result.stdout.trim(),
       result.stderr.trim(),
     ].filter(Boolean).join('\n'));
@@ -524,14 +504,18 @@ async function runCommand(
   command: string,
   args: string[],
   cwd: string,
-  envOverrides: Record<string, string> = {},
+  envOverrides: Record<string, string>,
+  timeout: number,
 ): Promise<CommandResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd,
+      timeout,
       env: {
         ...process.env,
         ...envOverrides,
+        DEVROLL_LAUNCHER_CWD: undefined,
+        DEVROLL_LAUNCHER_VERSION: undefined,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });

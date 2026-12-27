@@ -1,102 +1,149 @@
-/** Checks the built Probe package in a temporary installed consumer. */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const [major, minor] = process.versions.node.split('.').map(Number);
-assert(major > 22 || (major === 22 && minor >= 13), 'ProbeFn requires Node >=22.13');
-const directory = await mkdtemp(join(tmpdir(), 'probefn-distribution-'));
-const run = (command, args, cwd = directory) => execFileSync(command, args, { cwd, encoding: 'utf8', timeout: 180000, env: { ...process.env, PATH: `${dirname(process.execPath)}:${process.env.PATH}` } });
-const npm = (args, cwd) => process.env.PROBEFN_NPM_CLI ? run(process.execPath, [process.env.PROBEFN_NPM_CLI, ...args], cwd) : run('npm', args, cwd);
-try {
-  const [packed] = JSON.parse(npm(['pack', '--json', '--pack-destination', directory], root));
-  assert(packed.files.some(file => file.path === 'dist/core/index.js'));
-  assert(packed.files.some(file => file.path === 'dist/core/index.d.ts'));
-  assert(!packed.files.some(file => /(^|\/)(src|test)\//.test(file.path)));
-  const tarballs = [join(directory, packed.filename)];
-  await writeFile(join(directory, 'package.json'), JSON.stringify({ private: true, type: 'module', devDependencies: { typescript: '^5.8.0', '@types/node': '^22.14.0', ...(process.env.PROBEFN_PLAYWRIGHT_VERSION ? { playwright: process.env.PROBEFN_PLAYWRIGHT_VERSION } : {}) } }));
-  npm(['install', '--no-fund', ...tarballs]);
-  const fixture = `
-import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
-import {mkdir,readFile,access} from 'node:fs/promises';
-import {join,dirname} from 'node:path';
-import {Client} from '@modelcontextprotocol/sdk/client/index.js';
-import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
-import {loadConfig,validateConfig} from '@devroll/probe/contracts/config';
-import {SessionManager} from '@devroll/probe/core';
-import {createRunManifest} from '@devroll/probe/contracts';
-import {ArtifactStore} from '@devroll/probe/storage';
-const project=join(process.cwd(),'consumer-project');await mkdir(project);
-await writeConfig();
-async function writeConfig(){const {writeFile}=await import('node:fs/promises');await writeFile(join(project,'probefn.config.ts'),'export default { projectName:"installed-project" };');}
-assert.equal((await loadConfig('probefn.config.ts',{cwd:project})).projectName,'installed-project');
-const parsedConfig=validateConfig({deterministicDefaults:{viewport:{width:800}},devServers:{web:{mode:'attach',name:' web ',url:'http://localhost:3000'}}});
-assert.equal(parsedConfig.deterministicDefaults.viewport.height,900);
-assert.equal(parsedConfig.deterministicDefaults.locale,'en-US');
-assert.equal(parsedConfig.devServers.web.name,'web');
-assert.equal(parsedConfig.devServers.web.timeoutMs,120000);
-assert.throws(()=>validateConfig({storageCaps:{unknown:1}}));
-assert.throws(()=>validateConfig({devServers:{web:null}}));
-const deterministic={enabled:true,viewport:{width:1280,height:720},locale:'en-US',timezone:'UTC',colorScheme:'light',reducedMotion:'reduce',animationPolicy:'freeze',networkIdleMs:0};
-const artifactStore=new ArtifactStore({repoRoot:project,artifactRoot:'.artifacts'});
-const sessionManager=new SessionManager({repoRoot:project,artifactStore});
-const runPaths=artifactStore.getRunPaths('installed_run');
-const startedAt=new Date().toISOString();
-await artifactStore.writeRunManifest('installed_run',createRunManifest({sessionId:'installed',runId:'installed_run',mode:'debug',browser:'chromium',artifactRoot:runPaths.runRoot,startedAt,status:'running',deterministic}));
-const initialized=await sessionManager.initialize({sessionId:'installed',runId:'installed_run',mode:'debug',browser:'chromium',deterministic,artifactRoot:runPaths.runRoot,startedAt,manifestPath:runPaths.sessionManifestPath,resolvedUrl:'http://127.0.0.1/',artifacts:{tracePath:null,consoleSinkPath:join(runPaths.eventRoot,'console.ndjson'),pageErrorSinkPath:join(runPaths.eventRoot,'page-errors.ndjson'),networkSinkPath:join(runPaths.eventRoot,'network.ndjson')}});
-assert.equal(initialized.status,'starting');
-assert.equal((await sessionManager.read('installed')).sessionId,'installed');
-const bin=join(process.cwd(),'node_modules/@devroll/probe/dist/cli/bin.js');
-const cli=JSON.parse(execFileSync(process.execPath,[bin,'report','export','--session','installed','--format','json','--artifact-only','--json'],{cwd:project,encoding:'utf8',timeout:10000,env:{...process.env,PATH:dirname(process.execPath)+':'+process.env.PATH}}));
-assert.equal(cli.ok,true);assert.equal(cli.data.reportPath,'.artifacts/runs/installed_run/report.json');
-assert.equal(JSON.parse(await readFile(join(project,cli.data.reportPath),'utf8')).schemaVersion,'1.0');
-const transport=new StdioClientTransport({command:process.execPath,args:[bin,'mcp','serve','--stdio'],cwd:project,stderr:'pipe'});
-let stderr='';transport.stderr?.on('data',chunk=>{stderr+=chunk;});
-const client=new Client({name:'installed-probe-consumer',version:'1.0.0'});
-try{
- await client.connect(transport);
- const listed=await client.listTools();assert.equal(listed.tools.length,16);
- const missing=await client.callTool({name:'probefn_report_export',arguments:{}});
- assert.equal(missing.isError,true);
- assert.equal(missing.structuredContent.error.code,'E_MCP_INVALID_ARGS');
- assert.equal(missing.structuredContent.error.message,'Missing required field sessionId.');
- const malformed=await client.callTool({name:'probefn_report_export',arguments:{sessionId:{secret:'installed-private-input'}}});
- assert.equal(malformed.isError,true);
- assert(!JSON.stringify(malformed).includes('installed-private-input'));
- assert(!malformed.structuredContent.error.message.includes('Missing required'));
+const scripts = import.meta.dirname;
+const packages = resolve(scripts, '../..');
+const family = ['dev', 'probe', 'harness', 'review', 'tools', 'cli'];
+const installedPackage = (project, name) => join(project, 'node_modules', '@devroll', name);
 
- const result=await client.callTool({name:'probefn_report_export',arguments:{sessionId:'installed',format:'json',artifactOnly:true}});
- assert.equal(result.isError,false,JSON.stringify(result));
- assert.equal(result.structuredContent.ok,true);
- assert.equal(result.structuredContent.data.reportPath,cli.data.reportPath);
-}finally{await client.close();await transport.close();}
-assert(stderr.includes('stdio ready'));
-for(const misplaced of ['node_modules/.artifacts','node_modules/@devroll/.artifacts','node_modules/@devroll/probe/.artifacts']) await assert.rejects(access(join(process.cwd(),misplaced)));
-console.log('Installed CLI bin, MCP stdio, config loader and persisted-report consumer passed');
-`;
-  await writeFile(join(directory, 'consumer.mjs'), fixture);
-  process.stdout.write(run(process.execPath, ['consumer.mjs']));
-  await writeFile(join(directory, 'event-journal-consumer.mjs'), await readFile(join(root, 'scripts/installed-event-journal-consumer.mjs')));
-  process.stdout.write(run(process.execPath, ['event-journal-consumer.mjs']));
-  await writeFile(join(directory, 'scratch-consumer.mjs'), await readFile(join(root, 'scripts/installed-scratch-consumer.mjs')));
-  process.stdout.write(run(process.execPath, ['scratch-consumer.mjs']));
-  if (process.argv.includes('--browser')) {
-    await writeFile(join(directory, 'browser-consumer.mjs'), await readFile(join(root, 'scripts/installed-browser-consumer.mjs')));
-    process.stdout.write(run(process.execPath, ['browser-consumer.mjs']));
+const bundledNpm = resolve(dirname(process.execPath), process.platform === 'win32'
+  ? 'node_modules/npm/bin/npm-cli.js'
+  : '../lib/node_modules/npm/bin/npm-cli.js');
+const npmCli = process.env.PROBEFN_NPM_CLI ?? (existsSync(bundledNpm) ? bundledNpm : undefined);
+const pnpmCli = /pnpm/i.test(process.env.npm_execpath ?? '') && /\.[cm]?js$/i.test(process.env.npm_execpath ?? '')
+  ? process.env.npm_execpath
+  : undefined;
+
+function run(command, args, cwd) {
+  return execFileSync(command, args, {
+    cwd,
+    encoding: 'utf8',
+    timeout: 180_000,
+    env: {
+      ...process.env,
+      PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ''}`,
+      NODE_PATH: '',
+      NODE_OPTIONS: '',
+      DEVROLL_LAUNCHER_CWD: undefined,
+      DEVROLL_LAUNCHER_VERSION: undefined,
+      npm_config_ignore_scripts: 'true',
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1',
+    },
+  });
+}
+
+const npm = (args, cwd) => npmCli ? run(process.execPath, [npmCli, ...args], cwd) : run('npm', args, cwd);
+
+async function packFamily(directory) {
+  const packs = new Map();
+  for (const name of family) {
+    const source = join(packages, name);
+    const args = ['pack', '--json', '--pack-destination', directory];
+    const output = pnpmCli ? run(process.execPath, [pnpmCli, ...args], source) : run('pnpm', args, source);
+    const packed = JSON.parse(output);
+    assert.equal(packed.name, `@devroll/${name}`);
+    packs.set(name, { ...packed, tarball: join(directory, basename(packed.filename)) });
   }
-  await writeFile(join(directory, 'consumer.mts'), `import {executeCli} from '@devroll/probe/cli'; import {runMcpCli} from '@devroll/probe/mcp-server'; import {loadConfig} from '@devroll/probe/contracts/config'; import {ArtifactStore} from '@devroll/probe/storage'; const health: Promise<{failed:boolean}> = new ArtifactStore({repoRoot:'.'}).recoverEventWrites('run'); const store = new ArtifactStore({repoRoot:'.'}); const scratch = store.recoverTraceScratch('run'); const reconcile: Promise<string> = store.reconcileTraceScratch('run','id'); const ack: Promise<void> = store.acknowledgeTraceScratch('run','.artifacts/runs/run/trace.zip'); void [executeCli,runMcpCli,loadConfig,health,scratch,reconcile,ack];`);
-  process.stdout.write(run(process.execPath, ['node_modules/typescript/bin/tsc','--strict','--noEmit','--module','NodeNext','--moduleResolution','NodeNext','--target','ES2023','consumer.mts']));
-  let audit;
-  try { audit = npm(['audit','--omit=dev','--json']); } catch (error) { audit = String(error.stdout); }
-  const auditReport = JSON.parse(audit);
-  assert.equal(auditReport.metadata?.vulnerabilities.total, 0, JSON.stringify(auditReport.vulnerabilities));
-  console.log(JSON.stringify({ passed: true, installedPackages: tarballs.length, productionAudit: auditReport.metadata?.vulnerabilities, vulnerabilities: auditReport.vulnerabilities }));
-} finally {
-  await rm(directory, { recursive: true, force: true });
-  console.log('Owned installed consumer removed');
+  return packs;
+}
+
+async function install(project, names, packs, devDependencies = {}) {
+  await mkdir(project);
+  await writeFile(join(project, 'package.json'), JSON.stringify({ private: true, type: 'module', devDependencies }));
+  npm(['install', '--ignore-scripts', '--no-audit', '--no-fund', ...names.map(name => packs.get(name).tarball)], project);
+  for (const name of names) {
+    const directory = installedPackage(project, name);
+    assert.equal(await realpath(directory), directory, `${name} must be installed from its tarball`);
+    const manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
+    assert.equal(manifest.name, packs.get(name).name);
+    assert.equal(manifest.version, packs.get(name).version);
+    assert.equal(manifest.version, packs.get('probe').version, `${name} must share Probe's version`);
+    for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
+      for (const range of Object.values(manifest[field] ?? {})) {
+        assert.doesNotMatch(range, /^(?:workspace|file|link):/, `${manifest.name} has a local ${field} entry`);
+      }
+    }
+    const source = JSON.parse(await readFile(join(packages, name, 'package.json'), 'utf8'));
+    for (const [dependency, range] of Object.entries(source.dependencies ?? {})) {
+      if (range === 'workspace:*') {
+        const target = dependency.slice('@devroll/'.length);
+        assert(names.includes(target), `Supply the local tarball for ${dependency}`);
+        assert.equal(manifest.dependencies[dependency], packs.get(target).version, `${manifest.name} must pin ${dependency}`);
+      }
+    }
+    if (name !== 'cli') assert.equal(manifest.bin, undefined, `${manifest.name} is an SDK`);
+  }
+}
+
+function assertArchiveContents(packed) {
+  const paths = packed.files.map(file => file.path);
+  assert.deepEqual(paths.filter(file => /(^|\/)(src|test|scripts)\//.test(file)
+    || (file.endsWith('.ts') && !file.endsWith('.d.ts'))), [], `${packed.name} ships only consumer files`);
+  return paths;
+}
+
+async function runFixture(project, fixture, args = []) {
+  const filename = basename(fixture);
+  await copyFile(fixture, join(project, filename));
+  return run(process.execPath, [filename, ...args], project);
+}
+
+export async function verifyDistribution({ browser = false, requireNative = false } = {}) {
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  assert(major > 22 || (major === 22 && minor >= 13), 'Devroll Probe requires Node >=22.13');
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'devroll-probe-distribution-')));
+  try {
+    const packs = await packFamily(directory);
+    const probePaths = assertArchiveContents(packs.get('probe'));
+    const cliPaths = assertArchiveContents(packs.get('cli'));
+    assert(probePaths.includes('README.md'), '@devroll/probe must ship its README');
+    for (const file of ['dist/bin.js', 'dist/devfn.js']) assert(cliPaths.includes(file), `@devroll/cli must ship ${file}`);
+    const helperPaths = ['arm64', 'x64'].map(arch => `macos-helper/${arch}/probefn-macos-helper`);
+    const packedHelpers = helperPaths.filter(file => probePaths.includes(file));
+    if (requireNative || packedHelpers.length) {
+      assert.deepEqual(packedHelpers, helperPaths, 'Stage both macOS helpers before packing');
+      const entries = helperPaths.map(file => `package/${file}`);
+      const listing = run('tar', ['-tvf', packs.get('probe').tarball, ...entries], directory).split('\n');
+      for (const entry of entries) {
+        const line = listing.find(line => line.trimEnd().endsWith(` ${entry}`)) ?? '';
+        assert.match(line, /^-rwxr-xr-x\s/, `${entry} must be packed with mode 0755`);
+      }
+    }
+    assert.deepEqual(probePaths.filter(file => file.startsWith('macos-helper/') && !helperPaths.includes(file)), []);
+
+    const sdk = join(directory, 'sdk');
+    await install(sdk, ['dev', 'probe'], packs, { typescript: '^5.8.3', '@types/node': '^22.15.30' });
+    const sdkResult = await runFixture(sdk, join(packages, 'probe/test/bare/packed-sdk.mjs'), packedHelpers.length ? ['--native'] : []);
+    assert.equal(sdkResult.trim(), 'Packed Probe public entries, declarations and config loader passed');
+    process.stdout.write(sdkResult);
+    for (const name of ['event-journal', 'scratch']) {
+      process.stdout.write(await runFixture(sdk, join(scripts, `installed-${name}-consumer.mjs`)));
+    }
+    await copyFile(join(packages, 'probe/test/bare/consumer.mts'), join(sdk, 'consumer.mts'));
+    process.stdout.write(run(process.execPath, ['node_modules/typescript/bin/tsc', '--strict', '--skipLibCheck', '--noEmit',
+      '--module', 'NodeNext', '--moduleResolution', 'NodeNext', '--target', 'ES2023', 'consumer.mts'], sdk));
+
+    const cli = join(directory, 'cli');
+    await install(cli, family, packs, process.env.PROBEFN_PLAYWRIGHT_VERSION
+      ? { playwright: process.env.PROBEFN_PLAYWRIGHT_VERSION }
+      : {});
+    process.stdout.write(run(process.execPath, [join(scripts, 'installed-cli-consumer.mjs'), cli], cli));
+    if (browser) process.stdout.write(await runFixture(cli, join(scripts, 'installed-browser-consumer.mjs')));
+
+    const audit = JSON.parse(npm(['audit', '--omit=dev', '--json'], cli));
+    assert.equal(audit.metadata?.vulnerabilities?.total, 0, 'Expected a clean production audit');
+    console.log(JSON.stringify({ passed: true, packedPackages: packs.size, productionAudit: audit.metadata.vulnerabilities }));
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
+  const args = process.argv.slice(2);
+  assert(args.every(arg => ['--browser', '--require-native'].includes(arg)), 'Usage: node verify-distribution.mjs [--browser] [--require-native]');
+  await verifyDistribution({ browser: args.includes('--browser'), requireNative: args.includes('--require-native') });
 }
