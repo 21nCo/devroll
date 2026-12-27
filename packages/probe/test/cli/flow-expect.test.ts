@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Writable } from 'node:stream';
@@ -67,6 +67,23 @@ async function flow(steps: object[], json = true) {
 const click = (selector: string) => ({ command: 'page.act', action: 'click', selector });
 const openCart = { command: 'page.open', url: '/cart' };
 
+it('reads a quiet recorded page-error sink as empty and reports its subsequent loss', async () => {
+  const result = await flow([openCart, { command: 'expect.noConsoleErrors' }]);
+  expect(result).toMatchObject({ code: 0, stderr: '' });
+  const { pageErrorSink } = JSON.parse(result.stdout).data;
+  expect(pageErrorSink).toBe(`${runRoot}/events/page-errors.ndjson`);
+  expect(await readFile(path.join(repoRoot, pageErrorSink), 'utf8')).toBe('');
+
+  const args = ['events', 'page-errors', '--session', sessionId, '--json'];
+  const empty = await cli(args);
+  expect(empty).toMatchObject({ code: 0, stderr: '' });
+  expect(JSON.parse(empty.stdout).data).toEqual({ events: [], provenance: [], nextOffset: null });
+  await unlink(path.join(repoRoot, pageErrorSink));
+  const missing = await cli(args);
+  expect(missing).toMatchObject({ code: 1, stdout: '' });
+  expect(JSON.parse(missing.stderr).error.code).toBe('E_STORAGE_WRITE_FAILED');
+});
+
 it.each([
   { command: 'expect.url', fields: { matches: '/cart$' }, before: [], actual: () => url },
   { command: 'expect.visible', fields: { query: 'Place order' }, before: [], actual: () => 1 },
@@ -74,6 +91,10 @@ it.each([
   { command: 'expect.text', fields: { selector: 'h1', equals: ' Payment  declined ' }, before: [], actual: () => 'Payment declined' },
   { command: 'expect.count', fields: { selector: 'li.item', equals: 2 }, before: [], actual: () => 2 },
   { command: 'expect.count', fields: { selector: 'li.missing', equals: 0 }, before: [], actual: () => null },
+  { command: 'expect.visible', fields: { query: 'button dispatch order' }, before: [], actual: () => 2 },
+  { command: 'expect.visible', fields: { query: 'textbox receipt reference' }, before: [], actual: () => 1 },
+  { command: 'expect.text', fields: { query: 'button dispatch order', equals: 'Unavailable' }, before: [], actual: () => 'Unavailable' },
+  { command: 'expect.count', fields: { selector: 'button:disabled, input[readonly]', equals: 3 }, before: [], actual: () => 3 },
   { command: 'expect.network', fields: { urlContains: '/api/orders', method: 'POST', status: '2xx' }, before: [click('#order'), click('#quiet')], actual: () => 1 },
   { command: 'expect.noConsoleErrors', fields: { since: 'step' }, before: [click('#errors'), click('#quiet')], actual: () => 0 },
 ])('passes $command against recorded browser evidence', async ({ command, fields, before, actual }) => {
@@ -93,6 +114,8 @@ it.each([
     message: () => '.closed to be visible, got no visible match' },
   { command: 'expect.hidden', fields: { selector: '.error', timeoutMs: 250 }, before: [],
     message: () => '.error to be hidden, got 1 visible match' },
+  { command: 'expect.hidden', fields: { query: 'button dispatch order', timeoutMs: 250 }, before: [],
+    message: () => '"button dispatch order" to be hidden, got 2 visible matches' },
   { command: 'expect.text', fields: { selector: 'h1', equals: 'Order confirmed', timeoutMs: 250 }, before: [],
     message: () => 'h1 to equal "Order confirmed", got "Payment declined"' },
   { command: 'expect.text', fields: { selector: '#absent', equals: 'Order confirmed', timeoutMs: 250 }, before: [],
@@ -127,6 +150,8 @@ it.each([
 
 it.each([
   { command: 'page.unknown' },
+  { command: 'page.act', action: 'click', selector: 42 },
+  { command: 'expect.count', selector: ' ', equals: 1 },
   { command: 'expect.url', matches: '[' },
   { command: 'expect.network', urlMatches: '[' },
   { command: 'expect.text', selector: 'h1' },
@@ -142,6 +167,40 @@ it.each([
   } finally {
     start.mockRestore();
   }
+});
+
+it('keeps disabled semantic candidates out of action resolution', async () => {
+  const result = await flow([openCart, { command: 'page.act', action: 'click', query: 'button dispatch order' }]);
+  expect(result).toMatchObject({ code: 3, stdout: '' });
+  expect(JSON.parse(result.stderr).error.code).toBe('E_ACTION_TARGET_NOT_FOUND');
+});
+
+it('reports a browser-rejected selector as a bounded, redacted check failure', async () => {
+  const credential = ['ghp', 'TestSelectorCredential'].join('_');
+  const selector = `input{ Bearer ${credential} ${'x'.repeat(220)} test-tail`;
+  const result = await flow([openCart, { command: 'expect.count', selector, equals: 1 }, click('#errors')]);
+  expect(result).toMatchObject({ code: 1, stdout: '' });
+  const { error } = JSON.parse(result.stderr);
+  expect(error).toMatchObject({
+    code: 'E_ASSERTION_FAILED',
+    message: expect.stringMatching(/^Step 2 \(expect\.count\) failed: could not evaluate selector input\{/),
+    details: { checkpointId: expect.stringMatching(/^chk_failure-step-2(?:-\d+)?$/), assertions: [{ passed: false }] },
+  });
+  const stored = error.details.assertions[0].expected.selector;
+  expect(stored).toHaveLength(200);
+  expect(error.message).toBe(`Step 2 (expect.count) failed: could not evaluate selector ${stored}.`);
+  expect(result.stderr).toContain('Bearer [REDACTED]');
+  expect(result.stderr).not.toContain(credential);
+  expect(result.stderr).not.toContain('test-tail');
+});
+
+it('reports a browser-rejected action selector with its flow step number', async () => {
+  const result = await flow([openCart, click('input{')]);
+  expect(result).toMatchObject({ code: 1, stdout: '' });
+  expect(JSON.parse(result.stderr).error).toMatchObject({
+    code: 'E_ASSERTION_FAILED',
+    message: 'Step 2 (page.act) failed: could not perform the action with its selector.',
+  });
 });
 
 it('retries a check until the fixture updates', async () => {

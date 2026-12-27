@@ -51,15 +51,16 @@ export interface SemanticResolutionResult extends SemanticCandidate {
 export async function findSemanticCandidates(
   page: Page,
   query: string,
+  mode: 'action' | 'check' = 'action',
 ): Promise<SemanticCandidate[]> {
   const queryDescriptor = parseSemanticQuery(query);
-  const pageModel = await extractPageModel(page);
+  const pageModel = await extractPageModel(page, mode === 'check');
 
-  return pageModel.elements
-    .filter(isInteractableElement)
+  const candidates = pageModel.elements
+    .filter(element => mode === 'check' || isInteractableElement(element))
     .map((element) => scoreSemanticCandidate(element, queryDescriptor))
-    .filter((candidate): candidate is SemanticCandidate => candidate !== null)
-    .sort((left, right) => right.semanticScore - left.semanticScore);
+    .filter((candidate): candidate is SemanticCandidate => candidate !== null);
+  return mode === 'check' ? candidates : candidates.sort((left, right) => right.semanticScore - left.semanticScore);
 }
 
 export async function resolveSemanticTarget(

@@ -4,6 +4,7 @@ import { createProbefnError } from './errors.js';
 const timeoutMs = z.number().int().min(1).max(60_000).optional();
 const string = z.string();
 const nonempty = string.min(1);
+const selector = nonempty.refine(value => value.trim().length > 0, 'selector must not be blank');
 const count = z.number().int().nonnegative();
 const regex = string.refine(value => {
   try {
@@ -14,14 +15,14 @@ const regex = string.refine(value => {
   }
 }, 'must be a valid regular expression');
 const matchText = { equals: string.optional(), contains: string.optional() };
-const element = { selector: nonempty.optional(), query: nonempty.optional() };
+const element = { selector: selector.optional(), query: nonempty.optional() };
 
 const expectStepSchema = z.discriminatedUnion('command', [
   z.strictObject({ command: z.literal('expect.url'), ...matchText, matches: regex.optional(), timeoutMs }),
   z.strictObject({ command: z.literal('expect.visible'), ...element, timeoutMs }),
   z.strictObject({ command: z.literal('expect.hidden'), ...element, timeoutMs }),
   z.strictObject({ command: z.literal('expect.text'), ...element, ...matchText, timeoutMs }),
-  z.strictObject({ command: z.literal('expect.count'), selector: nonempty, equals: count, timeoutMs }),
+  z.strictObject({ command: z.literal('expect.count'), selector, equals: count, timeoutMs }),
   z.strictObject({
     command: z.literal('expect.network'),
     urlContains: string.optional(),
@@ -87,6 +88,9 @@ function parseStep(input: unknown, index: number): BrowserFlowStep {
       if (!step.url) invalidFlow('Flow step page.open requires a url.');
       return step;
     case 'page.act':
+      if (step.selector !== undefined && !selector.safeParse(step.selector).success) {
+        invalidFlow(`Invalid selector at step ${index + 1} (page.act).`);
+      }
       if (!step.action || (!step.query && !step.selector)) invalidFlow('Flow step page.act requires action and query or selector.');
       if (step.action === 'fill' && step.value === undefined) invalidFlow('Fill actions require a value.');
       if (step.action === 'select' && step.value === undefined) invalidFlow('Select actions require a value.');

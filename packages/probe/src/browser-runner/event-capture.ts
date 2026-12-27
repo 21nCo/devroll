@@ -96,6 +96,11 @@ export function attachBrowserEventCapture(
   const consoleSink = options.artifactStore.createEventSink(options.runId, 'console', 'events');
   const pageErrorSink = options.artifactStore.createEventSink(options.runId, 'page-errors', 'events');
   const networkSink = options.artifactStore.createEventSink(options.runId, 'network', 'events');
+  const sinkPaths = {
+    consoleSinkPath: consoleSink.getCurrentRelativePath(),
+    pageErrorSinkPath: pageErrorSink.getCurrentRelativePath(),
+    networkSinkPath: networkSink.getCurrentRelativePath(),
+  };
   const pendingRequests = new Map<Request, PendingRequest>();
   type Write = { completion: Promise<void>; failed: boolean; error?: unknown };
   const pendingWrites = new Set<Write>();
@@ -113,6 +118,7 @@ export function attachBrowserEventCapture(
     try { Promise.resolve(operation()).then(() => settle(false), error => settle(true, error)); }
     catch (error) { settle(true, error); }
   };
+  trackWrite(() => options.artifactStore.initializeEventSinkFiles(options.runId, Object.values(sinkPaths)));
 
   const stopChromiumCapture = options.page.context().browser()?.browserType().name() === 'chromium'
     ? captureChromiumNetwork(options.page, now, event => trackWrite(() => networkSink.append(event)),
@@ -205,11 +211,7 @@ export function attachBrowserEventCapture(
   options.page.on('close', dispose);
 
   return {
-    sinkPaths: {
-      consoleSinkPath: consoleSink.getCurrentRelativePath(),
-      pageErrorSinkPath: pageErrorSink.getCurrentRelativePath(),
-      networkSinkPath: networkSink.getCurrentRelativePath(),
-    },
+    sinkPaths,
     async flush(): Promise<void> {
       const records = new Set([...failedWrites, ...pendingWrites]);
       await Promise.all([...records].map(record => record.completion));

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { CaptureScratchRegistry, type CaptureScratchPage } from './capture-scratch.js';
-import { createReadStream } from 'node:fs';
+import { constants, createReadStream } from 'node:fs';
 import { RunQuota, safeDirectory, safeFile } from './run-quota.js';
 import { open, rename, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -215,6 +215,20 @@ export class ArtifactStore {
       appendPersisted: (payload, policy) => this.runQuota.transaction(runId, relativeDirectory,
         quota => quota.append(relativeDirectory, baseName, payload, policy, options?.policy?.maxEventsPerSink !== undefined), false, true),
       policy: { maxEventsPerSink: this.maxEventsPerSink, ...options?.policy },
+    });
+  }
+
+  public async initializeEventSinkFiles(runId: string, sinkPaths: readonly string[]): Promise<void> {
+    const { runRoot } = this.getRunPaths(runId);
+    await this.runQuota.transaction(runId, runRoot, async quota => {
+      for (const filename of sinkPaths) {
+        const relative = assertRepositoryRelativePath(filename);
+        if (!relative.startsWith(`${runRoot}/`)) throw createProbefnError({ code: 'E_STORAGE_WRITE_FAILED', message: 'Event sink must remain within its run.' });
+        const absolute = await quota.prepare(relative);
+        if (await safeFile(absolute)) continue;
+        const file = await open(absolute, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+        await file.close();
+      }
     });
   }
 

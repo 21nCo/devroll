@@ -99,6 +99,31 @@ it('recovers rollover counts and retains earlier failure provenance', async () =
   expect((await reopened.createEventSink('run', 'console', 'events').append({ message: 'third' })).sinkIndex).toBe(3);
 });
 
+it('initializes an empty sink without charging bytes, an event, or a pending journal entry', async () => {
+  const directory = await root();
+  const run = 'run';
+  const zeroBudget = new ArtifactStore({ repoRoot: directory, caps: { maxArtifactBytes: 0 } });
+  const emptyPath = zeroBudget.createEventSink('empty', 'console', 'events').getCurrentRelativePath();
+  await zeroBudget.initializeEventSinkFiles('empty', [emptyPath]);
+  expect(await readFile(path.join(directory, emptyPath), 'utf8')).toBe('');
+  expect(await zeroBudget.recoverEventWrites('empty')).toEqual({ failed: false });
+
+  const store = new ArtifactStore({ repoRoot: directory, caps: { maxEventsPerSink: 1 } });
+  const sink = store.createEventSink(run, 'console', 'events');
+  await store.initializeEventSinkFiles(run, [sink.getCurrentRelativePath()]);
+  const db = new DatabaseSync(path.join(directory, '.artifacts/.quota.sqlite'));
+  try {
+    expect(db.prepare('SELECT count(*) AS n FROM event_append_intents').get()!.n).toBe(0);
+    expect(db.prepare('SELECT coalesce(sum(count), 0) AS n FROM sink_counts').get()!.n).toBe(0);
+  } finally { db.close(); }
+  const first = await sink.append({ message: 'first' });
+  expect(first).toMatchObject({ eventCount: 1, sinkIndex: 1 });
+  await store.initializeEventSinkFiles(run, [first.relativePath]);
+  expect(await sink.append({ message: 'second' })).toMatchObject({ eventCount: 1, sinkIndex: 2 });
+  expect(await readFile(path.join(directory, first.relativePath), 'utf8')).toBe('{"message":"first"}\n');
+  expect(await store.recoverEventWrites(run)).toEqual({ failed: false });
+});
+
 it('bounds temporary serialized journal bytes before writing the event', async () => {
   const directory = await root();
   const store = new ArtifactStore({ repoRoot: directory, caps: { maxArtifactBytes: 100 } });

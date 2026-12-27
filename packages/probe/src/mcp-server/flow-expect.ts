@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import type { Locator, Page } from 'playwright';
-import { createLocatorForElement, findSemanticCandidates } from '../browser-runner/index.js';
+import type { Page } from 'playwright';
+import { findSemanticCandidates } from '../browser-runner/index.js';
 import { createProbefnError } from '../contracts/errors.js';
 import type { JsonObject } from '../contracts/envelopes.js';
 import {
@@ -59,7 +59,8 @@ function assertCompleteEvent(event: { nextPosition?: EventPosition; payload: Rec
   }
 }
 
-type Observation = Pick<FlowAssertion, 'actual' | 'passed' | 'evidence'>;
+type CheckDiagnostic = 'partial-capture' | 'observation-failed';
+type Observation = Pick<FlowAssertion, 'actual' | 'passed' | 'evidence'> & { diagnostic?: CheckDiagnostic };
 type EventCheck = Extract<FlowExpectStep, { command: 'expect.network' | 'expect.noConsoleErrors' }>;
 type PageCheck = Exclude<FlowExpectStep, EventCheck>;
 
@@ -73,7 +74,7 @@ interface FlowCheckOptions {
   flushEvents: () => Promise<void>;
 }
 
-export async function evaluateFlowCheck(step: FlowExpectStep, stepIndex: number, options: FlowCheckOptions): Promise<FlowAssertion> {
+export async function evaluateFlowCheck(step: FlowExpectStep, stepIndex: number, options: FlowCheckOptions): Promise<FlowAssertion & { diagnostic?: CheckDiagnostic }> {
   const { signal } = options;
   signal.throwIfAborted();
   const expected = expectedValue(step);
@@ -83,7 +84,12 @@ export async function evaluateFlowCheck(step: FlowExpectStep, stepIndex: number,
     signal.throwIfAborted();
     observed = await checkEvents(step, options);
   } else {
-    observed = await retryPageCheck(step, options.page, signal);
+    try {
+      observed = await retryPageCheck(step, options.page, signal);
+    } catch {
+      signal.throwIfAborted();
+      observed = { actual: null, passed: false, evidence: {}, diagnostic: 'observation-failed' };
+    }
   }
   signal.throwIfAborted();
   // Compare the original values, then redact before truncating for display or storage.
@@ -161,10 +167,13 @@ async function checkEvents(step: EventCheck, options: FlowCheckOptions): Promise
           continue;
         }
         const request = parsed.data;
-        if ('outcomeUnavailable' in request || ('interrupted' in request && request.interrupted)) continue;
         const status = 'status' in request ? request.status : undefined;
-        if (status === undefined && 'failureText' in request
-          && request.failureText === 'Response unavailable after request completion') continue;
+        if ('outcomeUnavailable' in request || ('interrupted' in request && request.interrupted)
+          || (status === undefined && 'failureText' in request && request.failureText === 'Response unavailable after request completion')) {
+          partial = true;
+          rememberEvent(events, record);
+          continue;
+        }
         matched = (pattern ? pattern.test(request.url) : request.url.includes(network.urlContains!))
           && (network.method === undefined || network.method === request.method)
           && statusMatches(network.status, status);
@@ -181,10 +190,12 @@ async function checkEvents(step: EventCheck, options: FlowCheckOptions): Promise
       }
     }
   }
+  const passed = network ? matches >= (network.min ?? 1) : matches === 0;
   return {
-    passed: network ? !partial && matches >= (network.min ?? 1) : matches === 0,
+    passed,
     actual: matches,
     evidence: events.length ? { events } : {},
+    ...(!passed && partial ? { diagnostic: 'partial-capture' } : {}),
   };
 }
 
@@ -237,26 +248,21 @@ async function observePage(step: PageCheck, page: Page, urlPattern?: RegExp): Pr
     const count = await page.locator(step.selector).count();
     return observed(count || null, count === step.equals);
   }
-  const locators = step.selector !== undefined
-    ? [page.locator(step.selector)]
-    : (await findSemanticCandidates(page, step.query!)).map(candidate => createLocatorForElement(page, candidate.element));
+  const locator = step.selector !== undefined ? page.locator(step.selector) : undefined;
+  const candidates = locator ? [] : await findSemanticCandidates(page, step.query!, 'check');
 
   if (step.command === 'expect.text') {
-    for (const locator of locators) {
-      const text = await locator.first().evaluateAll(elements => elements[0]?.textContent ?? null);
-      if (text === null) continue;
-      const normalized = normalizeWhitespace(text);
-      const expectation = step.equals !== undefined ? { equals: normalizeWhitespace(step.equals) } : { contains: normalizeWhitespace(step.contains!) };
-      return observed(normalized, matchesText(normalized, expectation));
-    }
-    return observed(null, false);
+    const text = locator ? await locator.first().evaluateAll(elements => elements[0]?.textContent ?? null)
+      : candidates[0]?.element.text ?? null;
+    if (text === null) return observed(null, false);
+    const normalized = normalizeWhitespace(text);
+    const expectation = step.equals !== undefined ? { equals: normalizeWhitespace(step.equals) } : { contains: normalizeWhitespace(step.contains!) };
+    return observed(normalized, matchesText(normalized, expectation));
   }
 
-  const locator = locators.reduce<Locator | undefined>((combined, next) => combined ? combined.or(next) : next, undefined);
-  if (!locator) return observed(null, step.command === 'expect.hidden');
-  const visible = await locator.filter({ visible: true }).count();
-  if (visible) return observed(visible, step.command === 'expect.visible');
-  return observed(await locator.count() ? 0 : null, step.command === 'expect.hidden');
+  const visible = locator ? await locator.filter({ visible: true }).count() : candidates.filter(({ element }) => element.visible).length;
+  const actual = visible || ((locator ? await locator.count() : candidates.length) ? 0 : null);
+  return observed(actual, step.command === 'expect.visible' ? visible > 0 : visible === 0);
 }
 
 function normalizeWhitespace(value: string): string {
@@ -267,11 +273,15 @@ function matchesText(actual: string, expected: { equals?: string | undefined; co
   return expected.equals !== undefined ? actual === expected.equals : actual.includes(expected.contains!);
 }
 
-export function formatFailedFlowAssertion({ stepIndex, command, expected, actual }: FlowAssertion): string {
+export function formatFailedFlowAssertion({ stepIndex, command, expected, actual }: FlowAssertion, diagnostic?: CheckDiagnostic): string {
   const escapeControl = (character: string) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`;
   const quote = (value: unknown) => JSON.stringify(value).replace(/[\p{Cc}\u2028\u2029]/gu, escapeControl);
   const plain = (value: unknown) => String(value).replace(/[\p{Cc}\u2028\u2029]/gu, escapeControl);
   const target = expected.selector !== undefined ? plain(expected.selector) : quote(expected.query ?? '');
+  const prefix = `Step ${stepIndex + 1} (${command}) failed`;
+  if (diagnostic === 'observation-failed') {
+    return `${prefix}: ${expected.selector !== undefined ? `could not evaluate selector ${target}` : 'could not observe the page'}.`;
+  }
   const textComparison = expected.equals !== undefined ? `equal ${quote(expected.equals)}` : `contain ${quote(expected.contains ?? '')}`;
   let comparison: string;
   switch (command) {
@@ -297,5 +307,5 @@ export function formatFailedFlowAssertion({ stepIndex, command, expected, actual
       comparison = `no console or page errors, got ${actual}`;
       break;
   }
-  return `Step ${stepIndex + 1} (${command}) failed: expected ${comparison}.`;
+  return `${prefix}: expected ${comparison}${diagnostic === 'partial-capture' ? ' (capture was partial)' : ''}.`;
 }

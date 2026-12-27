@@ -43,8 +43,8 @@ interface RawPageElement {
   testId?: string;
 }
 
-export async function extractPageModel(page: Page): Promise<PageModel> {
-  const rawElements = await page.evaluate(() => {
+export async function extractPageModel(page: Page, excludeGenericContainers = false): Promise<PageModel> {
+  const rawElements = await page.evaluate((excludeGenericContainers) => {
     const isVisible = (element: Element, rect: DOMRect): boolean => {
       const style = window.getComputedStyle(element);
       return (
@@ -115,6 +115,11 @@ export async function extractPageModel(page: Page): Promise<PageModel> {
     };
 
     return Array.from(document.querySelectorAll('*'))
+      .filter(element => !excludeGenericContainers || (element.matches('body *:not(script, style, template)') && (
+        inferRole(element) !== 'generic' || element.childElementCount === 0
+        || element.matches('[aria-label], [title], [id], [data-testid], [data-test-id]')
+        || Array.from(element.childNodes).some(node => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())
+      )))
       .map((element) => {
         const rect = element.getBoundingClientRect();
         const role = inferRole(element);
@@ -145,7 +150,7 @@ export async function extractPageModel(page: Page): Promise<PageModel> {
         };
       })
       .filter((element) => element.visible || element.name || element.text || element.role !== 'generic');
-  });
+  }, excludeGenericContainers);
 
   const elements = assignElementIds(rawElements as RawPageElement[]);
   const viewport = page.viewportSize() ?? { width: 0, height: 0 };

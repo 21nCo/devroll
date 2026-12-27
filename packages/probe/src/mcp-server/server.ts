@@ -40,6 +40,7 @@ import {
   type BrowserFlow,
   type FlowAssertion,
   createProbefnError,
+  isProbefnError,
   ERROR_CODES,
   loadConfig,
   toErrorEnvelope,
@@ -293,9 +294,9 @@ export class ProbefnRuntime {
   }
 
   /** The active owner's run and artifact root, for cleanup without persisted session state. */
-  public activeOwnerRun(sessionId: string): { runId: string; artifactRoot: string } | undefined {
+  public activeOwnerRun(sessionId: string): { runId: string; artifactRoot: string; closing: boolean } | undefined {
     const owner = this.operationScope.getStore();
-    return owner?.sessionId === sessionId ? { runId: owner.runId, artifactRoot: owner.artifactRoot } : undefined;
+    return owner?.sessionId === sessionId ? { runId: owner.runId, artifactRoot: owner.artifactRoot, closing: owner.closing } : undefined;
   }
 
   public releaseSessionOwner(sessionId: string): void {
@@ -316,17 +317,11 @@ export class ProbefnRuntime {
         const results = await Promise.allSettled(owners.map(async owner => {
           await owner.operation?.done;
           if (this.sessionOwners.get(owner.sessionId) !== owner) return;
-          try { await owner.lease.run(() => this.operationScope.run(owner, () => stopSession(this, owner.sessionId))); }
-          catch (error) {
-            if (toErrorEnvelope(error).error.code !== 'E_SESSION_NOT_FOUND') throw error;
-            await owner.lease.run(() => this.createScope(owner.artifactRoot).devServerManager.stopSession(owner.sessionId)).catch(error => {
-              if (toErrorEnvelope(error).error.code !== 'E_SESSION_NOT_FOUND') throw error;
-            });
-            owner.lease.release(); this.sessionOwners.delete(owner.sessionId);
-          }
+          await owner.lease.run(() => this.operationScope.run(owner, () => stopSession(this, owner.sessionId)));
         }));
         const errors = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected').map(result => result.reason as unknown);
-        if (errors.length) throw new AggregateError(errors, 'MCP session cleanup failed.');
+        if (errors.length === 1) throw errors[0];
+        if (errors.length > 1) throw new AggregateError(errors, 'MCP session cleanup failed.');
       })();
       this.transportCleanup.set(transport, task);
       void task.then(() => this.transportCleanup.delete(transport), () => this.transportCleanup.delete(transport));
@@ -1296,18 +1291,20 @@ export async function stopSession(
     context = await runtime.resolveSessionContext(sessionId);
   } catch (error) {
     const owned = runtime.activeOwnerRun(sessionId);
-    const envelope = toErrorEnvelope(error);
-    if (!owned || envelope.ok || envelope.error.code !== 'E_SESSION_NOT_FOUND') throw error;
-    // A start that failed before writing session state, and whose server could
-    // not be stopped then, is still owned: retry termination from the owner's
-    // run metadata, and release only once the server is confirmed stopped.
+    if (!owned) throw error;
     try {
       await runtime.createScope(owned.artifactRoot).devServerManager.stopSession(sessionId, { failed: true });
     } catch (stopError) {
-      if (!devServerStopped(stopError)) throw stopError;
+      if (!devServerStopped(stopError)) throw withCleanupFailure(error, stopError);
+      if (processCleanupCompleted(stopError)) cleanupErrors.push(stopError);
     }
     runtime.releaseSessionOwner(sessionId);
-    return createSuccessEnvelope({ sessionId, status: 'failed', endedAt: null });
+    // An explicit stop can retry a failed start that never wrote a record.
+    if (!owned.closing && toErrorEnvelope(error).error.code === 'E_SESSION_NOT_FOUND' && !cleanupErrors.length) {
+      return createSuccessEnvelope({ sessionId, status: 'failed', endedAt: null });
+    }
+    if (cleanupErrors.length) throw aggregateCleanupError([error, ...cleanupErrors]);
+    throw error;
   }
   const { scope, session } = context;
   // Set when the server exited but stopping reported a failure (its output or
@@ -1824,7 +1821,7 @@ async function runBrowserFlow(
   const executedSteps: string[] = [];
   const traceCheckpoints: string[] = [];
   const assertions: FlowAssertion[] = [];
-  let failed: FlowAssertion | undefined;
+  let failureMessage: string | undefined;
   let lastCheckpointId: string | null = null;
   let lastReportPath: string | null = null;
   let redactedValues = 0;
@@ -1871,14 +1868,20 @@ async function runBrowserFlow(
           await openPage(runtime, { sessionId: input.sessionId, url: step.url }, eventKinds.size > 0);
           break;
         case 'page.act':
-          await actOnPage(runtime, {
-            sessionId: input.sessionId,
-            action: step.action,
-            ...(step.query ? { query: step.query } : {}),
-            ...(step.selector ? { selector: step.selector } : {}),
-            ...(step.value !== undefined ? { value: step.value } : {}),
-            ...(step.key !== undefined ? { key: step.key } : {}),
-          });
+          try {
+            await actOnPage(runtime, {
+              sessionId: input.sessionId,
+              action: step.action,
+              ...(step.query ? { query: step.query } : {}),
+              ...(step.selector ? { selector: step.selector } : {}),
+              ...(step.value !== undefined ? { value: step.value } : {}),
+              ...(step.key !== undefined ? { key: step.key } : {}),
+            });
+          } catch (error) {
+            signal.throwIfAborted();
+            if (!step.selector || isProbefnError(error)) throw error;
+            throw createProbefnError({ code: 'E_ASSERTION_FAILED', message: `Step ${stepIndex + 1} (${step.command}) failed: could not perform the action with its selector.`, cause: error });
+          }
           break;
         case 'checkpoint.create': {
           const checkpoint = expectSuccess(await createCheckpointFromSession(runtime, {
@@ -1895,7 +1898,7 @@ async function runBrowserFlow(
           // Export after trace finalization.
           break;
         default: {
-          const assertion = await evaluateFlowCheck(step, stepIndex, {
+          const { diagnostic, ...assertion } = await evaluateFlowCheck(step, stepIndex, {
             page, signal, repoRoot, sinks, flowStart, flushEvents: flushCheckedEvents,
             ...(previousStepStart ? { previousStepStart } : {}),
           });
@@ -1907,17 +1910,17 @@ async function runBrowserFlow(
               .data as { checkpointId: string };
             lastCheckpointId = checkpoint.checkpointId;
             assertion.evidence.checkpointId = lastCheckpointId;
-            failed = assertion;
+            failureMessage = formatFailedFlowAssertion(assertion, diagnostic);
           }
           await scope.sessionManager.recordFlowAssertion(initial, assertion);
           assertions.push(assertion);
           break;
         }
       }
-      if (failed) break;
+      if (failureMessage) break;
       previousStepStart = thisStepStart;
     }
-    if (assertions.length && !failed) {
+    if (assertions.length && !failureMessage) {
       await scope.sessionManager.markRunning(input.sessionId, { artifacts: sinkPaths });
     }
   }, async () => {
@@ -1948,9 +1951,9 @@ async function runBrowserFlow(
     flowStart = await captureFlowEventPositions(repoRoot, sinks, signal);
   } : undefined);
 
-  if (failed) return createErrorEnvelope({
+  if (failureMessage) return createErrorEnvelope({
     code: 'E_ASSERTION_FAILED',
-    message: formatFailedFlowAssertion(failed),
+    message: failureMessage,
     retryable: false,
     details: { checkpointId: lastCheckpointId, reportPath: lastReportPath, assertions },
   });

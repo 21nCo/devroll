@@ -37,23 +37,23 @@ it('uses a flushed flow window across rollover and bounds event references', asy
   }
 });
 
+const partialCapture = { ts, source: 'browser', type: 'network-capture-partial', reason: 'chromium-child-target' };
 it.each([
-  { rows: [{ ...network, outcomeUnavailable: true }], actual: 0 },
-  { rows: [{ ...network, status: 201, failureText: 'Test interruption', interrupted: true }], actual: 0 },
-  { rows: [
-    { ...network, status: 201 },
-    { ts, source: 'browser', type: 'network-capture-partial', reason: 'chromium-child-target' },
-  ], actual: 1 },
-])('fails closed with missing or partial network evidence', async ({ rows, actual }) => {
+  { rows: [{ ...network, outcomeUnavailable: true }], min: 1, actual: 0, passed: false },
+  { rows: [{ ...network, status: 201, failureText: 'Test interruption', interrupted: true }], min: 1, actual: 0, passed: false },
+  { rows: [{ ...network, status: 201 }, partialCapture], min: 1, actual: 1, passed: true },
+  { rows: [{ ...network, status: 201 }, partialCapture], min: 2, actual: 1, passed: false },
+])('checks the confirmed network minimum $min against $actual matches', async ({ rows, min, actual, passed }) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'devroll-flow-partial-'));
   try {
     const repoRoot = await realpath(root);
     const sinks = { network: 'network.ndjson' };
-    const result = await evaluateFlowCheck({ command: 'expect.network', urlContains: '/api/orders', status: '2xx' }, 0, {
+    const result = await evaluateFlowCheck({ command: 'expect.network', urlContains: '/api/orders', status: '2xx', min }, 0, {
       repoRoot, page: {} as Page, signal: new AbortController().signal, sinks, flowStart: {},
       flushEvents: () => writeFile(path.join(repoRoot, sinks.network), rows.map(row => JSON.stringify(row) + '\n').join('')),
     });
-    expect(result).toMatchObject({ actual, passed: false });
+    expect(result).toMatchObject({ actual, passed });
+    if (!passed) expect(formatFailedFlowAssertion(result, result.diagnostic)).toContain(`got ${actual} (capture was partial).`);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -61,14 +61,29 @@ it.each([
 
 it('compares the full value and bounds only the redacted stored text', async () => {
   const selector = 'h1';
-  const actual = 'x'.repeat(195) + ' Bearer ' + ['test', 'token'].join('-') + ' suffix';
+  const credential = ['ghp', 'TestCredentialForRedaction'].join('_');
+  const actual = `Bearer ${credential} ${'x'.repeat(210)} suffix`;
   const step = parseBrowserFlow({ version: 1, steps: [{ command: 'expect.text', selector, contains: 'suffix' }] }).steps[0] as FlowExpectStep;
   const result = await evaluateFlowCheck(step, 0, {
     page: { locator: () => ({ first: () => ({ evaluateAll: async () => actual }) }) } as unknown as Page,
     signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
   });
   expect(result.passed).toBe(true);
-  expect(result.actual).toBe(actual.slice(0, 195) + ' Bear');
+  expect(result.actual).toContain('Bearer [REDACTED]');
+  expect(result.actual).not.toContain(credential);
+  expect(result.actual).toHaveLength(200);
+});
+
+it('preserves cancellation when an in-flight selector observation rejects', async () => {
+  const controller = new AbortController();
+  const canceled = new Error('Test flow canceled.');
+  await expect(evaluateFlowCheck({ command: 'expect.count', selector: 'input{', equals: 1 }, 0, {
+    page: { locator: () => ({ count: async () => {
+      controller.abort(canceled);
+      throw new Error('Test browser retired the selector.');
+    } }) } as unknown as Page,
+    signal: controller.signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+  })).rejects.toBe(canceled);
 });
 
 it.each([

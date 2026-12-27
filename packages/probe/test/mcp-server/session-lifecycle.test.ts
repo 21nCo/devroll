@@ -4,7 +4,7 @@ import type { EventEmitter } from 'node:events';
 import path from 'node:path';
 import os from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
-import { validateConfig } from '../../src/contracts/index.js';
+import { createProbefnError, validateConfig } from '../../src/contracts/index.js';
 import { SessionManager } from '../../src/core/index.js';
 import { ArtifactStore } from '../../src/storage/index.js';
 import { DevServerManager } from '../../src/dev-server/index.js';
@@ -67,13 +67,41 @@ it('loads the configured session once per MCP request through the runtime', asyn
 });
 
 it('keeps session ownership valid for a spawned dev server that keeps writing output', async () => {
-  const { runtime } = await spawnFixture();
+  const { root, runtime } = await spawnFixture();
   const started = await startSessionFromConfig(runtime, { configPath: 'config.mjs', sessionId: 'live', runId: 'live' });
   expect(started.ok).toBe(true);
+  const { session } = await runtime.resolveSessionContext('live');
+  expect(await readFile(path.join(root, session.artifacts.devServerStderrSinkPath!), 'utf8')).toBe('');
   // Let the server write output after startup returned.
   await new Promise(resolve => setTimeout(resolve, 200));
   const stopped = await stopSession(runtime, 'live');
   expect(stopped).toMatchObject({ ok: true, data: { status: 'completed' } });
+});
+
+it('reports an invalid session record on disconnect and keeps ownership until its server stops', async () => {
+  const { root, runtime } = await spawnFixture();
+  const transport = { closed: false };
+  cleanups.push(() => runtime.closeTransport(transport));
+  const sessionId = 'invalid-record';
+  const input = { configPath: 'config.mjs', sessionId, runId: sessionId };
+  const started = await runtime.withTransport(transport, () => startSessionFromConfig(runtime, input));
+  expect(started.ok).toBe(true);
+  const { session } = await runtime.resolveSessionContext(sessionId);
+  const invalid = createProbefnError({ code: 'E_CONFIG_INVALID', message: 'Invalid session artifact.' });
+  vi.spyOn(runtime, 'resolveSessionContext').mockRejectedValue(invalid);
+  vi.spyOn(DevServerManager.prototype, 'stopSession').mockRejectedValueOnce(new Error('Test stop was not confirmed.'));
+
+  await expect(runtime.closeTransport(transport)).rejects.toMatchObject({
+    code: invalid.code, message: expect.stringContaining(invalid.message), cause: invalid,
+  });
+  expect(await reachable(session.resolvedUrl!)).toBe(true);
+  const store = new ArtifactStore({ repoRoot: root });
+  const artifact = `.artifacts/runs/${sessionId}/released.txt`;
+  await expect(store.writeArtifact(artifact, 'test')).rejects.toMatchObject({ code: 'E_SESSION_ALREADY_RUNNING' });
+
+  await expect(runtime.closeTransport(transport)).rejects.toBe(invalid);
+  expect(await reachable(session.resolvedUrl!)).toBe(false);
+  await expect(store.writeArtifact(artifact, 'test')).resolves.toBe(artifact);
 });
 
 it('stops the dev server when session state cannot be recorded after it started', async () => {
