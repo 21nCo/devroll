@@ -7,13 +7,15 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const bin = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
 const forbidden = /\/groups\/(?:probe|review)\.js|\/cli\/dist\/mcp\.js|\/packages\/(?:probe|review|tools)\/dist\/|\/(?:@mcpfn|@modelcontextprotocol)\/|\/(?:playwright(?:-core)?|ajv)(?:[@/])/i;
+// Node 22 reports its built-in SQLite, which Probe uses, as experimental on stderr.
+const quietSqlite = "--disable-warning=ExperimentalWarning";
 let cwd: string;
 
 beforeEach(async () => { cwd = await mkdtemp(path.join(tmpdir(), "devroll-loading-")); });
 afterEach(async () => { await rm(cwd, { recursive: true, force: true }); });
 
 function cli(args: string[], options: { trace?: boolean; nodeArgs?: string[] } = {}) {
-  return spawnSync(process.execPath, [...(options.nodeArgs ?? []), bin, ...args], {
+  return spawnSync(process.execPath, [quietSqlite, ...(options.nodeArgs ?? []), bin, ...args], {
     cwd,
     env: { ...process.env, NODE_DEBUG: options.trace ? "esm,module" : "", NODE_OPTIONS: undefined,
       DEVROLL_LAUNCHER_VERSION: undefined, DEVROLL_LAUNCHER_CWD: undefined },

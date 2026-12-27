@@ -4,7 +4,7 @@ Devroll starts local development environments, runs browser flows with checks, a
 
 ## Install
 
-Requires Node.js 22.13.0 or newer.
+Requires Node.js 22.13.0 or newer. On Node 22, Probe commands print an "SQLite is an experimental feature" notice on stderr, because they store sessions in Node's built-in SQLite.
 
 ```sh
 npm install --global devroll

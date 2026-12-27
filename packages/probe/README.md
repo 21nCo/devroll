@@ -4,7 +4,7 @@ Devroll Probe, formerly ProbeFn, runs browser flows and collects local evidence.
 
 ## Start a session and run a flow
 
-Use Node.js 22.13.0 or newer and install `devroll`.
+Use Node.js 22.13.0 or newer and install `devroll`. On Node 22, Probe commands print an "SQLite is an experimental feature" notice on stderr, because they store sessions in Node's built-in SQLite.
 
 ```sh
 devroll probe browsers install

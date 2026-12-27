@@ -10,13 +10,15 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 const bin = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
 const review = fileURLToPath(new URL("../../review/", import.meta.url));
 const forbidden = /(?:packages\/(?:probe|review|tools)\/dist\/|@modelcontextprotocol|@mcpfn|playwright|\/ajv\/)/i;
+// Node 22 reports its built-in SQLite, which Probe uses, as experimental on stderr.
+const quietSqlite = "--disable-warning=ExperimentalWarning";
 let cwd: string;
 
 beforeEach(async () => { cwd = await mkdtemp(path.join(tmpdir(), "devroll-skeleton-")); });
 afterEach(async () => { await rm(cwd, { recursive: true, force: true }); });
 
 function cli(args: string[], env?: NodeJS.ProcessEnv) {
-  return spawnSync(process.execPath, [bin, ...args], {
+  return spawnSync(process.execPath, [quietSqlite, bin, ...args], {
     cwd,
     encoding: "utf8",
     timeout: 8_000,
