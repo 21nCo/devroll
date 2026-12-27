@@ -146,9 +146,10 @@ export const BAR_CSS = String.raw`
  * Only the toolbar and the panel take pointer events, so the dock covers no more of the page than they do.
  */
 .dock {
+  --ib-dock-bottom: var(--ib-bottom);
   position: fixed;
   inset: auto;
-  bottom: var(--ib-bottom);
+  bottom: var(--ib-dock-bottom);
   /* Set by the bar (see #layout): the logo sits at the stored position and the expanded toolbar grows away from it. */
   left: var(--ib-left, calc(50% - 19px));
   z-index: 2147483647;
@@ -158,7 +159,7 @@ export const BAR_CSS = String.raw`
   width: max-content;
   max-width: calc(100% - 2 * var(--ib-margin));
   height: auto;
-  max-height: calc(100% - var(--ib-margin) - var(--ib-bottom));
+  max-height: calc(100% - var(--ib-dock-top, var(--ib-margin)) - var(--ib-dock-bottom));
   margin: 0;
   padding: 0;
   border: 0;
@@ -187,7 +188,7 @@ export const BAR_CSS = String.raw`
 }
 /* Collapsed: only the logo. Expanded (or while a panel, the composer or comment mode needs it): everything. Hovering
    never expands it; clicking the logo does. */
-.dock:not([data-awake]) .toolbar > :not(.logo, .update-chip) { display: none; }
+.dock:not([data-awake]) .toolbar > :not(.logo, .update-chip, .update-notice) { display: none; }
 
 /* The Iterbar logo: the collapsed toolbar, the expanded toolbar's first control, and the handle that moves it. */
 .logo {
@@ -232,6 +233,40 @@ export const BAR_CSS = String.raw`
 
 /* A held reload, at the toolbar's far end; collapsed, next to the logo. */
 .update-chip { display: inline-flex; align-items: center; gap: 5px; height: 30px; margin: 0 2px; padding: 0 12px 0 9px; border-radius: 999px; font-weight: 500; white-space: nowrap; }
+
+/* An agent's "Update coming" notice, in the same place. A long note wraps instead of being cut off; the controls then
+   stay in line along the bottom (the cross axis starts there, see .toolbar), so the logo does not move. */
+.dock:has(.update-notice) {
+  /* On short previews, give up margin before clipping a line of the notice or taking room from an open panel. */
+  --ib-notice-line: 1.4em;
+  --ib-notice-remaining: calc(100vh - var(--ib-other-toolbar-height, 0px));
+  --ib-dock-top: clamp(0px, calc(var(--ib-notice-remaining) - var(--ib-notice-line)), var(--ib-margin));
+  --ib-notice-panel-space: clamp(0px, calc(var(--ib-notice-remaining) - var(--ib-margin) - var(--ib-bottom)), var(--ib-notice-panel-reserve, 0px));
+  --ib-notice-room: calc(var(--ib-notice-remaining) - var(--ib-dock-top) - var(--ib-notice-panel-space));
+  --ib-dock-bottom: clamp(0px, calc(var(--ib-notice-room) - var(--ib-notice-line)), var(--ib-bottom));
+  --ib-notice-height: max(0px, calc(var(--ib-notice-room) - var(--ib-dock-bottom)));
+}
+.update-notice {
+  min-width: 0;
+  max-width: 440px;
+  min-height: min(30px, var(--ib-notice-height));
+  max-height: var(--ib-notice-height);
+  margin: 0 2px;
+  padding-inline: 12px;
+  padding-block: clamp(0px, calc((var(--ib-notice-height) - var(--ib-notice-line)) / 2), 5px);
+  border-radius: 15px;
+  background: var(--ib-accent-soft);
+  color: var(--ib-fg);
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+}
+.toolbar:has(> .update-notice) { align-items: flex-start; }
+.toolbar:has(> .update-notice) > .divider { margin-block: 6px; }
+/* Expanded, the notice is a row of its own above the controls, as wide as they are. It asks for no width itself (a
+   percentage counts as nothing towards the toolbar's own width, and the negative margin takes back the padding, the
+   other margin and the gap), so with a notice the toolbar is as wide, and keeps its labels, as without one. */
+.dock[data-awake] .update-notice { order: 1; width: 0; min-width: calc(100% - 4px); max-width: none; margin-inline: 2px -28px; }
+.dock[data-awake][data-align="end"] .update-notice { margin-inline: -28px 2px; }
 
 /* Between the icon-only tools and the labelled ones. */
 .divider { flex: none; width: 1px; height: 18px; margin: 0 4px; background: var(--ib-border); }
@@ -355,14 +390,14 @@ button:disabled { cursor: default; opacity: 0.55; }
    up with the toolbar and keeps it in view (see #layout). */
 .panel {
   --ib-panel-width: min(400px, calc(100vw - 2 * var(--ib-margin)));
-  --ib-panel-max: calc(100vh - var(--ib-bottom) - var(--ib-toolbar-height, 40px) - 8px - var(--ib-margin));
+  --ib-panel-max: calc(100vh - var(--ib-dock-bottom) - var(--ib-toolbar-height, 40px) - 8px - var(--ib-margin));
   position: absolute;
   bottom: calc(100% + 8px);
   left: 0;
   display: flex;
   flex-direction: column;
   width: var(--ib-panel-width);
-  max-height: min(70vh, 560px, calc(100vh - var(--ib-bottom) - var(--ib-toolbar-height, 40px) - 8px - var(--ib-margin)));
+  max-height: min(70vh, 560px, var(--ib-panel-max));
   border-radius: 12px;
   overflow: hidden;
 }
@@ -382,6 +417,9 @@ button:disabled { cursor: default; opacity: 0.55; }
 .panel[data-mode="sheet"] .panel-body { flex: 1; min-height: 0; }
 /* The inbox keeps its filters and selection row in place; only its list scrolls. */
 .panel[data-panel="inbox"] .panel-body { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0; }
+/* With a notice in a preview too short for all of it, the whole body scrolls, so the threads stay within reach. */
+.dock:has(.update-notice) .panel[data-panel="inbox"] .panel-body { overflow-y: auto; }
+.dock:has(.update-notice) .threads-scroller { min-height: 64px; }
 /* Variants: a popover above the toolbar with one height whatever it lists; the list scrolls inside it. */
 .panel[data-mode="popover"] { height: min(420px, 62vh, var(--ib-panel-max)); max-height: none; }
 .panel[data-mode="popover"] .panel-body { flex: 1; min-height: 0; }

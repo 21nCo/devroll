@@ -30,7 +30,10 @@
   // The action the owner was asked about. Another change of the action while the prompt is open asks again.
   let confirmed = $state<string | null>(null);
   const confirmingSave = $derived(confirmed !== null && confirmed === movedUnder?.actionId);
-  const commentMissing = $derived(!!decision && required.includes(decision.actionId) && !comment.trim());
+  const commentMissing = $derived(!locked && !!decision && required.includes(decision.actionId) && !comment.trim());
+
+  // Hidden rather than cleared while locked: a failed Submit unlocks the bar, and the comment is still missing.
+  const refusal = $derived(locked ? null : refused);
 
   // Another bar for this item may update the shared draft or save its comment.
   $effect(() => {
@@ -121,8 +124,10 @@
         onclick={() => choose(action.id)}
       >
         <Icon name={icon[action.kind]} size={14} />
-        {action.label}
-        {#if action.id === item.recommended}<span class="recmark" title="Recommended by the agent"><Icon name="star" size={11} /> Recommended</span>{/if}
+        <span class="label">
+          {action.label}
+          {#if action.id === item.recommended}<span class="recmark" title="Recommended by the agent"><Icon name="star" size={11} /> Recommended</span>{/if}
+        </span>
       </button>
     {/each}
     {#if decision && !locked}
@@ -138,10 +143,10 @@
       <textarea
         bind:this={textarea}
         rows={comment ? 2 : 1}
-        {placeholder}
+        placeholder={locked ? undefined : placeholder}
         value={comment}
         disabled={locked}
-        aria-invalid={refused !== null || commentMissing}
+        aria-invalid={refusal !== null || commentMissing}
         oninput={(event) => ondraft(event.currentTarget.value)}
       ></textarea>
     </label>
@@ -155,8 +160,8 @@
   {#if confirmingSave && movedUnder}
     <p class="warn xs" role="alert"><Icon name="warning" size={12} /> This comment was started while the decision was {draftAction ? actionLabel(item, draftAction) : "not made"}. It is now {actionLabel(item, movedUnder.actionId)}. Save it with {actionLabel(item, movedUnder.actionId)}?</p>
   {/if}
-  {#if refused !== null}
-    <p class="warn xs" role="alert"><Icon name="warning" size={12} /> Add a comment to choose {actionLabel(item, refused)}, so the agent knows what to change.</p>
+  {#if refusal !== null}
+    <p class="warn xs" role="alert"><Icon name="warning" size={12} /> Add a comment to choose {actionLabel(item, refusal)}, so the agent knows what to change.</p>
   {:else if commentMissing}
     <p class="warn xs" role="alert"><Icon name="warning" size={12} /> {decision ? actionLabel(item, decision.actionId) : ""} needs a comment.</p>
   {/if}
@@ -167,9 +172,9 @@
   .decide { display: grid; gap: 7px; }
   .buttons { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .act {
-    position: relative; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px;
+    position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: var(--uifn-control-size-sm, 32px); max-width: 100%; padding: var(--uifn-space-1, 4px) var(--uifn-space-3, 12px);
     border-radius: 7px; border: 1px solid var(--dp-border-strong); background: var(--dp-card); color: var(--dp-strong);
-    font-size: var(--dp-text-sm); font-weight: 500; cursor: pointer; box-shadow: var(--dp-shadow-sm);
+    font-size: var(--dp-text-sm); font-weight: 500; text-align: left; cursor: pointer; box-shadow: var(--dp-shadow-sm);
   }
   .act:hover:not(:disabled) { border-color: var(--k); background: var(--k-soft); }
   .act.rec { border-color: var(--k); }
@@ -178,7 +183,9 @@
   .act[aria-disabled="true"] { cursor: progress; }
   .act:disabled { cursor: default; opacity: .75; }
   .act:disabled.chosen { opacity: 1; }
-  .recmark { display: inline-flex; align-items: center; gap: 3px; margin-left: 2px; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; background: var(--k-soft); color: var(--k-text); }
+  /* The marker moves below a label that leaves it no room. */
+  .label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px var(--uifn-space-2, 8px); min-width: 0; overflow-wrap: anywhere; }
+  .recmark { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; background: var(--k-soft); color: var(--k-text); }
   .chosen .recmark { background: var(--k-wash); color: var(--dp-on-fill); }
   .clear { margin-left: auto; }
   .outcome { color: var(--dp-fg); }
