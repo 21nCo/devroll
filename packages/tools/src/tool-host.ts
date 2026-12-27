@@ -1,4 +1,5 @@
-import { createMcpFnServer, McpFnRegistry, type McpFnToolDefinition } from "@mcpfn/core";
+import process from "node:process";
+import { createMcpFnServer, McpFnRegistry, type McpFnRequestExtra, type McpFnToolDefinition } from "@mcpfn/core";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
 export interface ToolSet<TContext> {
@@ -19,15 +20,54 @@ export interface ToolHostOptions<TContext> {
 
 export interface ToolHost<TContext> {
   readonly registry: McpFnRegistry<TContext>;
-  serveStdio(): Promise<{
+  /** Closes owned resources after active calls finish and before the protocol closes. */
+  serveStdio(closeResources?: () => Promise<void>): Promise<{
     close(): Promise<void>;
     readonly closed: Promise<void>;
   }>;
   webHandler(): Promise<(request: Request) => Promise<Response>>;
 }
 
+class StdioCalls {
+  readonly #controller = new AbortController();
+  readonly #pending = new Set<Promise<unknown>>();
+
+  run<T>(requestSignal: AbortSignal, execute: (signal: AbortSignal) => T | Promise<T>): Promise<T> {
+    const signal = AbortSignal.any([requestSignal, this.#controller.signal]);
+    const pending = Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return execute(signal);
+    });
+    this.#pending.add(pending);
+    const forget = () => { this.#pending.delete(pending); };
+    void pending.then(forget, forget);
+    return pending;
+  }
+
+  abort(): void {
+    this.#controller.abort(new Error("MCP connection is closing."));
+  }
+
+  async drain(): Promise<void> {
+    await Promise.allSettled(this.#pending);
+  }
+}
+
+class HostRegistry<TContext> extends McpFnRegistry<TContext> {
+  readonly stdioRequests = new WeakMap<McpFnRequestExtra, StdioCalls>();
+
+  override callTool(...request: Parameters<McpFnRegistry<TContext>["callTool"]>) {
+    const [name, args, context, extra, observer] = request;
+    const calls = this.stdioRequests.get(extra);
+    if (!calls) return super.callTool(...request);
+
+    // Keep the SDK's request cancellation and extend it to the stdio lifetime.
+    return calls.run(extra.signal, (signal) => super.callTool(name, args, context, { ...extra, signal }, observer));
+  }
+}
+
 export function createToolHost<TContext>(options: ToolHostOptions<TContext>): ToolHost<TContext> {
-  const registry = new McpFnRegistry<TContext>();
+  const registry = new HostRegistry<TContext>();
   const owners = new Map<string, string>();
   for (const set of options.toolSets) {
     for (const tool of set.tools) {
@@ -40,19 +80,19 @@ export function createToolHost<TContext>(options: ToolHostOptions<TContext>): To
   const onError = options.onError ?? ((error: unknown) => {
     process.stderr.write(`${options.info.name}: ${error instanceof Error ? error.message : String(error)}\n`);
   });
-  const server = () => createMcpFnServer({
+  const server = (context: (extra: McpFnRequestExtra) => TContext | Promise<TContext>) => createMcpFnServer({
     info: options.info,
     registry,
-    context: () => options.context(),
+    context,
     onError: ({ error }) => onError(error),
   });
 
   return {
     registry,
-    async serveStdio() {
-      const instance = server();
+    async serveStdio(closeResources) {
       const input = process.stdin;
       const transport = new StdioServerTransport(input, process.stdout);
+      const calls = new StdioCalls();
       let resolveClosed!: () => void;
       let rejectClosed!: (reason: unknown) => void;
       const closed = new Promise<void>((resolve, reject) => {
@@ -61,61 +101,86 @@ export function createToolHost<TContext>(options: ToolHostOptions<TContext>): To
       });
       // Startup can fail before a caller receives the promise.
       void closed.catch(() => {});
-      let shutdown: Promise<void> | undefined;
-      const close = (cause?: Error): Promise<void> => {
-        shutdown ??= Promise.resolve().then(async () => {
-          try {
-            await connected;
-          } catch {
-            // Close even if connecting only partially succeeded.
-          }
-          try {
-            await instance.close();
-            if (cause) throw cause;
-          } finally {
-            input.off("end", onEnd);
-            input.off("close", onEnd);
-            input.off("error", onInputError);
-          }
-        });
-        return shutdown;
-      };
-      const settle = (cause?: Error) => {
-        void close(cause).then(resolveClosed, rejectClosed);
-      };
-      const onEnd = () => settle();
-      const onInputError = (error: Error) => settle(error);
+      let closing = false;
+      let closingProtocol = false;
+      let transportClosed: Promise<void> | undefined;
+      let inputError: Error | undefined;
+      let instance: ReturnType<typeof server> | undefined;
 
-      input.once("end", onEnd);
-      input.once("close", onEnd);
-      input.once("error", onInputError);
-      const connected = instance.connect(transport);
+      async function finish() {
+        const failures: unknown[] = [];
+        try {
+          await connected;
+        } catch (error) {
+          failures.push(error);
+        }
+        await calls.drain();
+        try {
+          await closeResources?.();
+        } catch (error) {
+          failures.push(error);
+        }
+        try {
+          closingProtocol = true;
+          await instance?.close();
+        } catch (error) {
+          failures.push(error);
+        } finally {
+          input.off("end", onDisconnect);
+          input.off("close", onDisconnect);
+          input.off("error", onInputError);
+        }
+        if (inputError) failures.unshift(inputError);
+        if (failures.length === 1) throw failures[0];
+        if (failures.length > 1) throw new AggregateError(failures, "MCP shutdown failed.");
+      }
+
+      function close(): Promise<void> {
+        if (!closing) {
+          closing = true;
+          transport.onmessage = undefined;
+          calls.abort();
+          void finish().then(resolveClosed, rejectClosed);
+        }
+        return closed;
+      }
+      const onDisconnect = () => { void close(); };
+      const onInputError = (error: Error) => {
+        inputError ??= error;
+        onDisconnect();
+      };
+
+      // The protocol chains onclose during connect. A transport-initiated close
+      // must also drain owned work before removing the protocol's listeners.
+      transport.onclose = onDisconnect;
+      const closeTransport = transport.close.bind(transport);
+      transport.close = () => closingProtocol ? (transportClosed ??= closeTransport()) : close();
+      const send = transport.send.bind(transport);
+      transport.send = (message) => closing ? Promise.resolve() : send(message);
+
+      const connected = Promise.resolve().then(async () => {
+        if (closing) return;
+        instance = server((extra) => {
+          registry.stdioRequests.set(extra, calls);
+          return calls.run(extra.signal, () => options.context());
+        });
+        await instance.connect(transport);
+      });
+      input.once("end", onDisconnect);
+      input.once("close", onDisconnect);
+      input.on("error", onInputError);
+      if (input.errored) onInputError(input.errored);
+      else if (input.readableEnded || input.destroyed) onDisconnect();
+
       try {
         await connected;
-      } catch (error) {
-        await close().catch(onError);
-        throw error;
+      } catch {
+        await close(); // Reject with the startup error and any cleanup failure.
       }
-      const protocolClose = transport.onclose;
-      transport.onclose = () => {
-        try {
-          protocolClose?.();
-        } finally {
-          settle();
-        }
-      };
-      if (input.readableEnded || input.destroyed) settle();
-
-      return {
-        async close() {
-          settle();
-          await closed;
-        },
-        closed,
-      };
+      return { close, closed };
     },
     async webHandler() {
-      const handle = await server().createWebStandardHandler();
+      const handle = await server(() => options.context()).createWebStandardHandler();
       return (request) => handle(request);
     },
   };
