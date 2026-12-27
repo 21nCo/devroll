@@ -41,7 +41,7 @@ async function fixture(script: string, bin: string, body: string): Promise<{ cwd
 async function run(cwd: string, stateDir: string, ...args: string[]) {
   let output = "";
   const code = await runCli([...args, "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { output += text; }, stderr: () => undefined });
-  return { code, value: JSON.parse(output) as Record<string, any> };
+  return { code, value: JSON.parse(output) as { state?: string; allocations?: Array<{ port: number }>; url?: string; error?: unknown } };
 }
 
 describe("devfn init manifests run a real dev server", () => {
@@ -54,11 +54,11 @@ describe("devfn init manifests run a real dev server", () => {
         const up = await run(cwd, stateDir, "up");
         expect(up.code, JSON.stringify(up.value)).toBe(0);
         expect(up.value.state).toBe("ready");
-        const leased = up.value.allocations[0].port as number;
+        const leased = up.value.allocations![0].port;
         if (name === "vite") expect(leased).not.toBe(5173);
         const url = await run(cwd, stateDir, "url", "app");
         expect(url.value.url).toBe(`http://127.0.0.1:${leased}`);
-        expect(await (await fetch(url.value.url)).text()).toBe("ok");
+        expect(await (await fetch(url.value.url!)).text()).toBe("ok");
       } finally { await run(cwd, stateDir, "down"); }
     }, 60_000);
   }

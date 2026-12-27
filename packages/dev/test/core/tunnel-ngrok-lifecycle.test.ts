@@ -183,7 +183,9 @@ it("keeps a worktree ready once recovery promotes a launch an interrupted transi
   const binding = (await readTunnelBindings(stateDir)).find((item) => item.name === "eph")!;
   // The journal as a recovery interrupted after recording its launched connector, before reading its URLs and committing, leaves it.
   const state = await readTunnelState(stateDir, "eph");
-  const { urls: _urls, readBack: _readBack, ...launched } = state.connector!;
+  const launched = { ...state.connector! };
+  delete launched.urls;
+  delete launched.readBack;
   await writeFile(tunnelPaths(stateDir, "eph").state, JSON.stringify({ ...state, connector: undefined, retired: [launched] }), { mode: 0o600 });
   expect(await orchestrator.status({ config, root })).toMatchObject({ state: "degraded" });
   await recoverTunnel({ ...overrides, stateDir, binding, ownerMayRun: async (ownerId: string) => await Promise.resolve(ownerId === started.instanceId) });

@@ -1,7 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { closeSync } from "node:fs";
-import { constants } from "node:fs";
-import { access, chmod, lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import http from "node:http";
 import path from "node:path";
@@ -661,7 +660,12 @@ export class CaddyProxyController implements SupervisorController {
 
   private async instanceRoutesLiveLocked(instanceId: string, expected: readonly ProxyRoute[]): Promise<boolean> {
     const comparable = (routes: readonly ProxyRoute[]) => canonicalJson([...routes]
-      .map(({ updatedAt: _updated, certificateDigest: _digest, ...route }) => route)
+      .map((entry) => {
+        const route: Omit<ProxyRoute, "updatedAt"> & { updatedAt?: string } = { ...entry };
+        delete route.updatedAt;
+        delete route.certificateDigest;
+        return route;
+      })
       .sort((a, b) => compareText(a.id, b.id)));
     try {
       const committed = await this.readState(this.statePath);
@@ -1184,7 +1188,11 @@ export class CaddyProxyController implements SupervisorController {
       const others = state.routes.filter((route) => route.instanceId !== selectedOwner);
       if (routes.length === 0 && others.length === state.routes.length) return [];
       const now = new Date().toISOString();
-      const fresh = routes.map(({ certificateDigest: _ignored, ...route }) => ({ ...route, updatedAt: now }));
+      const fresh = routes.map((entry) => {
+        const route = { ...entry, updatedAt: now };
+        delete route.certificateDigest;
+        return route;
+      });
       // A route of a service verified gone owns no ID or hostname, and a
       // selected one is not activated again.
       const { kept, selected } = await survivingRoutes(others, fresh, "A route ID is already owned by another instance.");

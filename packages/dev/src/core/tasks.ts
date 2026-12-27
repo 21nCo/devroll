@@ -629,4 +629,8 @@ async function runAttempt(context: RunTaskContext, spec: ReturnType<typeof taskN
   catch (error) { return { ...result, stopError: [result.stopError, error instanceof Error ? error.message : String(error)].filter(Boolean).join(" ") }; }
   return result;
 }
-const withoutName = <T extends { name: string }>({ name: _name, ...rest }: T): Omit<T, "name"> => rest;
+const withoutName = <T extends { name: string }>(value: T): Omit<T, "name"> => {
+  const rest: Omit<T, "name"> & { name?: string } = { ...value };
+  delete rest.name;
+  return rest;
+};

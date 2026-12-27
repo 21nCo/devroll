@@ -42,7 +42,7 @@ export interface EffectiveProxySettings {
 }
 
 export async function effectiveProxySettings(stateDir: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Promise<EffectiveProxySettings> {
-  let owner: ProxyOwner | null = null;
+  let owner: ProxyOwner | null;
   try { owner = parseProxyOwner(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")); }
   catch { owner = null; }
   const status = owner ? await proxyOwnerStatus(owner) : "dead";

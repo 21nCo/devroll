@@ -211,7 +211,7 @@ export async function executeRun(run: QualificationRun): Promise<QualificationOu
         await write(receipt);
       } catch (error) {
         await run.slot.withdraw(receipt.runId);
-        throw new Error(`The receipt ${run.slot.file} was withdrawn: it could not record every run error (${message(error)}).`);
+        throw new Error(`The receipt ${run.slot.file} was withdrawn: it could not record every run error (${message(error)}).`, { cause: error });
       }
     }
     const errors = runErrors();

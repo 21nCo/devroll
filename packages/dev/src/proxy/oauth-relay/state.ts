@@ -85,7 +85,7 @@ export function relayPaths(stateDir: string) {
 export const stateDigest = (state: string): string => createHash("sha256").update(state, "utf8").digest("hex");
 
 const iso = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value));
-const text = (value: unknown, max = 2048): value is string => typeof value === "string" && value.length > 0 && value.length <= max && !/[\0-\x1f\x7f]/.test(value);
+const text = (value: unknown, max = 2048): value is string => typeof value === "string" && value.length > 0 && value.length <= max && !new RegExp(String.raw`[\0-\x1f\x7f]`).test(value);
 
 /** Private relay directory; a symlink or non-directory fails closed. */
 export async function relayDirectory(stateDir: string): Promise<string> {

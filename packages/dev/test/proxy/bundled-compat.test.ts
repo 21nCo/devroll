@@ -58,7 +58,10 @@ describe("one shared proxy across DevFn versions", () => {
   it("uses the ports of the running proxy when this shell names none, and falls back when it names others", async () => {
     const fixture = await createProxyFixture();
     const upstream = await startUpstreamServer();
-    const { DEVFN_PROXY_ADMIN_PORT: _admin, DEVFN_PROXY_HTTP_PORT: _http, DEVFN_PROXY_HTTPS_PORT: _https, ...env } = process.env;
+    const env = { ...process.env };
+    delete env.DEVFN_PROXY_ADMIN_PORT;
+    delete env.DEVFN_PROXY_HTTP_PORT;
+    delete env.DEVFN_PROXY_HTTPS_PORT;
     const options = { name: "demo", port: upstream.port, stateDir: fixture.stateDir, plainNames: ready };
     const handle = await attach({ ...options, env });
     cleanups.push(() => handle.release());

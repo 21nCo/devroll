@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { validateDevFnConfig, type DevFnConfig } from "../../src/config/index.js";
+import { validateDevFnConfig, type ComposeServiceSpec, type DevFnConfig, type PortSpec, type ProcessSpec, type ProfileSpec, type ResourceSpec, type ResourceTargetSpec } from "../../src/config/index.js";
 import { FilePortRegistry } from "../../src/ports/index.js";
 import { describe, expect, it, vi } from "vitest";
 
@@ -15,8 +15,26 @@ import { sameServiceNames } from "./resource-fixtures.js";
 
 const PORTS = { api: 4101, reports: 4102, web: 4103, admin: 4104, pg: 4105, kafka: 4106, redis: 4107, objects: 4108 };
 
+type LocalTarget = Extract<ResourceTargetSpec, { node: string }>;
+type RemoteTarget = Extract<ResourceTargetSpec, { url: string }> & { password?: string };
+type FixtureTargets = Record<string, ResourceTargetSpec> & { local: LocalTarget; remote: RemoteTarget };
+
+interface TopologyFixture {
+  version: 1;
+  project: DevFnConfig["project"];
+  ports: Record<string, PortSpec>;
+  processes: Record<string, ProcessSpec>;
+  services: Record<string, ComposeServiceSpec>;
+  resources: Record<string, ResourceSpec> & {
+    api: ResourceSpec & { targets: FixtureTargets };
+    db: ResourceSpec & { targets: FixtureTargets };
+    cache: ResourceSpec & { targets: Record<string, ResourceTargetSpec> };
+  };
+  profiles: Record<string, ProfileSpec>;
+}
+
 /** An application-neutral topology: two clients, two backends and selectable data targets. */
-function topology(): Record<string, unknown> {
+function topology(): TopologyFixture {
   return {
     version: 1, project: { id: "topology" },
     ports: { api: {}, reports: {}, web: {}, admin: {}, pg: {}, kafka: {}, redis: {}, objects: {} },
@@ -64,7 +82,7 @@ function topology(): Record<string, unknown> {
   };
 }
 
-const config = (mutate: (value: any) => void = () => undefined): DevFnConfig => {
+const config = (mutate: (value: TopologyFixture) => void = () => undefined): DevFnConfig => {
   const value = topology();
   mutate(value);
   return validateDevFnConfig(value);
@@ -149,10 +167,10 @@ describe("resource validation before side effects", () => {
   it("rejects dependency cycles that resource consumption creates", () => {
     const cyclic = config((v) => {
       v.resources.callback = { kind: "service", defaultTarget: "local", targets: { local: { node: "web", port: "web", scheme: "http" } } };
-      v.processes["api-server"].resources.push("callback");
+      v.processes["api-server"].resources!.push("callback");
     });
     expect(() => createPlan(cyclic)).toThrow(expect.objectContaining({ code: "DEVFN_DEPENDENCY_CYCLE" }));
-    const self = config((v) => { v.processes["api-server"].resources.push("api"); });
+    const self = config((v) => { v.processes["api-server"].resources!.push("api"); });
     expect(() => createPlan(self, "remote-database")).toThrow(expect.objectContaining({ code: "DEVFN_DEPENDENCY_CYCLE" }));
   });
 
@@ -160,24 +178,24 @@ describe("resource validation before side effects", () => {
     const shared = config((v) => {
       v.resources.cache.namespace = { base: "app", sharing: "shared" };
       v.resources.sessions = { kind: "cache", defaultTarget: "local", namespace: { base: "app", sharing: "shared" }, targets: { local: { node: "redis", port: "redis" } } };
-      v.processes["api-server"].resources.push("sessions");
+      v.processes["api-server"].resources!.push("sessions");
     });
     expect(() => plan(shared)).toThrow(expect.objectContaining({ code: "DEVFN_RESOURCE_INVALID", message: expect.stringContaining("share namespace app:") }));
     const isolated = config((v) => {
       v.resources.sessions = { kind: "cache", defaultTarget: "local", targets: { local: { node: "redis", port: "redis" } } };
-      v.processes["api-server"].resources.push("sessions");
+      v.processes["api-server"].resources!.push("sessions");
     });
     const resources = plan(isolated);
     expect(value(resources, "sessions", "SESSIONS_PREFIX")?.value).not.toBe(value(resources, "cache", "CACHE_PREFIX")?.value);
     const browser = config((v) => {
       v.resources.session.namespace = { base: "app", sharing: "shared" };
       v.resources.preferences = { kind: "browser", namespace: { base: "app", sharing: "shared" }, cookies: ["sid"] };
-      v.processes.admin.resources.push("preferences");
+      v.processes.admin.resources!.push("preferences");
     });
     expect(() => plan(browser)).toThrow("share namespace app on the same browser target");
     const database = config((v) => {
       v.resources.ledger = { kind: "database", defaultTarget: "local", namespace: { base: "app" , sharing: "shared" }, targets: { local: { node: "postgres", port: "pg" } } };
-      v.processes["api-server"].resources.push("ledger");
+      v.processes["api-server"].resources!.push("ledger");
     });
     expect(() => plan(database)).toThrow("share namespace");
   });
@@ -187,7 +205,7 @@ describe("resource validation before side effects", () => {
       for (const [name, [url, base]] of [["left", left], ["right", right]] as const) {
         v.resources[name] = { kind: "object-store", defaultTarget: "remote", namespace: { base, sharing: "shared" }, targets: { remote: { url } } };
       }
-      v.processes["api-server"].resources.push("left", "right");
+      v.processes["api-server"].resources!.push("left", "right");
     });
     const store = "https://store.example.test";
     for (const [left, right] of [
@@ -212,7 +230,7 @@ describe("resource validation before side effects", () => {
       v.services.redis.ports = { redis: 6379, replica: 6379 };
       v.resources.cache.namespace = { base: "data" };
       v.resources.sessions = { kind: "cache", defaultTarget: "local", namespace: { base: "data" }, targets: { local: { node: "redis", port: "replica" } } };
-      v.processes["api-server"].resources.push("sessions");
+      v.processes["api-server"].resources!.push("sessions");
     });
     expect(() => plan(twoPortNames, undefined, { ports: { ...PORTS, replica: 4109 } })).toThrow(expect.objectContaining({ code: "DEVFN_RESOURCE_INVALID", message: expect.stringContaining("share namespace data:") }));
     // One container port is known before leases and effective networks.
@@ -220,7 +238,7 @@ describe("resource validation before side effects", () => {
     const leasedLoopback = config((v) => {
       v.resources.cache.namespace = { base: "data" };
       v.resources.sessions = { kind: "cache", defaultTarget: "dev", namespace: { base: "data" }, targets: { dev: { url: "redis://127.1:4107" } } };
-      v.processes["api-server"].resources.push("sessions");
+      v.processes["api-server"].resources!.push("sessions");
     });
     expect(() => plan(leasedLoopback)).toThrow("share namespace data:");
     // Preflight placeholders do not identify a listener; the locked pass sees the lease.
@@ -229,20 +247,20 @@ describe("resource validation before side effects", () => {
       v.resources.db.targets.remote.url = "postgres://db.example.test:5432";
       v.resources.ledger = { kind: "database", defaultTarget: "remote", namespace: { base: "db", level: "schema", database: "app" },
         targets: { remote: { url: "postgresql://DB.Example.Test.:5432", secrets: { password: "DB_PASSWORD" } } } };
-      v.processes["api-server"].resources.push("ledger");
+      v.processes["api-server"].resources!.push("ledger");
     });
     expect(() => plan(schemeAlias, "remote-database")).toThrow("share namespace");
     const distinctHosts = config((v) => {
       v.resources.ledger = { kind: "database", defaultTarget: "remote", namespace: { base: "db", level: "schema", database: "app" },
         targets: { remote: { url: "postgres://ledger.example.test:5432", secrets: { password: "DB_PASSWORD" } } } };
-      v.processes["api-server"].resources.push("ledger");
+      v.processes["api-server"].resources!.push("ledger");
     });
     expect(() => plan(distinctHosts, "remote-database")).not.toThrow();
   });
 
   it("identifies listeners by the endpoint each consumer context resolves", () => {
     // A second cache written as the URL a Compose consumer resolves for the local provider.
-    const aliased = (url: string, mutate: (v: any) => void = () => undefined) => config((v) => {
+    const aliased = (url: string, mutate: (v: TopologyFixture) => void = () => undefined) => config((v) => {
       v.services.worker = { adapter: "compose", service: "worker", resources: ["cache", "sessions"] };
       v.resources.cache.namespace = { base: "data" };
       v.resources.sessions = { kind: "cache", defaultTarget: "dev", namespace: { base: "data" }, targets: { dev: { url } } };
@@ -429,7 +447,7 @@ describe("resource validation before side effects", () => {
       v.ports.redis = { preferred: 6417, exact: true };
       v.resources.cache.namespace = { base: "data" };
       v.resources.sessions = { kind: "cache", defaultTarget: "dev", namespace: { base: "data" }, targets: { dev: { url: "redis://127.1:6417" } } };
-      v.processes["api-server"].resources.push("sessions");
+      v.processes["api-server"].resources!.push("sessions");
     });
     expect(() => plan(exact, undefined, { ports: PLACEHOLDERS, provisionalPorts: true })).toThrow(expect.objectContaining({ code: "DEVFN_RESOURCE_INVALID", message: expect.stringContaining("share namespace data:") }));
     const root = await mkdtemp(path.join(os.tmpdir(), "devfn-resource-exact-port-"));
@@ -485,8 +503,8 @@ describe("resource validation before side effects", () => {
 
   it("selects only declared resources and targets, never inherited object properties", () => {
     const value_ = config((v) => {
-      v.resources.constructor = { kind: "service", defaultTarget: "local", targets: { local: { node: "api-server", port: "api", scheme: "http" } } };
-      v.processes.web.resources.push("constructor");
+      Object.assign(v.resources, { constructor: { kind: "service", defaultTarget: "local", targets: { local: { node: "api-server", port: "api", scheme: "http" } } } });
+      v.processes.web.resources!.push("constructor");
       v.profiles.default.resources = { api: "local" };
     });
     expect(nodes(value_)).toEqual(["admin", "api-server", "broker", "postgres", "redis", "web"]);
@@ -531,7 +549,7 @@ describe("resource validation before side effects", () => {
       const collision = config((v) => {
         v.resources.sessions = { kind: "cache", defaultTarget: "local", namespace: { base: "cache", sharing: "shared" }, targets: { local: { node: "redis", port: "redis" } } };
         v.resources.cache.namespace = { sharing: "shared" };
-        v.processes["api-server"].resources.push("sessions");
+        v.processes["api-server"].resources!.push("sessions");
       });
       await expect(orchestrator.up({ config: collision, root, stateDir })).rejects.toMatchObject({ code: "DEVFN_RESOURCE_INVALID" });
       await expect(access(stateDir)).rejects.toMatchObject({ code: "ENOENT" });
@@ -568,7 +586,7 @@ describe("resource selection independence and redaction", () => {
     // A resource may be named present; its cookie name sits under a credential-like key.
     const browser = (cookie: string) => config((v) => {
       v.resources.present = { kind: "browser", cookies: [cookie] };
-      v.processes.web.resources.push("present");
+      v.processes.web.resources!.push("present");
     });
     const [lower, upper] = [plan(browser("sid")), plan(browser("SID"))];
     expect(value(lower, "present", "PRESENT_COOKIE_SID")?.value).not.toBe(value(upper, "present", "PRESENT_COOKIE_SID")?.value);
@@ -645,7 +663,7 @@ describe("resource namespaces", () => {
   it("isolates cache, object, database and browser prefixes by default", () => {
     const value_ = config((v) => {
       v.resources.objects = { kind: "object-store", defaultTarget: "remote", targets: { remote: { url: "https://objects.example.test" } } };
-      v.processes["api-server"].resources.push("objects");
+      v.processes["api-server"].resources!.push("objects");
     });
     const first = plan(value_);
     const second = plan(value_, undefined, { ownerId: "owner-b" });
@@ -660,7 +678,7 @@ describe("resource namespaces", () => {
 });
 
 describe("container and host endpoints", () => {
-  function containerConsumer(provider: "process" | "service", mutate: (value: any) => void = () => undefined) {
+  function containerConsumer(provider: "process" | "service", mutate: (value: TopologyFixture) => void = () => undefined) {
     return config((v) => {
       v.services.worker = { adapter: "compose", service: "worker", resources: ["cache"] };
       if (provider === "process") {
@@ -709,7 +727,7 @@ describe("container and host endpoints", () => {
   });
 
   it("rejects a Compose provider whose service name is a loopback name", () => {
-    const named = (service: string, mutate: (value: any) => void = () => undefined) => containerConsumer("service", (v) => { v.services.redis.service = service; mutate(v); });
+    const named = (service: string, mutate: (value: TopologyFixture) => void = () => undefined) => containerConsumer("service", (v) => { v.services.redis.service = service; mutate(v); });
     for (const service of ["localhost", "LOCALHOST.", "127.0.0.1", "127.1", "cache.localhost"]) {
       for (const platform of ["linux", "darwin"] as const) {
         expect(() => plan(named(service), undefined, { platform }), `${service} ${platform}`).toThrow(expect.objectContaining({ code: "DEVFN_RESOURCE_INVALID", message: expect.stringContaining(`provided by Compose service ${service}, a loopback name`) }));
@@ -746,7 +764,7 @@ describe("container and host endpoints", () => {
 
   it("reaches the host gateway only through Docker's host-gateway mapping", () => {
     // Inside a consumer its own extra_hosts and links resolve a name ahead of Docker DNS.
-    const mapped = (overrides: Array<{ name: string; address?: string }>, options: Partial<Parameters<typeof planResources>[0]> = {}, mutate?: (value: any) => void) =>
+    const mapped = (overrides: Array<{ name: string; address?: string }>, options: Partial<Parameters<typeof planResources>[0]> = {}, mutate?: (value: TopologyFixture) => void) =>
       plan(containerConsumer("process", mutate), undefined, { platform: "darwin", composeNames: { worker: { networks: {}, overrides } }, ...options });
     const elsewhere = expect.objectContaining({ code: "DEVFN_RESOURCE_INVALID", message: expect.stringContaining("map to an address other than host-gateway") });
     for (const platform of ["darwin", "win32"] as const) {
@@ -767,12 +785,12 @@ describe("container and host endpoints", () => {
       .resources.cache.services.worker.DEVFN_RESOURCE_CACHE_URL).toMatchObject({ value: "redis://host.docker.internal:4107", source: "host-gateway" });
     expect(() => mapped([{ name: "host.docker.internal", address: "172.17.0.1" }], { platform: "linux", containerHostGateway: "host.docker.internal" })).toThrow(elsewhere);
     // A remote URL naming the gateway follows the same rule as a rewritten loopback target.
-    const remote = (v: any) => { v.resources.cache.targets.dev = { url: "redis://host.docker.internal:6390" }; v.profiles.default.resources = { cache: "dev" }; };
+    const remote = (v: TopologyFixture) => { v.resources.cache.targets.dev = { url: "redis://host.docker.internal:6390" }; v.profiles.default.resources = { cache: "dev" }; };
     expect(() => mapped([{ name: "host.docker.internal", address: "127.0.0.1" }], {}, remote)).toThrow(elsewhere);
     expect(mapped([{ name: "host.docker.internal", address: "host-gateway" }], {}, remote).resources.cache.services.worker.DEVFN_RESOURCE_CACHE_URL)
       .toMatchObject({ value: "redis://host.docker.internal:6390", source: "manifest" });
     // A selected service answering the gateway name on a shared network competes with it, unless extra_hosts maps the gateway first.
-    const answering = (v: any) => { v.services.other = { adapter: "compose", service: "other" }; v.profiles.default.services.push("other"); };
+    const answering = (v: TopologyFixture) => { v.services.other = { adapter: "compose", service: "other" }; v.profiles.default.services!.push("other"); };
     const shadow = { composeNetworks: { other: ["shared"], worker: ["shared"] } };
     const aliased = (overrides: Array<{ name: string; address?: string }>, options = {}) => plan(containerConsumer("process", answering), undefined,
       { platform: "darwin", ...shadow, composeNames: { other: { networks: { shared: ["host.docker.internal"] }, overrides: [] }, worker: { networks: {}, overrides } }, ...options });
@@ -843,7 +861,7 @@ describe("endpoint resolver handoff", () => {
   };
 
   it("supplies selected values to templates, argv and environment without changing precedence", () => {
-    const value_ = config((v) => { v.processes.web.env.TOPIC = "{{env.DEVFN_RESOURCE_EVENTS_TOPIC_ORDERS}}"; });
+    const value_ = config((v) => { v.processes.web.env!.TOPIC = "{{env.DEVFN_RESOURCE_EVENTS_TOPIC_ORDERS}}"; });
     const resources = plan(value_);
     const resolved = resolve(value_, resources);
     expect(resolved.nodes.web.environment.API_URL).toBe("http://127.0.0.1:4101");
@@ -856,7 +874,7 @@ describe("endpoint resolver handoff", () => {
   });
 
   it("leaves missing endpoint references to the endpoint resolver", () => {
-    const missing = config((v) => { v.processes.web.env.OTHER = "{{env.DEVFN_RESOURCE_UNKNOWN_URL}}"; });
+    const missing = config((v) => { v.processes.web.env!.OTHER = "{{env.DEVFN_RESOURCE_UNKNOWN_URL}}"; });
     expect(() => resolve(missing, plan(missing))).toThrow(expect.objectContaining({ code: "DEVFN_RUNTIME_INVALID", message: expect.stringContaining("missing reference DEVFN_RESOURCE_UNKNOWN_URL") }));
     // Without a supplied plan, resource keys are ordinary missing references.
     expect(() => resolve(config())).toThrow(expect.objectContaining({ code: "DEVFN_RUNTIME_INVALID", message: expect.stringMatching(/missing reference DEVFN_RESOURCE_(?:ADMIN_)?API_URL/) }));

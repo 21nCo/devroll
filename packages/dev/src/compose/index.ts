@@ -288,6 +288,12 @@ function declaredComposeResources(configuration: Record<string, unknown>,
   return selected;
 }
 
+function withoutComposeFields(source: Record<string, unknown>, ...fields: string[]): Record<string, unknown> {
+  const copy = { ...source };
+  for (const field of fields) delete copy[field];
+  return copy;
+}
+
 function selectedComposeResources(
   configuration: Record<string, unknown>,
   service: Record<string, unknown>,
@@ -647,13 +653,11 @@ async function selectedComposeInterpolationValues(inventory: ComposeSourceInvent
     if (entry.value === undefined) unknownValues.add(name);
   }
   const active = new Set<string>();
-  const { configs: _configs, devices: _devices, ports: _ports, secrets: _secrets,
-    volumes: _volumes, ...serviceFields } = inventory.service ?? {};
+  const serviceFields = withoutComposeFields(inventory.service ?? {}, "configs", "devices", "ports", "secrets", "volumes");
   assertSelectedInterpolation(serviceFields, new Set(), active, values, unknownValues);
   if (inventory.service) {
     const selected = selectedComposeResources(inventory.resources, inventory.service);
-    const { configs: _selectedConfigs, secrets: _selectedSecrets, volumes: _selectedVolumes,
-      ...resourceFields } = selected;
+    const resourceFields = withoutComposeFields(selected, "configs", "secrets", "volumes");
     assertSelectedInterpolation(resourceFields, new Set(), active, values, unknownValues);
   }
   assertActiveReferences(active, (name) => definitions.get(name)?.references, forbidden);
@@ -1249,7 +1253,7 @@ export async function composeTaskSourceDigest(spec: ComposeServiceSpec, root: st
   const secretNames = new Set(spec.secretEnv ?? []);
   // A host value may spell a selected path through a symlink; its canonical location is what counts.
   const relative = async (file: string) => path.relative(canonicalRoot, await realpath(file).catch(() => file)).split(path.sep).join("/");
-  const { env_file: _envFiles, ...service } = inventory.service;
+  const service = withoutComposeFields(inventory.service, "env_file");
   let envFiles: unknown[];
   try {
     const entries = envFileDeclarations(inventory);
@@ -1320,7 +1324,7 @@ async function credentialSafeComposeView(spec: ComposeServiceSpec, root: string,
   const rawFound = rawConfiguration.services?.[spec.service];
   const rawService = rawFound ? normalizeComposeRawService(rawFound) : undefined;
   if (!service || !rawService) throw new ComposeError("DEVFN_COMPOSE_START_FAILED", `Compose service ${spec.service} is absent from the effective configuration.`);
-  const { env_file: _rawEnvFiles, environment: _rawServiceEnvironment, ...rawEffectiveService } = rawService;
+  const rawEffectiveService = withoutComposeFields(rawService, "env_file", "environment");
   const selectedResources = selectedComposeResources(configuration, service);
   const declarations = (kind: string, key: string) => (inventory.modelDocuments ?? []).flatMap(({ data }) => Object.entries(declaredComposeResources(data, (item) => item === kind ? [key] : [])).map(([, items]) => (items as Record<string, unknown>)[key]));
   const rawSelectedResources = Object.fromEntries(Object.entries(selectedComposeResources(rawConfiguration, service)).map(([kind, items]) => [kind, !maskUnscoped || !rawConfiguration.fallback ? items : Object.fromEntries(Object.keys(items as object).map((key) => {
@@ -1360,7 +1364,7 @@ async function credentialSafeComposeView(spec: ComposeServiceSpec, root: string,
     : configuration;
   const safeSelected = safeConfiguration.services?.[spec.service];
   if (!safeSelected) throw new ComposeError("DEVFN_COMPOSE_START_FAILED", `Compose service ${spec.service} is absent from the effective configuration.`);
-  const { env_file: _safeEnvFiles, environment: _safeEnvironment, ...safeEffectiveService } = safeSelected;
+  const safeEffectiveService = withoutComposeFields(safeSelected, "env_file", "environment");
   const safeService = canonicalComposeValue(safeEffectiveService, secretNames);
   const safeResources = canonicalComposeValue(selectedComposeResources(safeConfiguration, safeSelected), secretNames);
   const configFiles = await selectedConfigFileState(selectedResources, environment, secretNames, inventory, deadline,
@@ -1485,7 +1489,7 @@ export async function effectiveComposeServiceNetworks(spec: ComposeServiceSpec, 
     // Older Compose versions resolve env_file values even with
     // --no-interpolate. Inspect the selected source expressions instead so an
     // escaped literal dollar cannot look like an inherited host reference.
-    const { environment: _resolvedEnvironment, ...rawWithoutEnvironment } = rawService;
+    const rawWithoutEnvironment = withoutComposeFields(rawService, "environment");
     assertSelectedInterpolation(rawWithoutEnvironment, implicitInterpolationKeys(spec), references,
       interpolationValues, interpolation.unknownValues);
     const sourceEnvironment = inventory.service?.environment;

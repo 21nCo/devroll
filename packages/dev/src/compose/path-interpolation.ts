@@ -481,7 +481,8 @@ export function createScopedPathInterpolator(environment: NodeJS.ProcessEnv, dea
     if (!pending) { pending = readComposeEnvDefinitions(file); declarations.set(file, pending); }
     return await pending;
   };
-  return async (paths: string[], directory: string, _envFiles: string[] = [], scopes: InterpolationScopes = [{ directory, envFiles: [] }]): Promise<string[]> => {
+  return async (paths: string[], directory: string,
+    ...[, scopes = [{ directory, envFiles: [] }]]: [envFiles?: string[], scopes?: InterpolationScopes]): Promise<string[]> => {
     if (!paths.some((item) => item.includes("$"))) return paths;
     const key = JSON.stringify([paths, directory, scopes]);
     let pending = results.get(key);

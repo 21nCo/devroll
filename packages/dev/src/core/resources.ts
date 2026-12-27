@@ -696,7 +696,11 @@ export function resourceOwner(ownerId: string): string {
  */
 export function resourcePlanFingerprint(plan: ResourcePlan | undefined): string | undefined {
   if (!plan) return undefined;
-  const resources = Object.entries(plan.resources).map(([name, resource]) => [name, { ...resource, secrets: resource.secrets.map(({ present: _present, ...secret }) => secret) }]);
+  const resources = Object.entries(plan.resources).map(([name, resource]) => [name, { ...resource, secrets: resource.secrets.map((entry) => {
+    const secret = { ...entry };
+    delete secret.present;
+    return secret;
+  }) }]);
   return createHash("sha256").update(JSON.stringify({ ...plan, resources })).digest("hex");
 }
 

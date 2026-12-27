@@ -23,7 +23,7 @@ import { loopbackListening } from "../../src/testing/networking/prerequisites.js
 import {
   ANSWERS, approvedDomains, checkPrerequisites, cloudflareConnectors, cloudflaredConnectorId, detach, dnsAbsent, RECOVERED, resolverDifferences, restartConnector, RUNTIME_ONLY_KEYS, composeFixture, DEFERRED_ROWS, DisposableInventory, domainFixture, ENDPOINT_INTERFACE, failureInjection, FIXTURE_SERVER, hostFixture, INTERRUPTED, LIFECYCLE_COMMAND_TIMEOUT_MS, interruptStart, InventoryError, listenerPorts, liveDrivers, LiveHost,
   failedWith, ownedStatus, SHIPPED_ERRORS, localDockerEndpoint, materialDigest, NETWORKING_MATRIX, networkingOutcomeGate, oauthFixture, ownerLabel, parseApproval, providerHeld, providerReadBack, receiptProblems, redactSecrets, rolledBackReadySibling, runExitCode, runScenarios, selectScenarios, summarize, trustDirectoryAnchors, tunnelFixture,
-  protectedChanges, type Answer, type CommandRunner, type PublicOutcome, type NetworkingQualificationReceipt, type PrerequisiteResult, type ProbeEnvironment, type ProtectedSnapshot, type ResourceHandlers, type ScenarioContext, type ScenarioDriver, type ScenarioResult,
+  protectedChanges, type Answer, type CommandRunner, type PublicOutcome, type NetworkingQualificationReceipt, type PrerequisiteResult, type ProbeEnvironment, type ProtectedSnapshot, type InventoryEntry, type ResourceHandlers, type ScenarioContext, type ScenarioDriver, type ScenarioResult,
 } from "../../src/testing/networking/index.js";
 
 const repository = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -447,7 +447,7 @@ describe("disposable inventory", () => {
     const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), "devfn-ledger-")));
     try {
       const ledger = new DisposableInventory({ runId: "abcdef123456", root: dir, domains: ["dev.example.test"], ledger: path.join(dir, "inventory.json") });
-      const read = async () => JSON.parse(await readFile(path.join(dir, "inventory.json"), "utf8")) as { entries: Array<Record<string, any>> };
+      const read = async () => JSON.parse(await readFile(path.join(dir, "inventory.json"), "utf8")) as { entries: InventoryEntry[] };
       ledger.record("run-processes", dir, "run");
       expect(() => ledger.record("run-processes", `${dir}/x`, "run")).toThrow(/not the run root/);
       ledger.record("public-hostname", "web-qabcdef12-a-0123.dev.example.test", "s", { cwd: `${dir}/a`, binding: "qabcdef12-cf" });
@@ -1254,8 +1254,12 @@ describe("live host cleanup handlers", () => {
     await host.devfn(runtime, ["status"]);
     expect(options.map((given) => given?.timeoutMs)).toEqual([LIFECYCLE_COMMAND_TIMEOUT_MS, LIFECYCLE_COMMAND_TIMEOUT_MS, undefined]);
     // DevFn starts nodes in plan order, so the worst case waits on every health budget in turn.
-    const budget = (config: Record<string, any>) => Object.values({ ...config.services, ...config.processes } as Record<string, { health?: { timeoutMs?: number } }>)
-      .reduce((sum, node) => sum + (node.health?.timeoutMs ?? 0), 0);
+    const budget = (config: Record<string, unknown>) => {
+      type Nodes = Record<string, { health?: { timeoutMs?: number } }>;
+      const services = config.services as Nodes | undefined;
+      const processes = config.processes as Nodes | undefined;
+      return Object.values({ ...services, ...processes }).reduce((sum, node) => sum + (node.health?.timeoutMs ?? 0), 0);
+    };
     const imagePull = 300_000;
     for (const config of [hostFixture(), composeFixture(), domainFixture("dev.example.test"), tunnelFixture("qabcdef12-cf", false), oauthFixture("dev.example.test", parseApproval(approval).oauth!)]) {
       expect(budget(config) + imagePull).toBeLessThan(LIFECYCLE_COMMAND_TIMEOUT_MS);
@@ -2221,8 +2225,8 @@ describe("fixture processes", () => {
 
 describe("answer predicates", () => {
   const answer = (status: number, body = "", headers: Record<string, string> = {}): Answer => {
-    let json: Record<string, any> | undefined;
-    try { json = JSON.parse(body) as Record<string, any>; } catch { json = undefined; }
+    let json: Record<string, unknown> | undefined;
+    try { json = JSON.parse(body) as Record<string, unknown>; } catch { json = undefined; }
     return { status, body, headers, ...(json ? { json } : {}) };
   };
   const header = PUBLIC_ORIGIN_HEADER.toLowerCase();
@@ -2305,7 +2309,8 @@ describe("opaque-owner endpoint interface", () => {
     expect(resolverDifferences(resolved, seen)).toEqual([]);
     // A generated key the process saw that the resolver does not produce fails, as does one the process never saw or saw with another value.
     expect(resolverDifferences(resolved, { ...seen, DEVFN_URL_EXTRA: "http://127.0.0.1:41002" })).toEqual(["DEVFN_URL_EXTRA (not produced by the resolver)"]);
-    const { DEVFN_PORT_WEB: _port, ...withoutPort } = seen;
+    const withoutPort = { ...seen };
+    delete withoutPort.DEVFN_PORT_WEB;
     expect(resolverDifferences(resolved, withoutPort)).toEqual(["DEVFN_PORT_WEB (not seen by the process)"]);
     expect(resolverDifferences(resolved, { ...seen, DEVFN_INSTANCE_ID: "other" })).toEqual(["DEVFN_INSTANCE_ID"]);
     // Only a key named as runtime-only is excluded; non-DEVFN_ values are outside the claim.

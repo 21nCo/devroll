@@ -368,10 +368,12 @@ server.listen(Number(process.env.DEVFN_PORT_APP), "127.0.0.1");\n`);
     await expect(orchestrator.up({ config, root: linked, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_LOCAL_NAME_HELD", details: { holder: await realpath(primary) } });
     // A primary lifecycle whose receipt predates holders on exact registered routes stays ready rather than being replaced.
     const legacy = (await readReceipt(config, primary, fromPrimary.instanceId))!;
-    await writeReceipt({ ...legacy, routes: legacy.routes.map(({ holder: _holder, ...route }) => route) });
+    for (const route of legacy.routes) delete route.holder;
+    await writeReceipt(legacy);
     const routesFile = path.join(stateDir, "proxy-routes.json");
     const routeState = JSON.parse(await readFile(routesFile, "utf8")) as { routes: Array<Record<string, unknown>> };
-    await writeFile(routesFile, JSON.stringify({ ...routeState, routes: routeState.routes.map(({ holder: _holder, ...route }) => route) }));
+    for (const route of routeState.routes) delete route.holder;
+    await writeFile(routesFile, JSON.stringify(routeState));
     expect(await orchestrator.status({ config, root: primary })).toMatchObject({ ok: true, state: "ready", urls: fromPrimary.urls, names: { app: "local.example.test" } });
     await expect(orchestrator.up({ config, root: primary, stateDir })).resolves.toMatchObject({ alreadyRunning: true });
     expect((await orchestrator.down({ config, root: primary, stateDir })).state).toBe("stopped");

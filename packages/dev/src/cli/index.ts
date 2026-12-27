@@ -524,9 +524,18 @@ async function attachCommand(
   }
 
   if (hasCommand) {
-    let exitCode = 1;
+    let exitCode: number;
     let ended = false;
     let cleanupError: string | undefined;
+    const release = async () => {
+      try { await handle.release(); }
+      catch (error) {
+        // The command's own result stands; the next DevFn command retries the cleanup.
+        if (!ended) throw error;
+        cleanupError = error instanceof Error ? error.message : String(error);
+        (options.stderr ?? ((text: string) => { process.stderr.write(text); }))(`devfn: could not remove ${handle.hostname}: ${cleanupError}\n`);
+      }
+    };
     try {
       if (!args.json) plainLines([handle.url], options);
       if (cancel.signal.aborted) {
@@ -606,13 +615,7 @@ async function attachCommand(
     } finally {
       uninstallSetupSignals();
       options.signal?.removeEventListener("abort", onExternalAbort);
-      try { await handle.release(); }
-      catch (error) {
-        // The command's own result stands; the next DevFn command retries the cleanup.
-        if (!ended) throw error;
-        cleanupError = error instanceof Error ? error.message : String(error);
-        (options.stderr ?? ((text: string) => { process.stderr.write(text); }))(`devfn: could not remove ${handle.hostname}: ${cleanupError}\n`);
-      }
+      await release();
     }
     if (args.json) {
       output.json(redactResult({
@@ -1039,7 +1042,7 @@ function statusLines(result: Record<string, unknown>): string[] {
   const publicUrls = Object.entries((result.publicUrls ?? {}) as Record<string, string>);
   const attached = (Array.isArray(result.attached) ? result.attached : []) as AttachedSummaryItem[];
   const environmentChanged = (Array.isArray(result.environmentChanged) ? result.environmentChanged : []) as Array<{ name: string; variables: string[] }>;
-  const oneLine = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  const oneLine = (value: string) => value.replace(new RegExp(String.raw`[\u0000-\u001f\u007f-\u009f\u2028\u2029]`, "g"), (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
   return [
     `runtime ${runtime}: ${String(result.state)}${typeof result.profile === "string" ? ` (profile ${result.profile})` : ""}`,
     ...processes.flatMap(({ name, state, orphan }) => [
@@ -1119,7 +1122,10 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
   try { args = parse(argv); } catch (error) {
     const jsonMode = devfnArgv.includes("--json");
     const output = createOutput({ mode: jsonMode ? "json" : "text", stdout: options.stdout, stderr: options.stderr, color: false });
-    const failure = errorPayload(error); jsonMode ? output.json({ ok: false, error: failure }) : output.error(`${failure.code}: ${failure.message}`); return 1;
+    const failure = errorPayload(error);
+    if (jsonMode) output.json({ ok: false, error: failure });
+    else output.error(`${failure.code}: ${failure.message}`);
+    return 1;
   }
   const output = createOutput({ mode: args.json ? "json" : "text", stdout: options.stdout, stderr: options.stderr, color: false });
   const env = options.env ?? process.env;
@@ -1138,8 +1144,20 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
       }
       selectRuntime(args.runtime);
     }
-    if (args.command === "version") { const version = packageVersion(); if (args.json) output.json({ ok: true, version }); else { const line = `${version}\n`; options.stdout ? options.stdout(line) : process.stdout.write(line); } return 0; }
-    if (args.command === "help") { const help = options.legacyHelp ? LEGACY_HELP : HELP; if (args.json) output.json({ ok: true, help }); else options.stdout ? options.stdout(help) : process.stdout.write(help); return 0; }
+    if (args.command === "version") {
+      const version = packageVersion();
+      if (args.json) output.json({ ok: true, version });
+      else if (options.stdout) options.stdout(`${version}\n`);
+      else process.stdout.write(`${version}\n`);
+      return 0;
+    }
+    if (args.command === "help") {
+      const help = options.legacyHelp ? LEGACY_HELP : HELP;
+      if (args.json) output.json({ ok: true, help });
+      else if (options.stdout) options.stdout(help);
+      else process.stdout.write(help);
+      return 0;
+    }
     if (args.command === "init") {
       const result = await initCommand(args, cwd, options); if (args.json) output.json(result); else { if (!result.written) output.info(String(result.preview)); output.success(result.written ? `Created ${result.manifest}` : String(result.confirmationRequired)); } return 0;
     }

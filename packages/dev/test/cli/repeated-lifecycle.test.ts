@@ -147,7 +147,11 @@ it("reuses a legacy ready receipt that still records its planned allocation", as
     delete legacy.lifecycleFingerprint;
     delete legacy.startupFingerprints;
     delete legacy.portSpecFingerprints;
-    legacy.allocations = legacy.allocations.map(({ process: _owner, ...allocation }) => ({ ...allocation, state: "planned" }));
+    legacy.allocations = legacy.allocations.map((entry) => {
+      const allocation = { ...entry, state: "planned" as const };
+      delete allocation.process;
+      return allocation;
+    });
     await writeReceipt(legacy);
     const repeated = await run(["up"]);
     expect(repeated).toMatchObject({ code: 0, result: { alreadyRunning: true, invocationId: legacy.invocationId, allocations: [{ state: "active" }] } });

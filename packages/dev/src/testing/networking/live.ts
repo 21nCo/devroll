@@ -13,14 +13,16 @@ import { resolveInstanceIdentity } from "../../core/index.js";
 import { parsePersistedProxyRoutes, parseProxyOwner, type PersistedProxyRoute } from "../../ports/index.js";
 import { matchesProcessIdentity, processBirthSignature, processGroupStatus, processIdentityStatus, type ProcessIdentityStatus } from "../../processes/index.js";
 import { proxyListenerPorts, PROXY_SUPERVISOR_FILE, PUBLIC_ORIGIN_HEADER, readRegisteredDomains, readSupervisorRecord } from "../../proxy/index.js";
-import { readRelayService } from "../../proxy/oauth-relay/index.js";
-import { caddyInternalRoot, CloudflareTunnelProvider, ngrokMarker, ownershipMarker, readTunnelBindings, readTunnelState, tunnelCapabilities, type TunnelBinding } from "../../proxy/tunnel/index.js";
+import { readRelayService, type OAuthRelayStatus } from "../../proxy/oauth-relay/index.js";
+import { caddyInternalRoot, CloudflareTunnelProvider, ngrokMarker, ownershipMarker, readTunnelBindings, readTunnelState, tunnelCapabilities, type TunnelBinding, type TunnelStatus } from "../../proxy/tunnel/index.js";
 
 import { byCodeUnit, ownerLabel } from "./matrix.js";
 import { cloudflareConnectors, loopbackListening } from "./prerequisites.js";
 import type { DisposableInventory, ProtectedSnapshot, ResourceHandlers } from "./inventory.js";
 
-export interface CliResult { code: number; json: Record<string, any> }
+type CliJson = Record<string, unknown> & { error?: { code: string; message: string; details?: unknown } };
+
+export interface CliResult { code: number; json: CliJson }
 
 /** The project ID of every generic fixture manifest. */
 export const QUALIFICATION_PROJECT_ID = "qualification";
@@ -29,7 +31,7 @@ export const QUALIFICATION_PROJECT_ID = "qualification";
 const STATUS_EXIT_CODES: ReadonlyMap<unknown, number> = new Map([["ready", 0], ["stopped", 0], ["degraded", 2], ["failed", 2], ["planning", 3], ["starting", 3], ["stopping", 3]]);
 
 /** A devfn status that answered for the owner it was asked about. */
-export type OwnedStatus = Record<string, any> & { state: "planning" | "starting" | "ready" | "stopping" | "degraded" | "failed" | "stopped"; instanceId: string };
+export type OwnedStatus = CliJson & { state: "planning" | "starting" | "ready" | "stopping" | "degraded" | "failed" | "stopped"; instanceId: string };
 
 /**
  * The status result when it is a readable answer for owner: a lifecycle
@@ -56,7 +58,9 @@ export const SHIPPED_ERRORS = {
 
 /** Whether result is DevFn's own report of one of codes. */
 export function failedWith(result: CliResult | undefined, codes: readonly string[]): boolean {
-  return result?.code === 1 && result.json.ok === false && codes.includes(result.json.error?.code);
+  if (result?.code !== 1 || result.json.ok !== false) return false;
+  const code = result.json.error?.code;
+  return typeof code === "string" && codes.includes(code);
 }
 
 /** A process the run observed as its own, with the birth identity read while it was known to be that process. */
@@ -65,7 +69,7 @@ type ProcessOwner = { pid: number; birthSignature?: string | undefined };
 type SignalResult = ProcessIdentityStatus | "signalled";
 
 const validPid = (pid: number): boolean => Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid;
-export interface Answer { status: number; body: string; headers: http.IncomingHttpHeaders; json?: Record<string, any> }
+export interface Answer { status: number; body: string; headers: http.IncomingHttpHeaders; json?: Record<string, unknown> }
 
 /**
  * A generic fixture process: it records the DevFn values, and the fixture's
@@ -186,7 +190,7 @@ export function providerReadBack(env: NodeJS.ProcessEnv, fetcher: typeof fetch =
       for (let page = 0; next; page += 1) {
         if (page >= 50 || !next.startsWith(`${NGROK_API}/`)) throw new Error(`ngrok ${route} paging is unreadable`);
         const response = await fetcher(next, { headers: { authorization: `Bearer ${key}`, "ngrok-version": "2" }, signal: AbortSignal.timeout(15_000) });
-        const payload = await response.json().catch(() => undefined) as Record<string, any> | undefined;
+        const payload = await response.json().catch(() => undefined) as Record<string, unknown> | undefined;
         if (!response.ok || !Array.isArray(payload?.[list])) throw new Error(`ngrok GET ${route} answered HTTP ${response.status}`);
         for (const item of payload![list] as Array<Record<string, unknown>>) {
           const hosts = [item.url, item.public_url].flatMap((value) => { try { return typeof value === "string" ? [new URL(value).hostname] : []; } catch { return []; } });
@@ -357,7 +361,8 @@ export class LiveHost {
     connectors?: (binding: Extract<TunnelBinding, { provider: "cloudflare" }>) => Promise<string[]>; connectorIdentity?: (metricsPort: number) => Promise<string | undefined>;
     connectorReads?: { reads: number; intervalMs: number }; trustLocations?: readonly string[]; owner?: (cwd: string) => Promise<string>; dnsAbsent?: (hostname: string) => Promise<boolean> }) {
     this.stateDir = path.join(options.root, "state");
-    const { DOCKER_CONTEXT: _context, ...env } = options.env;
+    const env = { ...options.env };
+    delete env.DOCKER_CONTEXT;
     this.env = { ...env, ...(options.docker ? { DOCKER_HOST: options.docker } : {}),
       ...Object.fromEntries(["DATA", "CONFIG", "STATE"].map((kind) => [`XDG_${kind}_HOME`, path.join(options.root, "xdg", kind.toLowerCase())])) };
     this.exec = options.run ?? run;
@@ -441,7 +446,7 @@ export class LiveHost {
     const signal = READ_OR_CLEANUP.test(args.slice(0, 2).join(" ")) ? options.signal : AbortSignal.any([this.stop.signal, ...(options.signal ? [options.signal] : [])]);
     const result = await this.exec(process.execPath, [this.options.devfnCli, ...args, "--json", "--state-dir", this.stateDir],
       { cwd, env: { ...this.env, ...options.env }, ...(signal ? { signal } : {}), ...(args[0] === "up" || args[0] === "restart" ? { timeoutMs: LIFECYCLE_COMMAND_TIMEOUT_MS } : {}) });
-    try { return { code: result.code, json: JSON.parse(result.stdout) as Record<string, any> }; }
+    try { return { code: result.code, json: JSON.parse(result.stdout) as CliJson }; }
     catch { return { code: result.code === 0 ? -1 : result.code, json: { ok: false, error: { code: "UNPARSEABLE", message: result.stderr.slice(-2000) } } }; }
   }
 
@@ -505,7 +510,7 @@ export class LiveHost {
   }
 
   /** devfn command that must succeed; its JSON result. */
-  public async must(cwd: string, args: readonly string[]): Promise<Record<string, any>> {
+  public async must(cwd: string, args: readonly string[]): Promise<CliJson> {
     const result = await this.devfn(cwd, args);
     if (result.code !== 0 || result.json.ok === false) throw new Error(`devfn ${args.join(" ")} failed: ${JSON.stringify(result.json.error ?? result.json).slice(0, 2000)}`);
     return result.json;
@@ -645,8 +650,8 @@ export class LiveHost {
       headers: { host: options.host ?? url.host, connection: "close", ...(options.cookie ? { cookie: options.cookie } : {}) }, timeout: 15_000,
       ...(url.protocol === "https:" ? { servername: url.hostname, ...(options.ca ? { ca: options.ca } : {}) } : {}) },
       { deadlineMs: options.deadlineMs ?? REQUEST_DEADLINE_MS, ...(options.afterAbort ? {} : { stop: this.stop.signal }) }, target);
-    let json: Record<string, any> | undefined;
-    try { json = JSON.parse(answer.body) as Record<string, any>; } catch { json = undefined; }
+    let json: Record<string, unknown> | undefined;
+    try { json = JSON.parse(answer.body) as Record<string, unknown>; } catch { json = undefined; }
     return { ...answer, ...(json ? { json } : {}) };
   }
 
@@ -773,7 +778,7 @@ export class LiveHost {
         if (entry.kind === "proxy") return await this.proxyRunning() || await loopbackListening(2019) ? "the run's Caddy still runs or 2019 is held" : false;
         if (entry.kind === "registered-domain") return (await readRegisteredDomains(this.stateDir)).some((item) => item.domain === entry.id);
         if (entry.kind === "oauth-relay") {
-          const { relay } = await this.must(cwd!, ["oauth-relay", "status"]);
+          const { relay } = await this.must(cwd!, ["oauth-relay", "status"]) as { relay: OAuthRelayStatus };
           return reasons([relay.running === true || relay.routeActive === true ? "the relay runs or is routed" : undefined, describe("relay processes", this.stillRunning(key(entry))), this.removed.get(key(entry))?.unreadable]);
         }
         if (entry.kind === "tunnel-binding") {
@@ -786,7 +791,7 @@ export class LiveHost {
         // A public name is absent when DevFn no longer routes or journals it, the provider read-back holds nothing for it, and its URL no longer serves the run.
         const bound = (await readTunnelBindings(this.stateDir)).find((item) => item.name === binding);
         if (!bound) throw new Error(`binding ${binding} is not readable for ${entry.id}`);
-        const { tunnel } = await this.must(cwd!, ["tunnel", "status", bound.name]);
+        const { tunnel } = await this.must(cwd!, ["tunnel", "status", bound.name]) as { tunnel: TunnelStatus & { residue?: unknown[] } };
         if (JSON.stringify([tunnel.hostnames, tunnel.outstanding, tunnel.residue ?? []]).includes(entry.id)) return "routed or journaled by DevFn";
         const held = await this.readBack(bound, entry.id, url);
         if (held.length) return `held by ${bound.provider}: ${held.join(", ")}`;
@@ -981,7 +986,7 @@ export class LiveHost {
    */
   public async snapshot(): Promise<ProtectedSnapshot> {
     const operator = defaultStateDir(this.options.env);
-    const json = async (file: string): Promise<any> => {
+    const json = async (file: string): Promise<unknown> => {
       try { return JSON.parse(await readFile(path.join(operator, file), "utf8")); }
       catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
     };

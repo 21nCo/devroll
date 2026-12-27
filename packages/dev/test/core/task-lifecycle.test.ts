@@ -7,7 +7,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { ComposeController, composeProjectName } from "../../src/compose/index.js";
-import { validateDevFnConfig, type TaskSpec } from "../../src/config/index.js";
+import { validateDevFnConfig, type DevFnConfig, type PortSpec, type ProcessSpec, type ProfileSpec, type ResourceNamespaceSpec, type ResourceSpec, type TaskSpec } from "../../src/config/index.js";
 import { FilePortRegistry, withFileLock } from "../../src/ports/index.js";
 import { processBirthSignature, ProcessError, processExists, ProcessSupervisor, type ProcessRunResult, type RunProcessInput } from "../../src/processes/index.js";
 import { describe, expect, it, vi } from "vitest";
@@ -159,8 +159,17 @@ describe("finite process runs", () => {
 });
 
 describe("task input revisions", () => {
-  const manifest = (mutate: (value: any) => void = () => undefined) => {
-    const value: any = { version: 1, project: { id: "revision" }, ports: { api: {} },
+  interface RevisionManifest {
+    version: 1;
+    project: DevFnConfig["project"];
+    ports: Record<string, PortSpec>;
+    processes: Record<string, ProcessSpec>;
+    resources: Record<string, ResourceSpec> & { db: ResourceSpec & { namespace: ResourceNamespaceSpec } };
+    profiles: Record<string, ProfileSpec & { environment: Record<string, string> }>;
+  }
+
+  const manifest = (mutate: (value: RevisionManifest) => void = () => undefined) => {
+    const value: RevisionManifest = { version: 1, project: { id: "revision" }, ports: { api: {} },
       processes: {
         "api-server": { adapter: "command", command: ["node", "api.mjs"], ports: ["api"] },
         migrate: { adapter: "command", command: ["node", "migrate.mjs"], resources: ["api", "db", "events"], dependsOn: ["api-server"], task: {} },
@@ -200,10 +209,10 @@ describe("task input revisions", () => {
     const base = await revision(manifest());
     expect(await revision(manifest(), 4200)).toBe(base);
     for (const change of [
-      (value: any) => { value.profiles.default.environment.SEED_MODE = "full"; },
-      (value: any) => { value.resources.db.namespace.database = "reports"; },
-      (value: any) => { value.resources.events.topics = ["orders", "refunds"]; },
-      (value: any) => { value.resources.events.consumerGroup = "importers"; },
+      (value: RevisionManifest) => { value.profiles.default.environment.SEED_MODE = "full"; },
+      (value: RevisionManifest) => { value.resources.db.namespace.database = "reports"; },
+      (value: RevisionManifest) => { value.resources.events.topics = ["orders", "refunds"]; },
+      (value: RevisionManifest) => { value.resources.events.consumerGroup = "importers"; },
     ]) expect(await revision(manifest(change))).not.toBe(base);
   });
 
@@ -215,15 +224,15 @@ describe("task input revisions", () => {
         const resolved = resolveEndpointTemplates({ config, plan, ownerId: "owner-a", ports: { api: 4100 }, composeNetworks: { seed: ["default"], plain: ["default"] }, resources });
         return await taskInputRevision(config, root, node, plan.profile, resources, resolved.nodes[node.name].environment);
       }));
-    const profiled = (mutate: (value: any) => void = () => undefined) => manifest((value) => { mutate(value); value.profiles.other = structuredClone(value.profiles.default); });
+    const profiled = (mutate: (value: RevisionManifest) => void = () => undefined) => manifest((value) => { mutate(value); value.profiles.other = structuredClone(value.profiles.default); });
     // Two profiles with identical written inputs: a task that never names the profile keeps one revision.
     const [plain, plainOther] = await byProfile(profiled());
     expect(plainOther).toBe(plain);
     for (const mutate of [
-      (value: any) => { value.processes.migrate.command.push("{{env.DEVFN_PROFILE}}"); },
-      (value: any) => { Object.assign(value.processes.migrate, { adapter: "npm", command: undefined, script: "seed:{{env.DEVFN_PROFILE}}" }); },
-      (value: any) => { value.processes.migrate.env = { TENANT: "{{env.DEVFN_PROFILE}}" }; },
-      (value: any) => { value.profiles.default.environment.TAG = "seed-{{env.DEVFN_PROFILE}}"; },
+      (value: RevisionManifest) => { value.processes.migrate.command!.push("{{env.DEVFN_PROFILE}}"); },
+      (value: RevisionManifest) => { Object.assign(value.processes.migrate, { adapter: "npm", command: undefined, script: "seed:{{env.DEVFN_PROFILE}}" }); },
+      (value: RevisionManifest) => { value.processes.migrate.env = { TENANT: "{{env.DEVFN_PROFILE}}" }; },
+      (value: RevisionManifest) => { value.profiles.default.environment.TAG = "seed-{{env.DEVFN_PROFILE}}"; },
     ]) {
       const [first, second] = await byProfile(profiled(mutate));
       expect(second).not.toBe(first);
@@ -2004,7 +2013,8 @@ describe("finite setup tasks (real Compose)", () => {
       // Another attempt's one-off container of the same project and service (as from another scope) is not this attempt's.
       const other = await orphanRun("other.1");
       const { key } = taskScope(config(), instanceId, { name: "seed", kind: "service" });
-      const { name: _name, ...launch } = prepared.launch;
+      const launch: Omit<typeof prepared.launch, "name"> & { name?: string } = { ...prepared.launch };
+      delete launch.name;
       await writeFile(path.join(stateDir, "tasks", `${key}.json`), JSON.stringify({ version: 1, task: "seed", scope: "instance", attempts: [
         { invocationId: "killed", instanceId, attempt: 1, inputRevision: "x", startedAt: new Date().toISOString(), outcome: "running", effects: "unknown", launcher, compose: launch }] }));
       const recovered = await orchestrator.up({ config: config(), root, stateDir });

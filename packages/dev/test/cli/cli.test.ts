@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FilePortRegistry, isPortAvailable } from "../../src/ports/index.js";
 import { processBirthSignature, processExists, trustProject, validateDevFnConfig } from "../../src/config/index.js";
-import { DevFnOrchestrator, readReceipt, resolveInstanceIdentity, writeReceipt } from "../../src/core/index.js";
+import { DevFnOrchestrator, readReceipt, resolveInstanceIdentity, writeReceipt, type ResourcePlan } from "../../src/core/index.js";
 import { runCli } from "../../src/cli/index.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
 
@@ -815,7 +815,7 @@ describe("devfn CLI", () => {
       const run = async (...args: string[]) => {
         let output = "";
         const code = await runCli([...args, "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { output += text; }, stderr: () => undefined });
-        return { code, result: JSON.parse(output) as Record<string, any> };
+        return { code, result: JSON.parse(output) as Record<string, unknown> };
       };
       const fields = ["--domain", "tunnel.example.test", "--account-id", "a".repeat(32), "--zone-id", "b".repeat(32), "--tunnel-id", "00000000-0000-4000-8000-000000000001",
         "--credentials-file", "credentials.json", "--api-token-env", "DEVFN_FIXTURE_TOKEN"];
@@ -861,7 +861,7 @@ describe("devfn CLI", () => {
       const run = async (...args: string[]) => {
         let output = "";
         const code = await runCli([...args, "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { output += text; }, stderr: () => undefined });
-        return { code, result: JSON.parse(output) as Record<string, any> };
+        return { code, result: JSON.parse(output) as Record<string, unknown> };
       };
       const invalid = { code: 1, result: { error: { code: "DEVFN_RUNTIME_INVALID" } } };
       expect(await run("tunnel", "register", "share", "--provider", "ngrok", "--authtoken-env", "NGROK_AUTHTOKEN", "--domain", "ngrok.example.test", "--nonproduction")).toMatchObject(invalid);
@@ -881,7 +881,7 @@ describe("devfn CLI", () => {
       await write({ binding: "eph", routes: ["web"], ephemeral: true });
       expect((await run("tunnel", "urls")).result).toEqual({ ok: true, binding: "eph", timing: "post-start", urls: {}, assignedAfterStart: ["web"] });
       expect(await run("up")).toMatchObject({ code: 1, result: { error: { code: "DEVFN_PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED" } } });
-      expect((await run("tunnel", "status", "eph")).result.tunnel.capabilities).toMatchObject({ provider: "ngrok", urlTiming: "post-start", dns: "connector-only",
+      expect(((await run("tunnel", "status", "eph")).result.tunnel as { capabilities: unknown }).capabilities).toMatchObject({ provider: "ngrok", urlTiming: "post-start", dns: "connector-only",
         gaps: expect.arrayContaining([expect.stringContaining("cannot satisfy pre-start references")]) });
     } finally {
       await rm(cwd, { recursive: true, force: true });
@@ -899,7 +899,7 @@ describe("devfn CLI", () => {
     const invoke = async (command: string) => {
       let stdout = "";
       const code = await runCli([command, "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
-      return { code, value: JSON.parse(stdout) as Record<string, any> };
+      return { code, value: JSON.parse(stdout) as Record<string, unknown> };
     };
     // A tunnel's public URLs need a running connector, which the core suites provide; here status reports fixture URLs for the same routes.
     const status = DevFnOrchestrator.prototype.status;
@@ -941,7 +941,7 @@ describe("devfn CLI", () => {
     const invoke = async (command: string) => {
       let stdout = "";
       const code = await runCli([command, "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
-      return { code, stdout, value: JSON.parse(stdout) as Record<string, any> };
+      return { code, stdout, value: JSON.parse(stdout) as { sessionToken?: string; resources?: ResourcePlan } };
     };
     // A secret-named field outside the plan still goes through the shared redaction.
     const up = DevFnOrchestrator.prototype.up;
@@ -955,7 +955,7 @@ describe("devfn CLI", () => {
         expect(result.code, `${command}: ${result.stdout}`).toBe(0);
         expect(result.stdout).not.toContain(secret);
         expect(result.value.sessionToken).toBe("[REDACTED]");
-        const plan = result.value.resources;
+        const plan = result.value.resources!;
         expect(plan.ownerToken).toMatch(/^o[0-9a-f]+$/);
         const cache = plan.resources["auth-token"];
         expect(cache).toMatchObject({ kind: "cache", consumers: ["web"], remote: { url: "redis://cache.example.test:6379" },

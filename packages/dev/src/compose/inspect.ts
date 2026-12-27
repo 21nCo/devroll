@@ -133,7 +133,7 @@ export interface ContainerInspectionAdapter {
 }
 
 function localEndpoint(value: string): boolean {
-  if (value.length > 1024 || /[\x00-\x1f\x7f]/.test(value)) return false;
+  if (value.length > 1024 || new RegExp(String.raw`[\x00-\x1f\x7f]`).test(value)) return false;
   // Which process serves a named pipe cannot be verified, and Windows opens any local path as one.
   return process.platform !== "win32" && /^unix:\/\/\/[^/]/.test(value) && !value.split("/").includes("..");
 }

@@ -594,7 +594,9 @@ describe("ngrok connector lifecycle", () => {
   /** The journal a transition leaves when it is interrupted once its launched connector is recorded, before its readback and commit. */
   async function interruptAfterLaunch(stateDir: string, name: string) {
     const state = await readTunnelState(stateDir, name);
-    const { urls: _urls, readBack: _readBack, ...launched } = state.connector!;
+    const launched = { ...state.connector! };
+    delete launched.urls;
+    delete launched.readBack;
     delete state.connector;
     state.retired = [launched];
     await writeTunnelState(stateDir, state);

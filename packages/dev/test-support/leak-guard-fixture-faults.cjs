@@ -1,7 +1,7 @@
 // Fault injection in the guard self-test's generated Node fixtures.
-const fs = require("node:fs");
-const childProcess = require("node:child_process");
-const { syncBuiltinESMExports } = require("node:module");
+const fs = process.getBuiltinModule("node:fs");
+const childProcess = process.getBuiltinModule("node:child_process");
+const { syncBuiltinESMExports } = process.getBuiltinModule("node:module");
 
 function intercept(module, method, onCall) {
   const original = module[method];

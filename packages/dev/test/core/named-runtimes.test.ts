@@ -1689,7 +1689,8 @@ it("keeps refusing outputs a live claimless receipt may own after a refused star
     expect((await orchestrator.up({ config: plain, root: primary, stateDir: outside, runtime: "d" })).state).toBe("ready");
     await rm(path.join(primary, ".devfn", "receipts", "outputs", `${d.instanceId}.json`));
     const receiptFile = path.join(primary, ".devfn", "receipts", `${d.instanceId}.json`);
-    const { environmentOutputs: _recorded, ...legacy } = JSON.parse(await readFile(receiptFile, "utf8")) as Record<string, unknown>;
+    const legacy = JSON.parse(await readFile(receiptFile, "utf8")) as Record<string, unknown>;
+    delete legacy.environmentOutputs;
     await writeFile(receiptFile, JSON.stringify(legacy, null, 2));
     const e = await resolveInstanceIdentity("hollow-claim", primary, "e");
     await expect(assertEnvironmentOutputsAvailable(writer, primary, e)).rejects.toMatchObject({ code: "DEVFN_RUNTIME_INVALID" });

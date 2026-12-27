@@ -347,7 +347,8 @@ async function restoreStateClaim(root: string, current: OutputClaim | undefined,
   for (const item of making) if (await lstat(item).then(() => true, () => false)) left.push(item);
   if (!current && !left.length) return await removeClaim(root, published.instanceId);
   const made = published.made!.filter((item) => !making.includes(item) || left.includes(item));
-  const { shared: _published, ...rest } = published;
+  const rest = { ...published };
+  delete rest.shared;
   await writeClaim(root, { ...rest, recorded: current?.recorded ?? [], ...current?.shared ? { shared: current.shared } : {}, made });
 }
 /** A directory and its ancestors that do not exist yet: what creating it would create. */ async function missingDirectories(target: string): Promise<string[]> { const missing: string[] = []; for (let current = target; current !== path.dirname(current) && !await lstat(current).then(() => true, () => false); current = path.dirname(current)) missing.push(current); return missing; }
@@ -734,7 +735,9 @@ export async function claimEnvironmentOutputs(config: DevFnConfig, root: string,
   const removeCreated = async () => { // Its runtime directories go before the attribution its claim published, then a claim it created.
     if (createdRuntime) await removeEmptyDirectories(ownDirectory, createdRuntime);
     if (claim) {
-      const { pending: _stale, runtimeDirectory: _directory, ...base } = previous ?? claim;
+      const base = { ...(previous ?? claim) };
+      delete base.pending;
+      delete base.runtimeDirectory;
       const kept: OutputClaim = { ...base, targets: previous?.targets ?? [], written: claim.written, recorded: claim.recorded, made: claim.made, replaced: claim.replaced, ...(claim.pending?.length ? { pending: claim.pending } : {}),
         ...(previous?.runtimeDirectory ? { runtimeDirectory: previous.runtimeDirectory } : {}) };
       if (hadPrevious || kept.written.length || kept.pending?.length) return await writeClaim(root, kept);
@@ -785,7 +788,8 @@ export async function claimEnvironmentOutputs(config: DevFnConfig, root: string,
   /** Clear the intent, recording the content as written when it landed. */
   const settle = async (intent: WrittenOutput, landed: boolean) => await update((current) => {
     const pending = (current.pending ?? []).filter((item) => pathKey(item.target) !== pathKey(intent.target));
-    const { pending: _dropped, ...rest } = current;
+    const rest = { ...current };
+    delete rest.pending;
     return { ...rest, ...(pending.length ? { pending } : {}), written: landed ? withWritten(current.written, intent) : current.written };
   });
   let committed = false;
@@ -808,8 +812,8 @@ export async function claimEnvironmentOutputs(config: DevFnConfig, root: string,
     },
     previousStopped: () => {
       if (!previous) return;
-      const { runtimeDirectory: _released, ...rest } = previous;
-      previous = { ...rest, targets: [] };
+      previous = { ...previous, targets: [] };
+      delete previous.runtimeDirectory;
     },
     restore: async () => {
       if (committed) return;
@@ -1022,7 +1026,7 @@ async function removeDefaultOutput(runtimePath: RuntimePath, saveCopy: () => Pro
         const content = await file.readFile();
         await writeFile(await runtimePath(DEFAULT_RUNTIME_ENV), content, { flag: "wx", mode: Number(info.mode & 0o777n) });
       } catch (restoreError) {
-        throw new Error(`${error instanceof Error ? error.message : String(error)}; could not restore ${target}: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`);
+        throw new Error(`${error instanceof Error ? error.message : String(error)}; could not restore ${target}: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`, { cause: restoreError });
       }
       throw error;
     }
@@ -1041,8 +1045,9 @@ export async function releaseEnvironmentOutputs(root: string, instanceId: string
     const current = text === undefined ? undefined : parseClaim(text, instanceId);
     const release = async () => {
       if (!current || (!current.targets.length && current.runtimeDirectory === undefined)) return;
-      const { runtimeDirectory: _released, ...rest } = current;
-      await writeClaim(root, { ...rest, targets: [] });
+      const released = { ...current, targets: [] };
+      delete released.runtimeDirectory;
+      await writeClaim(root, released);
     };
     const cleanup = stop && target !== undefined ? await defaultOutputToRemove(root, stop, target, current) : undefined;
     if (stop && cleanup) {

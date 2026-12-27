@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { ComposeController, composeProjectName, createComposeEnvironment, createComposeReadinessEnvironment, effectiveComposeServiceNetworks, fingerprintComposeSource, selectedComposeEndpointReferences, type ComposeServiceDnsNames, type ManagedComposeService } from "../compose/index.js";
+import { ComposeController, composeProjectName, createComposeEnvironment, createComposeReadinessEnvironment, effectiveComposeServiceNetworks, fingerprintComposeSource, selectedComposeEndpointReferences, type ComposeServiceDnsNames } from "../compose/index.js";
 import { CHECKOUT_STATE_ADAPTERS, defaultStateDir, exactLocalName, isCredentialKey, loadDevFnPolicy, validateDevFnConfig, type DevFnConfig, type HealthCheck } from "../config/index.js";
 import { clientListenerPorts, FilePortRegistry, forwardTargetPortFor, installedForwardTarget, inspectContainerRunning, isPortAvailable, PortRegistryError, recentlyRefreshed, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation, type RegistryState, localNamesFile, readLocalNameClaims, writeLocalNameClaims, type StoredLocalNameClaim } from "../ports/index.js";
 import { checkReadinessNow, createProcessEnvironment, resolveAdapterCommand, ProcessSupervisor, processExists, type ManagedProcess } from "../processes/index.js";
@@ -86,7 +86,7 @@ async function isProcessTreeMember(pid: number, ownerPid: number): Promise<boole
   if (pid === ownerPid) return true;
   try {
     if (process.platform === "win32") {
-      const script = `$current=${pid}; while ($current -gt 0) { if ($current -eq ${ownerPid}) { exit 0 }; $entry=Get-CimInstance Win32_Process -Filter \"ProcessId = $current\"; if (-not $entry) { break }; $current=$entry.ParentProcessId }; exit 1`;
+      const script = `$current=${pid}; while ($current -gt 0) { if ($current -eq ${ownerPid}) { exit 0 }; $entry=Get-CimInstance Win32_Process -Filter "ProcessId = $current"; if (-not $entry) { break }; $current=$entry.ParentProcessId }; exit 1`;
       await execFileAsync("powershell", ["-NoProfile", "-Command", script], { timeout: 5000 });
       return true;
     }
@@ -621,7 +621,8 @@ export function withLocalNames(config: DevFnConfig, profile: string, names: Read
   if (!Object.keys(resolved).length) return { config, names: resolved };
   const hostnames = { ...config.hostnames };
   for (const [route, name] of Object.entries(resolved)) {
-    const { hostname: _template, ...spec } = hostnames[route]!;
+    const spec = { ...hostnames[route]! };
+    delete spec.hostname;
     Object.defineProperty(hostnames, route, { value: { ...spec, name }, enumerable: true, writable: true, configurable: true });
   }
   return { config: { ...config, hostnames }, names: { ...resolved } };
@@ -677,7 +678,9 @@ function receiptRoutesMatch(receipt: LifecycleReceipt, expected: readonly Omit<P
     if (!saved) return false;
     const current = saved as unknown as Record<string, unknown>;
     // An exact registered route started by a release that recorded no holder still serves the same name; it records one on its next replacement.
-    const { holder: _holder, holderRuntime: _holderRuntime, ...unheld } = route;
+    const unheld = { ...route };
+    delete unheld.holder;
+    delete unheld.holderRuntime;
     const planned = (route.registeredDomain !== undefined && saved.holder === undefined && saved.holderRuntime === undefined ? unheld : route) as unknown as Record<string, unknown>;
     if (current.certificateDigest !== undefined &&
       (route.tls !== "certificate" || typeof current.certificateDigest !== "string" || !/^[a-f0-9]{64}$/.test(current.certificateDigest))) return false;
@@ -1387,7 +1390,6 @@ export class DevFnOrchestrator {
     const forwardPort = forwardTargetPortFor();
     const listenerPorts = forwardPort !== undefined && proxyPorts && routes.some((route) => route.exposure !== "public" && route.tls !== "off") ? [...baseListenerPorts, forwardPort] : baseListenerPorts;
     assertPublicExposureConfirmed(options, plan); // Again: a caller can change its configuration while the start prepares.
-    const tunnel = profileTunnel(options.config, plan);
     const invocationId = randomUUID();
     const runtimeDir = await secureRuntimeDirectory(options.config, options.root, identity.instanceId);
     const policy = resolvePolicy(loadedPolicy?.policy ?? null, options.config.project.id);
@@ -1452,7 +1454,7 @@ export class DevFnOrchestrator {
     let activatedRoutes: Awaited<ReturnType<typeof proxy.upsert>> | undefined;
     // An interrupted replacement can leave committed routes the prior receipt
     // never recorded, so the proxy's own state decides what to reconcile.
-    let reconcileRoutes = false;
+    let reconcileRoutes: boolean;
     let priorRoutes: ProxyRouteSnapshot | undefined;
     try {
       reconcileRoutes = oldReady !== undefined && (routes.length > 0 || oldReady.routes.length > 0 || await proxy.hasInstanceRoutes(identity.instanceId));
@@ -1770,7 +1772,11 @@ export class DevFnOrchestrator {
         ...(options.signal ? { signal: options.signal } : {}), name: node.name, spec: { ...spec, env: resolved.nodes[node.name].environment, health: resolvedHealth(spec.health, resolved.nodes[node.name].healthCommand, resolved.nodes[node.name].healthUrl) }, root: options.root, runtimeDir, instanceId: identity.instanceId, ports,
         portHosts: Object.fromEntries(allocations.map((item) => [item.service, item.host])),
         portProtocols: Object.fromEntries(allocations.map((item) => [item.service, item.protocol])), environment: resolved.nodes[node.name].environment, readinessEnvironment: resolved.nodes[node.name].readinessEnvironment,
-        onLaunch: async ({ name: _name, ...launch }) => await registry.beginLaunch(receipt.invocationId, node.name, launch),
+        onLaunch: async (details) => {
+          const launch: Omit<typeof details, "name"> & { name?: string } = { ...details };
+          delete launch.name;
+          await registry.beginLaunch(receipt.invocationId, node.name, launch);
+        },
         onStarted: async (managed) => {
           receipt.services.push(managed);
           receipt.startedNodes?.push({ name: node.name, kind: node.kind });

@@ -6,8 +6,8 @@
 // It is also the self-test's only way to signal a fixture (stop): only the process that recorded
 // start names. It reads through `system`, taken at load, so a test that replaces the Node functions
 // the guard reads with changes none of this; a test of this file replaces `system`'s instead.
-const { spawnSync } = require("node:child_process");
-const { readFileSync } = require("node:fs");
+const { spawnSync } = process.getBuiltinModule("node:child_process");
+const { readFileSync } = process.getBuiltinModule("node:fs");
 
 const system = { readFileSync, spawnSync };
 // Reads of a process made in a row before one that fails is taken for an answer.

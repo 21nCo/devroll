@@ -173,7 +173,9 @@ describe.skipIf(windows)("ContainerInspector", () => {
   });
 
   it("reads statistics without a process count, network or block device", async () => {
-    const { networks: _networks, pids_stats: _pids, ...rest } = STATS;
+    const rest: Partial<typeof STATS> = { ...STATS };
+    delete rest.networks;
+    delete rest.pids_stats;
     const { statistics } = await inspect({ stats: { ...rest, blkio_stats: { io_service_bytes_recursive: null } } }, { statistics: true }) as { statistics: object };
     expect(statistics).toMatchObject({ networkReceivedBytes: 0, networkSentBytes: 0, blockReadBytes: 0, blockWrittenBytes: 0 });
     expect(statistics).not.toHaveProperty("pids");

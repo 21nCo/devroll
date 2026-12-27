@@ -245,8 +245,8 @@ describe("Caddy route rendering", () => {
     const deadProcess = { pid: child.pid!, birthSignature: (await processBirthSignature(child.pid!)) ?? "gone" };
     await exited;
     const statePath = path.join(stateDir, "proxy-routes.json");
-    const dead = { id: "relay:callback", instanceId: "relay-old", hostname: "auth.localhost", targetHost: "127.0.0.1" as const, targetPort: 4101, tls: "off" as const, updatedAt: "now", serviceProcess: deadProcess };
-    const { serviceProcess: _gone, ...unserviced } = dead;
+    const unserviced = { id: "relay:callback", instanceId: "relay-old", hostname: "auth.localhost", targetHost: "127.0.0.1" as const, targetPort: 4101, tls: "off" as const, updatedAt: "now" };
+    const dead = { ...unserviced, serviceProcess: deadProcess };
     const replacement = { ...unserviced, instanceId: "relay-new", targetPort: 4102 };
     const controller = new CaddyProxyController(stateDir);
     try {
@@ -278,8 +278,8 @@ describe("Caddy route rendering", () => {
     try {
       // The same route ID, then the same hostname, as the live owner's route.
       for (const { id, hostname } of [{ ...live, hostname: "old.localhost" }, { ...live, id: "relay:old" }]) {
-        const dead = { ...live, id, hostname, instanceId: "relay-old", targetPort: 4101, serviceProcess };
-        const { serviceProcess: _alive, ...unswept } = dead;
+        const unswept = { ...live, id, hostname, instanceId: "relay-old", targetPort: 4101 };
+        const dead = { ...unswept, serviceProcess };
         await writeFile(path.join(stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: [live] }));
         await expect(controller.assertRouteOwnershipAvailable([unswept], "relay-old")).rejects.toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT" });
         await expect(controller.assertRouteOwnershipAvailable([dead], "relay-old")).resolves.toBeUndefined();
@@ -393,7 +393,8 @@ describe("Caddy route rendering", () => {
       const changes = async () => (await caddyCalls()).filter((call) => call !== "version");
       const calls = (await changes()).length;
       for (const pid of servicePids.invalid) {
-        const { updatedAt: _now, ...route } = pidRoute(pid);
+        const route: Omit<ReturnType<typeof pidRoute>, "updatedAt"> & { updatedAt?: string } = pidRoute(pid);
+        delete route.updatedAt;
         await expect(controller.upsert([route]), String(pid)).rejects.toMatchObject(invalid);
         await expect(controller.restoreInstanceRoutes("service", { committed: [pidRoute(pid)], certificates: {} }), String(pid)).rejects.toMatchObject(invalid);
         await expect(controller.assertRouteOwnershipAvailable([route], "service"), String(pid)).rejects.toMatchObject(invalid);

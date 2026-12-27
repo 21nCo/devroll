@@ -11,7 +11,7 @@ import { proxyListenerPorts } from "../../src/proxy/index.js";
 import { OAuthRelayClient } from "../../src/proxy/oauth-relay/client.js";
 import { createOAuthRelayHandler } from "../../src/proxy/oauth-relay/server.js";
 import { consumeOAuthRelayCallback, OAUTH_RELAY_OWNER_ID, OAUTH_RELAY_ROUTE_ID, registerOAuthRelayState, stateDigest } from "../../src/proxy/oauth-relay/state.js";
-import { createFakeProvider, createOAuthClientApp, FixtureBrowser, type FakeProvider, type OAuthClientApp } from "./fixtures/oauth.js";
+import { createFakeProvider, createOAuthClientApp, FixtureBrowser, type OAuthClientApp } from "./fixtures/oauth.js";
 
 const DOMAIN = "dev.example.test";
 const { httpsPort } = proxyListenerPorts();

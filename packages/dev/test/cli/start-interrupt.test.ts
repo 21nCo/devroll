@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runCli } from "../../src/cli/index.js";
 import { processExists } from "../../src/config/index.js";
+import type { LifecycleReceipt } from "../../src/core/index.js";
 import { afterEach, expect, it } from "vitest";
 
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
@@ -28,7 +29,12 @@ async function project(web: unknown) {
   return { cwd, stateDir, configure };
 }
 
-interface Result { code: number | null; signal: NodeJS.Signals | null; value: Record<string, any>; elapsed: number }
+interface Result {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  value: Partial<Pick<LifecycleReceipt, "allocations" | "routes" | "processes" | "error">>;
+  elapsed: number;
+}
 
 function devfn(cwd: string, stateDir: string, ...args: string[]) {
   const started = performance.now();
@@ -60,9 +66,9 @@ async function expectCleanStart(cwd: string, stateDir: string, pid: number) {
 }
 
 /** The runtime's stable receipt, found beside its process logs. */
-async function receiptOf(cwd: string, stateDir: string, ...args: string[]): Promise<Record<string, any>> {
+async function receiptOf(cwd: string, stateDir: string, ...args: string[]): Promise<LifecycleReceipt> {
   const status = await run(cwd, stateDir, "status", ...args);
-  return JSON.parse(await readFile(path.join(path.dirname(status.value.processes[0].logPath), "..", "receipt.json"), "utf8"));
+  return JSON.parse(await readFile(path.join(path.dirname(status.value.processes![0].logPath), "..", "receipt.json"), "utf8"));
 }
 
 it.each(["up", "restart"])("refuses a pre-aborted %s before recording trust", async (command) => {
@@ -143,7 +149,7 @@ it.skipIf(process.platform === "win32")("interrupts a named runtime without touc
   const { cwd, stateDir, configure } = await project(ready);
   const first = await run(cwd, stateDir, "up");
   expect(first.value).toMatchObject({ ok: true, state: "ready" });
-  const defaultPid = first.value.processes[0].pid as number;
+  const defaultPid = first.value.processes![0].pid as number;
   await configure(neverReady(pidFile));
   const running = devfn(cwd, stateDir, "up", "--runtime", "side");
   const pid = await pidOf(pidFile);
@@ -172,11 +178,11 @@ it.skipIf(process.platform === "win32")("records that a restart interrupted afte
   running.child.kill("SIGTERM");
   const result = await running.done;
   expect(result.value).toMatchObject({ ok: false, error: { code: "DEVFN_START_INTERRUPTED", details: { signal: "SIGTERM", priorStopped: true } } });
-  expect(result.value.error.message).toContain("was not restarted");
+  expect(result.value.error!.message).toContain("was not restarted");
   expect(alive(pid)).toBe(false);
   const receipt = await receiptOf(cwd, stateDir);
   expect(receipt).toMatchObject({ state: "failed", error: { code: "DEVFN_START_INTERRUPTED" } });
-  expect(receipt.error.message).toContain("not restored");
+  expect(receipt.error!.message).toContain("not restored");
   await configure(ready);
   expect((await run(cwd, stateDir, "up")).value).toMatchObject({ ok: true, state: "ready" });
   await run(cwd, stateDir, "down");
@@ -193,6 +199,6 @@ it.skipIf(process.platform === "win32")("exits promptly after --timeout although
     health: { type: "command", command: ["sleep", "30"], timeoutMs: 120_000 } });
   const result = await run(cwd, stateDir, "up", "--timeout", "2");
   expect(result.value).toMatchObject({ ok: false, error: { code: "DEVFN_START_TIMEOUT" } });
-  expect(result.value.error.message).toContain("What it started was rolled back.");
+  expect(result.value.error!.message).toContain("What it started was rolled back.");
   expect(result.elapsed).toBeLessThan(10_000);
 }, 60_000);

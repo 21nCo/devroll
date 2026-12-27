@@ -63,7 +63,8 @@ it("reports degraded for a dead Caddy owner, a lost listener or an interrupted r
     // A replacement preactivates its routes before the prior receipt is
     // superseded; an interruption there leaves Caddy on an abandoned port.
     const abandonedPort = await allocateEphemeralPort();
-    const { updatedAt: _updatedAt, ...switched } = first.routes[0];
+    const switched: Omit<(typeof first.routes)[number], "updatedAt"> & { updatedAt?: string } = { ...first.routes[0] };
+    delete switched.updatedAt;
     await new CaddyProxyController(stateDir).upsert([{ ...switched, targetPort: abandonedPort }], first.instanceId);
     expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded" });
     const repaired = await orchestrator.up({ config, root, stateDir, replace: true });

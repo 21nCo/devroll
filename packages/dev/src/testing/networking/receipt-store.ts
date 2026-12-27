@@ -72,7 +72,7 @@ export class ReceiptSlot {
       this.withdrawSync(receipt.runId);
       // A link never replaces an entry, so anything that took the name meanwhile is left as it is.
       try { linkSync(temporary, this.file); } catch (error) {
-        if (errorCode(error) === "EEXIST") throw new Error(`${this.file} was taken while the receipt was written; it is left untouched.`);
+        if (errorCode(error) === "EEXIST") throw new Error(`${this.file} was taken while the receipt was written; it is left untouched.`, { cause: error });
         throw error;
       }
     } finally { try { rmSync(temporary, { force: true }); } catch { /* a private name; the write's own outcome is what counts */ } }

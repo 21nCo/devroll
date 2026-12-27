@@ -4,14 +4,14 @@ import { lookup } from "node:dns/promises";
 import path from "node:path";
 import tls from "node:tls";
 
-import { createPlan, domainAliases, resolveEndpointTemplates, resolveInstanceIdentity } from "../../core/index.js";
+import { createPlan, domainAliases, resolveEndpointTemplates, resolveInstanceIdentity, type OAuthRelayStatus, type UpResult } from "../../core/index.js";
 import { validateDevFnConfig } from "../../config/index.js";
 import { processGroupStatus, processIdentityStatus, type ProcessIdentityStatus } from "../../processes/index.js";
 import { proxyListenerPorts, PUBLIC_ORIGIN_HEADER, PUBLIC_ORIGIN_PORT } from "../../proxy/index.js";
 import { CloudflareTunnelProvider, probePublicOrigin, readTunnelBindings, readTunnelState, type TunnelBinding } from "../../proxy/tunnel/index.js";
 
 import { OAUTH_CALLBACK_PATH, type QualificationApproval } from "./approval.js";
-import { edgeRefused, failedWith, QUALIFICATION_PROJECT_ID, SHIPPED_ERRORS, type Answer, type LiveHost, type OwnedStatus, type ProviderReadBack, type PublicOutcome, type RecordedProcess } from "./live.js";
+import { edgeRefused, failedWith, QUALIFICATION_PROJECT_ID, SHIPPED_ERRORS, type Answer, type CliResult, type LiveHost, type OwnedStatus, type ProviderReadBack, type PublicOutcome, type RecordedProcess } from "./live.js";
 import { byCodeUnit, ownerLabel } from "./matrix.js";
 import type { ScenarioContext, ScenarioDriver } from "./runner.js";
 
@@ -200,10 +200,10 @@ const plainOf = (url: string) => url.replace(/^https:/, "http:").replace(`:${pro
 
 async function urls(host: LiveHost, cwd: string): Promise<Record<string, string>> { return (await host.must(cwd, ["url"])).urls as Record<string, string>; }
 
-async function start(context: ScenarioContext, host: LiveHost, cwd: string, args: readonly string[] = []): Promise<Record<string, any>> {
+async function start(context: ScenarioContext, host: LiveHost, cwd: string, args: readonly string[] = []): Promise<UpResult> {
   const result = await host.up(context.scenario.id, cwd, args);
   if (result.code !== 0 || result.json.state !== "ready") throw new Error(`devfn up in ${marker(cwd)} failed: ${JSON.stringify(result.json.error ?? result.json.state)}`);
-  return result.json;
+  return result.json as UpResult & CliResult["json"];
 }
 
 /**
@@ -294,7 +294,7 @@ async function watchLifecycle(context: ScenarioContext, host: LiveHost, cwd: str
 }
 
 /** One fixture repository and a linked worktree, both started. */
-async function twoWorktrees(context: ScenarioContext, host: LiveHost, config = hostFixture()): Promise<Array<{ cwd: string; receipt: Record<string, any>; urls: Record<string, string> }>> {
+async function twoWorktrees(context: ScenarioContext, host: LiveHost, config = hostFixture()): Promise<Array<{ cwd: string; receipt: UpResult; urls: Record<string, string> }>> {
   const primary = await host.repository(context.scenario.id, "pair", config);
   const linked = await host.worktree(context.scenario.id, primary, "b");
   const result = [];
@@ -337,7 +337,7 @@ const compose: LiveDriver = async (context, host) => {
 
 const twoWorktreeDriver: LiveDriver = async (context, host) => {
   const [a, b] = await twoWorktrees(context, host);
-  const ports = (receipt: Record<string, any>) => (receipt.allocations as Array<{ port: number }>).map((item) => item.port);
+  const ports = (receipt: UpResult) => receipt.allocations.map((item) => item.port);
   context.expect("distinct-owners", a.receipt.instanceId !== b.receipt.instanceId && !ports(a.receipt).some((port) => ports(b.receipt).includes(port)) && hostOf(a.urls.web) !== hostOf(b.urls.web),
     `owners ${a.receipt.instanceId}/${b.receipt.instanceId}, hosts ${hostOf(a.urls.web)}/${hostOf(b.urls.web)}`);
   const ca = await host.ca();
@@ -407,12 +407,12 @@ const googleOAuth = (approval: QualificationApproval | undefined): LiveDriver =>
   context.inventory.record("registered-domain", domain, context.scenario.id, { cwd: primary });
   await host.must(primary, ["domains", "register", domain, "--tls", "internal"]);
   context.inventory.record("oauth-relay", domain, context.scenario.id, { cwd: primary });
-  const { relay } = await host.must(primary, ["oauth-relay", "start", domain, "--host", oauth.relayHost]);
+  const { relay } = await host.must(primary, ["oauth-relay", "start", domain, "--host", oauth.relayHost]) as { relay: OAuthRelayStatus };
   const linked = await host.worktree(context.scenario.id, primary, "b");
   const apps: Array<{ cwd: string; url: string }> = [];
   for (const cwd of [primary, linked]) { await start(context, host, cwd); apps.push({ cwd, url: (await urls(host, cwd)).app }); }
   const ca = await host.ca();
-  type Evidence = { evidence: Array<Record<string, any>>; sessions: number; sessionHosts: string[]; probe?: string };
+  type Evidence = { evidence: Array<Record<string, unknown>>; sessions: number; sessionHosts: string[]; probe?: string };
   const read = async (app: { url: string }) => (await host.request(`${originOf(app.url)}/evidence`, { ca })).json as Evidence;
   // A person or browser agent signs in at each URL; the run only waits for the apps to report the outcome.
   process.stderr.write(`Complete a Google sign-in at each URL within 10 minutes:\n${apps.map((app) => `  ${originOf(app.url)}/login`).join("\n")}\n`);
@@ -489,7 +489,7 @@ async function binding(context: ScenarioContext, host: LiveHost, approval: Quali
  * provider read-back finds by the binding's marker whatever URL it got. The
  * assigned URL is attached once the start reports it.
  */
-async function publicStart(context: ScenarioContext, host: LiveHost, cwd: string, name: string): Promise<{ hostname: string; url: string; receipt: Record<string, any> }> {
+async function publicStart(context: ScenarioContext, host: LiveHost, cwd: string, name: string): Promise<{ hostname: string; url: string; receipt: UpResult }> {
   const planned = (await host.must(cwd, ["tunnel", "urls"])) as { urls: Record<string, string> };
   const bound = (await readTunnelBindings(host.stateDir)).find((item) => item.name === name);
   if (!bound) throw new Error(`binding ${name} is not readable before start`);
@@ -663,7 +663,7 @@ const concurrentChange: LiveDriver = async (context, host) => await watchLifecyc
 
 /** A process of the fixture's plan as the killed start launched it: its seen PID and the birth identity read while that start still ran, when readable. */
 export interface LaunchedProcess { name: string; pid?: number; process?: RecordedProcess }
-export interface InterruptedStart { killed: boolean; orphan?: number; launched: LaunchedProcess[]; result: { code: number; json: Record<string, any> }; status?: OwnedStatus }
+export interface InterruptedStart { killed: boolean; orphan?: number; launched: LaunchedProcess[]; result: CliResult; status?: OwnedStatus }
 
 /**
  * Start cwd's lifecycle with its last node held before listening (hold-<name>),
@@ -681,7 +681,7 @@ export async function interruptStart(context: ScenarioContext, host: LiveHost, c
   // It runs like every DevFn command of the run, in the run's environment.
   const join = detach(host.up(context.scenario.id, cwd, [], kill.signal).finally(() => { ended = true; }));
   let orphan: number | undefined;
-  let killed = false;
+  let killed: boolean;
   const launched: LaunchedProcess[] = [];
   try {
     for (let wait = 0; wait < 300 && orphan === undefined && !ended; wait += 1) { orphan = (await host.seen(cwd, held).catch(() => undefined))?.pid; if (orphan === undefined) await host.wait(100); }
