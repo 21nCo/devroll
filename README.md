@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://cdn.21n.org/devroll/social/v1/github/banner-dark.png">
+  <img src="https://cdn.21n.org/devroll/social/v1/github/banner-light.png" alt="Devroll: Developer tools for the AI era" width="100%">
+</picture>
+
 # Devroll
 
 Devroll is a monorepo of developer tools from 21n that share code. Each tool keeps its own name, packages and docs; code that two or more tools need lives once in `packages/`.
