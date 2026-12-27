@@ -370,9 +370,6 @@ importers:
       '@uifn/components-svelte':
         specifier: 0.0.33
         version: 0.0.33(svelte@5.57.3(@typescript-eslint/types@8.70.1))
-      '@uifn/tokens':
-        specifier: 0.0.8
-        version: 0.0.8
       diffpanel:
         specifier: workspace:*
         version: link:../core

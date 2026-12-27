@@ -1,9 +1,3 @@
-<script module lang="ts">
-  import { createFoundationalTokens, flattenTokens } from "@uifn/tokens";
-
-  const formSpacing = flattenTokens(createFoundationalTokens()).find(({ path }) => path.join(".") === "space.1")!.token.$value;
-</script>
-
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import {
@@ -236,7 +230,7 @@
         {:else}
           <div class="xs muted">Opens in any browser without Diffpanel: styles and fonts are inside the file{choice === "review" ? ", and links between reports stay in the page" : ""}.</div>
         {/if}
-        <div class="xs form" role="status" data-testid="export-form" style:--uifn-space-1={formSpacing}>
+        <div class="xs form" role="status" data-testid="export-form">
           {plan.screenshots ? formReason(incomplete ? undefined : form, checking) : "One HTML file because this export has no screenshots."}
         </div>
       </div>
@@ -294,7 +288,7 @@
   .card { display: grid; gap: 9px; padding: 12px 14px; border: 1px solid var(--dp-border); border-radius: 10px; background: var(--dp-surface); }
   .file { display: flex; gap: 10px; align-items: center; }
   .file .btn { flex: none; }
-  .form { margin-top: var(--uifn-space-1); }
+  .form { margin-top: var(--uifn-space-1, 0.25rem); }
   .mono { font-family: var(--dp-mono); color: var(--dp-strong); overflow-wrap: anywhere; }
   .written { display: grid; gap: 4px; padding: 8px 10px; border-radius: 7px; background: var(--dp-ok-soft); color: var(--dp-ok-text); }
   .written p { display: flex; gap: 6px; align-items: center; }

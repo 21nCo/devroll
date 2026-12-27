@@ -5,7 +5,6 @@
 - `svelte` provides the app's runtime.
 - `@iconify-json/ph` supplies path data for a few Phosphor icons.
 - `@21n/fonts` supplies the Twenty One Native font files.
-- `@uifn/tokens` supplies the Export sheet's spacing token.
 - `@jsquash/webp` encodes the screenshots of an HTML export as WebP.
 - `fflate` writes the ZIP file of an HTML export with many images.
 
@@ -132,34 +131,6 @@ DAMAGES OR OTHER LIABILITY, INCLUDING ANY GENERAL, SPECIAL, INDIRECT,
 INCIDENTAL, OR CONSEQUENTIAL DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 OTHERWISE, ARISING FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR
 FROM OTHER DEALINGS IN THE FONT SOFTWARE.
-```
-
-## `@uifn/tokens` 0.0.8
-
-<https://github.com/21nCo/superfunctions/tree/7d1dde50da73fd9212c0632cbfc835360746aafa/uifn/tokens>
-
-```text
-MIT License
-
-Copyright (c) 2025 21n
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 ```
 
 ## `fflate` 0.8.4

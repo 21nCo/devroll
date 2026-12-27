@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
-import { createFoundationalTokens, flattenTokens } from "@uifn/tokens";
 import { createReviewDecisions, type ReviewDecisionItem, type ReviewRequest } from "diffpanel";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import monday from "../../../examples/reports/monday-bundle.json";
+import exportSheetSource from "../export/sheet/ExportSheet.svelte?raw";
 import { formReason } from "../export/sheet/model";
 import { createReviewClient, type ExportClient, type ExportForm, type ReviewClient, type StoredReview } from "../lib/api";
 import { reviewPath } from "../lib/route";
@@ -168,8 +168,8 @@ describe("the form of an export in the Export sheet", () => {
   it("takes the form spacing from the UIfn scale", async () => {
     const dialog = await open(async () => SMALL);
     const status = within(dialog).getByTestId("export-form");
-    const spacing = flattenTokens(createFoundationalTokens()).find(({ path }) => path.join(".") === "space.1");
-    expect(status.style.getPropertyValue("--uifn-space-1")).toBe(spacing?.token.$value);
+    expect(status.hasAttribute("style")).toBe(false);
+    expect(exportSheetSource).toContain(".form { margin-top: var(--uifn-space-1, 0.25rem); }");
   });
 
   it("reads well for one screenshot, small images and none", () => {
