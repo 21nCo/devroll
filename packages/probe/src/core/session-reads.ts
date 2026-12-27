@@ -84,16 +84,18 @@ interface OffsetPage {
   nextOffset: number | null;
 }
 
-export async function listSessions(options: SessionReadOptions): Promise<ProbefnEnvelope<JsonValue>> {
-  const sessions: Array<{
-    sessionId: string;
-    runId: string;
-    status: string;
-    mode: string;
-    browser: string;
-    startedAt: string;
-    endedAt?: string;
-  }> = [];
+type ListedSession = {
+  sessionId: string;
+  runId: string;
+  status: string;
+  mode: string;
+  browser: string;
+  startedAt: string;
+  endedAt?: string;
+};
+
+export async function listSessions(options: SessionReadOptions): Promise<ProbefnEnvelope<{ sessions: ListedSession[] }>> {
+  const sessions: ListedSession[] = [];
   const warnings: string[] = [];
 
   try {

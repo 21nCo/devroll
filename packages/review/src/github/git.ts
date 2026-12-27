@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 
-import { changeHunksDiffArguments, isolatedGitEnvironment, isCommitId, parseChangeHunks, resolveTrustedExecutable, compareCodePoints, sha256, type ChangeHunksCapture, type ChangeSnapshot, type CodeAnchor, type SourceControlAdapter } from "../core/index.js";
+import { changeHunksDiffArguments, isolatedGitEnvironment, isCommitId, launchableCommand, parseChangeHunks, resolveTrustedExecutable, compareCodePoints, sha256, type ChangeHunksCapture, type ChangeSnapshot, type CodeAnchor, type SourceControlAdapter } from "../core/index.js";
 
 const execFileAsync = promisify(execFile);
 /** Capture controls for a bounded read. A runner should stop its work when `signal` aborts, and once its output exceeds `maxBytes` it may stop and resolve that partial output (anything over `maxBytes` bytes is reported as too large, never parsed). */
@@ -11,15 +11,16 @@ export type GitRunner = (args: string[], cwd: string, options?: GitRunOptions) =
 const defaultRunner: GitRunner = async (args, cwd) => {
   const [command, ...parameters] = args;
   const options = { cwd, env: isolatedGitEnvironment(), maxBuffer: 50 * 1024 * 1024 };
+  const git = await launchableCommand("git", options.env);
   // Keep each permitted subcommand literal at the process boundary. Repository input cannot select git transport commands.
   switch (command) {
-    case "rev-parse": return (await execFileAsync("git", ["rev-parse", ...parameters], options)).stdout;
-    case "config": return (await execFileAsync("git", ["config", ...parameters], options)).stdout;
-    case "status": return (await execFileAsync("git", ["status", ...parameters], options)).stdout;
-    case "merge-base": return (await execFileAsync("git", ["merge-base", ...parameters], options)).stdout;
-    case "diff": return (await execFileAsync("git", ["diff", "--no-ext-diff", "--no-textconv", ...parameters], options)).stdout;
-    case "cat-file": return (await execFileAsync("git", ["cat-file", ...parameters], options)).stdout;
-    case "show": return (await execFileAsync("git", ["show", ...parameters], options)).stdout;
+    case "rev-parse": return (await execFileAsync(git, ["rev-parse", ...parameters], options)).stdout;
+    case "config": return (await execFileAsync(git, ["config", ...parameters], options)).stdout;
+    case "status": return (await execFileAsync(git, ["status", ...parameters], options)).stdout;
+    case "merge-base": return (await execFileAsync(git, ["merge-base", ...parameters], options)).stdout;
+    case "diff": return (await execFileAsync(git, ["diff", "--no-ext-diff", "--no-textconv", ...parameters], options)).stdout;
+    case "cat-file": return (await execFileAsync(git, ["cat-file", ...parameters], options)).stdout;
+    case "show": return (await execFileAsync(git, ["show", ...parameters], options)).stdout;
     default: throw new Error("Unsupported read-only Git operation.");
   }
 };

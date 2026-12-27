@@ -163,6 +163,21 @@ it("keeps configuration output off stdio, checks links before evaluation, and fi
       isError: false, structuredContent: { ok: true, data: { sessions: [{ sessionId: "test-session", status: "running" }] } },
     });
 
+    const statePath = path.join(cwd, "probe-output", "session-state", "test-session.json");
+    await mkdir(path.join(cwd, "copied-output", "session-state"), { recursive: true });
+    const copiedRun = path.join(cwd, "copied-output", "runs", "test-run");
+    await mkdir(copiedRun, { recursive: true });
+    for (const [from, to] of [
+      [statePath, path.join(cwd, "copied-output", "session-state", "test-session.json")],
+      [path.join(cwd, "probe-output", "runs", "test-run", "session.json"), path.join(copiedRun, "session.json")],
+    ] as const) await writeFile(to, (await readFile(from, "utf8")).replaceAll("probe-output/", "copied-output/"));
+    expect(await call("session_list", { artifactRoot: "copied-output" })).toMatchObject({
+      isError: false, structuredContent: {
+        data: { sessions: [{ sessionId: "test-session" }] },
+        warnings: ["Session test-session is running from probe-output: tools act on that one, not on the session in copied-output."],
+      },
+    });
+
     child.stdin.end();
     expect(await exited, stderr).toEqual([0, null]);
     expect(await reader.next()).toMatchObject({ done: true });

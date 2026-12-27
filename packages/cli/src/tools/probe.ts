@@ -196,7 +196,15 @@ export async function mountTools(context: ExecutorContext): Promise<MountedTools
           });
           signal.throwIfAborted();
           const { listSessions } = await import("@devroll/probe/core");
-          return runtime.toToolResult(await listSessions({ repoRoot: cwd, artifactRoot }));
+          const listed = await listSessions({ repoRoot: cwd, artifactRoot });
+          if (listed.ok) {
+            const root = path.relative(cwd, artifactRoot).split(path.sep).join("/") || ".";
+            for (const { sessionId } of listed.data.sessions) {
+              const owned = runtime.bindListedSession(sessionId, root);
+              if (owned !== undefined) listed.warnings.push(`Session ${sessionId} is running from ${owned}: tools act on that one, not on the session in ${root}.`);
+            }
+          }
+          return runtime.toToolResult(listed);
         } catch (error) {
           return runtime.toToolResult(toErrorEnvelope(invalidPath(error)));
         }

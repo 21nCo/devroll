@@ -71,7 +71,10 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     const command = async () => container
       ? await runContainer(container, defaultRunner, ["--rm", "--network=none", "--read-only", "--tmpfs=/tmp:rw,size=16777216,mode=1777", "reviewfn-codex:0.154.0", "--version"], options)
       : await this.runner(this.executableFor(config), ["--version"], options);
-    const version = await command().catch((error) => ({ code: null, signal: null, stdout: "", stderr: error instanceof Error ? error.message : String(error), timedOut: false, canceled: false }));
+    const result = await command().catch((error) => ({ code: null, signal: null, stdout: "", stderr: error instanceof Error ? error.message : String(error), timedOut: false, canceled: false }));
+    // The version check runs with the credential in its environment, and these texts reach the caller.
+    const secrets = credential ? [this.environment[credential] ?? ""] : [];
+    const version = { code: result.code, stdout: redactText(result.stdout, secrets), stderr: redactText(result.stderr, secrets) };
     if (version.code !== 0) diagnostics.push({ code: "REVIEWFN_CODEX_UNAVAILABLE", level: "error", message: `Codex executable is unavailable: ${version.stderr.trim() || `exit ${String(version.code)}`}.` });
     if (version.code === 0) this.capabilities.version = version.stdout.trim() || "unknown";
     return { ok: diagnostics.every((item) => item.level !== "error"), resolved: diagnostics.some((item) => item.level === "error") ? undefined : { provider: config.inference.provider, model: config.inference.model, auth: config.inference.auth, harnessVersion: version.stdout.trim() || "unknown" }, diagnostics, ...(container?.cleanup ? { cleanup: container.cleanup } : {}) };

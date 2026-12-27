@@ -13,6 +13,16 @@ export function absoluteSearchPath(searchPath: string | undefined): string | und
   return searchPath?.split(path.delimiter).filter((directory) => path.isAbsolute(directory)).join(path.delimiter) || undefined;
 }
 
+/**
+ * The program to launch for a command. Windows looks for a bare name in the working directory before PATH, and that
+ * directory can be the checkout under review, so there the name is resolved to a trusted absolute path first.
+ */
+export async function launchableCommand(command: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  if (process.platform !== "win32" || path.isAbsolute(command)) return command;
+  const searchPath = Object.entries(env).find(([name, value]) => value !== undefined && name.toUpperCase() === "PATH")?.[1];
+  return await resolveTrustedExecutable(command, searchPath ?? "");
+}
+
 /** Resolve native host tooling; reject repository paths and POSIX world-writable entries. */
 export async function resolveTrustedExecutable(name: string, searchPath = process.env.PATH ?? ""): Promise<string> {
   if (!/^[a-zA-Z0-9_.-]+$/.test(name)) throw new Error("Expected an executable name.");

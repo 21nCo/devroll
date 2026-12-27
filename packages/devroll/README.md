@@ -192,7 +192,7 @@ codex mcp add devroll -- npx -y devroll mcp
 
 `devroll mcp` serves tools over stdio. Clients can discover the catalog, development, Probe, and Review tools with `tools/list`. For example, call `devroll_ps` with `{}` or `devroll_probe_run_flow` with `{"sessionId":"sess_example","file":"flows/checkout.yaml"}`.
 
-The server binds to its starting directory. Explicit tool paths must resolve inside that workspace. Agent tools require recorded trust for Dev manifests and for the exact Probe and Review configuration they use.
+The server binds to its starting directory. Explicit tool paths must resolve inside that workspace. Probe tools act on a session in the artifact folder it was started in or last listed from. Agent tools require recorded trust for Dev manifests and for the exact Probe and Review configuration they use.
 
 Review the files, then run `devroll mcp trust FILE...` from the server's starting directory. Edits require trust again. Trust covers the file you name, not the files it imports, so read those too. Review runs that use configuration from a base commit check the contents at that commit. `devroll mcp trust` keeps the last two versions you trusted, so a review can use a base commit and a branch that changes `panel.json`: check out and trust each one. The Probe-only MCP server uses the same record over stdio and TCP. Plain `devroll probe` and `devroll review` commands need no trust record. Flow files and saved reports need no trust.
 

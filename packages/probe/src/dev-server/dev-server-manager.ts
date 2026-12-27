@@ -25,7 +25,7 @@ import {
   type DevServerSinkEvent,
 } from './process-events.js';
 import { compileReadyPattern, detectReadiness } from './readiness.js';
-import { staleDevServer } from './process-ownership.js';
+import { staleDevServer, stopDevServerGroup } from './process-ownership.js';
 
 export interface StartSessionOptions {
   sessionId: string;
@@ -609,8 +609,14 @@ async function terminateChildProcessGroup(session: ManagedSessionState, timeoutM
   };
   const { pid, birthSignature } = session.manifest.devServer ?? {};
   const owner = pid !== undefined && birthSignature ? { pid, birthSignature } : undefined;
+  if (process.platform === 'win32' && child.pid !== undefined) {
+    // Ending only the shell would leave the server it started running.
+    await stopDevServerGroup(owner ?? { pid: child.pid }, timeoutMs, () => child.exitCode === null && child.signalCode === null);
+    if (await waitForClose()) return;
+    throw new Error('Dev server process did not close.');
+  }
   const signal = async (force: boolean) => {
-    if (process.platform === 'win32' || !owner) {
+    if (!owner) {
       // The live child handle cannot authorize a signal to the rest of a group.
       return child.pid !== undefined && child.exitCode === null && child.signalCode === null && child.kill(force ? 'SIGKILL' : 'SIGTERM');
     }

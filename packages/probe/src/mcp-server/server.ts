@@ -607,6 +607,17 @@ export class ProbefnRuntime {
     });
   }
 
+  /**
+   * Bind a session ID to the artifact root it was listed from, so that later operations reach that session. A session
+   * this runtime already owns stays bound; the result then names the root of the owned one when it is another.
+   */
+  public bindListedSession(sessionId: string, artifactRoot: string): string | undefined {
+    const owned = this.sessionOwners.get(sessionId)?.artifactRoot;
+    if (owned === undefined) this.rememberSession(sessionId, artifactRoot);
+    else if (path.resolve(this.repoRoot, owned) !== path.resolve(this.repoRoot, artifactRoot)) return owned;
+    return undefined;
+  }
+
   public createScope(artifactRoot = FALLBACK_ARTIFACT_ROOT, caps?: Partial<StorageCaps>): SessionScope {
     const normalizedArtifactRoot = artifactRoot || FALLBACK_ARTIFACT_ROOT;
     const artifactStore = new ArtifactStore({
@@ -638,28 +649,15 @@ export class ProbefnRuntime {
   }
 
   public async resolveSessionContext(sessionId: string): Promise<SessionContext> {
-    const rememberedScope = this.sessionScopes.get(sessionId);
-    const candidateArtifactRoots = rememberedScope
-      ? [rememberedScope.artifactRoot, FALLBACK_ARTIFACT_ROOT]
-      : [FALLBACK_ARTIFACT_ROOT];
-
-    for (const artifactRoot of candidateArtifactRoots) {
-      const scope = this.createScope(artifactRoot);
-      try {
-        const session = await this.readSession(scope.sessionManager, sessionId);
-        this.rememberSession(sessionId, artifactRoot);
-        return {
-          scope,
-          session,
-        };
-      } catch (error) {
-        const envelope = toErrorEnvelope(error);
-        if (!envelope.ok && envelope.error.code === 'E_SESSION_NOT_FOUND') {
-          continue;
-        }
-
-        throw error;
-      }
+    // A remembered root is the only one searched: the same ID in another root is another session.
+    const artifactRoot = this.sessionScopes.get(sessionId)?.artifactRoot ?? FALLBACK_ARTIFACT_ROOT;
+    const scope = this.createScope(artifactRoot);
+    try {
+      const session = await this.readSession(scope.sessionManager, sessionId);
+      this.rememberSession(sessionId, artifactRoot);
+      return { scope, session };
+    } catch (error) {
+      if (toErrorEnvelope(error).error.code !== 'E_SESSION_NOT_FOUND') throw error;
     }
 
     throw createProbefnError({

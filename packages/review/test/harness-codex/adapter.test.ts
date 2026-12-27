@@ -104,6 +104,20 @@ it("maps the configured API credential to Codex while excluding publication cred
   expect(environment.CODEX_API_KEY).toBe("custom-private-key"); expect(environment.GITHUB_TOKEN).toBeUndefined();
 });
 
+it("hides the API credential in what a failed or successful version check reports", async () => {
+  const credential = ["test", "review", "credential"].join("-");
+  const configuration = { ...baseInput.configuration, inference: { provider: "openai", model: "gpt-5.6-sol", auth: "api-key" as const, credentialEnv: "REVIEW_AUTH" } };
+  const check = (runner: CommandRunner) => new CodexHarnessAdapter({ environment: { REVIEW_AUTH: credential, PATH: process.env.PATH }, runner }).preflight(configuration);
+  const reply = (code: number, stdout: string, stderr: string): CommandRunner => async () => ({ code, signal: null, stdout, stderr, timedOut: false, canceled: false });
+  const failed = await check(reply(1, "", `cannot use ${credential} here`));
+  const thrown = await check(async () => { throw new Error(`launch failed with ${credential}`); });
+  const succeeded = await check(reply(0, `codex-cli 0.154.0 ${credential}`, ""));
+  expect(failed.diagnostics).toContainEqual(expect.objectContaining({ code: "REVIEWFN_CODEX_UNAVAILABLE", message: expect.stringMatching(/cannot use .* here/) }));
+  expect(thrown.ok).toBe(false);
+  expect(succeeded).toMatchObject({ ok: true, resolved: { harnessVersion: expect.stringContaining("codex-cli 0.154.0") } });
+  expect(JSON.stringify([failed, thrown, succeeded])).not.toContain(credential);
+});
+
 it.skipIf(process.platform === "win32")("rejects a runner output symlink without reading its external target", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "reviewfn-external-output-"));
   try {
