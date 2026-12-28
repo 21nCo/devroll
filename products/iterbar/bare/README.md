@@ -219,8 +219,8 @@ Windows, as `NPM_CONFIG_REGISTRY`.
 Every command takes `--root <directory>` (default: the current directory) and `--help`. `init` writes Claude Code's
 server entry in `<root>/.mcp.json` and Cursor's in `<root>/.cursor/mcp.json` (Cursor's adds `--root ${workspaceFolder}`).
 The entry runs the project's own `iterbar` command when `<root>/node_modules` has one (`npx -y iterbar mcp`); otherwise,
-when npx fetched the CLI from the npm registry, that version (`npx -y iterbar@<version> mcp`); otherwise
-it runs the CLI file with `node`, by its absolute path. This includes the copy kept in the user’s folder. Codex keeps MCP servers in `config.toml` in `$CODEX_HOME` (default
+when the running command line came from the npm registry, that version (`npx -y iterbar@<version> mcp`); otherwise
+the CLI file with `node`, by its absolute path. Codex keeps MCP servers in `config.toml` in `$CODEX_HOME` (default
 `~/.codex`), which `init` does not edit: it prints an `[mcp_servers.iterbar]` table to add, with `--root` and `cwd`
 set to the project (it runs the project's `iterbar` file with `node` when the project has one). The
 [setup guide](https://github.com/21nCo/devroll/blob/main/products/iterbar/skills/iterbar/references/setup.md) covers

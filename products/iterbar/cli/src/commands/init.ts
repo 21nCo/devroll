@@ -94,11 +94,12 @@ function mcpLaunch(root: string, cliPath: string | null): McpLaunch {
   if (COMMAND_PACKAGES.some((name) => hasIterbarCommand(join(root, "node_modules", ...name.split("/"), "package.json")))) return MCP_COMMAND;
   // Run some other way (not as cli.js, such as from a test): the plain npx entry.
   if (cliPath === null) return MCP_COMMAND;
-  // Fetched by npx (`npx iterbar` fetches this CLI through npm exec, `npx @iterbar/cli` directly), with no CLI in the
+  // Fetched by the `iterbar` command into the user's folder, or by npx (`npx @iterbar/cli`), with no CLI in the
   // project: the entry names this CLI's version, which is the front door's too, so npx fetches it even when something
   // without the command holds the name nearby (the contracts package once published as iterbar, here or hoisted to a
   // workspace root, where an unversioned npx would run it).
-  if (cliPath.split(sep).includes("_npx") && fromRegistry(cliPath)) {
+  const folder = fetchFolder(cliPath);
+  if (folder !== undefined && fromRegistry(folder)) {
     return { command: "npx", args: ["-y", `${CLI_PACKAGE}@${packageVersion()}`, "mcp"] };
   }
   return { command: "node", args: [cliPath, "mcp"] };
@@ -140,17 +141,26 @@ function hasIterbarCommand(manifest: string): boolean {
 }
 
 /**
- * Whether the npx copy at `cliPath` came from the npm registry. npx records what it was asked for in its folder's
+ * The folder npm fetched the running CLI into, for a copy that belongs to no project: `<cache>/_npx/<hash>` for npx, or
+ * `<data>/devroll/cli/@iterbar/cli/<version>` for the `iterbar` command (the launcher in packages/front-door-launcher).
+ */
+function fetchFolder(cliPath: string): string | undefined {
+  const parts = cliPath.split(sep);
+  const npx = parts.lastIndexOf("_npx");
+  if (npx >= 0) return parts.slice(0, npx + 2).join(sep) || sep;
+  const kept = ["devroll", "cli", ...OWN_PACKAGE.split("/"), packageVersion(), "node_modules"];
+  const start = parts.findIndex((_, index) => kept.every((name, offset) => parts[index + offset] === name));
+  return start < 0 ? undefined : parts.slice(0, start + kept.length - 1).join(sep);
+}
+
+/**
+ * Whether the copy npm fetched into `folder` came from the npm registry. npm keeps what it was asked for in the folder's
  * package.json: a registry request is a version, range or tag, while a URL, file, folder, git or alias request has a
  * `:` or `/` in it. Its lockfile must also resolve the package to the registry's tarball of this version
- * (`…/@iterbar/cli/-/cli-<version>.tgz`). A copy npx installed any other way cannot be fetched again by version, so it
+ * (`…/@iterbar/cli/-/cli-<version>.tgz`). A copy installed any other way cannot be fetched again by version, so it
  * is run by its path instead.
  */
-function fromRegistry(cliPath: string): boolean {
-  const parts = cliPath.split(sep);
-  const npxIndex = parts.lastIndexOf("_npx");
-  // <cache>/_npx/<hash>/node_modules/<package>/...: the request and the lockfile sit in <hash>.
-  const folder = parts.slice(0, npxIndex + 2).join(sep) || sep;
+function fromRegistry(folder: string): boolean {
   const lockfile = join(folder, "node_modules", ".package-lock.json");
   try {
     const manifest = JSON.parse(readFileSync(join(folder, "package.json"), "utf8")) as { dependencies?: Record<string, unknown> };
@@ -166,7 +176,7 @@ function fromRegistry(cliPath: string): boolean {
     const registryTarball = `/${OWN_PACKAGE}/-/${OWN_PACKAGE.split("/").at(-1)}-${packageVersion()}.tgz`;
     return /^https?:\/\//.test(resolved) && new URL(resolved).pathname.endsWith(registryTarball);
   } catch {
-    // No lockfile to say otherwise: npx fetched it by name.
+    // No lockfile to say otherwise: it was fetched by name.
     return true;
   }
 }

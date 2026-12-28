@@ -198,10 +198,10 @@ describe("iterbar init", () => {
     expect(await runInit(["--root", root, "--force"], capture().io, { home, skillSource: skill, cliPath: npxCli })).toBe(0);
     expect(JSON.parse(await readFile(join(root, ".mcp.json"), "utf8")).mcpServers.iterbar).toEqual({ command: "node", args: [npxCli, "mcp"] });
     await writeFile(join(base, "cache", "_npx", "1", "package.json"), JSON.stringify({ dependencies: { "@iterbar/cli": "^0.1.0" } }));
-    // A kept copy is already installed and can start MCP even if the project cannot fetch from npm.
+    // So does the copy the iterbar command fetched into the user's folder, at this CLI's own version only.
     const kept = (cliVersion: string) => join(base, "data", "devroll", "cli", "@iterbar", "cli", cliVersion, "node_modules", "@iterbar", "cli", "dist", "cli.js");
     expect(await runInit(["--root", root, "--force"], capture().io, { home, skillSource: skill, cliPath: kept(version) })).toBe(0);
-    expect(JSON.parse(await readFile(join(root, ".mcp.json"), "utf8")).mcpServers.iterbar).toEqual({ command: "node", args: [kept(version), "mcp"] });
+    expect(JSON.parse(await readFile(join(root, ".mcp.json"), "utf8")).mcpServers.iterbar).toEqual({ command: "npx", args: ["-y", `iterbar@${version}`, "mcp"] });
     expect(await runInit(["--root", root, "--force"], capture().io, { home, skillSource: skill, cliPath: kept("0.0.9") })).toBe(0);
     expect(JSON.parse(await readFile(join(root, ".mcp.json"), "utf8")).mcpServers.iterbar).toEqual({ command: "node", args: [kept("0.0.9"), "mcp"] });
     // A pinned entry is kept by an init that does not pin itself (run from a checkout): the user may have pinned it.
