@@ -6,7 +6,7 @@ import { DiffpanelContentProvider } from "./content.js";
 import { DetailsProvider } from "./details.js";
 import { DiagramEditor } from "./diagram-editor.js";
 import type { ChapterNode, ItemNode, ReviewTreeNode, RunNode } from "./model.js";
-import { resolveWorkingFile } from "./repository-file.js";
+import { requireSameLocation, resolveWorkingFile } from "./repository-file.js";
 import { ReviewTreeProvider } from "./tree.js";
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -125,6 +125,8 @@ async function openWorkingFile(node: ItemNode): Promise<void> {
   const location = await resolveWorkingFile(node.run.repositoryRoot, node.file);
   if (location === null) throw new Error(`Working file no longer exists: ${node.file.filePath}`);
   const document = await vscode.workspace.openTextDocument(vscode.Uri.file(location));
+  // The document is loaded but not shown yet: nothing appears when its path changed while the editor read it.
+  await requireSameLocation(location, node.file.filePath);
   await vscode.window.showTextDocument(document, {
     preview: false,
     selection: selectionFor(node.item, node.item.newStart ? "after" : "before"),

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ReviewFile, ReviewItem } from "diffpanel";
@@ -131,6 +131,27 @@ describe("Open Working File", () => {
     expectRefused(join("linked", "previous.ts"));
   });
 
+  it("refuses a link to nothing even when the previous path is inside", async () => {
+    put(join(repository, "previous.ts"));
+    link(join(repository, "missing"), join(repository, "linked"));
+    await openWorkingFile({ filePath: "linked/example.ts", oldPath: "previous.ts" });
+    expectRefused(join("linked", "example.ts"));
+  });
+
+  it("shows nothing when a folder becomes a link out of the repository while the editor reads the file", async () => {
+    const path = put(join(repository, "src", "example.ts"));
+    put(join(root, "outside", "example.ts"));
+    editor.openTextDocument.mockImplementationOnce(async (uri) => {
+      renameSync(join(repository, "src"), join(repository, "moved"));
+      link(join(root, "outside"), join(repository, "src"));
+      return { uri };
+    });
+    await openWorkingFile({ filePath: "src/example.ts" });
+    expect(editor.openTextDocument.mock.calls).toEqual([[{ scheme: "file", fsPath: path }]]);
+    expect(editor.showErrorMessage.mock.calls).toEqual([["Working file is linked out of the reviewed repository, or to nothing: src/example.ts"]]);
+    expect(editor.showTextDocument).not.toHaveBeenCalled();
+  });
+
   it("says when neither path exists", async () => {
     await openWorkingFile({ filePath: "current.ts", oldPath: "previous.ts" });
     expect(editor.showErrorMessage.mock.calls).toEqual([["Working file no longer exists: current.ts"]]);
@@ -166,7 +187,7 @@ function expectOpened(path: string): void {
 }
 
 function expectRefused(path: string): void {
-  expect(editor.showErrorMessage.mock.calls).toEqual([[`Working file is not inside the reviewed repository: ${path}`]]);
+  expect(editor.showErrorMessage.mock.calls).toEqual([[`Working file is linked out of the reviewed repository, or to nothing: ${path}`]]);
   expect(editor.openTextDocument).not.toHaveBeenCalled();
   expect(editor.showTextDocument).not.toHaveBeenCalled();
 }

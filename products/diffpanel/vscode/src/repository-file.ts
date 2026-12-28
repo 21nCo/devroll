@@ -29,11 +29,23 @@ export async function resolveWorkingFile(repositoryRoot: string, file: ReviewFil
   for (const candidate of candidates) {
     const location = await locationOf(candidate);
     if (root === null || location === null || !await resolvesInside(root, location ?? candidate)) {
-      throw new Error(`Working file is not inside the reviewed repository: ${relative(repositoryRoot, candidate)}`);
+      throw outsideRepository(relative(repositoryRoot, candidate));
     }
     if (location !== undefined) return location;
   }
   return null;
+}
+
+/**
+ * Refuses a file whose `location`, a real path from `resolveWorkingFile`, no longer leads to itself. The editor looks the
+ * path up again when it reads the file, so a folder replaced by a link after the first check is found here.
+ */
+export async function requireSameLocation(location: string, filePath: string): Promise<void> {
+  if (await locationOf(location) !== location) throw outsideRepository(filePath);
+}
+
+function outsideRepository(filePath: string): Error {
+  return new Error(`Working file is linked out of the reviewed repository, or to nothing: ${filePath}`);
 }
 
 /** The real path, undefined when nothing is there, or null when its name is not valid text. */
