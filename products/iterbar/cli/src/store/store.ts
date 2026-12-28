@@ -11,6 +11,7 @@ import {
   eventKeySchema,
   feedbackDelivery,
   feedbackDraftSchema,
+  feedbackEventKey,
   feedbackListQuerySchema,
   feedbackSchema,
   feedbackStatusSchema,
@@ -848,7 +849,21 @@ class FileFeedbackStore implements FeedbackStore {
       }
       if (current.feedback.status === next) return current.feedback;
       const changes: Partial<Record<keyof Feedback, unknown>> = { status: next, updatedAt: formatTimestamp(this.#clock.tick()) };
-      if (options.keepDelivery && current.feedback.delivery === undefined) {
+      const previous = current.feedback.status;
+      if (next === "open" && (previous === "done" || previous === "resolved" || previous === "archived")) {
+        const key = feedbackEventKey(feedbackId);
+        const delivery = current.feedback.delivery !== undefined && isRecord(current.json.delivery)
+          ? { ...current.json.delivery }
+          : initialDelivery(current.json.delivery, feedbackDelivery(current.feedback));
+        // Reopen the original feedback without changing the first delivery or any reply's acknowledgement.
+        const entry = delivery[key];
+        if (isRecord(entry)) {
+          const reopened = { ...entry };
+          delete reopened.acknowledgedAt;
+          delivery[key] = reopened;
+        }
+        changes.delivery = delivery;
+      } else if (options.keepDelivery && current.feedback.delivery === undefined) {
         changes.delivery = initialDelivery(current.json.delivery, feedbackDelivery(current.feedback));
       }
       return this.#update(current, changes);

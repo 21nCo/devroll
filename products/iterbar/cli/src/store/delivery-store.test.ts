@@ -262,7 +262,7 @@ describe("store delivery and acknowledgement marks", () => {
     expect(await store.acknowledge([{ feedbackId: "fb_missing", key: "feedback:fb_missing" }])).toEqual([]);
   });
 
-  it("persists a legacy handled item's implied acknowledgement so reopening cannot undo it", async () => {
+  it("persists a legacy handled item's implied acknowledgement until the item is reopened", async () => {
     let store = await openStore();
     const item = await store.create(plainDraft);
     setClock("2026-11-05T10:01:00.000Z");
@@ -297,11 +297,11 @@ describe("store delivery and acknowledgement marks", () => {
     expect(ackAgain).toEqual(acked);
     expect(announced).toHaveLength(1);
 
-    // Reopening the thread keeps the confirmed acknowledgement and does not make the event pending again.
+    // Reopening makes the original feedback pending again.
     setClock("2026-11-05T10:04:00.000Z");
     const reopened = await store.setStatus(item.id, "open");
-    expect(pendingEventKeys(reopened)).toEqual([]);
-    expect(feedbackDelivery(reopened)).toEqual({ [firstKey]: { acknowledgedAt: done.updatedAt } });
+    expect(pendingEventKeys(reopened)).toEqual([firstKey]);
+    expect(feedbackDelivery(reopened)).toEqual({ [firstKey]: {} });
   });
 
   it("persists prior delivery state on user replies for both legacy handled and open items", async () => {

@@ -88,6 +88,48 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
     expect(await ok(agent, "list_unacknowledged_feedback")).toEqual({ items: [] });
   });
 
+  it("returns a reopened comment to the backlog while keeping its handled reply acknowledged", async () => {
+    const daemon = await project.startDaemon();
+    const feedback = await comment(daemon);
+    const replied = await userReply(daemon, feedback.id, "Here is the extra context.");
+    const agent = await project.connectAgent();
+    await ok(agent, "list_feedback");
+    await ok(agent, "set_status", { feedbackId: feedback.id, status: "done" });
+    const key = feedbackEventKey(feedback.id);
+    const replyKey = replyEventKey(replied.replies[0]!.id);
+    const before = await new DaemonClient({ projectRoot: project.root }).getFeedback(feedback.id);
+    expect(await ok(agent, "list_unacknowledged_feedback")).toEqual({ items: [] });
+
+    await plainStatus(daemon, feedback.id, "open");
+    const nextAgent = await project.connectAgent({ name: "other-test-agent", version: "1.0.0" });
+    const { items } = await ok<UnacknowledgedList>(nextAgent, "list_unacknowledged_feedback");
+    expect(items.map(({ id, status, pendingKeys }) => ({ id, status, pendingKeys })))
+      .toEqual([{ id: feedback.id, status: "open", pendingKeys: [key] }]);
+    expect(items[0]?.delivery?.[replyKey]).toEqual(before.delivery?.[replyKey]);
+    expect(items[0]?.delivery?.[key]?.deliveredAt).toBe(before.delivery?.[key]?.deliveredAt);
+    expect(await ok(nextAgent, "list_feedback")).toMatchObject({ unacknowledged: 1 });
+  });
+
+  it("makes an archived winner pick eligible again when the user reopens it", async () => {
+    const daemon = await project.startDaemon();
+    const draft = chooseVariantDraft;
+    if (draft.kind !== "choose_variant") throw new Error("Expected a winner-pick draft");
+    const pick = await sendFeedback(daemon, draft);
+    const agent = await project.connectAgent();
+    const input = { slot: draft.choice.slot, pageUrls: [pick.pageUrl] };
+    await plainStatus(daemon, pick.id, "archived");
+    expect(await ok(agent, "list_unacknowledged_feedback")).toEqual({ items: [] });
+    expect(await ok(agent, "get_slot_picks", input)).toMatchObject({ action: "none", next: null });
+
+    await plainStatus(daemon, pick.id, "open");
+    expect(await ok(agent, "list_unacknowledged_feedback")).toMatchObject({
+      items: [{ id: pick.id, pendingKeys: [feedbackEventKey(pick.id)] }],
+    });
+    expect(await ok(agent, "get_slot_picks", input)).toMatchObject({
+      action: "apply", next: { feedbackId: pick.id, state: "eligible" },
+    });
+  });
+
   it.each([
     { version: "without delivery", features: DAEMON_FEATURES.filter((feature) => feature !== "delivery") },
     // The published @iterbar/cli 0.7.0 daemon advertises delivery but does not preserve it on status changes.
