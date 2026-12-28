@@ -42,6 +42,8 @@ const announce = vi.fn();
 beforeEach(async () => {
   vi.resetAllMocks();
   mocks.registration.mockResolvedValue({ name: machine, revision: registration });
+  mocks.removeInstance.mockResolvedValue(undefined);
+  mocks.close.mockResolvedValue(undefined);
   directory = await realpath(await mkdtemp(path.join(tmpdir(), "devroll-remote-recover-")));
   stateDir = path.join(directory, "state");
   const root = path.join(directory, "checkout");
