@@ -1,5 +1,5 @@
 import * as files from "node:fs/promises";
-import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -124,6 +124,24 @@ describe.skipIf(process.platform === "win32")("reading a library file", () => {
     expect(reads).toEqual([]);
     // macOS refuses the open itself. Linux opens the file, finds it elsewhere and closes it.
     expect(handles.map(({ fd }) => fd)).toEqual(process.platform === "linux" ? [-1] : []);
+  });
+
+  it("finds nothing when a folder on the way becomes a link to a folder that holds the same file", async () => {
+    const folder = join(home, "assets", "folder");
+    const outside = join(home, "outside");
+    await mkdir(folder);
+    await mkdir(outside);
+    await writeFile(join(folder, "image.png"), "inside");
+    // One file under two names, so only the place of the open file tells them apart.
+    await link(join(folder, "image.png"), join(outside, "image.png"));
+    let swapped = false;
+    hooks.beforeOpen = async () => {
+      await rename(folder, `${folder}-aside`);
+      await symlink(outside, folder);
+      swapped = true;
+    };
+    expect(await asset(home, "assets", "folder/image.png")).toBeNull();
+    expect(swapped).toBe(true);
   });
 });
 

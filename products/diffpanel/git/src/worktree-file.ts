@@ -31,6 +31,7 @@ export async function readWorktreeFile(
     const opened = await handle.stat();
     if (!opened.isFile()) throw new Error(`Review path is not a regular file: ${filePath}`);
     if (opened.size > maxBytes) throw new WorktreeFileTooLargeError();
+    if (!sameFile(initial, opened)) throw new Error(`Review path changed during capture: ${filePath}`);
     await assertDescriptorStillContained(repositoryRoot, filePath, absolute, opened);
     return await readBounded(handle, maxBytes);
   } finally {

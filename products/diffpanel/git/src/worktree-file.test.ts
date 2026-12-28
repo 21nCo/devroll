@@ -59,6 +59,18 @@ describe("readWorktreeFile", () => {
     expect((await readWorktreeFile(repository, "value.ts", 16)).toString()).toBe("inside\n");
   });
 
+  it("refuses another file moved to the same path between metadata inspection and descriptor open", async () => {
+    const repository = await mkdtemp(join(tmpdir(), "diffpanel-replaced-read-"));
+    temporaryDirectories.push(repository);
+    const file = join(repository, "value.ts");
+    const other = join(repository, "other.ts");
+    await writeFile(file, "inside\n");
+    await writeFile(other, "other\n");
+
+    await expect(readWorktreeFile(repository, "value.ts", 1_024, { beforeOpen: () => renameSync(other, file) }))
+      .rejects.toThrow("Review path changed during capture: value.ts");
+  });
+
   it.skipIf(process.platform === "win32")("refuses a pipe that took the file's place without waiting for a writer", async () => {
     const repository = await mkdtemp(join(tmpdir(), "diffpanel-pipe-read-"));
     temporaryDirectories.push(repository);
