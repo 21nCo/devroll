@@ -115,7 +115,7 @@ describe.skipIf(process.platform === "win32")("installed programs", () => {
     const load = `const { hostProgram } = await import(${JSON.stringify(new URL("../../src/config/host-programs.ts", import.meta.url).href)});`;
     const leave = `process.chdir(${JSON.stringify(second)});`;
     // A host may load the lookup only after it has left the first project; then the variables of the shell or npm name it.
-    const { PWD: _pwd, INIT_CWD: _initCwd, ...inherited } = process.env;
+    const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== "PWD" && name !== "INIT_CWD"));
     for (const [order, variables] of [[[load, leave], {}], [[leave, load], { PWD: first }], [[leave, load], { INIT_CWD: first }]] as const) {
       await writeFile(script, `${order.join("\n")}
 console.log(JSON.stringify(await hostProgram("tool", process.env, process.cwd()).then(({ file, env }) => [file, env.PATH])));`);

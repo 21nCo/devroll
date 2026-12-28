@@ -135,7 +135,7 @@ test("the Devroll family releases in dependency order at one version", async () 
   for (const [index, dependencies] of [
     [1, ["@devroll/dev"]],
     [2, ["@devroll/dev"]],
-    [3, ["@devroll/harness"]],
+    [3, ["@devroll/dev", "@devroll/harness"]],
     [5, ["@devroll/dev", "@devroll/probe", "@devroll/review", "@devroll/tools"]],
   ]) {
     const actual = Object.entries(manifests[index].dependencies).filter(([name]) => name.startsWith("@devroll/"));
