@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 
-import { changeHunksDiffArguments, isolatedGitEnvironment, isCommitId, launchableCommand, parseChangeHunks, resolveTrustedExecutable, compareCodePoints, sha256, type ChangeHunksCapture, type ChangeSnapshot, type CodeAnchor, type SourceControlAdapter } from "../core/index.js";
+import { changeHunksDiffArguments, hostLaunch, isolatedGitEnvironment, isCommitId, parseChangeHunks, resolveTrustedExecutable, compareCodePoints, sha256, type ChangeHunksCapture, type ChangeSnapshot, type CodeAnchor, type SourceControlAdapter } from "../core/index.js";
 
 const execFileAsync = promisify(execFile);
 /** Capture controls for a bounded read. A runner should stop its work when `signal` aborts, and once its output exceeds `maxBytes` it may stop and resolve that partial output (anything over `maxBytes` bytes is reported as too large, never parsed). */
@@ -10,8 +10,8 @@ export interface GitRunOptions { signal?: AbortSignal; maxBytes?: number }
 export type GitRunner = (args: string[], cwd: string, options?: GitRunOptions) => Promise<string>;
 const defaultRunner: GitRunner = async (args, cwd) => {
   const [command, ...parameters] = args;
-  const options = { cwd, env: isolatedGitEnvironment(), maxBuffer: 50 * 1024 * 1024 };
-  const git = await launchableCommand("git", options.env);
+  const { command: git, env } = await hostLaunch("git", isolatedGitEnvironment(), cwd);
+  const options = { cwd, env, maxBuffer: 50 * 1024 * 1024 };
   // Keep each permitted subcommand literal at the process boundary. Repository input cannot select git transport commands.
   switch (command) {
     case "rev-parse": return (await execFileAsync(git, ["rev-parse", ...parameters], options)).stdout;

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { safeRead, strictProviderSchema, structuredOutputValidator, unsupportedOutputSchema, omitOptionalNulls, validateHarnessPayload, redactJson, redactText, type HarnessAdapter, type HarnessCapabilities, type HarnessInput, type HarnessOutput, type JsonValue, type NormalizedRunEvent, type PreflightResult, type ReviewFnConfig } from "../core/index.js";
-import { absoluteSearchPath, hostEnvironment, reviewHarnessExecutable } from "../core/executable.js";
+import { hostEnvironment, reviewHarnessExecutable, reviewSearchPath } from "../core/executable.js";
 import { runProcessGroup, type CommandResult, type CommandRunner } from "../core/process.js";
 import { newContainer, runContainer, type CodexContainerCleanupResult } from "./container.js";
 
@@ -39,17 +39,16 @@ export class CodexHarnessAdapter implements HarnessAdapter {
   private readonly executable: string;
   private readonly environment: NodeJS.ProcessEnv;
   private readonly repositoryRoot: string | undefined;
-  private readonly searchPath: string | undefined;
 
   public constructor(options: CodexHarnessOptions = {}) {
     this.runner = options.runner ?? defaultRunner;
     this.executable = options.executable ?? "codex";
     this.environment = hostEnvironment(options.environment);
     this.repositoryRoot = options.repositoryRoot;
-    this.searchPath = absoluteSearchPath(this.environment.PATH);
   }
 
   public async preflight(config: ReviewFnConfig, signal?: AbortSignal): Promise<CodexPreflightResult> {
+    const searchPath = await this.searchPath();
     const diagnostics: PreflightResult["diagnostics"] = [];
     if (config.harness.adapter !== this.capabilities.id) diagnostics.push({ code: "REVIEWFN_HARNESS_MISMATCH", level: "error", message: `Configured harness ${config.harness.adapter} does not match codex.` });
     if (!this.capabilities.providers.includes(config.inference.provider)) diagnostics.push({ code: "REVIEWFN_PROVIDER_UNSUPPORTED", level: "error", message: `Provider ${config.inference.provider} is unsupported by this adapter.` });
@@ -57,7 +56,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     if (config.harness.version !== "1") diagnostics.push({ code: "REVIEWFN_HARNESS_VERSION", level: "error", message: "Only Codex adapter contract version 1 is supported." });
     if (config.inference.model === "configured") diagnostics.push({ code: "REVIEWFN_MODEL_REQUIRED", level: "error", message: "Select an explicit model so provenance is reproducible." });
     if (config.inference.auth === "action-proxy" && this.runner === defaultRunner) {
-      const image = await defaultRunner("docker", ["image", "inspect", "reviewfn-codex:0.154.0", "--format", "{{.Id}}"], { cwd: process.cwd(), env: { PATH: this.searchPath, HOME: this.environment.HOME }, timeoutMs: 10_000, maxOutputBytes: 64_000, signal }).catch(() => undefined);
+      const image = await defaultRunner("docker", ["image", "inspect", "reviewfn-codex:0.154.0", "--format", "{{.Id}}"], { cwd: process.cwd(), env: { PATH: searchPath, HOME: this.environment.HOME }, timeoutMs: 10_000, maxOutputBytes: 64_000, signal }).catch(() => undefined);
       if (image?.code !== 0) diagnostics.push({ code: "REVIEWFN_HARNESS_IMAGE", level: "error", message: "Build the trusted reviewfn-codex:0.154.0 Docker image before PR review." });
     }
     if (config.inference.auth === "action-proxy") {
@@ -71,10 +70,10 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     if (config.inference.auth === "api-key") diagnostics.push({ code: "REVIEWFN_API_KEY_LOCAL_TRUST", level: "warning", message: "Raw API-key CLI execution is for trusted local workspaces only; CI should use the official Codex Action proxy." });
     if (config.inference.auth === "action-proxy" && !this.environment.OPENAI_BASE_URL && !this.environment.CODEX_API_BASE_URL) diagnostics.push({ code: "REVIEWFN_PROXY_REQUIRED", level: "error", message: "action-proxy auth requires OPENAI_BASE_URL or CODEX_API_BASE_URL." });
     const container = config.inference.auth === "action-proxy" && this.runner === defaultRunner ? newContainer() : undefined;
-    const options = { cwd: process.cwd(), env: container ? { PATH: this.searchPath, HOME: this.environment.HOME } : minimalEnvironment(this.environment, config), timeoutMs: 10_000, maxOutputBytes: 64_000, signal };
+    const options = { cwd: process.cwd(), env: container ? { PATH: searchPath, HOME: this.environment.HOME } : minimalEnvironment({ ...this.environment, PATH: searchPath }, config), timeoutMs: 10_000, maxOutputBytes: 64_000, signal };
     const command = async () => container
       ? await runContainer(container, defaultRunner, ["--rm", "--network=none", "--read-only", "--tmpfs=/tmp:rw,size=16777216,mode=1777", "reviewfn-codex:0.154.0", "--version"], options)
-      : await this.runner(await this.executableFor(config), ["--version"], options);
+      : await this.runner(await this.executableFor(config, searchPath), ["--version"], options);
     const result = await command().catch((error) => ({ code: null, signal: null, stdout: "", stderr: error instanceof Error ? error.message : String(error), timedOut: false, canceled: false }));
     // Diagnostics carry redacted text only.
     const secrets = credential ? [this.environment[credential] ?? ""] : [];
@@ -103,6 +102,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
   }
 
   private async review(input: HarnessInput, container: ReturnType<typeof newContainer> | undefined): Promise<HarnessOutput> {
+    const searchPath = await this.searchPath(input.workspace);
     // A caller-supplied output schema (for example the panel lens schema) replaces the 0.1 harness schema. It must compile as
     // given and lie inside the provider strict subset before inference. Codex receives its provider-strict form, where each
     // property its own object schema does not require is required and nullable, and the raw output is validated against
@@ -134,11 +134,11 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     if (input.configuration.inference.model !== "configured") args.push("--model", input.configuration.inference.model);
     args.push("-");
     try {
-      const options = { cwd: input.workspace, env: container ? { PATH: this.searchPath, HOME: this.environment.HOME } : minimalEnvironment(this.environment, input.configuration), timeoutMs: input.policy.limits.harnessTimeoutMs, maxOutputBytes: input.policy.limits.maxOutputBytes, signal: input.signal, stdin: input.prompt };
+      const options = { cwd: input.workspace, env: container ? { PATH: searchPath, HOME: this.environment.HOME } : minimalEnvironment({ ...this.environment, PATH: searchPath }, input.configuration), timeoutMs: input.policy.limits.harnessTimeoutMs, maxOutputBytes: input.policy.limits.maxOutputBytes, signal: input.signal, stdin: input.prompt };
       let result: CommandResult;
       if (container) {
         if (input.configuration.harness.executable) throw new Error("Custom executables are forbidden for containerized PR review.");
-        const inspected = await defaultRunner("docker", ["image", "inspect", "reviewfn-codex:0.154.0", "--format", "{{.Id}}"], { cwd: input.workspace, env: { PATH: this.searchPath, HOME: this.environment.HOME }, timeoutMs: 10_000, maxOutputBytes: 64_000, signal: input.signal });
+        const inspected = await defaultRunner("docker", ["image", "inspect", "reviewfn-codex:0.154.0", "--format", "{{.Id}}"], { cwd: input.workspace, env: { PATH: searchPath, HOME: this.environment.HOME }, timeoutMs: 10_000, maxOutputBytes: 64_000, signal: input.signal });
         const imageId = inspected.stdout.trim();
         if (inspected.code !== 0 || !/^sha256:[a-f0-9]{64}$/.test(imageId)) throw new Error("Trusted Codex image unavailable.");
         // The only writable host mount is an owned, fresh output directory. No token, home, Docker socket or host config is mounted.
@@ -146,7 +146,7 @@ export class CodexHarnessAdapter implements HarnessAdapter {
         const runArgs = ["--interactive", "--rm", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=256", "--memory=1g", "--memory-swap=1g", "--cpus=2", "--user", `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`, "--tmpfs=/tmp:rw,nosuid,nodev,size=134217728,mode=1777", "--mount", `type=bind,source=${path.resolve(input.workspace)},target=/workspace,readonly`, "--mount", `type=bind,source=${directory},target=${directory}`, "--workdir=/workspace", "--env", `OPENAI_BASE_URL=${endpoint}`, imageId, ...args];
         result = await runContainer(container, defaultRunner, runArgs, options);
       } else {
-        result = await this.runner(await this.executableFor(input.configuration, input.workspace), args, options);
+        result = await this.runner(await this.executableFor(input.configuration, searchPath, input.workspace), args, options);
       }
       const secrets = input.configuration.inference.credentialEnv ? [this.environment[input.configuration.inference.credentialEnv] ?? ""] : [];
       const stdout = redactText(result.stdout, secrets);
@@ -186,7 +186,8 @@ export class CodexHarnessAdapter implements HarnessAdapter {
     }
   }
 
-  private async executableFor(config: ReviewFnConfig, workspace?: string): Promise<string> { return await reviewHarnessExecutable(config.harness.executable ?? this.executable, { repositoryRoot: this.repositoryRoot, workspace }); }
+  private async executableFor(config: ReviewFnConfig, searchPath: string | undefined, workspace?: string): Promise<string> { return await reviewHarnessExecutable(config.harness.executable ?? this.executable, { repositoryRoot: this.repositoryRoot, workspace }, searchPath); }
+  private async searchPath(workspace?: string): Promise<string | undefined> { return await reviewSearchPath(this.environment.PATH, { repositoryRoot: this.repositoryRoot, workspace }); }
 }
 
 const providerSchemas = new WeakMap<object, unknown>();
@@ -203,7 +204,6 @@ function minimalEnvironment(source: NodeJS.ProcessEnv, config: ReviewFnConfig): 
   if (config.inference.auth === "action-proxy") allowed.push("OPENAI_BASE_URL", "CODEX_API_BASE_URL");
   if (config.inference.credentialEnv) allowed.push(config.inference.credentialEnv);
   const environment: NodeJS.ProcessEnv = Object.fromEntries(allowed.flatMap((key) => source[key] === undefined ? [] : [[key, source[key]]]));
-  if (environment.PATH !== undefined) environment.PATH = absoluteSearchPath(environment.PATH);
   if (config.inference.auth === "api-key" && config.inference.credentialEnv) environment.CODEX_API_KEY = source[config.inference.credentialEnv];
   return environment;
 }

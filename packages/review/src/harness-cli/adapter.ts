@@ -13,7 +13,7 @@ import {
   type PanelHarnessAdapter, type PreflightDiagnostic, type PreflightResult, type ReviewFnConfig, type SlotHarnessInput, type SlotHarnessOutput,
   type SlotObservation, type SlotRunLimitation,
 } from "../core/index.js";
-import { assertOutsideReview, harnessExecutable, hostEnvironment } from "../core/executable.js";
+import { assertOutsideReview, harnessExecutable, hostEnvironment, reviewSearchPath } from "../core/executable.js";
 import { runProcessGroup, type CommandResult, type CommandRunner } from "../core/process.js";
 
 export type { CommandResult, CommandRunner } from "../core/process.js";
@@ -233,6 +233,7 @@ export class CliHarnessAdapter implements PanelHarnessAdapter {
       if (profile.capabilities.sandbox === "tree-verified-only") diagnostics.push({ code: "REVIEWFN_HARNESS_SANDBOX_UNENFORCED", level: "warning", message: `Profile ${String(config.harness.profile)} enforces no tool restriction: only the unchanged checkout is verified. Host-level sandboxing of generic CLI harnesses is not provided.` });
       if (profile.modelReport === "none") diagnostics.push({ code: "REVIEWFN_HARNESS_MODEL_UNVERIFIED", level: "warning", message: `Profile ${String(config.harness.profile)} reports no model: its runs record model_unverified, and runs of one executable and profile count as one identity.` });
       const environment = cliEnvironment(this.environment, profile.envAllowlist, config.inference.credentialEnv);
+      await this.limitSearchPath(environment);
       const secrets = this.secrets(config, environment);
       try {
         const executable = await this.resolveExecutable(config);
@@ -251,6 +252,7 @@ export class CliHarnessAdapter implements PanelHarnessAdapter {
   public async run(input: SlotHarnessInput): Promise<SlotHarnessOutput> {
     const prepared = this.prepare(input);
     if ("terminal" in prepared) return prepared;
+    await this.limitSearchPath(prepared.environment, input.workspace);
     const { state, profile } = prepared;
     let executable: string;
     let key: string;
@@ -281,6 +283,10 @@ export class CliHarnessAdapter implements PanelHarnessAdapter {
         if (!ended.aborted) await Promise.race([removal, new Promise(resolve => ended.addEventListener("abort", resolve, { once: true }))]);
       }
     }
+  }
+
+  private async limitSearchPath(environment: NodeJS.ProcessEnv, workspace?: string): Promise<void> {
+    if (environment.PATH !== undefined) environment.PATH = await reviewSearchPath(environment.PATH, { repositoryRoot: this.repositoryRoot, workspace });
   }
 
   /** Everything a run needs before a process starts, or the failure that refuses it. */

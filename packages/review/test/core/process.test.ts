@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -80,4 +80,19 @@ it("keeps absolute commands, and bare names on other systems, as they are", asyn
   onPlatform("win32");
   await runProcessGroup(process.execPath, [], options({}));
   expect(group.mock.calls.map(([command]) => command)).toEqual(["docker", process.execPath]);
+});
+
+it.skipIf(process.platform === "win32")("starts host programs with a PATH that leaves out the checkout", async () => {
+  onPlatform("linux");
+  const searchPath = [checkout, ".", tools].join(path.delimiter);
+  vi.stubEnv("PATH", searchPath);
+  await runProcessGroup("docker", ["info"], options({ PATH: searchPath }));
+  expect(group).toHaveBeenLastCalledWith("docker", ["info"], expect.objectContaining({ env: { PATH: tools } }));
+  await runProcess("git", ["--version"], checkout, 1_000, 1_000);
+  expect(captured).toHaveBeenLastCalledWith("git", ["--version"], expect.objectContaining({ env: expect.objectContaining({ PATH: tools }) }), expect.anything());
+
+  await writeFile(path.join(checkout, "docker"), "test program", { mode: 0o755 });
+  await symlink(path.join(checkout, "docker"), path.join(tools, "docker"));
+  await expect(runProcessGroup("docker", ["info"], options({ PATH: tools }))).rejects.toThrow("docker resolves to");
+  expect(group).toHaveBeenCalledOnce();
 });

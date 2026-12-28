@@ -1,9 +1,9 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { reviewHarnessExecutable } from "../../src/core/executable.js";
+import { reviewHarnessExecutable, reviewSearchPath } from "../../src/core/executable.js";
 
 const refused = /inside the repository under review/;
 let directory: string;
@@ -18,7 +18,7 @@ beforeEach(async () => {
   installed = path.join(directory, "bin", "agent");
   for (const file of [inside, installed]) {
     await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, "");
+    await writeFile(file, "", { mode: 0o755 });
   }
   await mkdir(path.join(repository, ".git"));
   await mkdir(path.join(repository, "packages"));
@@ -55,4 +55,26 @@ it("refuses a program inside the checkout that holds the working directory", asy
 it("refuses a program inside a review workspace without Git metadata", async () => {
   startIn(directory);
   await expect(reviewHarnessExecutable(installed, { workspace: path.dirname(installed) })).rejects.toThrow(refused);
+});
+
+it("leaves relative folders and those of the repository out of PATH", async () => {
+  startIn(directory);
+  const links = path.join(directory, "links");
+  await symlink(path.dirname(inside), links, "junction");
+  const host = [path.dirname(installed), path.join(directory, "missing")];
+  const searchPath = [path.dirname(inside), "", ".", "tools", links, ...host].join(path.delimiter);
+  expect(await reviewSearchPath(searchPath, { repositoryRoot: path.join(repository, "packages") })).toBe(host.join(path.delimiter));
+  expect(await reviewSearchPath(path.dirname(inside), { workspace: repository })).toBeUndefined();
+  expect(await reviewSearchPath(undefined, { repositoryRoot: repository })).toBeUndefined();
+});
+
+it.skipIf(process.platform === "win32")("checks the program a bare name finds", async () => {
+  startIn(directory);
+  const links = path.join(directory, "links");
+  await mkdir(links);
+  await symlink(inside, path.join(links, "agent"));
+  const find = async (...directories: string[]) => await reviewHarnessExecutable("agent", { repositoryRoot: repository }, directories.join(path.delimiter));
+  expect(await find(path.dirname(installed), links)).toBe("agent");
+  expect(await find(path.join(directory, "missing"))).toBe("agent");
+  await expect(find(links, path.dirname(installed))).rejects.toThrow(refused);
 });
