@@ -1,0 +1,74 @@
+name: Devroll Review package
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "packages/review/**"
+      - "packages/harness/**"
+      - "packages/dev/**"
+      - "packages/cli/**"
+      - "packages/probe/**"
+      - "packages/tools/**"
+      - "scripts/verify-review-consumer.mjs"
+      - "scripts/verify-devroll-consumer.mjs"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "tsconfig*.json"
+      - ".github/workflows/review-package.yml"
+  push:
+    branches: [main]
+    paths:
+      - "packages/review/**"
+      - "packages/harness/**"
+      - "packages/dev/**"
+      - "packages/cli/**"
+      - "packages/probe/**"
+      - "packages/tools/**"
+      - "scripts/verify-review-consumer.mjs"
+      - "scripts/verify-devroll-consumer.mjs"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "tsconfig*.json"
+      - ".github/workflows/review-package.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: review-package-${{ github.run_attempt == '1' && (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  review:
+    if: github.repository == '21nCo/devroll'
+    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || github.event_name == 'push') && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.13.0
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+      - name: Install locked dependencies once
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Pull the pinned Review test image
+        run: docker pull node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
+      - name: Build the CLI and its workspace dependencies
+        run: pnpm --filter '@devroll/cli...' build
+      - name: Typecheck Review
+        run: pnpm --filter @devroll/review typecheck
+      - name: Run Review tests with Docker coverage
+        env:
+          REVIEWFN_DOCKER_TESTS: "1"
+        run: |
+          pnpm --filter @devroll/review test
+          pnpm --filter @devroll/review test:contracts
+      - name: Verify Review docs and the outside-workspace consumer
+        run: pnpm exec node scripts/verify-review-consumer.mjs

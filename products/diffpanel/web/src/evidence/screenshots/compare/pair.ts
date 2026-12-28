@@ -1,3 +1,4 @@
+import type { IconName } from "../../../shell/icons";
 import { plural } from "../../../submit/model";
 import type { Evidence } from "../../model";
 
@@ -7,14 +8,16 @@ export type ScreenshotsEvidence = Extract<Evidence, { type: "screenshots" }>;
 
 export type CompareMode = NonNullable<ScreenshotsEvidence["mode"]>;
 
+export type CompareSide = "before" | "after";
+
 /** Every compare mode, in the order the viewer chooses from. */
 export const COMPARE_MODES = [
-  { id: "side", label: "Side by side" },
-  { id: "slider", label: "Slider" },
-  { id: "toggle", label: "Toggle" },
-  { id: "onion", label: "Onion skin" },
-  { id: "diff", label: "Changes" },
-] as const satisfies readonly { id: CompareMode; label: string }[];
+  { id: "side", label: "Side by side", icon: "columns" },
+  { id: "slider", label: "Slider", icon: "sliders" },
+  { id: "toggle", label: "Toggle", icon: "swap" },
+  { id: "onion", label: "Onion skin", icon: "layers" },
+  { id: "diff", label: "Changes", icon: "diffImage" },
+] as const satisfies readonly { id: CompareMode; label: string; icon: IconName }[];
 
 /** The widest place, in CSS pixels, that counts as narrow: where the review screen drops to one column too. */
 export const NARROW_WIDTH = 720;

@@ -1,0 +1,154 @@
+name: Devroll review gate
+description: Credential-free pull request gate with artifacts for a separate trusted publishing job
+inputs:
+  version:
+    description: Exact stable @devroll/cli version
+    required: true
+  base:
+    description: Trusted pull request base commit
+    required: true
+  head:
+    description: Exact pull request head commit
+    required: true
+  pull-request:
+    description: Pull request number
+    required: true
+  issue:
+    description: Optional issue identifier
+    required: false
+  codex-api-base-url:
+    description: Credential-isolating Responses API proxy URL
+    required: true
+  output:
+    description: Caller-owned output directory outside the checkout
+    default: ${{ runner.temp }}/devroll-review-output
+outputs:
+  report:
+    description: Review artifact directory
+    value: ${{ inputs.output }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      with:
+        node-version: "22"
+    - name: Run isolated review gate
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        OPENAI_BASE_URL: ${{ inputs.codex-api-base-url }}
+        DEVROLL_REVIEW_VERSION: ${{ inputs.version }}
+        DEVROLL_REVIEW_BASE: ${{ inputs.base }}
+        DEVROLL_REVIEW_HEAD: ${{ inputs.head }}
+        DEVROLL_REVIEW_PR: ${{ inputs.pull-request }}
+        DEVROLL_REVIEW_ISSUE: ${{ inputs.issue }}
+        DEVROLL_REVIEW_OUTPUT: ${{ inputs.output }}
+      run: |
+        set -euo pipefail
+        umask 077
+        unset NODE_OPTIONS NODE_PATH BASH_ENV ENV
+        workspace=$(/usr/bin/realpath -- "${GITHUB_WORKSPACE:?}")
+        runner_temp=$(/usr/bin/realpath -- "${RUNNER_TEMP:?}")
+        case "$runner_temp/" in "$workspace/"*) exit 1 ;; esac
+
+        trusted_path=
+        IFS=: read -r -a path_entries <<< "$PATH"
+        for entry in "${path_entries[@]}"; do
+          [[ "$entry" == /* ]] || continue
+          canonical=$(/usr/bin/realpath -e -- "$entry") || continue
+          case "$canonical/" in "$workspace/"*) continue ;; esac
+          trusted_path="${trusted_path:+$trusted_path:}$canonical"
+        done
+        export PATH="${trusted_path:?}"
+        node_bin=$(/usr/bin/realpath -- "$(type -P node)")
+        npm_bin=$(/usr/bin/realpath -- "$(type -P npm)")
+        git_bin=$(/usr/bin/realpath -- "$(type -P git)")
+        docker_bin=$(/usr/bin/realpath -- "$(type -P docker)")
+        for executable in "$node_bin" "$npm_bin" "$git_bin" "$docker_bin"; do
+          case "$executable" in "$workspace/"*) exit 1 ;; esac
+        done
+
+        DEVROLL_REVIEW_GIT="$git_bin" "$node_bin" --input-type=module <<'VERIFY'
+        import { execFileSync } from "node:child_process";
+        import { lstatSync, readFileSync, realpathSync } from "node:fs";
+        import path from "node:path";
+
+        const env = process.env;
+        const requireCheck = (ok, message) => { if (!ok) throw new Error(message); };
+        const sha = /^[a-f0-9]{40}$/;
+        const name = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+        const version = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+        requireCheck(version.test(env.DEVROLL_REVIEW_VERSION), "An exact stable CLI version is required.");
+        requireCheck(sha.test(env.DEVROLL_REVIEW_BASE) && sha.test(env.DEVROLL_REVIEW_HEAD), "Full base and head SHAs are required.");
+        const pr = Number(env.DEVROLL_REVIEW_PR);
+        requireCheck(/^[0-9]+$/.test(env.DEVROLL_REVIEW_PR) && Number.isSafeInteger(pr) && pr > 0, "A positive pull request number is required.");
+        requireCheck(["pull_request", "pull_request_target"].includes(env.GITHUB_EVENT_NAME), "A trusted pull request event is required.");
+        const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
+        const pull = event.pull_request;
+        const repository = env.GITHUB_REPOSITORY;
+        requireCheck(name.test(repository) && event.repository?.full_name?.toLowerCase() === repository.toLowerCase()
+          && pull?.base?.repo?.full_name?.toLowerCase() === repository.toLowerCase()
+          && pull?.number === pr && event.number === pr, "The event does not identify the caller repository and pull request.");
+        requireCheck(pull.base.sha === env.DEVROLL_REVIEW_BASE && pull.head.sha === env.DEVROLL_REVIEW_HEAD, "The input SHAs do not match the pull request event.");
+
+        let endpoint;
+        try { endpoint = new URL(env.OPENAI_BASE_URL); }
+        catch { throw new Error("A credential-isolating proxy URL is required."); }
+        requireCheck(["http:", "https:"].includes(endpoint.protocol) && !endpoint.username && !endpoint.password
+          && !endpoint.search && !endpoint.hash, "A credential-isolating proxy URL is required.");
+        const credentials = ["GITHUB_TOKEN", "GH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_ACCESS_TOKEN",
+          "CODEX_ACCESS_TOKEN", "OPENAI_WORKLOAD_IDENTITY_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "NPM_TOKEN", "NODE_AUTH_TOKEN",
+          "ANTHROPIC_API_KEY", "COMPOSIO_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK"];
+        requireCheck(credentials.every(variable => !env[variable]), "Host credentials must be removed before review.");
+
+        const root = realpathSync(env.GITHUB_WORKSPACE);
+        const git = (...args) => execFileSync(env.DEVROLL_REVIEW_GIT, args, {
+          cwd: root, encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"],
+          env: { PATH: env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" },
+        }).trim();
+        requireCheck(realpathSync(git("rev-parse", "--show-toplevel")) === root, "The caller workspace must be the repository root.");
+        requireCheck(git("rev-parse", "--is-shallow-repository") === "false", "The review requires full checkout history.");
+        requireCheck(git("rev-parse", "--verify", "HEAD^{commit}") === env.DEVROLL_REVIEW_HEAD, "The checkout is not at the event head.");
+        requireCheck(git("rev-parse", "--verify", env.DEVROLL_REVIEW_BASE + "^{commit}") === env.DEVROLL_REVIEW_BASE, "The event base is unavailable.");
+        const localKeys = git("config", "--local", "--name-only", "--list").split("\n");
+        requireCheck(!localKeys.some(key => /^(?:http\..*extraheader|credential\.)/i.test(key)), "Check out with persist-credentials disabled.");
+        const origin = git("config", "--local", "--get-all", "remote.origin.url");
+        requireCheck(!/[\x00-\x1f]/.test(origin), "The checkout must have one origin.");
+        const server = new URL(env.GITHUB_SERVER_URL);
+        const remote = new URL(origin);
+        requireCheck(remote.origin === server.origin && remote.protocol === "https:" && !remote.username && !remote.password
+          && !remote.search && !remote.hash && remote.pathname.slice(1).replace(/\/$/, "").replace(/\.git$/, "").toLowerCase() === repository.toLowerCase(),
+          "The checkout origin is not the event repository.");
+
+        const output = env.DEVROLL_REVIEW_OUTPUT;
+        requireCheck(path.isAbsolute(output), "The output directory must be absolute.");
+        const absolute = path.resolve(output);
+        requireCheck(output === absolute, "The output directory must use its normalized path.");
+        let existing = absolute;
+        while (true) {
+          try { requireCheck(lstatSync(existing).isDirectory(), "The output path requires a real directory."); break; }
+          catch (error) { if (error.code !== "ENOENT") throw error; existing = path.dirname(existing); }
+        }
+        const destination = path.join(realpathSync(existing), path.relative(existing, absolute));
+        const artifacts = path.join(destination, "artifacts");
+        requireCheck(destination === absolute && destination !== root && !destination.startsWith(root + path.sep)
+          && artifacts !== root && !root.startsWith(artifacts + path.sep), "The output directory must be outside the checkout and use real directories.");
+        VERIFY
+
+        tool_dir=$(/usr/bin/mktemp -d "$runner_temp/devroll-review.XXXXXX")
+        trap 'code=$?; /usr/bin/rm -rf -- "$tool_dir" || { if [ "$code" -eq 0 ]; then code=1; fi; }; exit "$code"' EXIT
+        cd "$tool_dir"
+        /usr/bin/mkdir home
+        : > "$tool_dir/npmrc.user"
+        : > "$tool_dir/npmrc.global"
+        /usr/bin/env -i PATH="$PATH" HOME="$tool_dir/home" "$node_bin" "$npm_bin" install --prefix "$tool_dir" \
+          --ignore-scripts --no-audit --no-fund --package-lock=false \
+          --userconfig="$tool_dir/npmrc.user" --globalconfig="$tool_dir/npmrc.global" --registry=https://registry.npmjs.org \
+          --save-exact "@devroll/cli@$DEVROLL_REVIEW_VERSION"
+        issue_args=()
+        if [[ -n "$DEVROLL_REVIEW_ISSUE" ]]; then issue_args=("--issue=$DEVROLL_REVIEW_ISSUE"); fi
+        /usr/bin/env -i PATH="$PATH" HOME="$tool_dir/home" TMPDIR="$runner_temp" GITHUB_ACTIONS=true \
+          GITHUB_BASE_REF="${GITHUB_BASE_REF:-}" OPENAI_BASE_URL="$OPENAI_BASE_URL" \
+          "$node_bin" "$tool_dir/node_modules/@devroll/cli/dist/bin.js" review --gate \
+          --root "$workspace" --base "$DEVROLL_REVIEW_BASE" --head "$DEVROLL_REVIEW_HEAD" \
+          --pull-request "$DEVROLL_REVIEW_PR" --output "$DEVROLL_REVIEW_OUTPUT" --trusted-config-from-base ${issue_args[@]+"${issue_args[@]}"}

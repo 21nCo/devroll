@@ -1,0 +1,14 @@
+---
+title: Reference
+description: The full Devroll contracts and guides for the CLI, core, ports, processes, Compose and proxy packages.
+---
+
+- [Configuration contract](/docs/reference/configuration): every manifest field, port, process, service, profile and policy.
+- [Security contract](/docs/reference/security): manifest trust, secrets, local exposure and ownership.
+- [Migration guide](/docs/reference/migration): adopt Devroll without losing existing scripts, outputs or Compose data.
+- [CLI](/docs/reference/cli): the main Devroll commands and flags. Run `npx devroll dev --help` for development options.
+- [Core](/docs/reference/core): lifecycle plans, receipts and rollback.
+- [Ports](/docs/reference/ports): machine-local port leases.
+- [Processes](/docs/reference/processes): native process supervision, logs and readiness.
+- [Compose](/docs/reference/compose): worktree-scoped Docker Compose services.
+- [Proxy](/docs/reference/proxy): the shared Caddy route registry.

@@ -1,0 +1,62 @@
+{
+  "name": "@devroll/cli",
+  "version": "0.1.0",
+  "description": "The Devroll command line for local development, browser probes and change review.",
+  "type": "module",
+  "license": "MIT",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./catalog": {
+      "types": "./dist/catalog.d.ts",
+      "import": "./dist/catalog.js",
+      "default": "./dist/catalog.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/devroll.git",
+    "directory": "packages/cli"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node -e \"for (const file of ['bin', 'devfn']) require('node:fs').chmodSync('dist/' + file + '.js', 0o755)\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "lint": "eslint src",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\""
+  },
+  "dependencies": {
+    "@devroll/dev": "workspace:*",
+    "@devroll/probe": "workspace:*",
+    "@devroll/review": "workspace:*",
+    "@devroll/tools": "workspace:*",
+    "@clifn/core": "0.13.2",
+    "@mcpfn/core": "0.4.1",
+    "typescript": "^5.8.3",
+    "zod": "^4.6.7"
+  },
+  "bin": {
+    "devroll": "./dist/bin.js",
+    "devfn": "./dist/devfn.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.30",
+    "vitest": "^4.1.11"
+  }
+}

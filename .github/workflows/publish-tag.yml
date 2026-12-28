@@ -3,6 +3,12 @@ name: Publish tagged package
 on:
   push:
     tags:
+      - 'devroll-dev-v*.*.*'
+      - 'devroll-harness-v*.*.*'
+      - 'devroll-probe-v*.*.*'
+      - 'devroll-review-v*.*.*'
+      - 'devroll-tools-v*.*.*'
+      - 'devroll-cli-v*.*.*'
       - 'devroll-v*.*.*'
       - 'diffpanel-v*.*.*'
       - 'diffpanel-generation-v*.*.*'
@@ -34,7 +40,40 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  probe-native:
+    if: startsWith(github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name, 'devroll-probe-v')
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+      - name: Build helpers from the release commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/tags/$RELEASE_TAG"
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          packages/probe/macos-helper/scripts/build.sh packages/probe/macos-helper
+          arm64=macos-helper/arm64/probefn-macos-helper
+          x64=macos-helper/x64/probefn-macos-helper
+          test "$(lipo -archs "packages/probe/$arm64")" = arm64
+          test "$(lipo -archs "packages/probe/$x64")" = x86_64
+          test "$(stat -f '%Lp' "packages/probe/$arm64")" = 755
+          test "$(stat -f '%Lp' "packages/probe/$x64")" = 755
+          tar -C packages/probe -cf "$RUNNER_TEMP/probe-helpers.tar" "$arm64" "$x64"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: probe-helpers-${{ github.sha }}
+          path: ${{ runner.temp }}/probe-helpers.tar
+          if-no-files-found: error
+
   build:
+    needs: probe-native
+    if: ${{ !cancelled() && (needs.probe-native.result == 'success' || needs.probe-native.result == 'skipped') }}
     runs-on: ubuntu-latest
     env:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
@@ -79,51 +118,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")"
 
-      - name: Require the workspace packages it depends on on npm at its version
-        if: steps.resolve.outputs.pkg_name == 'iterbar' || startsWith(steps.resolve.outputs.pkg_name, '@iterbar/') || steps.resolve.outputs.pkg_name == '@diffpanel/cli'
-        shell: bash
-        env:
-          PACKAGE_PATH: ${{ steps.resolve.outputs.pkg_path }}
-          PACKAGE_VERSION: ${{ steps.resolve.outputs.pkg_version }}
-        # Every Iterbar package is released at one version, and pnpm packs a workspace reference as that exact version
-        # (iterbar also runs @iterbar/cli, its optional peer, at its own version). So each workspace package it depends
-        # on, or names as a peer, must be at this version and already on npm: release them first, in the order
-        # core, cli, variants, controls, bar, then vite, react and svelte, then iterbar (products/iterbar/RELEASE-FIRST-PUBLISH.md).
-        # @diffpanel/cli pins diffpanel the same way (diffpanel's command runs @diffpanel/cli at its own version), so
-        # diffpanel is released first at the same version, then @diffpanel/cli.
-        run: |
-          set -euo pipefail
-          # A separate assignment, so set -e stops the step if node fails instead of iterating over nothing.
-          dependency_list="$(node -e '
-            const manifest = require(require("node:path").resolve(process.argv[1], "package.json"));
-            for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
-              for (const [name, range] of Object.entries(manifest[field] ?? {})) {
-                if (String(range).startsWith("workspace:")) console.log(name);
-              }
-            }' "${PACKAGE_PATH}")"
-          dependencies=()
-          if [[ -n "${dependency_list}" ]]; then
-            mapfile -t dependencies <<< "${dependency_list}"
-          fi
-          for name in ${dependencies[@]+"${dependencies[@]}"}; do
-            path="$(node -e '
-              const targets = require("./release-packages.json");
-              const target = targets.find((candidate) => candidate.name === process.argv[1]);
-              if (!target) { console.error(process.argv[1] + " is not a release target"); process.exit(1); }
-              console.log(target.path);' "${name}")"
-            local_version="$(node -p 'require(process.argv[1]).version' "./${path}/package.json")"
-            if [[ "${local_version}" != "${PACKAGE_VERSION}" ]]; then
-              echo "${name} is ${local_version} at this tag; ${PACKAGE_VERSION} needs the same version." >&2
-              exit 1
-            fi
-            published="$(npm view "${name}@${PACKAGE_VERSION}" version 2>/dev/null || true)"
-            if [[ "${published}" != "${PACKAGE_VERSION}" ]]; then
-              slug="$(node -p 'require("./release-packages.json").find((target) => target.name === process.argv[1]).slug' "${name}")"
-              echo "${name}@${PACKAGE_VERSION} is not on npm yet. Release it first (tag ${slug}-v${PACKAGE_VERSION}), then this tag." >&2
-              exit 1
-            fi
-          done
-
       - name: Install locked dependencies without lifecycle scripts
         run: pnpm install --frozen-lockfile --ignore-scripts
 
@@ -144,20 +138,41 @@ jobs:
         # packages it depends on (and builds them first); "./dir..." would select the package alone.
         run: pnpm --filter "{./${PACKAGE_PATH}}..." build
 
+      - name: Install Chromium for the Probe tests
+        if: steps.resolve.outputs.pkg_name == '@devroll/probe'
+        run: pnpm --filter @devroll/probe exec playwright install --with-deps chromium
+
       - name: Test package
         env:
           PACKAGE_PATH: ${{ steps.resolve.outputs.pkg_path }}
         run: pnpm --filter "./${PACKAGE_PATH}" test
 
+      - name: Download native Probe helpers
+        if: steps.resolve.outputs.pkg_name == '@devroll/probe'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: probe-helpers-${{ github.sha }}
+          path: ${{ runner.temp }}/probe-helpers
+
+      - name: Stage native Probe helpers
+        if: steps.resolve.outputs.pkg_name == '@devroll/probe'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -C packages/probe -xpf "$RUNNER_TEMP/probe-helpers/probe-helpers.tar" \
+            macos-helper/arm64/probefn-macos-helper macos-helper/x64/probefn-macos-helper
+
       - name: Pack package
         id: pack
         working-directory: ${{ steps.resolve.outputs.pkg_path }}
+        env:
+          PACKAGE_NAME: ${{ steps.resolve.outputs.pkg_name }}
         shell: bash
         run: |
           set -euo pipefail
           pack_dir="${RUNNER_TEMP}/diffpanel-pack"
           mkdir -p "${pack_dir}"
-          if grep -q '"workspace:' package.json; then
+          if [[ "$PACKAGE_NAME" == devroll || "$PACKAGE_NAME" == @devroll/* ]] || grep -q '"workspace:' package.json; then
             # A package with workspace references (iterbar pins @iterbar/core, the CLI bundles it, and the framework
             # packages depend on one another): pnpm writes their versions into the packed manifest, where npm pack
             # would leave the workspace references.
@@ -172,11 +187,78 @@ jobs:
           fi
           echo "tarball=${tarballs[0]}" >> "${GITHUB_OUTPUT}"
 
+      - name: Verify release family and published workspace dependencies
+        shell: bash
+        env:
+          PACKAGE_PATH: ${{ steps.resolve.outputs.pkg_path }}
+          PACKED_TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: |
+          set -euo pipefail
+          dependency_list="$(node --input-type=module - "${PACKAGE_PATH}" <<'JS'
+          import { execFileSync } from "node:child_process";
+          import { readFileSync } from "node:fs";
+          const read = (path) => JSON.parse(readFileSync(path, "utf8"));
+          const targets = read("release-packages.json");
+          const manifest = read(process.argv[2] + "/package.json");
+          const packed = JSON.parse(execFileSync("tar", ["-xOf", process.env.PACKED_TARBALL, "package/package.json"], { encoding: "utf8" }));
+          if (packed.name !== manifest.name || packed.version !== manifest.version) {
+            throw new Error("The archive must contain the release package at the tag version.");
+          }
+          const releaseTarget = (name) => {
+            const target = targets.find((entry) => entry.name === name);
+            if (!target) throw new Error(`${name} is not a release target`);
+            return { ...target, version: read(target.path + "/package.json").version };
+          };
+          const devroll = (name) => name === "devroll" || name.startsWith("@devroll/");
+          const iterbar = (name) => name === "iterbar" || name.startsWith("@iterbar/");
+          const diffpanel = (name) => name === "diffpanel" || name === "@diffpanel/cli";
+          for (const sameFamily of [devroll, iterbar, diffpanel]) {
+            if (!sameFamily(manifest.name)) continue;
+            for (const target of targets.filter(({ name }) => sameFamily(name))) {
+              const version = read(target.path + "/package.json").version;
+              if (version !== manifest.version) {
+                throw new Error(`${target.name}@${version} must share ${manifest.name}'s version ${manifest.version}`);
+              }
+            }
+          }
+          const dependencies = new Set();
+          for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
+            for (const [name, range] of Object.entries(manifest[field] ?? {})) {
+              if (!range.startsWith("workspace:")) continue;
+              const expected = manifest.name === "iterbar" && name === "@iterbar/cli" && field === "peerDependencies"
+                ? "workspace:^" : "workspace:*";
+              const { version } = releaseTarget(name);
+              const packedRange = expected === "workspace:^" ? `^${version}` : version;
+              if (range !== expected || packed[field]?.[name] !== packedRange) {
+                throw new Error(`${manifest.name} must pack ${name} as ${packedRange}`);
+              }
+              dependencies.add(name);
+            }
+          }
+          // The bare launcher resolves this package at execution time.
+          if (manifest.name === "devroll") dependencies.add("@devroll/cli");
+          for (const name of dependencies) {
+            const { version, slug } = releaseTarget(name);
+            console.log(`${name} ${version} ${slug}`);
+          }
+          JS
+          )"
+          if [[ -n "${dependency_list}" ]]; then
+            while read -r name version slug; do
+              published="$(npm view "${name}@${version}" version 2>/dev/null || true)"
+              if [[ "${published}" != "${version}" ]]; then
+                echo "${name}@${version} is not on npm yet. Release it first (tag ${slug}-v${version}), then this tag." >&2
+                exit 1
+              fi
+            done <<< "${dependency_list}"
+          fi
+
       - name: Verify clean external install
         shell: bash
         run: |
           set -euo pipefail
           fixture_dir="$(mktemp -d)"
+          trap 'rm -r -- "$fixture_dir"' EXIT
           cd "${fixture_dir}"
           npm init --yes >/dev/null
           npm install --ignore-scripts --package-lock=false "${{ steps.pack.outputs.tarball }}"
@@ -188,7 +270,11 @@ jobs:
             echo "The packed manifest still names a workspace package" >&2
             exit 1
           fi
-          if [[ "${{ steps.resolve.outputs.pkg_name }}" == "@iterbar/cli" ]]; then
+          package_name="${{ steps.resolve.outputs.pkg_name }}"
+          if [[ "$package_name" == devroll || "$package_name" == @devroll/* ]]; then
+            node "${GITHUB_WORKSPACE}/scripts/verify-devroll-consumer.mjs" --release \
+              "${package_name#@devroll/}" "$fixture_dir" "${{ steps.pack.outputs.tarball }}"
+          elif [[ "${{ steps.resolve.outputs.pkg_name }}" == "@iterbar/cli" ]]; then
             # The Iterbar CLI has no root export: run its command instead.
             node node_modules/@iterbar/cli/dist/cli.js --help
           elif [[ "${{ steps.resolve.outputs.pkg_name }}" == "iterbar" ]]; then
@@ -243,6 +329,8 @@ jobs:
 
   publish:
     needs: build
+    # A skipped probe-native job would otherwise skip this job too.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -83,6 +83,12 @@ describe("an export with 30 MB of images", () => {
   });
 });
 
+it("tells the page the size of each image file beside it", () => {
+  const { screenshots, result } = exported(2_500_000);
+  const { bytes: sizes } = data(result.html);
+  expect(sizes).toEqual(Object.fromEntries(Object.entries(screenshots.images).map(([of, uri]) => [of, bytes(uri).length])));
+});
+
 it("stays one file under the budget, with every image inside", () => {
   const { screenshots, result } = exported(1_000);
   expect(result).toMatchObject({ form: "file", screenshots: 12, imageBytes: 18_000 });
