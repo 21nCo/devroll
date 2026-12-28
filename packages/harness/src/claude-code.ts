@@ -87,13 +87,16 @@ function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterO
   /** The newest whole message. Whether it is the turn's final answer is known only once the turn goes on or ends. */
   let heldMessage: { readonly messageId: string; readonly text: string } | null = null;
 
-  /** The MCP servers are passed in a file that only this user can read. It is deleted when the session ends. */
+  /** The MCP servers are passed in a file that only this user can read. It is deleted when the session ends or cannot start. */
   let mcpConfig: string | null = null;
+  let mcpDirectory: string | null = null;
+  const removeMcpConfig = () => { if (mcpDirectory !== null) rmSync(mcpDirectory, { recursive: true, force: true }); };
   const mcpConfigFile = (): string => {
     if (mcpConfig !== null) return mcpConfig;
-    const directory = mkdtempSync(path.join(tmpdir(), "devroll-mcp-"));
-    void core.closed.then(() => { rmSync(directory, { recursive: true, force: true }); });
-    const file = path.join(directory, "servers.json");
+    // The CLI runs in the session's folder, so a relative temporary folder is resolved here.
+    mcpDirectory = mkdtempSync(path.resolve(tmpdir(), "devroll-mcp-"));
+    void core.closed.then(removeMcpConfig);
+    const file = path.join(mcpDirectory, "servers.json");
     writeFileSync(file, JSON.stringify({ mcpServers: options.mcpServers }), { mode: 0o600, flag: "wx" });
     return mcpConfig = file;
   };
@@ -337,7 +340,14 @@ function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterO
     await Promise.all(processes.map((child) => child.stop()));
   };
 
-  if (core.bindSignal(options.signal, stopAll)) spawn();
+  if (core.bindSignal(options.signal, stopAll)) {
+    try {
+      spawn();
+    } catch (error) {
+      removeMcpConfig();
+      throw error;
+    }
+  }
 
   return {
     id: core.id,

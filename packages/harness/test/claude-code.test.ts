@@ -1,8 +1,9 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { processExists } from "@devroll/dev/processes";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { claudeCode, createClaudeCodeAdapter } from "../src/claude-code.js";
 import { probeAgent } from "../src/index.js";
@@ -142,6 +143,29 @@ describe("Claude Code adapter", () => {
     expect([statSync(config).mode & 0o777, statSync(path.dirname(config)).mode & 0o777]).toEqual([0o600, 0o700]);
     await session.close();
     expect(existsSync(path.dirname(config))).toBe(false);
+  });
+
+  it("passes the MCP servers by full path from a relative temporary folder, and leaves no file when the CLI cannot start", async () => {
+    const cli = fakeCli("claude-code");
+    const temporary = mkdtempSync(path.join(tmpdir(), "devroll-harness-test-"));
+    const options = { mcpServers: { preview: { command: "node" } } };
+    vi.stubEnv("TMPDIR", path.relative(process.cwd(), temporary));
+    try {
+      const { session, reader } = startSession(claudeCode, cli, options);
+      await session.send({ text: "hello" });
+      await reader.until("turn.completed");
+      const config = cli.invocations()[0]!.argv[2]!;
+      expect(path.dirname(path.dirname(config))).toBe(temporary);
+      expect(existsSync(config)).toBe(true);
+      await session.close();
+      expect(readdirSync(temporary)).toEqual([]);
+
+      expect(() => startSession(claudeCode, cli, { ...options, cwd: "/no\0folder" })).toThrow();
+      expect(readdirSync(temporary)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(temporary, { recursive: true, force: true });
+    }
   });
 
   it("runs several turns in one process", async () => {
