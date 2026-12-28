@@ -60,7 +60,7 @@ export class DeliveryMarks {
   readonly #agent: () => string | null;
   /** {@link eventId} of the events this connection returned to the agent. */
   readonly #shown = new Set<string>();
-  /** The status of each thread as this connection last read or set it. */
+  /** The status of each thread from the read or status change that finished last on this connection. */
   readonly #seenStatus = new Map<string, FeedbackStatus>();
 
   constructor(client: DaemonClient, agent: () => string | null) {
@@ -144,8 +144,9 @@ export class DeliveryMarks {
    * have received it without acting on it, or the read that stored the mark was cancelled, and acknowledging it would
    * hide it from everyone.
    *
-   * The thread's own feedback is acknowledged only while the thread has the status the agent saw, or the one this action
-   * set: one that the user reopened since stays pending.
+   * On a connection that has read the thread or set its status, the thread's own feedback is acknowledged only while the
+   * thread has that status, or the one this action set: one that the user reopened since stays pending. A reply on any
+   * other connection names no status, so its acknowledgement also counts when the user reopened the thread just before it.
    *
    * The acknowledgement is always stored: a status such as `done` only implies one while the item has no marks, and
    * reopening the thread would undo it. The exception is a status change whose daemon did not keep the thread's earlier
