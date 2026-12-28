@@ -2,6 +2,9 @@ import { constants, type Stats } from "node:fs";
 import { lstat, open, readlink, type FileHandle } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
+// Non-blocking, because opening a pipe put in the file's place would otherwise wait for a writer that never comes.
+const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0);
+
 export class WorktreeFileTooLargeError extends Error {}
 
 export interface WorktreeReadHooks {
@@ -22,7 +25,7 @@ export async function readWorktreeFile(
   if (initial.size > maxBytes) throw new WorktreeFileTooLargeError();
 
   await hooks.beforeOpen?.();
-  const handle = await open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const handle = await open(absolute, READ_FLAGS);
   try {
     await hooks.afterOpen?.();
     const opened = await handle.stat();

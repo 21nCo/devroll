@@ -1,6 +1,9 @@
+import { execFileSync } from "node:child_process";
+import { closeSync, constants, openSync, renameSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { readWorktreeFile, WorktreeFileTooLargeError } from "./worktree-file.js";
 
@@ -46,5 +49,36 @@ describe("readWorktreeFile", () => {
     await symlink("é".repeat(40), join(repository, "link.ts"));
 
     await expect(readWorktreeFile(repository, "link.ts", 64)).rejects.toBeInstanceOf(WorktreeFileTooLargeError);
+  });
+
+  it("reads a regular file", async () => {
+    const repository = await mkdtemp(join(tmpdir(), "diffpanel-regular-read-"));
+    temporaryDirectories.push(repository);
+    await writeFile(join(repository, "value.ts"), "inside\n");
+
+    expect((await readWorktreeFile(repository, "value.ts", 16)).toString()).toBe("inside\n");
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a pipe that took the file's place without waiting for a writer", async () => {
+    const repository = await mkdtemp(join(tmpdir(), "diffpanel-pipe-read-"));
+    temporaryDirectories.push(repository);
+    const file = join(repository, "value.ts");
+    const pipe = join(repository, "pipe");
+    await writeFile(file, "inside\n");
+    execFileSync("mkfifo", [pipe]);
+
+    const read = readWorktreeFile(repository, "value.ts", 1_024, { beforeOpen: () => renameSync(pipe, file) })
+      .then(() => "read", (error: Error) => error.message);
+    const outcome = await Promise.race([read, delay(2_000, "still waiting", { ref: false })]);
+    if (outcome === "still waiting") {
+      // Lets the waiting open go on, so that a failure here does not hold up the test run.
+      const writer = openSync(file, constants.O_RDWR | constants.O_NONBLOCK);
+      await read;
+      closeSync(writer);
+    }
+
+    expect(outcome).toBe("Review path is not a regular file: value.ts");
+    // A pipe opens for writing without waiting only while a reader has it open, so this shows that the handle is closed.
+    expect(() => closeSync(openSync(file, constants.O_WRONLY | constants.O_NONBLOCK))).toThrow("ENXIO");
   });
 });
