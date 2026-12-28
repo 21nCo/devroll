@@ -23,6 +23,7 @@ import {
   ephemeralOriginDomain, resolveInstanceIdentity, resolveTunnelBinding, startOAuthRelay, stopOAuthRelay, tunnelStatus, unregisterDomain, unregisterTunnelBinding, type TunnelBindingInput,
 } from "../core/index.js";
 import { sameFile } from "../config/file-identity.js";
+import { findRemoteRuntime } from "../core/runtime.js";
 import { FilePortRegistry, renderPortInventory } from "../ports/index.js";
 import { attach, listAttachedNames, planPlainNames, reclaimDeadAttaches, setUpPlainNames, type AttachedName, type AttachTlsMode } from "../proxy/attach.js";
 import { withProjectFolders } from "../config/host-programs.js";
@@ -1253,10 +1254,10 @@ async function runCommand(args: ParsedArgs, { cwd, env, stateDir, output }: { cw
         result = await oauthRelayCommand(args, stateDir, load);
       } else {
         if (!args.onMachine && ["up", "status", "logs", "down", "url", "restart"].includes(args.command)) {
-          const remote = await import("../remote/command.js");
           const location = args.configPath ? path.dirname(path.resolve(cwd, args.configPath)) : cwd;
-          const receipt = await remote.findRemoteRuntime({ cwd: location, stateDir, runtime: args.runtime });
+          const receipt = await findRemoteRuntime(location, args.runtime);
           if (receipt) {
+            const remote = await import("../remote/command.js");
             if (args.command === "up" || args.command === "restart") {
               throw new DevFnError("DEVFN_RUNTIME_INVALID", `This runtime is on ${receipt.remote?.machine}. Run devroll up --on ${receipt.remote?.machine} to reconnect, or devroll down to stop it.`);
             }

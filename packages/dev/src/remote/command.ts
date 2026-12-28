@@ -14,8 +14,11 @@ import { remoteProfile } from "./profile.js";
 import { recordMachineClaim, releaseMachineClaim, withRemoteLock, writeRemoteInput } from "./receipt.js";
 import { CaddyProxyController } from "../proxy/index.js";
 
-type RuntimeOptions = { cwd: string; stateDir: string; runtime?: string; env?: NodeJS.ProcessEnv };
-type StartOptions = RuntimeOptions & {
+type StartOptions = {
+  cwd: string;
+  stateDir: string;
+  runtime?: string;
+  env?: NodeJS.ProcessEnv;
   config: DevFnConfig;
   manifest: string;
   profile?: string;
@@ -44,17 +47,6 @@ export async function remoteProvider(machine: RegisteredMachine) {
           : "The registered SSH machine could not be reached.";
     throw new DevFnError("DEVFN_REMOTE_UNAVAILABLE", reason + " Run devroll up locally.");
   }
-}
-
-export async function findRemoteRuntime({ cwd, runtime }: RuntimeOptions): Promise<LifecycleReceipt | null> {
-  const selected = selectRuntime(runtime);
-  let root = await realpath(cwd);
-  for (let parent = path.dirname(root); root !== parent; parent = path.dirname(root)) {
-    const receipt = await readStableRemoteReceipt(root, selected);
-    if (receipt) return receipt;
-    root = parent;
-  }
-  return null;
 }
 
 async function controllerLive(receipt: LifecycleReceipt) {

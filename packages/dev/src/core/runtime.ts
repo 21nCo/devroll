@@ -3,7 +3,7 @@ import { chmod, link, lstat, mkdir, open, readdir, readFile, realpath, rename, u
 import path from "node:path";
 
 import { resolveContainedPath, type DevFnConfig, type EnvironmentOutput } from "../config/index.js";
-import { DEFAULT_RUNTIME, isNamedRuntime, resolveInstanceIdentity } from "./identity.js";
+import { DEFAULT_RUNTIME, isNamedRuntime, resolveInstanceIdentity, selectRuntime } from "./identity.js";
 import { DevFnError, type LifecycleReceipt } from "./types.js";
 
 /**
@@ -58,6 +58,18 @@ export async function readReceipt(config: DevFnConfig, root: string, instanceId:
         { instanceId, runtime, recordedRuntime: value.runtime });
     }
     return value;
+  }
+  return null;
+}
+
+/** Find a remote lifecycle from a subdirectory without importing its provider. */
+export async function findRemoteRuntime(cwd: string, runtime?: string): Promise<LifecycleReceipt | null> {
+  const selected = selectRuntime(runtime);
+  let root = await realpath(cwd);
+  for (let parent = path.dirname(root); root !== parent; parent = path.dirname(root)) {
+    const receipt = await readStableRemoteReceipt(root, selected);
+    if (receipt) return receipt;
+    root = parent;
   }
   return null;
 }
