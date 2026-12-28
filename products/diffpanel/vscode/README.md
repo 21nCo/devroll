@@ -19,6 +19,8 @@ The CLI and extension must use the same local review library. Override its locat
 
 The extension refreshes automatically. You can also run **Diffpanel: Refresh Reviews** from the Command Palette.
 
+When a screenshot leaves the image library, its chapter shows it as missing the next time you open a chapter. Add the image again with `diffpanel assets add <file>`, then open the review again.
+
 **Open Working File** opens a file only when its real location is inside the reviewed repository, and checks this before and after the editor reads the file. The check has these limits, which matter only when a program changes the project's folders at the very moment a file is opened, or did so when the editor loaded a file that is still open:
 
 - The editor reads the file by its path. It can load another file between the two checks; Diffpanel then shows an error and not the file, but other extensions can receive its text.
