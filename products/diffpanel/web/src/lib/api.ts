@@ -207,7 +207,7 @@ export interface ReportClient {
 export type { ExportForm };
 
 export interface ExportFormPreview extends ExportForm {
-  /** Some screenshot assets were missing from the preview or downloaded snapshot. */
+  /** Images or masks were missing at preview time and will be checked again for the download. */
   incomplete?: boolean;
 }
 

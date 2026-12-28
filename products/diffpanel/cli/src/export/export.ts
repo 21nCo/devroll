@@ -115,8 +115,8 @@ export interface BuiltExport {
   /** The page's own text, in a bundle too. The first call of this or `page` reads and encodes its screenshots, which the JSON file does not need. */
   html: () => Promise<string>;
   /** What to save or send as the page, and how many screenshots it holds. */
-  page: () => Promise<ExportPage>;
-  form: () => Promise<ExportForm>;
+  page: (retryIncomplete?: boolean) => Promise<ExportPage>;
+  form: (retryIncomplete?: boolean) => Promise<ExportForm & { incomplete?: boolean }>;
   /** Whether the image library lacked images or change masks for this page. */
   incompleteScreenshots: () => Promise<boolean>;
   json: string;
@@ -158,8 +158,16 @@ export async function buildExport(
   let result: ReturnType<typeof renderExport> | undefined;
   const base = () => result ??= renderExport(input);
   let read: Promise<ExportScreenshotRead> | undefined;
-  const readScreenshots = (): Promise<ExportScreenshotRead> => {
+  let whole: Promise<ReturnType<typeof renderExport>> | undefined;
+  let incompleteRead = false;
+  const readScreenshots = (retryIncomplete = false): Promise<ExportScreenshotRead> => {
     if (!openScreenshots || !inlineScreenshots) return Promise.resolve({ screenshots: undefined, incomplete: false });
+    // Refresh just the images. The review, its decisions and the export timestamp still belong to this pair.
+    if (retryIncomplete && incompleteRead) {
+      read = undefined;
+      whole = undefined;
+      incompleteRead = false;
+    }
     return read ??= keep(async () => {
       let opened = false;
       let incomplete = false;
@@ -177,29 +185,34 @@ export async function buildExport(
         };
       });
       return { screenshots: opened ? screenshots : undefined, incomplete };
+    }).then((images) => {
+      incompleteRead = images.incomplete;
+      return images;
     }).catch((error: unknown) => { read = undefined; throw error; });
   };
-  const render = async () => {
-    const { screenshots } = await readScreenshots();
-    return screenshots === undefined ? base() : renderExport({ ...input, screenshots });
+  const rendered = (images = readScreenshots()) => {
+    const page = whole ??= images.then(({ screenshots }) =>
+      screenshots === undefined ? base() : renderExport({ ...input, screenshots }));
+    return page.catch((error: unknown) => {
+      if (whole === page) whole = undefined;
+      throw error;
+    });
   };
-  let whole: ReturnType<typeof render> | undefined;
-  // A failed read is not kept, so the next call tries again.
-  const rendered = () => whole ??= render().catch((error: unknown) => { whole = undefined; throw error; });
   return {
     revision: request.revision,
     get json() { return base().json; },
     get files() { return base().files; },
     reviewPrefix: renderer.exportReviewPrefix?.(request.reviewId),
     html: async () => (await rendered()).html,
-    page: async () => {
-      const { html, bundle, files, form = "file", screenshots = 0, imageBytes = 0 } = await rendered();
+    page: async (retryIncomplete) => {
+      const { html, bundle, files, form = "file", screenshots = 0, imageBytes = 0 } = await rendered(readScreenshots(retryIncomplete));
       return { name: files.html, data: bundle ?? html, form, screenshots, imageBytes };
     },
-    form: async () => {
-      if (screenshotForm) return screenshotForm((await readScreenshots()).screenshots);
-      const { form = "file", screenshots = 0, imageBytes = 0 } = await rendered();
-      return { form, screenshots, imageBytes };
+    form: async (retryIncomplete) => {
+      const images = readScreenshots(retryIncomplete);
+      const info = screenshotForm ? images.then(({ screenshots }) => screenshotForm(screenshots)) : rendered(images);
+      const [{ form = "file", screenshots = 0, imageBytes = 0 }, { incomplete }] = await Promise.all([info, images]);
+      return { form, screenshots, imageBytes, ...(incomplete && !retryIncomplete ? { incomplete } : {}) };
     },
     incompleteScreenshots: async () => (await readScreenshots()).incomplete,
   };

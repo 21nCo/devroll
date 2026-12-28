@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { AssetStore } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { createReviewDecisions, isDecisionItem, type ReviewRequest } from "diffpanel";
+import { strFromU8, unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startReviewDaemon } from "../serve/index.js";
 import { TINY_PNGS } from "../testing/tiny-pngs.js";
@@ -466,18 +467,33 @@ describe("the daemon", () => {
     expect(reads).toBe(2);
   });
 
-  it("reports missing images in an existing download and retries them for a new pair", async () => {
-    const original = "revision=1&pair=original";
+  it.each(["form", "html"])("retries an incomplete %s read after JSON was downloaded first", async (format) => {
+    const pair = "revision=1&pair=json-first";
     await rename(imagePath, `${imagePath}.away`);
-    const partialPage = await call(`?format=html&${original}`);
-    expect(partialPage.headers.get("content-type")).toBe("text/html; charset=utf-8");
-    await partialPage.arrayBuffer();
-    await rename(`${imagePath}.away`, imagePath);
+    const source = await (await call(`?format=json&${pair}`)).text();
+    expect(JSON.parse(source)).toMatchObject({ exportedAt: EXPORTED_AT });
+    expect(reads).toBe(0);
+    expect(archives).toBe(0);
 
-    const checked = await call(`?format=form&download=1&${original}`);
-    expect(await checked.json()).toMatchObject({ form: "file", screenshots: 1, incomplete: true });
-    const replacement = await call("?format=html&revision=1&pair=replacement");
-    expect(replacement.headers.get("content-type")).toBe("application/zip");
-    await replacement.arrayBuffer();
+    const preview = await call(`?format=form&${pair}`);
+    expect(await preview.json()).toMatchObject({ form: "file", screenshots: 1, incomplete: true });
+    const partial = await call(`?format=${format}&download=1&${pair}`);
+    if (format === "form") {
+      expect(await partial.json()).toMatchObject({ form: "file", screenshots: 1 });
+      expect(archives).toBe(0);
+    } else {
+      expect(partial.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      await partial.arrayBuffer();
+    }
+    await rename(`${imagePath}.away`, imagePath);
+    time = "2026-12-20T09:25:00.000Z";
+
+    const [page, checked] = await Promise.all([call(`?format=html&${pair}`), call(`?format=form&download=1&${pair}`)]);
+    expect(page.headers.get("content-type")).toBe("application/zip");
+    const zip = unzipSync(new Uint8Array(await page.arrayBuffer()));
+    expect(strFromU8(zip["review.html"]!)).toContain(`<time datetime="${EXPORTED_AT}"`);
+    expect(await checked.json()).toMatchObject({ form: "bundle", screenshots: 2 });
+    expect(await (await call(`?format=json&${pair}`)).text()).toBe(source);
+    expect(reads).toBe(3);
   });
 });

@@ -132,24 +132,31 @@ describe("the form of an export in the Export sheet", () => {
     expect(params(preview.mock.calls[2]![0]).get("pair")).toBe(zip.get("pair"));
   });
 
-  it("pairs an incomplete page with its JSON and lets a new page download retry after switching scopes", async () => {
-    const preview = vi.fn().mockResolvedValue(LARGE)
-      .mockResolvedValueOnce(LARGE).mockResolvedValueOnce({ ...SMALL, incomplete: true });
+  it("keeps one pair ID when the scope changes during the download form request", async () => {
+    let reply!: (form: ExportForm) => void;
+    const pending = new Promise<ExportForm>((resolve) => { reply = resolve; });
+    const preview = vi.fn<NonNullable<ExportClient["exportForm"]>>()
+      .mockResolvedValue(LARGE).mockResolvedValueOnce(LARGE).mockReturnValueOnce(pending);
     const dialog = await open(preview);
     const download = await within(dialog).findByRole("link", { name: "Download ZIP" });
     const original = await clickDownload(download);
     expect(params(preview.mock.calls[1]![0]).get("download")).toBe("1");
     expect(original.get("pair")).toBe(params(preview.mock.calls[0]![0]).get("pair"));
-    await within(dialog).findByRole("link", { name: "Download HTML" });
-
-    await returnToWholeReview(dialog);
+    await fireEvent.click(within(dialog).getByRole("button", { name: /This report/ }));
+    expect(preview.mock.calls[1]![1]?.aborted).toBe(true);
+    const report = await clickDownload(within(dialog).getByRole("link", { name: "Download JSON" }));
+    expect(report.get("pair")).toBe(original.get("pair"));
+    expect(report.get("report")).toBe("build-health");
+    await fireEvent.click(within(dialog).getByRole("button", { name: /Whole review/ }));
+    const returned = params(preview.mock.calls[2]![0]);
+    expect(returned.has("download")).toBe(false);
+    expect(returned.get("pair")).toBe(original.get("pair"));
+    reply(SMALL);
     const restored = await within(dialog).findByRole("link", { name: "Download ZIP" });
-    const json = within(dialog).getByRole("link", { name: "Download JSON" });
-    expect((await clickDownload(json)).get("pair")).toBe(original.get("pair"));
-    const replacement = await clickDownload(restored);
-    expect(replacement.get("pair")).not.toBe(original.get("pair"));
-    expect(replacement.get("pair")).toBe(params(preview.mock.calls[2]![0]).get("pair"));
-    expect((await clickDownload(json)).get("pair")).toBe(replacement.get("pair"));
+    expect((await clickDownload(restored)).get("pair")).toBe(original.get("pair"));
+    const json = await clickDownload(within(dialog).getByRole("link", { name: "Download JSON" }));
+    expect(json.get("pair")).toBe(original.get("pair"));
+    expect(json.has("report")).toBe(false);
   });
 
   it("shows the saved filename while a download of unknown form stays neutral", async () => {
