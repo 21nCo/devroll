@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ReviewFile, ReviewItem } from "diffpanel";
@@ -9,7 +9,7 @@ import type { ItemNode } from "./model.js";
 
 const editor = vi.hoisted(() => ({
   commands: new Map<string, (node: unknown) => Promise<void>>(),
-  openTextDocument: vi.fn(async (uri: { fsPath: string }) => ({ uri })),
+  openTextDocument: vi.fn(),
   showTextDocument: vi.fn(async () => {}),
   showErrorMessage: vi.fn(),
 }));
@@ -35,6 +35,7 @@ vi.mock("vscode", () => {
       showTextDocument: editor.showTextDocument,
     },
     workspace: {
+      decode: async (bytes: Uint8Array, { encoding }: { encoding: string }) => new TextDecoder(encoding, { ignoreBOM: true }).decode(bytes),
       openTextDocument: editor.openTextDocument,
       registerTextDocumentContentProvider: () => disposable,
     },
@@ -60,10 +61,14 @@ beforeEach(async () => {
   repository = join(root, "repository");
   mkdirSync(repository);
   vi.clearAllMocks();
+  editor.openTextDocument.mockImplementation(async (uri: Uri) => load(uri));
   await activate({ extensionPath: "/fake-extension", extensionUri: {}, subscriptions: [] } as unknown as vscode.ExtensionContext);
 });
 
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  vi.unstubAllGlobals();
+  rmSync(root, { recursive: true, force: true });
+});
 
 describe("Open Working File", () => {
   it("opens a file with the reviewed lines selected", async () => {
@@ -141,15 +146,58 @@ describe("Open Working File", () => {
   it("shows nothing when a folder becomes a link out of the repository while the editor reads the file", async () => {
     const path = put(join(repository, "src", "example.ts"));
     put(join(root, "outside", "example.ts"));
-    editor.openTextDocument.mockImplementationOnce(async (uri) => {
-      renameSync(join(repository, "src"), join(repository, "moved"));
-      link(join(root, "outside"), join(repository, "src"));
-      return { uri };
+    editor.openTextDocument.mockImplementationOnce(async (uri: Uri) => {
+      linkOutside();
+      return load(uri);
     });
     await openWorkingFile({ filePath: "src/example.ts" });
-    expect(editor.openTextDocument.mock.calls).toEqual([[{ scheme: "file", fsPath: path }]]);
-    expect(editor.showErrorMessage.mock.calls).toEqual([["Working file is linked out of the reviewed repository, or to nothing: src/example.ts"]]);
-    expect(editor.showTextDocument).not.toHaveBeenCalled();
+    expectNotShown(path);
+  });
+
+  it("shows nothing when the folder is a link out of the repository only while the editor reads the file", async () => {
+    const path = put(join(repository, "src", "example.ts"));
+    put(join(root, "outside", "example.ts"), "fake outside text\n");
+    editor.openTextDocument.mockImplementationOnce(async (uri: Uri) => {
+      linkOutside();
+      const document = load(uri);
+      expect(document.getText()).toBe("fake outside text\n");
+      rmSync(join(repository, "src"));
+      renameSync(join(repository, "moved"), join(repository, "src"));
+      return document;
+    });
+    await openWorkingFile({ filePath: "src/example.ts" });
+    expectNotShown(path);
+  });
+
+  it("checks the path of the open file on a system that cannot say which file is open", async () => {
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    const path = put(join(repository, "src", "example.ts"));
+    await openWorkingFile({ filePath: "src/example.ts" });
+    expectOpened(path);
+
+    vi.clearAllMocks();
+    // The same text, so only where the file is can refuse it.
+    put(join(root, "outside", "example.ts"));
+    editor.openTextDocument.mockImplementationOnce(async (uri: Uri) => {
+      linkOutside();
+      return load(uri);
+    });
+    await openWorkingFile({ filePath: "src/example.ts" });
+    expectNotShown(path);
+  });
+
+  it("opens a file with a byte order mark, mixed line endings and another encoding", async () => {
+    const path = put(join(repository, "example.ts"), Buffer.from("\uFEFFfake one\r\nfake two\nfake thr\u00e9e\r\n", "utf16le"));
+    editor.openTextDocument.mockImplementationOnce(async (uri: Uri) => load(uri, "utf-16le"));
+    await openWorkingFile({ filePath: "example.ts" });
+    expectOpened(path);
+  });
+
+  it("opens a file that has unsaved edits in the editor", async () => {
+    const path = put(join(repository, "example.ts"));
+    editor.openTextDocument.mockImplementationOnce(async (uri: Uri) => ({ ...load(uri), isDirty: true, getText: () => "fake unsaved edit" }));
+    await openWorkingFile({ filePath: "example.ts" });
+    expectOpened(path);
   });
 
   it("says when neither path exists", async () => {
@@ -159,10 +207,25 @@ describe("Open Working File", () => {
   });
 });
 
-function put(path: string): string {
+type Uri = { fsPath: string };
+
+function put(path: string, content: string | Buffer = "fake one\nfake two\nfake three\nfake four\n"): string {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, "fake one\nfake two\nfake three\nfake four\n");
+  writeFileSync(path, content);
   return path;
+}
+
+/** Reads the file by its path as the editor does: without the byte order mark and with one kind of line ending. */
+function load(uri: Uri, encoding = "utf-8") {
+  const text = new TextDecoder(encoding).decode(readFileSync(uri.fsPath));
+  const ending = text.includes("\r\n") ? "\r\n" : "\n";
+  return { uri, encoding, isDirty: false, getText: () => text.replace(/\r\n|\n/g, ending) };
+}
+
+/** Puts a link to the outside folder in the place of the reviewed one. */
+function linkOutside(): void {
+  renameSync(join(repository, "src"), join(repository, "moved"));
+  link(join(root, "outside"), join(repository, "src"));
 }
 
 /** Links a folder; on Windows as a junction, which needs no extra rights. */
@@ -180,10 +243,16 @@ function expectOpened(path: string): void {
   const uri = { scheme: "file", fsPath: path };
   expect(editor.showErrorMessage).not.toHaveBeenCalled();
   expect(editor.openTextDocument.mock.calls).toEqual([[uri]]);
-  expect(editor.showTextDocument.mock.calls).toEqual([[{ uri }, {
+  expect(editor.showTextDocument.mock.calls).toEqual([[expect.objectContaining({ uri }), {
     preview: false,
     selection: { startLine: 1, startCharacter: 0, endLine: 2, endCharacter: Number.MAX_SAFE_INTEGER },
   }]]);
+}
+
+function expectNotShown(path: string): void {
+  expect(editor.openTextDocument.mock.calls).toEqual([[{ scheme: "file", fsPath: path }]]);
+  expect(editor.showErrorMessage.mock.calls).toEqual([["Working file could not be confirmed inside the reviewed repository: src/example.ts"]]);
+  expect(editor.showTextDocument).not.toHaveBeenCalled();
 }
 
 function expectRefused(path: string): void {

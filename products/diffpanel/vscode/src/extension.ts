@@ -6,7 +6,7 @@ import { DiffpanelContentProvider } from "./content.js";
 import { DetailsProvider } from "./details.js";
 import { DiagramEditor } from "./diagram-editor.js";
 import type { ChapterNode, ItemNode, ReviewTreeNode, RunNode } from "./model.js";
-import { requireSameLocation, resolveWorkingFile } from "./repository-file.js";
+import { readAtLocation, resolveWorkingFile } from "./repository-file.js";
 import { ReviewTreeProvider } from "./tree.js";
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -125,12 +125,34 @@ async function openWorkingFile(node: ItemNode): Promise<void> {
   const location = await resolveWorkingFile(node.run.repositoryRoot, node.file);
   if (location === null) throw new Error(`Working file no longer exists: ${node.file.filePath}`);
   const document = await vscode.workspace.openTextDocument(vscode.Uri.file(location));
-  // The document is loaded but not shown yet: nothing appears when its path changed while the editor read it.
-  await requireSameLocation(location, node.file.filePath);
+  if (!await holdsFileAt(location, document)) {
+    throw new Error(`Working file could not be confirmed inside the reviewed repository: ${node.file.filePath}`);
+  }
   await vscode.window.showTextDocument(document, {
     preview: false,
     selection: selectionFor(node.item, node.item.newStart ? "after" : "before"),
   });
+}
+
+/**
+ * Whether a loaded document, not shown yet, has the text of the file at `location`. The editor looks the path up itself
+ * and does not say which file it read, so only the text can show that it is not from a folder linked there meanwhile.
+ * Unsaved edits differ from any file: they are in a document that was open before.
+ */
+async function holdsFileAt(location: string, document: vscode.TextDocument): Promise<boolean> {
+  try {
+    const bytes = await readAtLocation(location);
+    if (document.isDirty) return true;
+    const text = await vscode.workspace.decode(bytes, { encoding: document.encoding });
+    return comparable(text) === comparable(document.getText());
+  } catch {
+    return false;
+  }
+}
+
+/** The editor drops a byte order mark and gives every line of a document the same ending. */
+function comparable(text: string): string {
+  return text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
 }
 
 async function openItemById(tree: ReviewTreeProvider, runId: string, itemId: string): Promise<void> {

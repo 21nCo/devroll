@@ -1,6 +1,8 @@
+import { closeSync, fstatSync, openSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { ReviewFile } from "diffpanel";
 import { canonicalPath, resolvesInside } from "../../storage/src/assets/contained.js";
+import { openUnlinked, provesOpenFile } from "./library-file.js";
 
 export function repositoryFilePath(repositoryRoot: string, filePath: string): string {
   const root = resolve(repositoryRoot);
@@ -37,11 +39,24 @@ export async function resolveWorkingFile(repositoryRoot: string, file: ReviewFil
 }
 
 /**
- * Refuses a file whose `location`, a real path from `resolveWorkingFile`, no longer leads to itself. The editor looks the
- * path up again when it reads the file, so a folder replaced by a link after the first check is found here.
+ * The bytes of the file at `location`, a real path from `resolveWorkingFile`. Throws unless the open file they are read
+ * from is the one at that path, so a folder that is a link for a moment never delivers bytes from elsewhere. Windows
+ * cannot say where an open file is: there the path has to lead to itself and to the same file while that file is open.
  */
-export async function requireSameLocation(location: string, filePath: string): Promise<void> {
-  if (await locationOf(location) !== location) throw outsideRepository(filePath);
+export async function readAtLocation(location: string): Promise<Buffer> {
+  const proven = provesOpenFile();
+  const descriptor = proven ? openUnlinked(location) : openSync(location, "r");
+  try {
+    const opened = fstatSync(descriptor, { bigint: true });
+    if (!opened.isFile()) throw new Error(`${location} is not a file.`);
+    if (!proven) {
+      const same = await locationOf(location) === location ? statSync(location, { bigint: true }) : undefined;
+      if (same?.ino !== opened.ino || same.dev !== opened.dev) throw new Error(`${location} leads to another file.`);
+    }
+    return readFileSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
 }
 
 function outsideRepository(filePath: string): Error {
