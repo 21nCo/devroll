@@ -6,7 +6,7 @@
   import IssueList from "./IssueList.svelte";
   import { safeHref, type Evidence } from "./model";
   import type { ScreenshotsEvidence } from "./screenshots/compare/pair";
-  import { daemonLibrary, shotKey } from "./screenshots/library";
+  import { daemonLibrary } from "./screenshots/library";
   import Screenshots from "./screenshots/Screenshots.svelte";
   import SequenceDiagram from "./SequenceDiagram.svelte";
 
@@ -24,29 +24,37 @@
   type ScreenshotKey = { key: symbol; signature: string };
   let previousScreenshots = new Map<string, ScreenshotKey[]>();
 
-  const entries = $derived.by(() => {
-    const counts = new Map<string, number>();
-    for (const entry of evidence) {
-      if (entry.type === "screenshots") counts.set(entry.id, (counts.get(entry.id) ?? 0) + 1);
-    }
+  function screenshotSignature(entry: ScreenshotsEvidence): string {
+    return JSON.stringify([
+      entry.title, entry.caption, [...entry.for.items].sort(), entry.mode, entry.threshold,
+      entry.shots.map(({ id, label, viewport, theme, state, before, after }) =>
+        [id, label, viewport.width, viewport.height, theme, state, before, after]),
+    ]);
+  }
 
+  const entries = $derived.by(() => {
     const nextScreenshots = new Map<string, ScreenshotKey[]>();
-    const keyed = evidence.map((entry, index) => {
-      if (entry.type !== "screenshots") return { entry, key: index };
-      const signature = JSON.stringify([entry.title, entry.caption, [...entry.for.items].sort(), entry.shots.map(shotKey).sort()]);
-      const previous = previousScreenshots.get(entry.id) ?? [];
-      // A unique ID survives edits. When IDs collide, match the content before falling back to occurrence among identical blocks.
-      const match = previous.length === 1 && counts.get(entry.id) === 1
-        ? 0
-        : previous.findIndex((candidate) => candidate.signature === signature);
-      const key = match < 0 ? Symbol() : previous.splice(match, 1)[0]!.key;
+    const keyed = evidence.map((entry) => {
+      if (entry.type !== "screenshots") return { entry, identity: undefined };
+      const identity = { key: Symbol(), signature: screenshotSignature(entry) };
       const next = nextScreenshots.get(entry.id) ?? [];
-      next.push({ key, signature });
+      next.push(identity);
       nextScreenshots.set(entry.id, next);
-      return { entry, key };
+      return { entry, identity };
     });
+    for (const [id, next] of nextScreenshots) {
+      const previous = [...(previousScreenshots.get(id) ?? [])];
+      const unmatched = next.filter((identity) => {
+        const match = previous.findIndex(({ signature }) => signature === identity.signature);
+        if (match < 0) return true;
+        identity.key = previous.splice(match, 1)[0]!.key;
+        return false;
+      });
+      // A single remaining block on each side is an edit, once unchanged same-ID blocks have been matched.
+      if (previous.length === 1 && unmatched.length === 1) unmatched[0]!.key = previous[0]!.key;
+    }
     previousScreenshots = nextScreenshots;
-    return keyed;
+    return keyed.map(({ entry, identity }, index) => ({ entry, key: identity?.key ?? index }));
   });
 </script>
 

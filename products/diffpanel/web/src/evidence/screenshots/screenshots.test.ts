@@ -301,3 +301,72 @@ it("compares an unopened tab again when its failed source recovers", async () =>
   expect(screen.getByRole("tab", { name: "Desktop Changed" }).getAttribute("aria-selected")).toBe("true");
   expect(fetch).toHaveBeenCalledTimes(3);
 });
+
+it("distinguishes same-ID blocks with the same images but different display settings", async () => {
+  stubLibrary();
+  const shots = [desktop, { ...phone, after: AFTER }];
+  const options = { mode: "slider" } as const;
+  const { rerender } = show(shots, options);
+  const original = screen.getByRole("region", { name: "Screenshots: Checkout" });
+  await fireEvent.click(button(/Phone.*390×844/));
+  await fireEvent.click(await screen.findByRole("button", { name: "Onion skin" }));
+  await fireEvent.click(button("Mark changes"));
+
+  const insertedShots = [desktop, { ...shots[1]!, label: "Compact", viewport: { width: 320, height: 720 } }];
+  const [, inserted] = props(insertedShots, { mode: "toggle" }).evidence;
+  await rerender({ evidence: [inserted!, ...structuredClone(props(shots, options).evidence)] });
+
+  const [first, second] = screen.getAllByRole("region", { name: "Screenshots: Checkout" });
+  expect(second).toBe(original);
+  const fresh = within(first!);
+  expect((await fresh.findByRole("button", { name: "Toggle" })).getAttribute("aria-pressed")).toBe("true");
+  expect(fresh.getByRole("button", { name: /Desktop.*1440×900/ }).getAttribute("aria-pressed")).toBe("true");
+  expect(within(original).getByRole("button", { name: /Phone.*390×844/ }).getAttribute("aria-pressed")).toBe("true");
+  expect(within(original).getByRole("button", { name: "Onion skin" }).getAttribute("aria-pressed")).toBe("true");
+  expect(within(original).getByRole("button", { name: "Mark changes" }).getAttribute("aria-pressed")).toBe("true");
+});
+
+it("preserves the one edited same-ID viewer after matching the unchanged viewer", async () => {
+  stubLibrary();
+  const [, checkout] = props([desktop, phone], { mode: "slider" }).evidence;
+  const paymentShots = [desktop, { ...phone, before: AFTER }];
+  const [, payment] = props(paymentShots, { title: "Payment", mode: "slider" }).evidence;
+  const { rerender } = render(EvidenceList, { evidence: [checkout!, payment!] });
+  const original = screen.getByRole("region", { name: "Screenshots: Payment" });
+  const viewer = within(original);
+  await fireEvent.click(viewer.getByRole("button", { name: /Phone.*390×844/ }));
+  await fireEvent.click(await viewer.findByRole("button", { name: "Onion skin" }));
+  await fireEvent.click(viewer.getByRole("button", { name: "Mark changes" }));
+
+  const [, edited] = props(paymentShots, { title: "Payment", mode: "slider", caption: "Updated payment step" }).evidence;
+  await rerender({ evidence: structuredClone([edited!, checkout!]) });
+  expect(screen.getByRole("region", { name: "Screenshots: Payment" })).toBe(original);
+  expect(viewer.getByText("Updated payment step")).toBeTruthy();
+  expect(viewer.getByRole("button", { name: /Phone.*390×844/ }).getAttribute("aria-pressed")).toBe("true");
+  expect(viewer.getByRole("button", { name: "Onion skin" }).getAttribute("aria-pressed")).toBe("true");
+  expect(viewer.getByRole("button", { name: "Mark changes" }).getAttribute("aria-pressed")).toBe("true");
+});
+
+it("loads the newly selected tab immediately without restarting an in-flight tab comparison", async () => {
+  const fetch = stubLibrary();
+  const readDiff = fetch.getMockImplementation()!;
+  let releasePhone!: () => void;
+  const phoneReady = new Promise<void>((resolve) => { releasePhone = resolve; });
+  fetch.mockImplementation(async (path) => {
+    const { searchParams } = new URL(path, "https://example.test");
+    if (searchParams.get("before") === BEFORE && searchParams.get("after") === BEFORE) await phoneReady;
+    return readDiff(path);
+  });
+  const tablet = { ...desktop, id: "tablet", label: "Tablet", before: AFTER };
+  render(EvidenceList, { ...props([desktop, phone, tablet]), switcher: "tabs" });
+  await screen.findByRole("tab", { name: "Desktop Changed" });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await fireEvent.click(screen.getByRole("tab", { name: "Tablet" }));
+  expect((await screen.findByRole("tab", { name: "Tablet Same" })).getAttribute("aria-selected")).toBe("true");
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(screen.getByRole("tab", { name: "Phone" })).toBeTruthy();
+
+  releasePhone();
+  expect(await screen.findByRole("tab", { name: "Phone Same" })).toBeTruthy();
+  expect(fetch).toHaveBeenCalledTimes(3);
+});

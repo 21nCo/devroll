@@ -63,29 +63,50 @@
     }
   }
 
-  $effect(() => {
+  const requests = $derived.by(() => {
     retryComparison;
     // A fresh snapshot can restore comparison metadata even when both source images were already available.
-    const views = block.shots;
-    const open = shot;
+    const shots = block.shots;
+    const views = tabs ? shots : shot ? [shot] : [];
+    const source = library;
     const controller = new AbortController();
+    const pending = new Map<string, Promise<LibraryDiff | null>>();
 
-    async function compare(view: Shot) {
+    function load(view: Shot) {
       const current = shotKey(view);
       if (controller.signal.aborted || !view.before || !view.after
         || untrack(() => isMissing(view) || compared.has(current))) return;
-      const loaded = await library.diff(view.before, view.after, controller.signal).catch(() => null);
-      if (controller.signal.aborted) return;
-      if (loaded) compared.set(current, loaded);
-      else if (view === open) unavailable = current;
+      const existing = pending.get(current);
+      if (existing) return existing;
+      const request = source.diff(view.before, view.after, controller.signal).catch(() => null).then((loaded) => {
+        if (loaded && !controller.signal.aborted) compared.set(current, loaded);
+        return loaded;
+      }).finally(() => pending.delete(current));
+      pending.set(current, request);
+      return request;
     }
+    return { views, load, abort: () => controller.abort() };
+  });
 
-    if (open) void compare(open);
-    // Every tab shows whether its shot changed. Load the unopened comparisons in order, alongside the open one.
-    if (tabs) void (async () => {
-      for (const view of views) if (view !== open) await compare(view);
+  $effect(() => {
+    const { views, load, abort } = requests;
+    // Tab status requests belong to the snapshot, so selecting a different tab leaves them running.
+    const open = untrack(() => shot);
+    void (async () => {
+      for (const view of views) if (view !== open) await load(view);
     })();
-    return () => controller.abort();
+    return abort;
+  });
+
+  $effect(() => {
+    const open = shot;
+    if (!open) return;
+    let current = true;
+    // Start the selected comparison immediately, or join it if tab status already requested the pair.
+    void requests.load(open)?.then((loaded) => {
+      if (current && !loaded) unavailable = shotKey(open);
+    });
+    return () => { current = false; };
   });
 
   const labels = $derived(tabLabels(block.shots));
