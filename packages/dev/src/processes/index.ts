@@ -8,5 +8,5 @@ export { forceProcessGroupMembers, signalProcessGroup, snapshotProcessGroupMembe
 export { checkReadinessNow, resolveHttpReadinessUrl, waitForReadiness, type ReadinessInput } from "./readiness.js";
 export { gatedLauncherStatus, runGatedCommand, stopGatedLauncher, type GatedCommandOptions, type GatedCommandRunner } from "./gated.js";
 export { createStreamingRedactor, type StreamingRedactor } from "./redaction.js";
-export { ProcessSupervisor, processLogsDirectory } from "./supervisor.js";
+export { ProcessSupervisor, processLogsDirectory, readProcessLog } from "./supervisor.js";
 export * from "./types.js";

@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { ComposeController, composeProjectName, createComposeEnvironment, createComposeReadinessEnvironment, effectiveComposeServiceNetworks, fingerprintComposeSource, selectedComposeEndpointReferences, type ComposeServiceDnsNames } from "../compose/index.js";
 import { CHECKOUT_STATE_ADAPTERS, defaultStateDir, exactLocalName, isCredentialKey, loadDevFnPolicy, validateDevFnConfig, type DevFnConfig, type HealthCheck } from "../config/index.js";
 import { clientListenerPorts, FilePortRegistry, forwardTargetPortFor, installedForwardTarget, inspectContainerRunning, isPortAvailable, PortRegistryError, recentlyRefreshed, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation, type RegistryState, localNamesFile, readLocalNameClaims, writeLocalNameClaims, type StoredLocalNameClaim } from "../ports/index.js";
-import { checkReadinessNow, createProcessEnvironment, resolveAdapterCommand, ProcessSupervisor, processExists, type ManagedProcess } from "../processes/index.js";
+import { checkReadinessNow, createProcessEnvironment, resolveAdapterCommand, ProcessSupervisor, processExists, readProcessLog, type ManagedProcess } from "../processes/index.js";
 import { CaddyProxyController, inspectRouteCertificate, proxySupervisionStatus, inspectRouteDns, proxyHttpsListenerState, PUBLIC_ORIGIN_PORT, proxyListenerPorts, proxyPreflight, readRegisteredDomains, resolveProxySettings, renderCaddyfile, verifyCertificate, verifyLocalDns, type ProxyRoute, type ProxyRouteSnapshot } from "../proxy/index.js";
 import { OAUTH_RELAY_OWNER_ID, recoverOAuthRelayRoute, relayPaths, STATE_DIR_ENV } from "../proxy/oauth-relay/index.js";
 import { compareNames, tunnelOwners } from "../proxy/tunnel/index.js";
@@ -2144,12 +2144,12 @@ export class DevFnOrchestrator {
     if (source !== undefined) output[source] = "";
     const redact = (value: string, keys: readonly string[] = []) => keys.reduce((result, key) => process.env[key] ? result.split(process.env[key]!).join("[REDACTED]") : result, value);
     for (const managed of receipt.processes.filter((item) => !options.name || item.name === options.name)) {
-      const lines = (await readFile(managed.logPath, "utf8").catch(() => "")).split("\n");
+      const lines = (await readProcessLog(receipt.runtimeDir, managed.name)).split("\n");
       const tail = options.tail ?? 200;
       output[managed.name] = redact(tail === 0 ? "" : lines.slice(-tail).join("\n"), options.config.processes?.[managed.name]?.secretEnv);
     }
     for (const task of receipt.tasks?.filter((item) => item.logPath && (!options.name || item.name === options.name)) ?? []) {
-      const lines = (await readFile(task.logPath!, "utf8").catch(() => "")).split("\n");
+      const lines = (await readProcessLog(receipt.runtimeDir, task.name)).split("\n");
       const tail = options.tail ?? 200;
       const spec = task.kind === "process" ? options.config.processes?.[task.name] : options.config.services?.[task.name];
       output[task.name] = redact(tail === 0 ? "" : lines.slice(-tail).join("\n"), spec?.secretEnv);

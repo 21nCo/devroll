@@ -1,10 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, constants, fchmodSync, fstatSync, ftruncateSync, mkdirSync, openSync, type Stats } from "node:fs";
-import { lstat, mkdir, realpath, unlink } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, unlink } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { resolveContainedPath } from "../config/index.js";
+import { DevFnConfigError, resolveContainedPath } from "../config/index.js";
 
 import { createProcessEnvironment, resolveAdapterCommand } from "./adapters.js";
 import { describeOrphanedGroup, stopProcessGroup } from "./group.js";
@@ -117,6 +117,26 @@ export async function processLogsDirectory(runtimeDir: string, name: string): Pr
   return await resolveContainedPath(runtimeDir, "logs", `processes.${name}.logs`).catch((error) => {
     throw new ProcessError("DEVFN_PROCESS_START_FAILED", `Process logs directory of ${name} leaves its runtime directory ${runtimeDir}.`, { cause: error instanceof Error ? error.message : String(error) });
   });
+}
+
+/**
+ * Read the log a process of this name writes in its runtime directory. A
+ * missing log is empty. A link out of that directory, or anything but a
+ * regular file under the log's name, is refused.
+ */
+export async function readProcessLog(runtimeDir: string, name: string): Promise<string> {
+  const field = `processes.${name}.logs`;
+  const logPath = await resolveContainedPath(runtimeDir, path.join("logs", `${name}.log`), field);
+  const refuse = () => new DevFnConfigError("DEVFN_CONFIG_PATH_ESCAPE", `${field} must be a regular file.`, field);
+  const log = await open(logPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error.code === "ELOOP" ? refuse() : error;
+  });
+  if (!log) return "";
+  try {
+    if (!(await log.stat()).isFile()) throw refuse();
+    return await log.readFile("utf8");
+  } finally { await log.close(); }
 }
 
 // A process a finite command left behind can hold its output open after the

@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 
 import { processExists, ProcessSupervisor } from "../../src/processes/index.js";
-import { prepareProcessLog } from "../../src/processes/supervisor.js";
+import { prepareProcessLog, readProcessLog } from "../../src/processes/supervisor.js";
 
 describe("process supervision", () => {
   it("rejects colliding environments before opening a process log", async () => {
@@ -65,6 +65,28 @@ describe("process supervision", () => {
         await rm(logPath);
         await link(other, logPath);
       }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("reads only the log a process writes in its own runtime directory", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devfn-read-log-"));
+    try {
+      const runtimeDir = path.join(root, "runtime");
+      const logs = path.join(runtimeDir, "logs");
+      await mkdir(logs, { recursive: true });
+      expect(await readProcessLog(runtimeDir, "app")).toBe("");
+      await writeFile(path.join(logs, "app.log"), "ready\n");
+      expect(await readProcessLog(runtimeDir, "app")).toBe("ready\n");
+      await writeFile(path.join(root, "outside.log"), "outside\n");
+      const refused = { code: "DEVFN_CONFIG_PATH_ESCAPE" };
+      await symlink(path.join(root, "outside.log"), path.join(logs, "linked.log"));
+      await expect(readProcessLog(runtimeDir, "linked")).rejects.toMatchObject(refused);
+      await expect(readProcessLog(runtimeDir, "../../outside")).rejects.toMatchObject(refused);
+      await mkdir(path.join(logs, "folder.log"));
+      await expect(readProcessLog(runtimeDir, "folder")).rejects.toMatchObject(refused);
+      await rm(logs, { recursive: true });
+      await symlink(root, logs);
+      await expect(readProcessLog(runtimeDir, "outside")).rejects.toMatchObject(refused);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

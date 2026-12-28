@@ -782,6 +782,30 @@ describe("devfn CLI", () => {
     expect(JSON.parse(stdout).state).toBe("ready");
   });
 
+  it("reads logs from the runtime directory whatever log path a receipt records", async () => {
+    const cwd = tempDir("devfn-recorded-log-");
+    const stateDir = tempDir("devfn-state-");
+    const config = { version: 1 as const, project: { id: "recorded-log" }, profiles: { default: {} } };
+    await writeFile(path.join(cwd, "devfn.config.json"), JSON.stringify(config), "utf8");
+    const identity = await resolveInstanceIdentity(config.project.id, cwd);
+    const runtimeDir = path.join(cwd, ".devfn", "instances", identity.instanceId);
+    const outside = path.join(stateDir, "outside.log");
+    await writeFile(outside, "outside the workspace\n");
+    await mkdir(path.join(runtimeDir, "logs"), { recursive: true });
+    await writeFile(path.join(runtimeDir, "logs", "app.log"), "app output\n");
+    const now = new Date().toISOString();
+    await writeReceipt({
+      version: 1, projectId: config.project.id, instanceId: identity.instanceId, invocationId: "recorded-log", profile: "default", state: "ready",
+      root: cwd, runtimeDir, stateDir: await realpath(stateDir), startedAt: now, updatedAt: now, allocations: [],
+      processes: [{ name: "app", pid: process.pid, command: [process.execPath], cwd, logPath: outside, startedAt: now }],
+      services: [], tasks: [{ name: "seed", kind: "process", rerun: "once", idempotent: false, inputRevision: "test-revision", status: "succeeded", reason: "test", attempts: [], logPath: outside }],
+      startedNodes: [{ name: "app", kind: "process" }], routes: [], urls: {}, environmentOutputs: [],
+    });
+    let stdout = "";
+    expect(await runCli(["logs", "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined }), stdout).toBe(0);
+    expect(JSON.parse(stdout).logs).toEqual({ app: "app output\n", seed: "" });
+  });
+
   it("keeps port leases when unjournaled proxy cleanup fails", async () => {
     const cwd = tempDir("devfn-proxy-cleanup-");
     const stateDir = tempDir("devfn-state-");
