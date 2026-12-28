@@ -87,7 +87,7 @@ Usage: devfn <command> [options]
 Commands:
   init                 Inspect a repository and preview or write devfn.config.ts
   up                   Reserve ports and start the selected profile
-  machine              Register and list remote preview machines
+  machine              Register and list remote preview machines, or recover a deleted checkout's preview
   down                 Stop only the selected runtime of this worktree
   restart              Restart the selected runtime of this worktree
   status               Show processes, services, ports, and health
@@ -1215,12 +1215,21 @@ async function runCommand(args: ParsedArgs, { cwd, env, stateDir, output }: { cw
       const { machineInUse } = await import("../remote/receipt.js");
       const context = { stateDir, output, isInUse: (value: { name: string }) => machineInUse(stateDir, value.name) };
       if (action === "list" && !name && !machineFlags && !args.tunnel.provider) return runMachineCommand({ action }, context);
+      if (action === "recover" && name && !unexpected && !machineFlags && !args.tunnel.provider) {
+        const { recoverRemote } = await import("../remote/command.js");
+        const result = await recoverRemote(stateDir, name, (message) => {
+          (options.stderr ?? ((text) => { process.stderr.write(text); }))(`${message}\n`);
+        });
+        if (args.json) output.json(result);
+        else output.success(`Stopped remote preview ${name}.`);
+        return 0;
+      }
       if (action === "register" && name && !unexpected && args.tunnel.provider && args.sshHost) {
         return runMachineCommand({ action, name, provider: args.tunnel.provider, sshHost: args.sshHost,
           ...(args.sshConfigPath ? { sshConfigPath: path.resolve(cwd, args.sshConfigPath) } : {}),
           maxLifeMs: args.machineLifeMs, signIn: args.signIn }, context);
       }
-      throw new DevFnError("DEVFN_RUNTIME_INVALID", "Use devroll dev machine list or devroll dev machine register <name> --provider ssh --ssh-host <host>.");
+      throw new DevFnError("DEVFN_RUNTIME_INVALID", "Use devroll dev machine list, devroll dev machine register <name> --provider ssh --ssh-host <host>, or devroll dev machine recover <instance-id>.");
     }
     if (args.command === "init") {
       const result = await initCommand(args, cwd, options); if (args.json) output.json(result); else { if (!result.written) output.info(String(result.preview)); output.success(result.written ? `Created ${result.manifest}` : String(result.confirmationRequired)); } return 0;

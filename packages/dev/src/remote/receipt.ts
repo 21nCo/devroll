@@ -1,10 +1,13 @@
-import { lstat, mkdir, open, readdir, readFile, unlink } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, readdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import type { MachineRef } from "@runfn/core";
 import type { LifecycleReceipt } from "../core/types.js";
 import { DevFnError } from "../core/types.js";
 import { writeRuntimeEnvFile } from "../core/runtime.js";
-import { withInstanceLifecycleLock } from "../core/outputs.js";
+import { LIFECYCLE_LOCK, withInstanceLifecycleLock } from "../core/outputs.js";
+import { withFileLock } from "../ports/lock.js";
+import { writePrivateJson } from "../proxy/tunnel/state.js";
 
 export interface RemoteRuntimeRecord {
   machine: string;
@@ -28,6 +31,25 @@ export interface RemoteRuntimeRecord {
 }
 
 const activeDirectory = (stateDir: string) => path.join(stateDir, "remote-active");
+const instancePattern = /^[a-f0-9]{12}$/;
+
+interface ClaimOwnership {
+  root: string;
+  projectName: string;
+  registration: string;
+  controller?: RemoteRuntimeRecord["controller"];
+}
+
+interface MachineClaim {
+  machine: string;
+  reservation: string;
+  ownership?: ClaimOwnership;
+}
+
+function claimFile(stateDir: string, instanceId: string) {
+  if (!instancePattern.test(instanceId)) throw new DevFnError("DEVFN_RUNTIME_INVALID", "Use the remote preview's instance ID.");
+  return path.join(activeDirectory(stateDir), instanceId + ".json");
+}
 
 async function ensurePrivateDirectory(directory: string) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -37,19 +59,20 @@ async function ensurePrivateDirectory(directory: string) {
   }
 }
 
-async function readClaim(file: string): Promise<{ machine: string; reservation: string } | undefined> {
-  const info = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+async function readClaim(file: string): Promise<MachineClaim | undefined> {
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
   });
-  if (!info) return;
-  if (!info.isFile() || info.size > 4096 || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) {
-    throw new DevFnError("DEVFN_RUNTIME_INVALID", "Remote machine claim is unreadable.");
-  }
-  const value = JSON.parse(await readFile(file, "utf8")) as { machine: string; reservation: string };
-  if (typeof value.machine !== "string" || typeof value.reservation !== "string") {
+  if (!handle) return;
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > 16_384 || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) {
+      throw new DevFnError("DEVFN_RUNTIME_INVALID", "Remote machine claim is unreadable.");
+    }
+    const value = JSON.parse(await handle.readFile("utf8")) as MachineClaim;
+    if (typeof value?.machine === "string" && typeof value.reservation === "string") return value;
     throw new DevFnError("DEVFN_RUNTIME_INVALID", "Remote machine claim is invalid.");
-  }
-  return value;
+  } finally { await handle.close(); }
 }
 
 export async function machineInUse(stateDir: string, name: string) {
@@ -62,26 +85,53 @@ export async function machineInUse(stateDir: string, name: string) {
   return false;
 }
 
-export async function recordMachineClaim(stateDir: string, receipt: LifecycleReceipt) {
+export async function recordMachineClaim(stateDir: string, receipt: LifecycleReceipt, projectName = receipt.projectId) {
   const remote = receipt.remote!;
-  const directory = activeDirectory(stateDir);
-  await ensurePrivateDirectory(directory);
-  const file = path.join(directory, receipt.instanceId + ".json");
+  await ensurePrivateDirectory(activeDirectory(stateDir));
+  const file = claimFile(stateDir, receipt.instanceId);
   const previous = await readClaim(file);
-  if (previous) {
-    if (previous.machine === remote.machine && previous.reservation === remote.operationId) return;
+  if (previous && (previous.machine !== remote.machine || previous.reservation !== remote.operationId)) {
     throw new DevFnError("DEVFN_RUNTIME_INVALID", "Another invocation holds the remote machine claim.");
   }
-  const claim = await open(file, "wx", 0o600);
-  try {
-    await claim.writeFile(JSON.stringify({ machine: remote.machine, reservation: remote.operationId }));
-  } finally { await claim.close(); }
+  if (previous && !previous.ownership) {
+    throw new DevFnError("DEVFN_RUNTIME_INVALID", "This claim predates checkout recovery. Check the original checkout and stop the preview there.");
+  }
+  const ownership = {
+    root: receipt.root, projectName, registration: remote.registration,
+    controller: remote.controller ?? previous?.ownership?.controller,
+  };
+  await writePrivateJson(file, { machine: remote.machine, reservation: remote.operationId, ownership });
 }
 
-export async function releaseMachineClaim(stateDir: string, receipt: LifecycleReceipt) {
-  const file = path.join(activeDirectory(stateDir), receipt.instanceId + ".json");
-  if ((await readClaim(file))?.reservation !== receipt.remote?.operationId) return;
+export async function readRecoveryClaim(stateDir: string, instanceId: string) {
+  const claim = await readClaim(claimFile(stateDir, instanceId));
+  if (!claim) throw new DevFnError("DEVFN_RUNTIME_INVALID", "No remote preview claim matches that instance ID.");
+  const owner = claim.ownership;
+  if (!owner || typeof owner.root !== "string" || !path.isAbsolute(owner.root) || path.dirname(owner.root) === owner.root ||
+      typeof owner.projectName !== "string" || typeof owner.registration !== "string") {
+    throw new DevFnError("DEVFN_RUNTIME_INVALID", "This claim lacks recovery details. Check the original checkout and machine registration.");
+  }
+  if (owner.controller !== undefined && (!Number.isSafeInteger(owner.controller?.pid) ||
+      typeof owner.controller.birthSignature !== "string" || typeof owner.controller.startedAt !== "string")) {
+    throw new DevFnError("DEVFN_RUNTIME_INVALID", "The recorded local helper identity is invalid.");
+  }
+  return { ...claim, ownership: owner };
+}
+
+export async function releaseMachineClaim(stateDir: string, { instanceId, remote }: LifecycleReceipt) {
+  if (remote) await releaseClaim(stateDir, instanceId, remote.operationId);
+}
+
+export async function releaseClaim(stateDir: string, instanceId: string, operationId: string) {
+  const file = claimFile(stateDir, instanceId);
+  if ((await readClaim(file))?.reservation !== operationId) return;
   await unlink(file);
+}
+
+export async function withMachineClaimLock<T>(stateDir: string, instanceId: string, action: () => Promise<T>) {
+  const file = claimFile(stateDir, instanceId);
+  await ensurePrivateDirectory(activeDirectory(stateDir));
+  return withFileLock(file + ".lock", action, LIFECYCLE_LOCK);
 }
 
 export async function withRemoteLock<T>(root: string, instance: string, action: () => Promise<T>, signal?: AbortSignal) {

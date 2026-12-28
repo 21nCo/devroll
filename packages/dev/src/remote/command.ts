@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mkdir, realpath, unlink } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, unlink } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -12,7 +12,7 @@ import { processBirthSignature, processIdentityStatus, stopProcessGroup } from "
 import type { DevFnConfig } from "../config/index.js";
 import { readRegisteredMachine, withMachineRegistryLock, type RegisteredMachine } from "./machines.js";
 import { remoteProfile } from "./profile.js";
-import { recordMachineClaim, releaseMachineClaim, withRemoteLock, writeRemoteInput } from "./receipt.js";
+import { readRecoveryClaim, recordMachineClaim, releaseClaim, releaseMachineClaim, withMachineClaimLock, withRemoteLock, writeRemoteInput } from "./receipt.js";
 import { CaddyProxyController } from "../proxy/index.js";
 
 type StartOptions = {
@@ -39,7 +39,7 @@ export async function remoteProvider(machine: RegisteredMachine) {
       await adapter.close();
       throw new DevFnError("DEVFN_REMOTE_UNSUPPORTED", `${machine.name} cannot supervise a private preview. Run devroll up locally.`);
     }
-    return { run, close: () => adapter.close() };
+    return { run, stopByOperation: (operationId: string) => adapter.stopByOperation(operationId), close: () => adapter.close() };
   } catch (error) {
     if (error instanceof DevFnError) throw error;
     const code = (error as { code?: string }).code;
@@ -72,7 +72,7 @@ export async function startRemote(options: StartOptions) {
   if (!relativeState || (!path.isAbsolute(relativeState) && relativeState !== ".." && !relativeState.startsWith(`..${path.sep}`))) {
     throw new DevFnError("DEVFN_RUNTIME_INVALID", "Move the Devroll state directory outside the remote checkout.");
   }
-  return withRemoteLock(root, `remote-${selectRuntime(runtime)}`, () => withRemoteLock(root, instanceId, async () => {
+  const start = async () => {
     const active = await readStableRemoteReceipt(root, selectRuntime(runtime));
     if (active && active.instanceId !== instanceId) {
       throw new DevFnError("DEVFN_RUNTIME_INVALID", "This runtime has an active remote preview under its previous project ID. Run devroll down before starting it again.");
@@ -138,7 +138,7 @@ export async function startRemote(options: StartOptions) {
         throw new DevFnError("DEVFN_RUNTIME_INVALID", "The machine registration changed during startup.");
       }
       await writeReceipt(receipt);
-      await recordMachineClaim(stateDir, receipt);
+      await recordMachineClaim(stateDir, receipt, config.project.name);
     });
     const child = spawn(process.execPath, [
       fileURLToPath(new URL("./runner.js", import.meta.url)), root, manifest, stateDir, instanceId,
@@ -158,6 +158,7 @@ export async function startRemote(options: StartOptions) {
       }
       receipt.remote!.controller = { pid, birthSignature, startedAt: now };
       await writeReceipt(receipt);
+      await recordMachineClaim(stateDir, receipt, config.project.name);
       signal?.throwIfAborted();
       await new Promise<void>((resolve, reject) => child.send(authorization, (error) => error ? reject(error) : resolve()));
       child.disconnect();
@@ -174,7 +175,9 @@ export async function startRemote(options: StartOptions) {
       }
       throw error;
     }
-  }, signal), signal);
+  };
+  return withRemoteLock(root, `remote-${selectRuntime(runtime)}`, () =>
+    withRemoteLock(root, instanceId, () => withMachineClaimLock(stateDir, instanceId, start), signal), signal);
 }
 
 async function waitForRemote(config: DevFnConfig, receipt: LifecycleReceipt, authorization: string, signal?: AbortSignal) {
@@ -263,13 +266,52 @@ async function clearPreviousRemote(receipt: LifecycleReceipt) {
 
 export async function stopRemote(receipt: LifecycleReceipt, stateDir: string) {
   const { instanceId, root, remote } = receipt;
-  return withRemoteLock(root, instanceId, async () => {
+  return withRemoteLock(root, instanceId, () => withMachineClaimLock(stateDir, instanceId, async () => {
     const current = await readStableRemoteReceipt(root, selectRuntime(receipt.runtime));
     if (!current?.remote) return { ok: true, alreadyStopped: true, state: "stopped", runtime: selectRuntime(receipt.runtime) };
     if (current.remote.operationId !== remote?.operationId) {
       throw new DevFnError("DEVFN_RUNTIME_INVALID", "The remote runtime changed. Run devroll down again.");
     }
     return stopRemoteLocked(current, stateDir);
+  }));
+}
+
+async function requireMissingCheckout(root: string) {
+  const parent = path.dirname(root);
+  const entries = await (async () => {
+    if (await realpath(parent) !== parent) throw new Error("Parent path changed");
+    return readdir(parent);
+  })().catch(() => {
+    throw new DevFnError("DEVFN_RUNTIME_INVALID", "Could not read the recorded checkout's parent folder. Reconnect its drive or check the original path.");
+  });
+  const present = entries.includes(path.basename(root)) || await lstat(root).then(() => true, (error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return false;
+  });
+  if (present) throw new DevFnError("DEVFN_RUNTIME_INVALID", "The recorded checkout still exists. Run devroll down there.");
+}
+
+export async function recoverRemote(stateDir: string, instanceId: string, announce: (text: string) => void) {
+  return withMachineClaimLock(stateDir, instanceId, async () => {
+    const { machine, reservation, ownership } = await readRecoveryClaim(stateDir, instanceId);
+    const { root, projectName, registration, controller } = ownership;
+    await requireMissingCheckout(root);
+    const registered = await readRegisteredMachine(stateDir, machine);
+    if (registered?.revision !== registration) {
+      throw new DevFnError("DEVFN_RUNTIME_INVALID", "The recorded machine registration could not be verified. Check the original machine registration.");
+    }
+    announce(`Stopping preview for project ${JSON.stringify(projectName)} on ${JSON.stringify(machine)} from ${JSON.stringify(root)}.`);
+    if (controller) await stopProcessGroup(controller, "orphaned remote preview controller", 5_000);
+    try {
+      const { stopByOperation, close } = await remoteProvider(registered);
+      try { await stopByOperation(reservation); }
+      finally { await close(); }
+      await new CaddyProxyController(stateDir).removeInstance(instanceId);
+    } catch {
+      throw new DevFnError("DEVFN_REMOTE_STOP_UNCONFIRMED", `Cleanup unconfirmed. Retry devroll dev machine recover ${instanceId}.`);
+    }
+    await releaseClaim(stateDir, instanceId, reservation);
+    return { ok: true, instanceId, machine, projectName, root };
   });
 }
 
@@ -293,14 +335,11 @@ async function stopRemoteLocked(current: LifecycleReceipt, stateDir: string) {
   let stopped = target.machineStopped === true || (!target.createRequested && !target.ref);
   if (!stopped && registered && registered.revision === target.registration) {
     try {
-      const { run, close } = await remoteProvider(registered);
+      const { run, stopByOperation, close } = await remoteProvider(registered);
       try {
-        const found = target.ref ?? (await run.machines.list()).find((record) =>
-          record.metadata?.devrollInstance === instanceId && record.metadata.devrollInvocation === target.operationId);
-        if (found) {
-          await run.machines.stop(found);
-          stopped = true;
-        }
+        if (target.ref) await run.machines.stop(target.ref);
+        else await stopByOperation(target.operationId);
+        stopped = true;
       } finally { await close(); }
     } catch { /* Preserve the reference for another verified stop attempt. */ }
   }
