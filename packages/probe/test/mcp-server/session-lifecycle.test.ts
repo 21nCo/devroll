@@ -198,6 +198,10 @@ it('accepts only the headers of an MCP frame over tcp', async () => {
   expect(await answer('POST / HTTP/1.1', 'Host: 127.0.0.1', 'Content-Type: text/plain', length)).toBe('');
   expect(await answer('POST /Content-Length:1 HTTP/1.1', length)).toBe('');
   expect(await answer(length, 'Origin: https://site.example')).toBe('');
+  expect(await answer('Content-Type: text/plain\nHost: 127.0.0.1', length)).toBe('');
+  expect(await answer(`Content-Type: text/plain\r${length}`)).toBe('');
+  expect(await answer(length, 'Content-Length: 2')).toBe('');
+  expect(await answer('Content-Type: application/json')).toBe('');
   expect(call).not.toHaveBeenCalled();
   expect(await answer(length)).toContain('"id":1');
   expect(await answer(length, 'Content-Type: application/json')).toContain('"id":1');

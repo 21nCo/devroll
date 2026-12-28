@@ -2089,16 +2089,19 @@ function createStreamTransport(
 
       const header = buffer.subarray(0, headerEnd).toString('utf8');
       // Only the headers of an MCP frame are accepted. Any other line ends the connection.
-      if (!header.split('\r\n').every(line => /^Content-(?:Length|Type):/i.test(line))) {
+      const lines = header.split('\r\n');
+      if (!lines.every(line => /^Content-(?:Length|Type):[^\r\n]*$/i.test(line))) {
         buffer = Buffer.alloc(0);
         transport.onerror?.(new Error('MCP TCP frame has an unknown header.'));
         void transport.close();
         return;
       }
-      const lengthMatch = header.match(/^Content-Length:\s*(\d+)\s*$/im);
+      const lengths = lines.filter(line => /^Content-Length:/i.test(line));
+      const lengthMatch = lengths.length === 1 ? lengths[0]!.match(/^Content-Length:\s*(\d+)\s*$/i) : null;
       if (!lengthMatch) {
         buffer = Buffer.alloc(0);
-        transport.onerror?.(new Error('MCP TCP frame is missing Content-Length.'));
+        transport.onerror?.(new Error('MCP TCP frame needs one Content-Length.'));
+        void transport.close();
         return;
       }
 
