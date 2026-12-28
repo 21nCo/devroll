@@ -39,7 +39,10 @@ export async function remoteProvider(machine: RegisteredMachine) {
       await adapter.close();
       throw new DevFnError("DEVFN_REMOTE_UNSUPPORTED", `${machine.name} cannot supervise a private preview. Run devroll up locally.`);
     }
-    return { run, stopByOperation: (operationId: string) => adapter.stopByOperation(operationId), close: () => adapter.close() };
+    return {
+      run, close: () => adapter.close(),
+      stopByOperation: (operationId: string, options?: { keepFiles?: boolean }) => adapter.stopByOperation(operationId, options),
+    };
   } catch (error) {
     if (error instanceof DevFnError) throw error;
     const code = (error as { code?: string }).code;
@@ -302,16 +305,18 @@ export async function recoverRemote(stateDir: string, instanceId: string, announ
     }
     announce(`Stopping preview for project ${JSON.stringify(projectName)} on ${JSON.stringify(machine)} from ${JSON.stringify(root)}.`);
     if (controller) await stopProcessGroup(controller, "orphaned remote preview controller", 5_000);
+    let keptPath: string | undefined;
     try {
       const { stopByOperation, close } = await remoteProvider(registered);
-      try { await stopByOperation(reservation); }
+      try { keptPath = await stopByOperation(reservation, { keepFiles: true }); }
       finally { await close(); }
+      if (keptPath) announce(`Retained files on ${machine} at ${keptPath}. To remove them, run on ${machine}: rm -r -- '${keptPath}'`);
       await new CaddyProxyController(stateDir).removeInstance(instanceId);
     } catch {
       throw new DevFnError("DEVFN_REMOTE_STOP_UNCONFIRMED", `Cleanup unconfirmed. Retry devroll dev machine recover ${instanceId}.`);
     }
     await releaseClaim(stateDir, instanceId, reservation);
-    return { ok: true, instanceId, machine, projectName, root };
+    return { ok: true, instanceId, machine, projectName, root, ...(keptPath && { keptPath }) };
   });
 }
 

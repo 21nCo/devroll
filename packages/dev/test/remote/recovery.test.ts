@@ -81,10 +81,15 @@ it("announces checkout-loss recovery before it stops anything and keeps the clai
   expect(mocks.removeInstance).not.toHaveBeenCalled();
   expect(await machineInUse(stateDir, machine)).toBe(true);
 
+  const retained = "/home/test-user/.runfn/00000000000000000000000000000001";
+  mocks.stopByOperation.mockResolvedValue(retained);
   expect(await cli()).toBe(0);
-  expect(mocks.stopByOperation).toHaveBeenCalledWith(reservation);
+  expect(mocks.stopByOperation).toHaveBeenCalledWith(reservation, { keepFiles: true });
+  expect(stderr).toHaveBeenCalledWith(expect.stringContaining(`rm -r -- '${retained}'`));
   expect(mocks.removeInstance).toHaveBeenCalledWith(instanceId);
   expect(await machineInUse(stateDir, machine)).toBe(false);
+  expect(await cli()).toBe(1);
+  expect(mocks.stopByOperation).toHaveBeenCalledTimes(2);
 });
 
 it.each([
