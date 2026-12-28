@@ -33,6 +33,8 @@ Use `events console`, `events network`, or `events page-errors` to read saved ev
 
 Artifact-only export writes a full report and returns its path, trace reference, and included evidence. This keeps long event lists out of the response. Keep the artifact store and saved auth profiles private.
 
+**Keep checkpoints private.** Checkpoint files can hold secrets: a password or token stays readable when the page writes it in an unusual form. Do not share or commit them.
+
 ## MCP and SDK
 
 Start `devroll mcp` from your project to use `devroll_probe_*` tools. The compatibility command `devroll probe mcp serve --stdio` retains the old `probefn_*` tools. Both servers require recorded trust for Probe configuration, including over TCP. Review the config, then run `devroll mcp trust devroll.probe.config.ts` in the server's starting directory. Record trust again after edits. Flow files and plain Probe commands need no trust record.

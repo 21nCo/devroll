@@ -113,6 +113,8 @@ The whole file is checked before browser playback. Invalid checks exit 2 with `E
 
 Use `devroll probe help` for page actions, checkpoints, design audits, visual baselines, and auth profiles. Run independent CLI steps against a server you start separately, or keep a configured server owned by a resident MCP connection. See the [Probe guide](https://github.com/21nCo/devroll/blob/main/packages/probe/docs/getting-started.md) for setup and evidence examples.
 
+Checkpoint files can hold secrets: a password or token stays readable when the page writes it in an unusual form. Do not share or commit them.
+
 ## Review a change
 
 ```sh

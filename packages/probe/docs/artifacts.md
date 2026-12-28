@@ -113,18 +113,20 @@ a later release.
 
 Sensitive values are redacted before persistence/export where required by the contract.
 
-- secrets are replaced with `[REDACTED]`
+- secrets that Probe recognizes are replaced with `[REDACTED]`
 - auth-profile storage-state paths are omitted from exported structures by default
 - export warnings note when sensitive auth-profile references were omitted
 
 ### Checkpoint snapshots
 
-Checkpoint capture masks recognized form values and credentials before it writes the DOM, accessibility, layout and style files:
+**Keep checkpoints private.** Checkpoint files can hold secrets: a password or token stays readable when the page writes it in an unusual form. Do not share or commit them.
 
-- Password, one-time-code and other sensitive controls are found in the same step that reads the accessibility tree, so a page that changes a value right after capture cannot expose it.
-- A sensitive value of eight or more characters is also masked where it appears in surrounding snapshot text, including percent-encoded copies in URLs. A value of four to seven characters is masked where it is a whole text field, name or label.
+Checkpoint capture masks the form values and credentials it recognizes before it writes the DOM, accessibility, layout and style files:
+
+- Password, one-time-code and other sensitive controls are found in the same step that reads the accessibility tree, so both use the same state of the page.
+- A sensitive value of eight or more characters is also masked where Probe recognizes it in surrounding snapshot text, including percent-encoded copies in URLs. A value of four to seven characters is masked where it is a whole text field, name or label.
 - Layout and styles leave out sensitive textarea content and mask matching labels before deriving text, names and IDs.
-- A credential recognized in page text or markup is masked in every snapshot file.
+- A credential recognized in page text or markup is masked where Probe recognizes it in the snapshot files.
 
 Capture fails before writing any file when the snapshots cannot be masked safely, for example when literal markup in a sensitive textarea hides its end tag or when a property name looks like a credential.
 
