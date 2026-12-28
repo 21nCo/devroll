@@ -12,6 +12,8 @@ export type { ScreenshotsBlock };
 /** The addresses of library images by ref, and their comparisons. `settled` is false while an answer is on its way. */
 export interface LibraryImages {
   uris: Readonly<Record<string, string>>;
+  /** Refs the library has already reported missing in the current request. */
+  missing?: ReadonlySet<string>;
   settled: boolean;
   generation?: number;
   /** The library's comparison of two refs, or null when the pair has none. */
@@ -27,7 +29,7 @@ export function imageRefs(review: GeneratedReview): string[] {
 
 type LibraryAnswer =
   /** Each image by ref: itself, or its file address on Windows. `done` with the last ones of a request. */
-  | { type: "images"; request: number; images: Record<string, string | ArrayBuffer>; done: boolean }
+  | { type: "images"; request: number; images: Record<string, string | ArrayBuffer>; missing?: string[]; done: boolean }
   /** Images given earlier that the library no longer has. */
   | { type: "imagesGone"; refs: string[] }
   | { type: "libraryChanged" }
@@ -70,15 +72,16 @@ export function useLibraryImages(review: GeneratedReview | null | undefined, pos
   }, []);
   const held = useRef<Readonly<Record<string, string>>>({});
   // Only the answers to the last request are for the review shown.
-  const request = useRef<{ id: number | null; review: typeof review }>({ id: null, review: undefined });
+  const request = useRef<{ id: number | null; review: typeof review; missing?: ReadonlySet<string> }>({ id: null, review: undefined });
   const hold = (uris: Record<string, string>, settled: boolean) => {
     held.current = uris;
-    setImages({ uris, settled, review: request.current.review });
+    setImages({ uris, settled, review: request.current.review, missing: request.current.missing });
   };
   useEffect(() => {
     const listener = ({ data }: MessageEvent<LibraryAnswer>) => {
       if (data.type === "libraryChanged") {
         request.current.id = null;
+        request.current.missing = undefined;
         for (const { settle } of comparisons.current.values()) settle(null);
         comparisons.current.clear();
         finished.current.clear();
@@ -112,6 +115,7 @@ export function useLibraryImages(review: GeneratedReview | null | undefined, pos
         return;
       }
       if (data.type !== "images" || data.request !== request.current.id) return;
+      if (data.missing?.length) request.current.missing = new Set([...(request.current.missing ?? []), ...data.missing]);
       const added = Object.entries(data.images).map(([ref, image]) => [ref, typeof image === "string" ? image : URL.createObjectURL(new Blob([image]))]);
       hold({ ...held.current, ...Object.fromEntries(added) }, data.done);
     };
@@ -136,7 +140,8 @@ export function useLibraryImages(review: GeneratedReview | null | undefined, pos
     // `post` only posts a message; a new function for it is no reason to ask again.
   }, [review, generation]);
   // A review that was just opened has no answer yet, whatever was known about the one before it.
-  return { uris: images.uris, settled: images.settled && images.review === review, compare, generation };
+  const currentReview = images.review === review;
+  return { uris: images.uris, settled: images.settled && currentReview, missing: currentReview ? images.missing : undefined, compare, generation };
 }
 
 /** Frees an image's bytes. A file address has none. */
@@ -285,7 +290,7 @@ export interface ScreenshotView {
 export function Screenshots({ block, view, onViewChange }: {
   block: ScreenshotsBlock; view?: ScreenshotView; onViewChange?: () => void;
 }): React.JSX.Element {
-  const { uris, settled, compare, generation } = useContext(LibraryImagesContext);
+  const { uris, settled, missing: missingRefs, compare, generation } = useContext(LibraryImagesContext);
   const place = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(0);
   const [selectedId, setSelectedId] = useState(view?.viewport ?? block.shots[0]!.id);
@@ -305,7 +310,7 @@ export function Screenshots({ block, view, onViewChange }: {
   const { before, after, label } = shot;
   const failed = failures?.generation === generation ? failures?.refs : undefined;
   const uriOf = (ref: string | null) => (ref && !failed?.has(ref) ? uris[ref] : undefined);
-  const isMissing = (ref: string | null) => !!ref && (failed?.has(ref) || (settled && !uris[ref]));
+  const isMissing = (ref: string | null) => !!ref && (failed?.has(ref) || (!uris[ref] && (missingRefs?.has(ref) || settled)));
   const fail = (ref: string | null) => {
     if (ref) setFailures((current) => ({ generation, refs: new Set(current?.generation === generation ? current?.refs : undefined).add(ref) }));
   };

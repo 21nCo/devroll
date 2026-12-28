@@ -88,21 +88,27 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
   /**
    * Answers a request with the images themselves, one after the other. A path would be opened by the editor later, when a
    * folder on the way can be a link to another place. Where the system cannot say which file is open, the page gets the
-   * file addresses instead. The last answer is `done`, and what it still lacks is missing.
+   * file addresses instead. Report missing refs as they resolve while more reads are pending. The last answer is
+   * `done`, and what it still lacks is missing.
    */
   private async sendImages(view: vscode.WebviewView, request: unknown, refs: unknown): Promise<void> {
     const { library, generation } = this;
     this.imageRequest = request;
-    const send = (images: Record<string, string | ArrayBuffer>, done: boolean) => view.webview.postMessage({ type: "images", request, images, done });
+    const send = (images: Record<string, string | ArrayBuffer>, done: boolean, missing?: string[]) =>
+      view.webview.postMessage({ type: "images", request, images, done, ...(missing && { missing }) });
     if (library && provesOpenFile()) {
       const isCurrent = () => this.view === view && this.imageRequest === request && this.generation === generation;
-      for (const ref of Array.isArray(refs) ? refs : []) {
-        const path = typeof ref === "string" ? screenshotPath(library, ref) : null;
+      const queued = Array.isArray(refs) ? refs : [];
+      for (const [index, ref] of queued.entries()) {
+        if (typeof ref !== "string") continue;
+        const path = screenshotPath(library, ref);
         const image = path === null ? null : await this.readImage({ path });
         if (!isCurrent()) return;
         if (image) {
           this.given.add(ref);
           await send({ [ref]: image }, false);
+        } else if (index < queued.length - 1) {
+          await send({}, false, [ref]);
         }
         if (!isCurrent()) return;
       }

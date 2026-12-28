@@ -188,6 +188,28 @@ describe("details panel", () => {
     expect(messages.at(-1)).toEqual({ type: "images", request: 7, images: { [REF]: `file:///webview${path}` }, done: true });
   });
 
+  it("reports a missing ref before the next image finishes reading", async () => {
+    onSystem("linux");
+    const missing = `sha256:${"cd".repeat(32)}`;
+    const path = put(imagePath(HEX));
+    const { provider, messages, receive } = openPanel();
+    let finishRead!: (image: ArrayBuffer) => void;
+    const readImage = vi.fn(() => new Promise<ArrayBuffer>((resolve) => { finishRead = resolve; }));
+    Object.assign(provider, { readImage });
+    messages.length = 0;
+
+    receive({ type: "resolveImages", request: 1, refs: [missing, REF] });
+    await vi.waitFor(() => expect(readImage).toHaveBeenCalledWith({ path }));
+    expect(messages).toEqual([{ type: "images", request: 1, images: {}, missing: [missing], done: false }]);
+
+    const image = new ArrayBuffer(1);
+    finishRead(image);
+    await vi.waitFor(() => expect(messages.slice(1)).toEqual([
+      { type: "images", request: 1, images: { [REF]: image }, done: false },
+      { type: "images", request: 1, images: {}, done: true },
+    ]));
+  });
+
   it.runIf(provesOpenFile())("answers only the last request, and tells the page when nothing more comes", async () => {
     put(imagePath(HEX));
     const { messages, receive } = openPanel();

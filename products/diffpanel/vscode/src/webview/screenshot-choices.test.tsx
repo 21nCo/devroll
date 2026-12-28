@@ -218,6 +218,40 @@ it("does not call a side new or removed while its image is on the way", async ()
   expect(text()).not.toContain("New screen");
 });
 
+it("shows a missing bridge result while the other ref is still pending", async () => {
+  const shown = { ...block, shots: [block.shots[0]!, { ...block.shots[0]!, id: "gone", label: "Old screen", after: null }] };
+  const review = { chapters: [{ visuals: [shown] }] } as unknown as GeneratedReview;
+  const asked: { type: string; request: number }[] = [];
+  function Page(): React.JSX.Element {
+    const images = useLibraryImages(review, (message) => asked.push(message as typeof asked[number]));
+    return <LibraryImagesContext.Provider value={images}><Screenshots block={shown} /></LibraryImagesContext.Provider>;
+  }
+  const receive = (data: object) => act(async () => { window.dispatchEvent(new MessageEvent("message", { data })); });
+  const latest = () => asked.filter(({ type }) => type === "resolveImages").at(-1)!.request;
+  const missing = (request: number) => ({ type: "images", request, images: {}, missing: [before], done: false });
+
+  await act(async () => root.render(<Page />));
+  const first = latest();
+  await receive(missing(first));
+  expect(text()).toContain("The before image is missing from the library");
+  expect(text()).toContain("Loading screenshots…");
+  expect(stripChoice("Old screen").querySelector("small")?.textContent).toBe("Missing");
+  expect(text()).not.toContain("New screen");
+  expect(text()).not.toContain("Screen removed");
+
+  await receive({ type: "images", request: first, images: { [after]: "fake:after" }, done: false });
+  expect(text()).toContain("The before image is missing from the library");
+  expect(document.querySelector('.shot-side img[src="fake:after"]')).not.toBeNull();
+
+  await receive({ type: "libraryChanged" });
+  const next = latest();
+  expect(next).not.toBe(first);
+  await receive(missing(first));
+  expect(text()).toContain("Loading screenshots…");
+  expect(text()).not.toContain("The before image is missing from the library");
+  expect(stripChoice("Old screen").querySelector("small")).toBeNull();
+});
+
 it("says that a view is new or removed once the image it has is there", async () => {
   const [wide] = block.shots;
   const shown = { ...block, shots: [{ ...wide!, id: "new", label: "Added", before: null }, { ...wide!, id: "gone", label: "Dropped", after: null }] };
