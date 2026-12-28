@@ -12,9 +12,9 @@ const diff: LibraryDiff = {
 };
 const lone: Shot = { id: "lone", label: "Lone", viewport: turned, before: null, after: "photo" };
 const pair: Shot = { id: "pair", label: "Pair", viewport: turned, before: "earlier", after: "photo" };
-const exported = (compared: boolean) => exportLibrary({
+const exported = (compared: boolean, recorded = turned) => exportLibrary({
   images: { earlier: "assets/earlier.webp", photo: "assets/photo.webp" },
-  stored: { earlier: turned, photo: turned },
+  stored: { earlier: recorded, photo: recorded },
   diffs: compared ? { [pairKey("earlier", "photo")]: { diff, mask: "assets/mask.png" } } : {},
 });
 
@@ -37,19 +37,19 @@ async function loadLone(container: HTMLElement) {
 
 afterEach(cleanup);
 
-it("keeps a lone exported picture upright at full size and scrolls at its upright dimensions", async () => {
-  const { container } = show(exported(false), [lone]);
+it("keeps a resized export upright at full size and scrolls at its carried dimensions", async () => {
+  const { container } = show(exported(false, { width: 2000, height: 1000, orientation: 6 }), [lone]);
   const inline = await loadLone(container);
-  expect(inline.getAttribute("viewBox")).toBe("0 0 700 1400");
+  expect(inline.getAttribute("viewBox")).toBe("0 0 1000 2000");
   await fireEvent.click(screen.getByRole("button", { name: "Full size" }));
   const full = dialog().getByRole("img", { name: "Lone, after" });
-  expect(full.getAttribute("viewBox")).toBe(inline.getAttribute("viewBox"));
-  expect(full.querySelector("g")!.getAttribute("transform")).toBe("matrix(0 1 -1 0 700 0)");
+  expect(full.getAttribute("viewBox")).toBe("0 0 800 1600");
+  expect(full.querySelector("g")!.getAttribute("transform")).toBe("matrix(0 1 -1 0 800 0)");
   expect(full.querySelector("image")!.getAttribute("href")).toBe(inline.querySelector("image")!.getAttribute("href"));
   await fireEvent.click(dialog().getByRole("button", { name: "Actual size" }));
   const stage = dialog().getByRole("region", { name: "Picture at its actual size" });
-  expect(stage.style.getPropertyValue("--picture-width")).toBe("700px");
-  expect(stage.style.getPropertyValue("--picture-height")).toBe("1400px");
+  expect(stage.style.getPropertyValue("--picture-width")).toBe("800px");
+  expect(stage.style.getPropertyValue("--picture-height")).toBe("1600px");
 });
 
 it("keeps both sides of a compared export as stored, including when reached from a lone photo", async () => {

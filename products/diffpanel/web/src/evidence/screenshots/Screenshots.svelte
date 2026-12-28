@@ -159,13 +159,14 @@
     const pair = view.before && view.after && !isMissing(view);
     const sizes = pair ? comparisonFor(shotKey(view)) : null;
     const recorded = side === "before" ? sizes?.beforeSize : sizes?.afterSize;
+    const turned = sizes === null ? library.turned?.(ref) : undefined;
     return [{
       ref, shot: view.id, side, src: library.image(ref), alt: `${view.label}, ${side}`,
       label: `${side === "before" ? "Before" : "After"} · ${labels[index]}`,
       size: recorded && (library.carried?.(recorded) ?? recorded),
       asStored: !!sizes,
       pending: sizes === undefined,
-      turned: sizes === null ? library.turned?.(ref) : undefined,
+      turned: turned && { ...turned, ...library.carried?.(turned) },
     }];
   })));
   let opened = $state<Side & { stepped?: boolean }>();
