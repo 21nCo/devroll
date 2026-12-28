@@ -1,0 +1,87 @@
+name: Devroll readiness repeat
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "tsconfig*.json"
+      - "packages/dev/**"
+      - ".github/workflows/devfn-readiness-repeat.yml"
+  workflow_dispatch:
+    inputs:
+      iterations:
+        description: Consecutive runs of the readiness tests (a whole number from 1 to 200)
+        required: false
+        default: "20"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devfn-readiness-repeat-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  repeat:
+    if: github.repository == '21nCo/devroll'
+    runs-on: ${{ vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && github.event_name == 'pull_request' && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.13.0
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build trusted esbuild native binding
+        run: pnpm --filter @devroll/dev rebuild esbuild
+      - name: Build Dev, whose tests start their child scripts from the build
+        run: pnpm --filter @devroll/dev build
+      - name: Run the readiness tests repeatedly, without retries
+        working-directory: packages/dev
+        shell: bash
+        env:
+          ITERATIONS: ${{ inputs.iterations || '20' }}
+          NO_COLOR: "1"
+        run: |
+          pattern='stops what an earlier attempt left running before the task runs again, and blocks every start while that cannot be verified'
+          pattern+='|replaces a running lifecycle when its selected target changes behind a credential-like name'
+          pattern+='|replaces a native process when an inherited ordinary allowlist value changes'
+          pattern+='|restores the served certificate after its source was removed and a refused prior teardown'
+          if ! [[ "$ITERATIONS" =~ ^[1-9][0-9]{0,2}$ ]] || [ "$ITERATIONS" -gt 200 ]; then
+            echo "::error::iterations must be a whole number from 1 to 200"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/readiness-repeat-logs"
+          for ((iteration = 1; iteration <= ITERATIONS; iteration++)); do
+            echo "::group::Iteration $iteration of $ITERATIONS"
+            log="$RUNNER_TEMP/readiness-repeat-logs/iteration-$iteration.log"
+            set +e
+            pnpm exec vitest run --retry=0 --reporter=verbose -t "$pattern" \
+              test/core/{task-lifecycle,resources,startup-fixture,registered-domain-startup}.test.ts \
+              2>&1 | tee "$log"
+            statuses=("${PIPESTATUS[@]}")
+            set -e
+            echo "::endgroup::"
+            passed=$(grep -cE '^[[:space:]]*✓ .*(stops what an earlier attempt|selected target changes behind|inherited ordinary allowlist|removed and a refused prior teardown)' "$log" || true)
+            echo "Iteration $iteration: exit ${statuses[0]}, $passed of 4 readiness tests passed"
+            if [ "${statuses[0]}" -ne 0 ] || [ "${statuses[1]}" -ne 0 ] || [ "$passed" -ne 4 ]; then
+              echo "::error::Readiness iteration $iteration failed"
+              exit 1
+            fi
+          done
+          echo "All $ITERATIONS iterations passed all 4 readiness tests."
+      - name: Upload the iteration logs when an iteration failed
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: devfn-readiness-repeat-logs
+          path: ${{ runner.temp }}/readiness-repeat-logs/
+          if-no-files-found: ignore
+          retention-days: 14

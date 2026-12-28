@@ -10,6 +10,7 @@ allowBuilds:
   better-sqlite3: true
   esbuild: true
   keytar: false
+  koffi: true
 
 patchedDependencies:
   modern-screenshot@4.7.0: patches/modern-screenshot@4.7.0.patch
@@ -34,6 +35,7 @@ minimumReleaseAgeExclude:
   - '@contentfn/*'
   - '@datafn/*'
   - '@devfn/*'
+  - '@devroll/*'
   - '@diffpanel/*'
   - '@docsfn/*'
   - '@drawfn/*'

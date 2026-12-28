@@ -123,8 +123,8 @@ vi.mock("node:fs/promises", async (original) => {
 });
 
 // Without hard links the lock of the library fails everywhere, also in a home folder.
-vi.mock("@devfn/ports", async (original) => {
-  const ports = await original<typeof import("@devfn/ports")>();
+vi.mock("@devroll/dev/ports", async (original) => {
+  const ports = await original<typeof import("@devroll/dev/ports")>();
   return {
     ...ports,
     withFileLock: ((lock, ...rest) => drive.hardLinks
@@ -364,7 +364,7 @@ describe("two exports at the same time", () => {
       expect(done).toBe(false);
       expect(await pair()).toEqual(["first", "first"]);
     } finally {
-      await rm(folder, { recursive: true, force: true });
+      await rm(join(folder, record), { force: true });
       await second;
     }
     expect(await pair()).toEqual(["second", "second"]);

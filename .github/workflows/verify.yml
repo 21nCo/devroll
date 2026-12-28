@@ -19,7 +19,7 @@ concurrency:
 jobs:
   workspace:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -33,6 +33,9 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Build audited native dependencies
         run: pnpm -r rebuild esbuild better-sqlite3
+      # The browser-backed tests of Devroll Probe launch the Chromium of the Playwright version it depends on.
+      - name: Install Chromium for the Probe tests
+        run: pnpm --filter @devroll/probe exec playwright install --with-deps chromium
       - name: Verify cold CLI launch with npm 11.19.1
         env:
           FRONT_DOOR_TEST_REAL_NPM: "1"
@@ -42,8 +45,9 @@ jobs:
           pnpm --filter @devroll/front-door-launcher exec vitest run src/index.test.ts --maxWorkers=2 --minWorkers=1
       - name: Lint, typecheck, test, build and verify packed packages
         env:
-          # Two Turbo tasks at a time on the runner's 4 CPUs: each package's tests start their own workers and
-          # subprocesses, and more at once slow them past their timeouts. No task rebuilds another package while
-          # others run (scripts/workspace-test-scripts.test.mjs), so any number is safe from build races.
-          TURBO_CONCURRENCY: "2"
+          # One Turbo task at a time on the runner's 4 CPUs: each package's tests start their own workers and
+          # subprocesses, and some of them measure time. No task rebuilds another package while others run
+          # (scripts/workspace-test-scripts.test.mjs), so any number is safe from build races.
+          TURBO_CONCURRENCY: "1"
+          DEVROLL_PACKED_BROWSER: "1"
         run: pnpm validate

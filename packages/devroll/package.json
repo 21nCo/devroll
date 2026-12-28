@@ -1,11 +1,11 @@
 {
   "name": "devroll",
-  "version": "0.0.3",
-  "description": "Catalog of the Devroll developer tools from 21n, such as Diffpanel and Iterbar.",
+  "version": "0.1.0",
+  "description": "Devroll developer tools and catalog. Run the Devroll command line with npx devroll.",
   "type": "module",
   "license": "MIT",
-  "sideEffects": false,
   "files": [
+    "bin",
     "dist",
     "README.md",
     "LICENSE"
@@ -19,13 +19,28 @@
     }
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.13.0"
   },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/21nCo/devroll.git",
     "directory": "packages/devroll"
   },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "lint": "eslint src bin",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\""
+  },
+  "bin": {
+    "devroll": "./bin/devroll.mjs",
+    "devfn": "./bin/devfn.mjs"
+  },
+  "sideEffects": false,
   "homepage": "https://github.com/21nCo/devroll#readme",
   "keywords": [
     "devroll",
@@ -33,14 +48,10 @@
     "diffpanel",
     "iterbar"
   ],
-  "scripts": {
-    "build": "tsup src/index.ts --format esm --dts --sourcemap",
-    "clean": "rm -rf dist coverage",
-    "lint": "eslint src",
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit"
-  },
   "devDependencies": {
+    "@devroll/cli": "workspace:*",
+    "@devroll/front-door-launcher": "workspace:*",
+    "@types/node": "^22.15.30",
     "tsup": "^8.5.0",
     "typescript": "^5.8.3",
     "vitest": "^3.2.4"
