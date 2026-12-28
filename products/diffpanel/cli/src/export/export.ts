@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { copyFile, link, mkdir, readdir, readFile, readlink, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { copyFile, link, lstat, mkdir, readdir, readFile, readlink, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -26,7 +26,18 @@ export interface ExportRenderInput {
   screenshots?: unknown;
 }
 
+/** The form of an export, and what decided it. */
+export interface ExportForm {
+  /** One HTML file or, when its images are over 25 MB, a ZIP file with `review.html` and `assets/`. */
+  form: "file" | "bundle";
+  /** How many screenshots the export holds. One that several views show counts once; a missing one does not count. */
+  screenshots: number;
+  /** The size of its images, as exported. */
+  imageBytes: number;
+}
+
 export interface ExportFileNames {
+  /** The page or, for a bundle, the ZIP file that holds it. */
   html: string;
   json: string;
 }
@@ -34,18 +45,23 @@ export interface ExportFileNames {
 export interface ExportRenderer {
   /** Reads the screenshots the export shows, each once, into data the page carries. */
   inlineScreenshots?(input: ExportRenderInput, open: () => Promise<ScreenshotSource>): Promise<unknown>;
-  renderExport(input: ExportRenderInput): { html: string; json: string; files: ExportFileNames };
+  /** Describes the export from the encoded images without rendering its page or ZIP. */
+  screenshotForm?(screenshots: unknown): ExportForm;
+  /** The filename prefix shared by exports of this review, from the same rules as `files`. */
+  exportReviewPrefix?(reviewId: string): string;
+  /** `bundle` is the ZIP file, when the export is one. */
+  renderExport(input: ExportRenderInput): { html: string; json: string; files: ExportFileNames; bundle?: Uint8Array } & Partial<ExportForm>;
 }
 
 export interface ExportSource {
   getReview(reviewId: string, revision?: number): Promise<{ request: ReviewRequest; decisions: ReviewDecisions } | null>;
 }
 
-export type ExportErrorCode = "review-not-found" | "unknown-item" | "not-a-report" | "renderer-missing";
+export type ExportErrorCode = "review-not-found" | "unknown-item" | "not-a-report" | "renderer-missing" | "hard-links-unavailable";
 
 export class ExportError extends Error {
-  constructor(readonly code: ExportErrorCode, message: string) {
-    super(message);
+  constructor(readonly code: ExportErrorCode, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "ExportError";
   }
 }
@@ -76,6 +92,8 @@ export interface ExportServices {
   screenshots?: () => Promise<ScreenshotSource>;
   /** Receives non-fatal automatic export errors (for example, a disk failure after Submit). */
   onError?: (error: unknown) => void;
+  /** Logs the folder totals after a repeated automatic ZIP export. */
+  onSummary?: (summary: string) => void | Promise<void>;
 }
 
 export interface ExportRequest {
@@ -86,17 +104,37 @@ export interface ExportRequest {
   revision?: number;
 }
 
+/** The file a reader opens: the page, or the ZIP file that holds it. */
+export interface ExportPage extends ExportForm {
+  name: string;
+  data: string | Uint8Array;
+}
+
 export interface BuiltExport {
   revision: number;
-  /** The page. The first call reads and encodes its screenshots, which the JSON file does not need. */
+  /** The page's own text, in a bundle too. The first call of this or `page` reads and encodes its screenshots, which the JSON file does not need. */
   html: () => Promise<string>;
+  /** What to save or send as the page, and how many screenshots it holds. */
+  page: (retryIncomplete?: boolean) => Promise<ExportPage>;
+  form: (retryIncomplete?: boolean) => Promise<ExportForm & { incomplete?: boolean }>;
+  /** Whether the image library lacked images or change masks for this page. */
+  incompleteScreenshots: () => Promise<boolean>;
   json: string;
+  reviewPrefix?: string;
+  /** The names while the page is one file. `page` says when it is a ZIP file instead. */
   files: ExportFileNames;
+}
+
+export interface ExportScreenshotRead {
+  screenshots: unknown;
+  incomplete: boolean;
 }
 
 export async function buildExport(
   source: ExportSource, load: () => Promise<ExportRenderer>, { reviewId, reportId, revision }: ExportRequest, now: () => Date = () => new Date(),
   openScreenshots?: () => Promise<ScreenshotSource>,
+  /** Answers with images that were read before, or reads them. */
+  keep: (read: () => Promise<ExportScreenshotRead>) => Promise<ExportScreenshotRead> = (read) => read(),
 ): Promise<BuiltExport> {
   const review = await source.getReview(reviewId, revision);
   if (!review) {
@@ -112,23 +150,71 @@ export async function buildExport(
       throw new ExportError("not-a-report", `Item "${reportId}" is a decision, not a report: only a report can be exported on its own.`);
     }
   }
-  const { renderExport, inlineScreenshots } = await load();
+  const renderer = await load();
+  const { renderExport, inlineScreenshots, screenshotForm } = renderer;
   const input: ExportRenderInput = {
     request, decisions, exportedAt: now().toISOString(), revisioned: true, ...(reportId === undefined ? {} : { reportId }),
   };
-  const result = renderExport(input);
-  const page = async () => {
-    if (!openScreenshots || !inlineScreenshots) return result.html;
-    let opened = false;
-    const screenshots = await inlineScreenshots(input, () => { opened = true; return openScreenshots(); });
-    // The library is opened only for a page that shows screenshots; any other page is already whole.
-    return opened ? renderExport({ ...input, screenshots }).html : result.html;
+  let result: ReturnType<typeof renderExport> | undefined;
+  const base = () => result ??= renderExport(input);
+  let read: Promise<ExportScreenshotRead> | undefined;
+  let whole: Promise<ReturnType<typeof renderExport>> | undefined;
+  let incompleteRead = false;
+  const readScreenshots = (retryIncomplete = false): Promise<ExportScreenshotRead> => {
+    if (!openScreenshots || !inlineScreenshots) return Promise.resolve({ screenshots: undefined, incomplete: false });
+    // Refresh just the images. The review, its decisions and the export timestamp still belong to this pair.
+    if (retryIncomplete && incompleteRead) {
+      read = undefined;
+      whole = undefined;
+      incompleteRead = false;
+    }
+    return read ??= keep(async () => {
+      let opened = false;
+      let incomplete = false;
+      const screenshots = await inlineScreenshots(input, async () => {
+        opened = true;
+        const source = await openScreenshots();
+        const rememberMissing = <T>(value: T | null): T | null => {
+          if (value === null) incomplete = true;
+          return value;
+        };
+        return {
+          image: (ref) => source.image(ref).then(rememberMissing),
+          diff: (before, after) => source.diff(before, after).then(rememberMissing),
+          close: () => source.close(),
+        };
+      });
+      return { screenshots: opened ? screenshots : undefined, incomplete };
+    }).then((images) => {
+      incompleteRead = images.incomplete;
+      return images;
+    }).catch((error: unknown) => { read = undefined; throw error; });
   };
-  let html: Promise<string> | undefined;
+  const rendered = (images = readScreenshots()) => {
+    const page = whole ??= images.then(({ screenshots }) =>
+      screenshots === undefined ? base() : renderExport({ ...input, screenshots }));
+    return page.catch((error: unknown) => {
+      if (whole === page) whole = undefined;
+      throw error;
+    });
+  };
   return {
-    revision: request.revision, json: result.json, files: result.files,
-    // A failed read is not kept, so the next call tries again.
-    html: () => html ??= page().catch((error: unknown) => { html = undefined; throw error; }),
+    revision: request.revision,
+    get json() { return base().json; },
+    get files() { return base().files; },
+    reviewPrefix: renderer.exportReviewPrefix?.(request.reviewId),
+    html: async () => (await rendered()).html,
+    page: async (retryIncomplete) => {
+      const { html, bundle, files, form = "file", screenshots = 0, imageBytes = 0 } = await rendered(readScreenshots(retryIncomplete));
+      return { name: files.html, data: bundle ?? html, form, screenshots, imageBytes };
+    },
+    form: async (retryIncomplete) => {
+      const images = readScreenshots(retryIncomplete);
+      const info = screenshotForm ? images.then(({ screenshots }) => screenshotForm(screenshots)) : rendered(images);
+      const [{ form = "file", screenshots = 0, imageBytes = 0 }, { incomplete }] = await Promise.all([info, images]);
+      return { form, screenshots, imageBytes, ...(incomplete && !retryIncomplete ? { incomplete } : {}) };
+    },
+    incompleteScreenshots: async () => (await readScreenshots()).incomplete,
   };
 }
 
@@ -211,6 +297,79 @@ export async function writeExport(
 
 function temporaryPath(directory: string, name: string): string {
   return join(directory, `.${name}.${randomBytes(6).toString("hex")}.tmp`);
+}
+
+const BUNDLE_FS = { writeFile, link, rm };
+
+/** Publishes a complete ZIP pair without replacing any directory entry. The JSON link claims the number. */
+export async function writeBundle(
+  built: { html: Uint8Array; json: string; files: ExportFileNames }, directory: string,
+  fs: Pick<typeof BUNDLE_FS, "writeFile" | "link"> & Partial<Pick<typeof BUNDLE_FS, "rm">> = BUNDLE_FS,
+): Promise<WrittenExport> {
+  const target = resolve(directory);
+  await mkdir(target, { recursive: true, mode: 0o700 });
+  const temporary: string[] = [];
+  const stem = built.files.html.slice(0, -".zip".length);
+  let paths!: ExportFileNames;
+
+  const stage = async (name: string, data: string | Uint8Array) => {
+    const path = temporaryPath(target, name);
+    await writeFile(path, "", { flag: "wx", mode: 0o600 });
+    temporary.push(path);
+    await fs.writeFile(path, data, { mode: 0o600 });
+    return path;
+  };
+  const sourceName = `${built.files.html}.json`;
+  await thenRelease(async () => {
+    const archive = await stage(built.files.html, built.html);
+    let source = await stage(sourceName, built.json);
+
+    for (let number = 1; ; number += 1) {
+      const html = join(target, `${stem} (${number}).zip`);
+      const json = `${html}.json`;
+      if (await pathExists(html) || await pathExists(json)) continue;
+      if (!await publishExclusive(source, json, fs.link)) continue;
+      if (!await publishExclusive(archive, html, fs.link)) {
+        // The first JSON now has a final name. Stage a fresh copy so edits to that orphan cannot affect the new pair.
+        source = await stage(sourceName, built.json);
+        continue;
+      }
+      paths = { html, json };
+      return;
+    }
+  }, async () => {
+    // Report the paths of a published pair even if its temporary names cannot be removed.
+    const remove = fs.rm ?? rm;
+    await Promise.allSettled(temporary.map((path) => remove(path, { force: true })));
+  });
+  return { directory: target, paths };
+}
+
+async function publishExclusive(temporary: string, path: string, publishLink: typeof link): Promise<boolean> {
+  try {
+    await publishLink(temporary, path);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") return false;
+    if (code && NO_HARD_LINKS.has(code)) {
+      throw new ExportError("hard-links-unavailable",
+        `Cannot save a ZIP in ${dirname(path)}: this folder does not support hard links. Use --out to export to a folder on another drive.`,
+        { cause: error });
+    }
+    throw error;
+  }
+}
+
+/** A dangling symlink is also a taken name. */
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
 }
 
 const READ_ATTEMPTS = 3;
