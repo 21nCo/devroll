@@ -6,10 +6,12 @@ import { iterbarPaths } from "@iterbar/core/node";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RunningDaemon } from "../daemon/index.js";
 import { chooseVariantDraft, commentDraft } from "../store/test-support/helpers.js";
+import { MAX_CURSOR_SEEN } from "./cursor.js";
 import { DaemonClient } from "./daemon-client.js";
 import { createIterbarMcpServer } from "./server.js";
 import { useMcpProject } from "./test-support/agent.js";
 import { ok, plainStatus, sendFeedback, userReply } from "./test-support/calls.js";
+import { feedbackItem } from "./test-support/feedback.js";
 import { HANDLED_EVENT_RULE, SESSION_RULE } from "./tools.js";
 
 const project = useMcpProject({ name: "test-agent", version: "1.0.0" });
@@ -173,6 +175,17 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
     }
   });
 
+  it("tells agents to take the working items of a batch they resume from get_batch", async () => {
+    const plain = (text: string) => text.replaceAll("`", "").replace(/\s+/g, " ");
+    const docs = (path: string) => readFile(new URL(`../../../skills/iterbar/${path}`, import.meta.url), "utf8").then(plain);
+    expect(await docs("SKILL.md")).toContain("from the get_batch result, the working items you are resuming");
+    expect(await docs("references/tools.md")).toContain("the unfinished working items you are resuming, taken from this result");
+    await project.startDaemon();
+    const { tools } = await (await project.connectAgent()).listTools();
+    expect(tools.find(({ name }) => name === "get_batch")?.description)
+      .toContain("add the unfinished working items you are resuming from this result");
+  });
+
   it("refuses to acknowledge a thread this connection has not read, or one that is gone", async () => {
     const daemon = await project.startDaemon();
     const { id } = await comment(daemon);
@@ -277,6 +290,25 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
     } finally {
       listings.mockRestore();
     }
+  });
+
+  it.each(["list_feedback", "wait_for_feedback"] as const)("%s leaves a thread deleted while a burst was listed out of the count", async (tool) => {
+    await project.startDaemon();
+    const agent = await project.connectAgent();
+    const base = Date.now() - 600_000;
+    const replies = MAX_CURSOR_SEEN + 1;
+    const deleted = feedbackItem("feedback-deleted", base);
+    const kept = feedbackItem("feedback-kept", base + 1, Array.from({ length: replies }, (_, index) =>
+      [`reply-${String(index).padStart(5, "0")}`, "user", base + 1_000 + index] as const));
+    vi.spyOn(DaemonClient.prototype, "markDelivered").mockResolvedValue([]);
+    vi.spyOn(DaemonClient.prototype, "listFeedbackAndRuns").mockResolvedValue({ items: [deleted], controlRuns: [] });
+    const listings = vi.spyOn(DaemonClient.prototype, "listFeedback").mockResolvedValue([kept]);
+    if (tool === "wait_for_feedback") listings.mockResolvedValueOnce([deleted]);
+    listings.mockResolvedValueOnce([deleted, kept]);
+
+    const result = await ok(agent, tool, tool === "wait_for_feedback" ? { timeoutSeconds: 1 } : {});
+    expect(result).toMatchObject({ unacknowledged: replies + 1 });
+    expect(listings.mock.calls.some(([query]) => query?.since !== undefined)).toBe(true);
   });
 
   it("returns new feedback and advances the cursor when only the full listing stalls", async () => {

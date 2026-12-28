@@ -224,25 +224,33 @@ export function registerTools(context: ToolContext): void {
     const filtered = input.status !== undefined || input.kind !== undefined || input.since !== undefined
       || input.batchId !== undefined;
     // Lists every item updated at or after `since`; observe() uses it to keep a cursor small enough to issue.
-    const relist = (since: string | undefined) => client.listFeedback(since === undefined ? {} : { since });
+    let relisted = false;
+    const relist = async (since: string | undefined) => {
+      const more = await client.listFeedback(since === undefined ? {} : { since });
+      relisted = true;
+      return more;
+    };
+    // Items merged from several listings can hold a thread deleted in between, so they are counted from a new listing.
+    const countPending = async (items: readonly Feedback[]) => countUnacknowledged(relisted ? await client.listFeedback() : items);
     if (!filtered) {
       // The control runs agents made on the dev page are listed next to the feedback; they are not events.
       const { items, controlRuns } = await client.listFeedbackAndRuns();
       if (cursor) {
         // Every listed event is shown to the agent, so the cursor may move past all of them.
         const observed = await observe(cursor, items, relist);
+        const unacknowledged = await countPending(observed.items);
         const delivery = await marks.record(observed.items, signal);
         return success({
           items: observed.items, events: describeEvents(observed.events), controlRuns, cursor: encodeCursor(observed.cursor),
-          unacknowledged: countUnacknowledged(observed.items), ...delivery,
+          unacknowledged, ...delivery,
         });
       }
       // A second listing proves when the first was committed, so the cursor keeps only the newest events by key.
       const observed = await observe(cursorProvenBy(items), await client.listFeedback(), relist);
+      const unacknowledged = await countPending(observed.items);
       const delivery = await marks.record(observed.items, signal);
       return success({
-        items: observed.items, controlRuns, cursor: encodeCursor(observed.cursor),
-        unacknowledged: countUnacknowledged(observed.items), ...delivery,
+        items: observed.items, controlRuns, cursor: encodeCursor(observed.cursor), unacknowledged, ...delivery,
       });
     }
     // The agent sees only the filtered items, so the cursor must not count anything else as seen: an agent's cursor
@@ -328,8 +336,8 @@ export function registerTools(context: ToolContext): void {
       "lastArrivedAt is under a minute ago, wait_for_feedback with timeoutSeconds no longer than what is left of that " +
       "minute and call get_batch again; otherwise the rest was " +
       "not sent (the user may have dropped a failed comment). Read the whole batch for context. Use " +
-      "list_unacknowledged_feedback to select only items whose original feedback is pending and actionable, plus " +
-      "unfinished working items you are resuming. Leave acknowledged open items alone and handle later user replies " +
+      "list_unacknowledged_feedback to select only items whose original feedback is pending and actionable, and add " +
+      "the unfinished working items you are resuming from this result: claiming acknowledged them, so that list may omit them. Leave acknowledged open items alone and handle later user replies " +
       "separately. Work through the selected items as one change: set them working, make the edits, reply and set " +
       "each one done. A comment retried later arrives on its own. A selected entry with supersededBy " +
       "is an earlier copy of a comment the user sent again (perhaps edited): reply that it was sent again and set it " +

@@ -166,8 +166,9 @@ batch is about that thread only: handle it like any reply, without reopening the
    to that section. `get_slot_picks` counts a pick sent again in the same batch place as replaced by
    the newer copy, pick or not, and lists a replaced pick that is still open to be closed.
 
-   Use `list_unacknowledged_feedback` to choose the unfinished items: actionable comments with a pending original
-   `feedback:<id>` key, and unfinished `working` items you are resuming. Leave acknowledged `open` items alone.
+   Choose the unfinished items: from `list_unacknowledged_feedback`, the batch's actionable comments with a pending
+   original `feedback:<id>` key; from the `get_batch` result, the `working` items you are resuming. Claiming
+   acknowledged those, so the unacknowledged list may omit them. Leave acknowledged `open` items alone.
    In the rest of this step, unfinished items are the items you selected here.
    Then `set_status` `working` on every other unfinished item of the batch (leave items already done alone), each with
    `expectedStatus` the status `get_batch` gave it; one that fails with `status_changed` is read again first. An entry

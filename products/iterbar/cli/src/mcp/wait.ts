@@ -226,7 +226,7 @@ class FeedbackWait {
     return this.recheck();
   }
 
-  /** Observes new events. Only a full listing can also supply the project-wide count. */
+  /** Observes new events. Only a single full listing can also supply the project-wide count. */
   private async check(from: FeedbackCursor): Promise<WaitResult | null> {
     this.unacknowledged = undefined;
     const checked = await checkFrom(this.client, from, this.requests, this.signal);
@@ -264,9 +264,12 @@ async function checkFrom(
   signal: AbortSignal,
 ): Promise<{ result: WaitResult | null; cursor: FeedbackCursor; unacknowledged?: number }> {
   const list = (since: string | undefined) => client.listFeedback(since === undefined ? {} : { since }, requests);
+  let relisted = false;
   const relist = async (since: string | undefined): Promise<Feedback[] | undefined> => {
     try {
-      return await list(since);
+      const more = await list(since);
+      relisted = true;
+      return more;
     } catch (error) {
       // Only the deadline stops compacting; a cancellation or a daemon failure fails the wait.
       if (signal.aborted || !requests.aborted || error instanceof IterbarToolError) throw error;
@@ -275,7 +278,8 @@ async function checkFrom(
   };
   const since = cursorSince(from);
   const { events, cursor, items } = await observe(from, await list(since), relist);
-  const count = since === undefined ? { unacknowledged: countUnacknowledged(items) } : {};
+  // Items merged from several listings can hold a thread deleted in between, so only a single full listing counts.
+  const count = since === undefined && !relisted ? { unacknowledged: countUnacknowledged(items) } : {};
   if (!events.length) return { result: null, cursor, ...count };
   const ids = new Set(events.map((event) => event.feedbackId));
   return {

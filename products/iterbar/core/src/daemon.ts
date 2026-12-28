@@ -174,8 +174,10 @@ export const statusRequestSchema = z.object({
   expectedStatus: feedbackStatusSchema.optional(),
   /**
    * On an item without a `delivery` record, stores what was pending and what was acknowledged before the change in the
-   * same write, so the new status does not decide it. A daemon that does not list the `keepDelivery` feature ignores
-   * the field, also when it lists `delivery`.
+   * same write, so the new status does not decide it. Reopening (`done`, `resolved` or `archived` to `open`) is the
+   * exception: it stores no record on such an item, so all its events are pending again, also the user replies its
+   * finished status counted as acknowledged. A daemon that does not list the `keepDelivery` feature ignores the field,
+   * also when it lists `delivery`.
    */
   keepDelivery: z.boolean().optional(),
 });
@@ -201,8 +203,8 @@ function checkEventRef(event: { feedbackId: string; key: string }, context: z.Re
 /** One event to mark: the item it belongs to and its key. */
 export const eventRefSchema = z.object(eventRefFields).superRefine(checkEventRef);
 
-/** One event to acknowledge. */
-export const acknowledgeEventSchema = z.object({
+/** One event to acknowledge. Part of {@link acknowledgeRequestSchema}, not a message of its own. */
+const acknowledgeEventSchema = z.object({
   ...eventRefFields,
   /**
    * For an item's original event: the item's status when the agent saw it. While the event is pending and the item has

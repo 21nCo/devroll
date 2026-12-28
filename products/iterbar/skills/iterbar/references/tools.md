@@ -171,7 +171,8 @@ have arrived (`null` when no item gives a size; a comment stored twice counts on
 Otherwise the rest will not come (the user may have dropped a comment that failed to send, or deleted one from the
 inbox, which `expectedCount` does not account for): work on the items present.
 Read the whole batch for context. Use `list_unacknowledged_feedback` to work only on actionable items whose original
-feedback is pending, plus unfinished `working` items you are resuming. Leave acknowledged `open` items alone. Handle
+feedback is pending, plus the unfinished `working` items you are resuming, taken from this result: claiming
+acknowledged them, so the unacknowledged list may omit them. Leave acknowledged `open` items alone. Handle
 later user replies individually. Fails with `not_found` when no item has that `batchId`. It is a lookup like a filtered
 `list_feedback`: it never moves your cursor.
 

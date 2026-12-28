@@ -932,7 +932,9 @@ class FileFeedbackStore implements FeedbackStore {
       { schemaVersion: SCHEMA_VERSION, events },
       "acknowledge request",
     );
-    const seenStatuses = new Map(request.events.map(({ key, seenStatus }) => [key, seenStatus]));
+    // As in #markDelivery, the first entry of a repeated event counts, also when it names no status.
+    const seenStatuses = new Map<string, FeedbackStatus | undefined>();
+    for (const { key, seenStatus } of request.events) if (!seenStatuses.has(key)) seenStatuses.set(key, seenStatus);
     const marked = await this.#markDelivery(request.events, (entry, storedEntry, now, key, feedback) => {
       if (storedEntry?.acknowledgedAt !== undefined) return null;
       const seen = key === feedbackEventKey(feedback.id) ? seenStatuses.get(key) : undefined;

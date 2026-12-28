@@ -1156,6 +1156,19 @@ describe("status changes with keepDelivery", () => {
     expect(await storedRecord(id)).toEqual(before);
   });
 
+  it.each([
+    { first: "done", second: undefined, pending: true },
+    { first: "done", second: "open", pending: true },
+    { first: undefined, second: "done", pending: false },
+  ] as const)("acknowledge: uses the status of the first entry of a repeated event ($first, then $second)", async ({ first, second, pending }) => {
+    const store = await openStore();
+    const { id, key, replyKey } = await legacyThread(store);
+    const entry = (seenStatus: "done" | "open" | undefined) => ({ feedbackId: id, key, ...(seenStatus ? { seenStatus } : {}) });
+    const marked = await store.acknowledge([entry(first), entry(second)]);
+    expect(marked.map((event) => event.key)).toEqual(pending ? [] : [key]);
+    expect(pendingEventKeys(await store.get(id))).toEqual(pending ? [key, replyKey] : [replyKey]);
+  });
+
   it.each([undefined, { keepDelivery: false }])("keepDelivery: stores no delivery record when it is not asked for (%j)", async (options) => {
     const store = await openStore();
     const { id } = await legacyThread(store);
