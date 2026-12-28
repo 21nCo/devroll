@@ -6,7 +6,7 @@ import path from "node:path";
 import { ProcessCleanupError } from "@devroll/harness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, PANEL_CANCELED_REASON, PANEL_QUORUM_UNMET, PANEL_REPORT_COPY_NAMES, panelPolicyDigest, panelReportCanceled, parsePanelPolicy, type PanelPolicy, type PanelReport, type PanelSlot } from "../../src/core/index.js";
-import { GitHubAdvisoryPublisher, GitHubApi } from "../../src/github/index.js";
+import { GitHubAdvisoryPublisher, GitHubApi, GitSourceControlAdapter } from "../../src/github/index.js";
 import { FakeExecutionAdapter, FakePanelHarness, abortableDelay, slotOutput, type SlotBehavior } from "../../src/testing/index.js";
 
 import { added, trusted } from "../core/fixtures/rev37-gates.mjs";
@@ -330,6 +330,20 @@ describe("reviewfn panel exit codes", () => {
     expect(canceledRun.stdout).toBe("");
     expect(errors(canceledRun.stderr).map(item => item.error)).toEqual(["REVIEWFN_CANCELED", "REVIEWFN_SNAPSHOT_CLEANUP_FAILED"]);
     expect((await stored()).report.coverageReasons).toContain(PANEL_CANCELED_REASON);
+  });
+
+  it("reads the changed lines of text files whatever the reviewed commit's attributes say", async () => {
+    await repository(panel([slot("one", 1)]));
+    await writeFile(path.join(root, ".gitattributes"), "* -diff\n");
+    await writeFile(path.join(root, "src", ".gitattributes"), "*.ts binary\n");
+    await writeFile(path.join(root, "src", "value.ts"), "export const value = 3;\n");
+    await writeFile(path.join(root, "image.bin"), Buffer.from([0, 1, 2, 0]));
+    git(root, "add", "--all"); git(root, "commit", "--quiet", "-m", "attributes");
+    const directory = await mkdtemp(path.join(tmpdir(), "reviewfn-attributes-")); owned.push(directory);
+    const snapshot = await createReviewSnapshot(root, directory, head, git(root, "rev-parse", "HEAD"));
+    const captured = await new GitSourceControlAdapter().changeHunks(snapshot.root, snapshot.base, snapshot.head, 1_000_000);
+    const files = captured.status === "parsed" ? captured.hunks.files.map(file => [file.path, file.status, file.hunks.length]) : [];
+    expect(files).toEqual([[".gitattributes", "added", 1], ["image.bin", "binary", 0], ["src/.gitattributes", "added", 1], ["src/value.ts", "modified", 1]]);
   });
 
   it("exits 1, or 4 when canceled, when the private snapshot or the run's artifact store cannot be created", async () => {

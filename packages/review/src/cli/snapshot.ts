@@ -97,9 +97,9 @@ export async function createReviewSnapshot(root: string, owned: string, base: st
   const inputs = frozen ?? await freezeReview(root, { base, head, targetBranch }, environment);
   const snapshot = path.join(owned, "checkout");
   await reviewGit(root, ["-c", `core.hooksPath=${gitNull}`, "clone", "--template=", "--no-local", "--no-checkout", "--", root, snapshot]);
-  // info/attributes outranks every committed .gitattributes, including nested files.
+  // info/attributes outranks every committed .gitattributes, including nested files. With `!diff`, Git decides from a file's content whether it is binary.
   await mkdir(path.join(snapshot, ".git", "info"), { recursive: true, mode: 0o700 });
-  await writeFile(path.join(snapshot, ".git", "info", "attributes"), "* -text -eol -working-tree-encoding -filter -ident\n", { mode: 0o600 });
+  await writeFile(path.join(snapshot, ".git", "info", "attributes"), "* -text -eol -working-tree-encoding -filter -ident !diff\n", { mode: 0o600 });
   await reviewGit(snapshot, ["-c", `core.hooksPath=${gitNull}`, "-c", `core.attributesFile=${gitNull}`, "-c", "core.autocrlf=false", "checkout", "--detach", inputs.head]);
   await reviewGit(snapshot, ["remote", "set-url", "origin", inputs.repository]);
   return { root: snapshot, base: inputs.base, head: inputs.head, targetBranch: inputs.targetBranch };

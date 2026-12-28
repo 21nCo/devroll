@@ -364,7 +364,7 @@ describe("two exports at the same time", () => {
       expect(done).toBe(false);
       expect(await pair()).toEqual(["first", "first"]);
     } finally {
-      await rm(folder, { recursive: true, force: true });
+      await rm(join(folder, record), { force: true });
       await second;
     }
     expect(await pair()).toEqual(["second", "second"]);

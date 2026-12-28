@@ -85,7 +85,7 @@
     "test": "vitest run",
     "lint": "eslint src",
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
-    "test:contracts": "node --experimental-loader ./test/core/fixtures/rev37-source-loader.mjs --test test/core/*.contract.test.mjs test/cli/*.contract.test.mjs"
+    "test:contracts": "node --experimental-strip-types --experimental-loader ./test/core/fixtures/rev37-source-loader.mjs --test test/core/*.contract.test.mjs test/cli/*.contract.test.mjs"
   },
   "dependencies": {
     "@devroll/dev": "workspace:*",
