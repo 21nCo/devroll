@@ -2,6 +2,9 @@ import createEncoder from "@jsquash/webp/codec/enc/webp_enc.js";
 import wasm from "@jsquash/webp/codec/enc/webp_enc.wasm?url&inline";
 import { defaultOptions } from "@jsquash/webp/meta.js";
 import { initEmscriptenModule } from "@jsquash/webp/utils.js";
+import { carriedSize, MAX_WIDTH } from "./model";
+
+export { MAX_WIDTH };
 
 /** Pixels as a decoder gives them: RGBA, 8 bits per channel. */
 export interface Pixels {
@@ -12,8 +15,6 @@ export interface Pixels {
   profile?: Uint8Array;
 }
 
-/** The widest an exported image is, in pixels. A narrower one keeps its size. */
-export const MAX_WIDTH = 1600;
 const QUALITY = 80;
 
 let encoder: ReturnType<typeof load> | undefined;
@@ -62,8 +63,7 @@ export const dataUri = (type: string, bytes: Uint8Array): string =>
  */
 export function shrink(image: Pixels): Pixels {
   if (image.width <= MAX_WIDTH) return image;
-  const width = MAX_WIDTH;
-  const height = Math.max(1, Math.round((image.height * width) / image.width));
+  const { width, height } = carriedSize(image);
   const columns = spans(image.width, width);
   const rows = spans(image.height, height);
   const data = new Uint8Array(width * height * 4);

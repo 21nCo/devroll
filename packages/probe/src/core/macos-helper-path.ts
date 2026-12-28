@@ -1,0 +1,70 @@
+import { accessSync, constants, existsSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { createProbefnError } from '../contracts/errors.js';
+
+const HELPER_NAME = 'probefn-macos-helper';
+
+/** The architectures the package ships a helper for, by Node's `process.arch` name. */
+const SHIPPED_ARCHITECTURES = ['arm64', 'x64'] as const;
+
+export interface ResolveMacosHelperOptions {
+  /** Directory that holds `macos-helper/<arch>/probefn-macos-helper`. Default: the package root this module ships in. */
+  packageRoot?: string;
+  /** The root this module runs from; only a test sets it. */
+  moduleRoot?: string;
+  arch?: string;
+  platform?: string;
+  /** Overrides the lookup, as `PROBEFN_MACOS_HELPER` does, and takes precedence over it. */
+  override?: string;
+  /** Decides alone whether a helper file is usable, without reading the disk; only a test sets it. */
+  fileExists?: (file: string) => boolean;
+}
+
+/** Both `src/core` and `dist/core` are two levels below the @devroll/probe package root. */
+function defaultPackageRoot(): string {
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+}
+
+/** A regular file the current user may execute, following symbolic links. Any error while looking counts as not usable. */
+function isExecutableFile(file: string): boolean {
+  try {
+    if (!statSync(file).isFile()) return false;
+    accessSync(file, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Picks the packaged helper binary for this machine's architecture. A path in `override` (or `PROBEFN_MACOS_HELPER`)
+ * wins, so a locally built helper can be used. Throws `E_CONFIG_INVALID` when the override does not exist or is not
+ * an executable file, on another platform, for an architecture the package does not ship, or when the packaged binary
+ * is not an executable file.
+ */
+export function resolveMacosHelperPath(options: ResolveMacosHelperOptions = {}): string {
+  const isUsable = options.fileExists ?? isExecutableFile;
+  const override = options.override ?? process.env.PROBEFN_MACOS_HELPER;
+  if (override) {
+    const file = path.resolve(override);
+    if (!isUsable(file)) {
+      const reason = !options.fileExists && existsSync(file) ? 'is not an executable file' : 'does not exist';
+      throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `PROBEFN_MACOS_HELPER points at ${file}, which ${reason}.`, retryable: false });
+    }
+    return file;
+  }
+  const platform = options.platform ?? process.platform;
+  if (platform !== 'darwin') {
+    throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `The macOS helper runs only on macOS (this is ${platform}).`, retryable: false });
+  }
+  const arch = options.arch ?? process.arch;
+  if (!(SHIPPED_ARCHITECTURES as readonly string[]).includes(arch)) {
+    throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `No macOS helper is packaged for architecture '${arch}' (expected ${SHIPPED_ARCHITECTURES.join(' or ')}).`, retryable: false });
+  }
+  const root = options.packageRoot ?? options.moduleRoot ?? defaultPackageRoot();
+  const packaged = path.join(root, 'macos-helper', arch, HELPER_NAME);
+  if (isUsable(packaged)) return packaged;
+  throw createProbefnError({ code: 'E_CONFIG_INVALID', message: `The macOS helper for ${arch} is missing or not an executable file (looked in ${packaged}). Set PROBEFN_MACOS_HELPER to a locally built probefn-macos-helper.`, retryable: false });
+}

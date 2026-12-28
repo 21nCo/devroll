@@ -4,10 +4,11 @@ import { isAbsolute } from "node:path";
 import { AssetStore, defaultDiffpanelHome, MAX_ASSET_BYTES, type AssetRecord } from "@diffpanel/storage";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { validateReviewRequest, type ReviewDecisions } from "diffpanel";
+import { validateReviewRequest, type ReviewDecisions, type ReviewRequest } from "diffpanel";
 import { z } from "zod";
 import { describeFailure, type AddedFile, type FailedFile } from "../assets/assets-command.js";
 import { apiReviewId, type DaemonClient } from "./daemon-client.js";
+import { isGeneratedDevrollReport, verdictItem } from "./devroll-verdict.js";
 import { DiffpanelToolError } from "./errors.js";
 import { registerBackupTool, type ReviewBackupStatus, type ReviewLastExport } from "./backup.js";
 import { registerWaitTool } from "./wait.js";
@@ -142,6 +143,15 @@ function issue(line: string): { path: string; rule: string } {
   return match ? { path: match[1]!, rule: match[2]! } : { path: "$", rule: line };
 }
 
+function validatedReviewRequest(value: unknown): ReviewRequest {
+  const validation = validateReviewRequest(value);
+  if (!validation.valid) {
+    const issues = validation.errors.map(issue);
+    throw new DiffpanelToolError("invalid_request", `The request is not a valid diffpanel.review/1: ${validation.errors.join("; ")}`, { issues });
+  }
+  return validation.request;
+}
+
 export function registerTools(context: ToolContext): void {
   const { server, client } = context;
   // What this session last read for each decided item: the action chosen and the event cursor of that read.
@@ -213,17 +223,25 @@ export function registerTools(context: ToolContext): void {
   server.registerTool("publish_review", {
     title: "Publish a review",
     description: "Validates a diffpanel.review/1 request, stores it as the review's next revision and returns its local URL. " +
+      "An optional devrollVerdict adds an informational report when a decision cites the same Git repository and full commit. " +
+      "Each revision drops a carried-forward generated Devroll report unless you supply a fresh devrollVerdict to replace it. " +
       "Decisions the owner already made on items that did not change carry over; clearedItemIds lists decided items the new revision reset. " +
       "Post the URL where the ask lives. A validation failure lists each JSON path and rule; missing screenshot refs fail with asset_missing and their JSON paths; " +
       "a revision that is not higher than the stored one fails with revision_not_newer.",
-    inputSchema: { request: z.unknown().meta({ type: "object", description: "The diffpanel.review/1 request." }) },
-  }, ({ request }) => run(context, async () => {
-    const validation = validateReviewRequest(request);
-    if (!validation.valid) {
-      const issues = validation.errors.map(issue);
-      throw new DiffpanelToolError("invalid_request", `The request is not a valid diffpanel.review/1: ${validation.errors.join("; ")}`, { issues });
-    }
-    const { reviewId: id, revision } = validation.request;
+    inputSchema: {
+      request: z.unknown().meta({ type: "object", description: "The diffpanel.review/1 request." }),
+      devrollVerdict: z.unknown().optional().meta({ type: "object", description: "The devroll.verdict/1 object from Devroll review JSON's diffpanel field." }),
+    },
+  }, ({ request, devrollVerdict }) => run(context, async () => {
+    const original = validatedReviewRequest(devrollVerdict === undefined && request && typeof request === "object"
+      && "items" in request && Array.isArray(request.items)
+      ? { ...request, items: request.items.filter(item => !isGeneratedDevrollReport(item)) }
+      : request);
+    const publication = devrollVerdict === undefined ? original : validatedReviewRequest({
+      ...original,
+      items: [...original.items.filter(item => !isGeneratedDevrollReport(item)), verdictItem(devrollVerdict, original)],
+    });
+    const { reviewId: id, revision } = publication;
     apiReviewId(id);
     const prior = await find(id);
     if (prior && revision <= prior.decisions.revision) {
@@ -232,7 +250,7 @@ export function registerTools(context: ToolContext): void {
     const published = await recode({
       invalid_revision: ["revision_not_newer", "The revision is not higher than the stored revision."],
       revision_conflict: ["revision_not_newer", "The revision is not higher than the stored revision."],
-    }, () => client.request("POST", "/api/reviews", request)) as { snapshot: string; url: string; apiUrl: string };
+    }, () => client.request("POST", "/api/reviews", publication)) as { snapshot: string; url: string; apiUrl: string };
     const decided = (stored: StoredReview | null) => stored?.decisions.decisions.map((decision) => decision.itemId) ?? [];
     const result = { reviewId: id, revision, snapshot: published.snapshot, url: published.url };
     try {

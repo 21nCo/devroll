@@ -1,8 +1,7 @@
-// `npx diffpanel` from this checkout: the diffpanel package's command (products/diffpanel/core/bin) finds this CLI at
-// its own version and runs it. It lives here, not in the core, because the core cannot depend on the CLI that depends on
-// it; this package's own manifest (its `exports` lets Node.js resolve it by name from this folder) is the installed copy.
+// The diffpanel package's command (products/diffpanel/core/bin), installed next to this CLI, finds it at its own version
+// and runs it. It lives here, not in the core, because the core cannot depend on the CLI that depends on it.
 import { spawnSync } from "node:child_process";
-import { chmod, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +9,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const coreDir = resolve(packageDir, "..", "core");
-const frontDoor = join(coreDir, "bin", "diffpanel.mjs");
 const readVersion = async (dir: string) => (JSON.parse(await readFile(join(dir, "package.json"), "utf8")) as { version: string }).version;
 
 const temporaryDirectories: string[] = [];
@@ -25,17 +23,25 @@ async function temporary(prefix: string): Promise<string> {
   return directory;
 }
 
-/** A folder whose `npm` exits 97 and says so: first on PATH, it stands in for npm on macOS and Linux. */
+/** A folder whose `npm` exits 97 and says so: first on PATH, it stands in for npm. */
 let npmStubDir = "";
+/** The diffpanel package's command, in an installation that has a link to this CLI beside it. */
+let frontDoor = "";
 const NPM_STUB_MESSAGE = "npm stub: the launcher tried to fetch @diffpanel/cli";
 
 beforeAll(async () => {
   npmStubDir = await realpath(await mkdtemp(join(tmpdir(), "diffpanel-front-door-npm-")));
-  const stub = join(npmStubDir, "npm");
-  await writeFile(stub, `#!/bin/sh\necho "${NPM_STUB_MESSAGE}" >&2\nexit 97\n`);
-  await chmod(stub, 0o755);
-  // The launcher prefers npm_execpath's npm-cli.js on every platform (on Windows it would otherwise find Node's npm).
-  await writeFile(join(npmStubDir, "npm-cli.js"), `process.stderr.write(${JSON.stringify(NPM_STUB_MESSAGE + "\n")});\nprocess.exit(97);\n`);
+  // As Node.js installs npm: a link to npm-cli.js, or on Windows npm.cmd with npm-cli.js in node_modules beside it.
+  const npmCli = join(npmStubDir, "node_modules", "npm", "bin", "npm-cli.js");
+  await mkdir(dirname(npmCli), { recursive: true });
+  await writeFile(npmCli, `process.stderr.write(${JSON.stringify(NPM_STUB_MESSAGE + "\n")});\nprocess.exit(97);\n`);
+  if (process.platform === "win32") await writeFile(join(npmStubDir, "npm.cmd"), "@exit /b 97\r\n");
+  else await symlink(npmCli, join(npmStubDir, "npm"));
+  const modules = join(npmStubDir, "installation", "node_modules");
+  for (const part of ["bin", "dist", "package.json"]) await cp(join(coreDir, part), join(modules, "diffpanel", part), { recursive: true });
+  await mkdir(join(modules, "@diffpanel"));
+  await symlink(packageDir, join(modules, "@diffpanel", "cli"), "junction");
+  frontDoor = join(modules, "diffpanel", "bin", "diffpanel.mjs");
 });
 
 afterAll(async () => {
@@ -43,18 +49,17 @@ afterAll(async () => {
 });
 
 /**
- * Runs `file` with `args` in `cwd`: without NODE_PATH (pnpm's shims set it), with npm_execpath naming a failing
- * npm-cli.js and a failing `npm` first on PATH, so a run that does not find this CLI installed fails instead of
- * fetching one.
+ * Runs `file` with `args` in `cwd`: with a failing `npm` first on PATH and a data folder of the test's own, so a run
+ * that does not find this CLI installed fails instead of fetching one.
  */
 function run(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = {}) {
   const merged: NodeJS.ProcessEnv = {
     ...process.env,
     PATH: `${npmStubDir}${delimiter}${process.env.PATH ?? ""}`,
-    npm_execpath: join(npmStubDir, "npm-cli.js"),
+    XDG_DATA_HOME: join(npmStubDir, "data"),
+    LOCALAPPDATA: join(npmStubDir, "data"),
     ...env,
   };
-  delete merged.NODE_PATH;
   const result = spawnSync(process.execPath, [file, ...args], { cwd, encoding: "utf8", env: merged });
   expect(result.stderr).not.toContain(NPM_STUB_MESSAGE);
   return result;

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Cart</title>
+  <link rel="icon" href="data:,">
+</head>
+<body>
+  <h1> Payment
+    declined </h1>
+  <ul><li class="item">First</li><li class="item">Second</li></ul>
+  <p class="error">Payment declined</p>
+  <p class="closed" hidden>Closed</p>
+  <p id="secret"></p>
+  <button id="order">Place order</button>
+  <button disabled aria-label="Dispatch order alternative">Unavailable</button>
+  <button disabled aria-label="Dispatch order">Alternate</button>
+  <input readonly aria-label="Receipt reference">
+  <button id="errors">Log errors</button>
+  <button id="quiet">Continue</button>
+  <button id="show">Show confirmation</button>
+  <script>
+    document.querySelector('#secret').textContent = 'Bearer ' + ['test', 'token'].join('-');
+    document.querySelector('#order').onclick = () => fetch('/api/orders', { method: 'POST' });
+    document.querySelector('#errors').onclick = () => {
+      console.error('Test console error');
+      throw new Error('Test page error');
+    };
+    document.querySelector('#show').onclick = () => {
+      setTimeout(() => { document.querySelector('h1').textContent = 'Order confirmed'; }, 250);
+    };
+  </script>
+</body>
+</html>

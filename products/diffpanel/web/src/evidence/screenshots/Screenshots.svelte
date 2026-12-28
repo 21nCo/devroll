@@ -3,19 +3,25 @@
   import { onMount, tick, untrack } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { plural } from "../../submit/model";
+  import Icon from "../../shell/Icon.svelte";
   import Compare from "./compare/Compare.svelte";
-  import { isChanged, linkedPair, type CompareMode, type ScreenshotsEvidence } from "./compare/pair";
-  import { rememberMode, rememberedMode, shotDetails, shotKey, tabLabels, type LibraryDiff, type ScreenshotLibrary, type Shot } from "./library";
+  import { isChanged, linkedPair, type CompareMode, type CompareSide, type ScreenshotsEvidence } from "./compare/pair";
+  import Sides from "./compare/Sides.svelte";
+  import FullSize, { type FullSizePicture } from "./FullSize.svelte";
+  import { fileDetails, rememberMode, rememberedMode, shotDetails, shotKey, tabLabels, type ImageFile, type LibraryDiff, type ScreenshotLibrary, type Shot } from "./library";
   import ScreenshotSide from "./ScreenshotSide.svelte";
   import StoredImage from "./StoredImage.svelte";
 
-  let { block, library, switcher = "strip" }: {
+  let { block, library, switcher = "strip", capped }: {
     block: ScreenshotsEvidence;
     library: ScreenshotLibrary;
     /** Tabs above the images, as in a decision review, which also opens in Slider and caps the image height. */
     switcher?: "strip" | "tabs";
+    /** Caps the image height with a filmstrip too, as in an HTML export. */
+    capped?: boolean;
   } = $props();
   const tabs = $derived(switcher === "tabs");
+  const limited = $derived(capped ?? tabs);
 
   // The viewer needs a script to run. An HTML export carries this same viewer and its images (export/screenshots).
   let interactive = $state(false);
@@ -45,6 +51,20 @@
   const missing = $derived(!!shot && isMissing(shot));
   let retryComparison = $state(0);
 
+  // The type and size of the open shot's files, asked for once their images have loaded.
+  const loadedImages = new SvelteSet<string>();
+  const files = new SvelteMap<string, ImageFile>();
+  /** The files asked for and not answered yet, so no image is read twice at a time. */
+  const reading = new Set<string>();
+  $effect(() => {
+    for (const ref of [before, after]) {
+      if (!ref || !loadedImages.has(ref) || reading.has(ref) || untrack(() => files.has(ref))) continue;
+      reading.add(ref);
+      void library.file(ref).then((file) => { if (file) files.set(ref, file); }).catch(() => { /* The ref alone still names it. */ })
+        .finally(() => reading.delete(ref));
+    }
+  });
+
   function isMissing(view: Shot) {
     return (!!view.before && missingImages.has(view.before)) || (!!view.after && missingImages.has(view.after));
   }
@@ -57,6 +77,8 @@
 
   function recovered(ref: string) {
     if (!missingImages.delete(ref)) return;
+    // With tabs, the source image that failed stays in place and never loads again. A filmstrip draws a new one.
+    if (tabs) loadedImages.add(ref);
     const views = tabs ? block.shots : shot ? [shot] : [];
     if (views.some((view) => (view.before === ref || view.after === ref)
       && view.before && view.after && !isMissing(view) && !compared.has(shotKey(view)))) {
@@ -127,6 +149,64 @@
     return comparedDiff && (isChanged(comparedDiff, block.threshold) ? "Changed" : "Same");
   }
 
+  type Side = { shot: string; side: CompareSide };
+  const holds = (ref: string | null | undefined) => !!ref && !missingImages.has(ref);
+  /** Every picture there is to open, before then after per shot. A missing one is left out. */
+  const pictures = $derived(block.shots.flatMap((view, index) => (["before", "after"] as const).flatMap((side): (FullSizePicture & Side)[] => {
+    const ref = view[side];
+    if (!ref || !holds(ref)) return [];
+    const sizes = compared.get(shotKey(view));
+    const recorded = side === "before" ? sizes?.beforeSize : sizes?.afterSize;
+    return [{
+      ref, shot: view.id, side, src: library.image(ref), alt: `${view.label}, ${side}`,
+      label: `${side === "before" ? "Before" : "After"} · ${labels[index]}`,
+      size: recorded && (library.carried?.(recorded) ?? recorded),
+    }];
+  })));
+  let opened = $state<Side & { stepped?: boolean }>();
+  let opener: HTMLElement | undefined;
+  let viewer: HTMLElement | undefined = $state();
+  const openedAt = $derived(opened ? pictures.findIndex(({ shot, side }) => shot === opened?.shot && side === opened.side) : -1);
+  /** A picture opens once it has loaded: until then its file can still turn out to be missing. */
+  const ready = (ref: string | null | undefined) => holds(ref) && loadedImages.has(ref!);
+
+  function open(side: CompareSide) {
+    if (shot && ready(shot[side])) opened = { shot: shot.id, side };
+  }
+  /** Focus goes to `target`, or to the viewer's button when that is gone, or to the viewer when it has no button. */
+  async function restoreFocus(target?: HTMLElement) {
+    await tick();
+    if (!viewer) return;
+    for (const next of [target, viewer.querySelector<HTMLElement>("[data-full-size]")]) {
+      next?.focus({ preventScroll: true });
+      if (next && document.activeElement === next) return;
+    }
+    viewer.tabIndex = -1;
+    viewer.focus({ preventScroll: true });
+  }
+  function closeFullSize() {
+    opened = undefined;
+    void restoreFocus(opener);
+  }
+  // A refresh can take away the shot that is open.
+  $effect(() => { if (opened && openedAt < 0) untrack(closeFullSize); });
+
+  function stepTo(index: number) {
+    const next = pictures[index];
+    if (next) opened = { shot: next.shot, side: next.side, stepped: true };
+  }
+  /** Any image element can find a file missing. At full size, that picture is skipped while stepping, and closes when it was the one opened. */
+  function imageMissing(ref: string) {
+    const index = openedAt;
+    const shown = pictures[index]?.ref === ref;
+    const focused = viewer?.contains(document.activeElement) ? document.activeElement : null;
+    missingImages.add(ref);
+    if (shown && opened?.stepped && pictures.length) stepTo(index % pictures.length);
+    else if (shown) closeFullSize();
+    // The controls of the comparison go with it.
+    else if (focused) void tick().then(() => { if (!focused.isConnected) void restoreFocus(); });
+  }
+
   function pickMode(next: CompareMode | undefined) {
     if (!next) return;
     pickedMode = next;
@@ -148,18 +228,30 @@
   }
 </script>
 
+{#snippet details(side: CompareSide)}
+  {@const picked = [side, side === "after" ? "before" : "after"].find((name): name is CompareSide => holds(shot?.[name as CompareSide]))}
+  {#if picked && shot?.[picked]}
+    <div class="details">
+      <button type="button" class="btn ghost sm" data-full-size disabled={!ready(shot[picked])} onclick={() => open(picked)}><Icon name="expand" size={12} /> Full size</button>
+      <span class="xs faint mono" title={shot[picked]} data-file>{fileDetails(shot[picked], files.get(shot[picked]))}</span>
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet comparison(shot: Shot)}
   <p class="xs muted"><strong>{shot.label}</strong> · {shotDetails(shot)}</p>
   {#if tabs || (pair && !missing)}
     <!-- A stored diff can outlive either image. Check both sources even in modes that draw only one. -->
     {#each sources as ref (ref)}
-      {#if ref}<img src={library.image(ref)} alt="" hidden onerror={() => missingImages.add(ref)} />{/if}
+      {#if ref}<img src={library.image(ref)} alt="" hidden onload={() => loadedImages.add(ref)} onerror={() => imageMissing(ref)} />{/if}
     {/each}
   {/if}
   {#if pair && !missing}
-    <div class="shown" class:capped={tabs} style:--ratio={pair.diff.width / pair.diff.height}>
+    <div class="shown" class:capped={limited} style:--ratio={pair.diff.width / pair.diff.height}>
       <Compare {pair} threshold={block.threshold}
-        bind:mode={() => pickedMode ?? block.mode ?? (tabs ? "slider" : rememberedMode()), pickMode} bind:marked />
+        bind:mode={() => pickedMode ?? block.mode ?? (tabs ? "slider" : rememberedMode()), pickMode} bind:marked onopen={open} canopen={(side) => ready(shot[side])}>
+        {#snippet children(side)}{@render details(side)}{/snippet}
+      </Compare>
     </div>
   {:else if before && after && !missing && diff === undefined}
     <p class="loading xs muted" role="status">Loading comparison…</p>
@@ -168,21 +260,25 @@
       <p class="xs muted">Comparison unavailable</p>
     {/if}
     {#key key}
-      <div class="sides" class:capped={tabs}>
+      <div class="alone" class:capped={limited}><Sides>
         {#each sides as side}
           {@const ref = side === "Before" ? before : after}
           <ScreenshotSide {library} {side} label={shot.label} ref={ref ?? null} missing={!!ref && missingImages.has(ref)}
-            onfailure={() => ref && missingImages.add(ref)} />
+            onload={() => ref && loadedImages.add(ref)} onfailure={() => ref && imageMissing(ref)}
+            onopen={() => open(side === "Before" ? "before" : "after")} />
         {/each}
-      </div>
+      </Sides></div>
     {/key}
+    {@render details("after")}
   {/if}
 {/snippet}
 
 {#if interactive && shot}
+  <!-- A click names its button here, because Safari does not focus a button on a click. -->
   <!-- The shortcut is scoped to focus within this viewer, including the controls of the selected comparison. -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <section class="block" data-evidence="screenshots" aria-label="Screenshots: {block.title}" onkeydown={step}>
+  <section class="block" data-evidence="screenshots" bind:this={viewer} aria-label="Screenshots: {block.title}" onkeydown={step}
+    onclickcapture={({ target }) => { opener = (target as Element).closest<HTMLElement>("button") ?? undefined; }}>
     {#key block}
       {#each retrySources as ref (ref)}
         {#if missingImages.has(ref)}
@@ -230,9 +326,9 @@
                 {#each thumbnail ? [thumbnail] : [] as ref (ref)}
                   {@const turned = library.turned?.(ref)}
                   {#if turned}
-                    <StoredImage stored={turned} href={library.image(ref)} cover onerror={() => missingImages.add(ref)} />
+                    <StoredImage stored={turned} href={library.image(ref)} cover onerror={() => imageMissing(ref)} />
                   {:else}
-                    <img src={library.image(ref)} alt="" loading="lazy" onerror={() => missingImages.add(ref)} />
+                    <img src={library.image(ref)} alt="" loading="lazy" onerror={() => imageMissing(ref)} />
                   {/if}
                 {/each}
               </span>
@@ -250,6 +346,9 @@
       {/if}
     </div>
   </section>
+  {#if openedAt >= 0}
+    <FullSize {pictures} at={openedAt} onstep={stepTo} onclose={closeFullSize} onfailure={imageMissing} />
+  {/if}
 {/if}
 
 <style>
@@ -258,12 +357,12 @@
   .body { display: grid; gap: 8px; min-width: 0; padding: 10px; overflow-wrap: anywhere; }
   p { margin: 0; }
   .loading { padding: 16px 0; }
-  .sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .shown { min-width: 0; }
-  /* An image keeps its shape, so its height is capped through its width. The labels at its ends follow it. */
+  .shown, .alone { min-width: 0; }
+  .details { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0 8px; min-width: 0; }
+  /* An image keeps its shape, so its height is capped through its width. Its margins fill the row, so nothing moves up beside it. */
   .capped { --cap: min(360px, 50vh); }
-  .shown.capped :global(:is(.stack, .ends, .compare > .frame, .sides > figure)) { width: 100%; max-width: calc(var(--cap) * var(--ratio)); margin-inline: auto; }
-  .sides.capped :global(img) { max-height: var(--cap); }
+  .shown.capped :global(:is(.stack, .compare > .frame, .sides > figure)) { width: 100%; max-width: calc(var(--cap) * var(--ratio)); margin-inline: max(0px, (100% - var(--cap) * var(--ratio)) / 2); }
+  .alone.capped :global(.frame > :is(img, svg)) { max-height: var(--cap); }
   .body :global(:is(.tab-root, .tab-panel)) { display: grid; gap: 8px; min-width: 0; }
   .tabs { min-width: 0; }
   /* The look of shell/Segments.svelte, with buttons that grow with a wrapped label. A tab's corner follows the row's, less its 2px padding. */

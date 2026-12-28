@@ -155,8 +155,8 @@ pnpm --filter @iterbar/example-vite-react dev
 
 Open the page Vite prints: the bar loads, and the plugin starts the daemon for the example's folder,
 `products/iterbar/examples/vite-react`. To have an agent answer what you leave there, set that folder up with the
-checkout's own command line (inside the checkout, `npx iterbar init` stops, because the plugin's nested copy of the CLI
-is one npx can't run), then start your agent in that folder and paste the prompt `init` printed:
+checkout's own command line (`npx iterbar` is for the published package), then start your agent in that folder and paste
+the prompt `init` printed:
 
 ```bash
 node products/iterbar/cli/dist/cli.js init --agent claude --root products/iterbar/examples/vite-react
@@ -192,9 +192,8 @@ A SvelteKit example is in
   the exceptions).
 - **Codex doesn't see the server.** `init` prints an `[mcp_servers.iterbar]` table instead of editing Codex's config:
   add it to `config.toml` in `$CODEX_HOME` (default `~/.codex`), then start Codex.
-- **`npx iterbar` says npm ran the command again instead of `@iterbar/cli`.** The project has a copy of the CLI nested
-  in its `node_modules` (inside another package), which npx can't run. Install it in the project, as the message says:
-  `npm install --save-dev @iterbar/cli@<version>`, at the same version as `iterbar`.
+- **`iterbar` says its copy of `@iterbar/cli` is incomplete.** Files are missing in the folder the message names, where
+  the command keeps what npm fetched. Remove that folder and run the command again.
 - **Anything else fails on start.** Check `node -v`: Iterbar needs Node.js 22.13 or newer.
 
 ## Commands
@@ -211,13 +210,16 @@ iterbar mcp [--root <directory>]
 | `dev` | Starts the Iterbar daemon for a project and runs it until interrupted. It listens on a random port of 127.0.0.1 and writes its address and token to `<root>/.iterbar/daemon.json`. |
 | `mcp` | Runs the MCP server on stdin and stdout for a coding agent. Its tools read and answer the feedback through the project's daemon (the Vite plugin's, or the one `iterbar dev` runs); until one runs they report `daemon_unavailable`. |
 
-The `iterbar` command runs the Iterbar command line at exactly this package's version: the copy installed in the
-project when it is that version, or else one npm fetches the first time, as `npx` would (with your npm settings).
+The `iterbar` command runs the Iterbar command line at exactly this package's version: the copy installed next to this
+package, or else one npm fetches the first time, with your own npm settings, into `~/.local/share/devroll/cli`
+(`%LOCALAPPDATA%\devroll\cli` on Windows). When `npx` or another npm command starts it, npm passes the project's settings on
+as lower-case `npm_config_*` variables, so those do not count: set a registry of your own in `~/.npmrc` or, except on
+Windows, as `NPM_CONFIG_REGISTRY`.
 
 Every command takes `--root <directory>` (default: the current directory) and `--help`. `init` writes Claude Code's
 server entry in `<root>/.mcp.json` and Cursor's in `<root>/.cursor/mcp.json` (Cursor's adds `--root ${workspaceFolder}`).
 The entry runs the project's own `iterbar` command when `<root>/node_modules` has one (`npx -y iterbar mcp`); otherwise,
-when `init` itself came from the npm registry through npx, that version (`npx -y iterbar@<version> mcp`); otherwise
+when the running command line came from the npm registry, that version (`npx -y iterbar@<version> mcp`); otherwise
 the CLI file with `node`, by its absolute path. Codex keeps MCP servers in `config.toml` in `$CODEX_HOME` (default
 `~/.codex`), which `init` does not edit: it prints an `[mcp_servers.iterbar]` table to add, with `--root` and `cwd`
 set to the project (it runs the project's `iterbar` file with `node` when the project has one). The

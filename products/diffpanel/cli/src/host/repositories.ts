@@ -20,17 +20,18 @@ export interface RepositoryReport {
 }
 
 const name = "([A-Za-z0-9_.-]+)";
+const userInfo = "(?:[^@/\\\\?#\\s]+@)?";
 const forms = [
-  new RegExp(`^https://github\\.com/${name}/${name}$`),
-  new RegExp(`^git@github\\.com:${name}/${name}$`),
-  new RegExp(`^ssh://git@github\\.com/${name}/${name}$`),
+  new RegExp(`^https://${userInfo}github\\.com(?::443)?/${name}/${name}$`, "i"),
+  new RegExp(`^${userInfo}github\\.com:${name}/${name}$`, "i"),
+  new RegExp(`^ssh://${userInfo}github\\.com(?::22)?/${name}/${name}$`, "i"),
 ];
 
-/** Matches `https://github.com/o/n(.git)`, `git@github.com:o/n(.git)` and `ssh://git@github.com/o/n(.git)` only. */
+/** Extracts the case-preserving owner and name from a GitHub HTTPS, SCP or SSH remote. */
 export function parseGithubRemote(remote: string): string | null {
-  const url = remote.trim();
+  const url = remote.trim().replace(/\/$/, "").replace(/\.git$/, "");
   for (const form of forms) {
-    const match = form.exec(url.endsWith(".git") ? url.slice(0, -4) : url);
+    const match = form.exec(url);
     if (match) {
       const candidate = `${match[1]}/${match[2]}`;
       return isRepositoryName(candidate) ? candidate : null;

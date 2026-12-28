@@ -18,9 +18,15 @@ npx diffpanel doctor
 ```
 
 The `diffpanel` command runs [`@diffpanel/cli`](https://www.npmjs.com/package/@diffpanel/cli) at exactly this
-package's version. It uses a copy installed next to this package or in your project, and otherwise has npm fetch that
-version on first run, so `npm install diffpanel` installs only the core and its one dependency, `zod`: none of the
-command line's packages. Requires Node.js 22.13 or newer.
+package's version. It uses the copy installed next to this package, and otherwise has npm fetch that version once, on
+first run, into `~/.local/share/devroll/cli` (`%LOCALAPPDATA%\devroll\cli` on Windows). npm then runs the install script
+of `better-sqlite3`, the review store's native module, and of no other package. It does so even when your npm settings
+switch install scripts off. When `npx` or another npm command starts `diffpanel`, npm passes the project's settings on as
+lower-case `npm_config_*` variables, so those do not count: set a registry of your own in `~/.npmrc` or, except on
+Windows, as `NPM_CONFIG_REGISTRY`.
+
+`npm install diffpanel` installs only the core and its one dependency, `zod`: none of the command line's packages.
+Requires Node.js 22.13 or newer.
 
 A review run starts with a snapshot, which a coding agent then reviews in chapters:
 
@@ -65,15 +71,18 @@ npx diffpanel serve
 
 `serve` runs a local daemon and a web app, prints the app's address and, in a terminal, opens it in your browser. The
 address is `https://diffpanel.localhost`. The first `serve` in a terminal lists the setup this needs on your computer
-and asks once before doing it. When `serve` uses DevFn's shared proxy, it prints `https://diffpanel.localhost` if port
-443 reaches that proxy, or the address with the proxy's own HTTPS port otherwise, even if you decline the setup.
+and asks once before doing it. Diffpanel uses the local proxy from Devroll (formerly DevFn). When `serve` uses
+Devroll's shared proxy, it prints `https://diffpanel.localhost` if port 443 reaches that proxy, or the address with
+the proxy's own HTTPS port otherwise, even if you decline the setup.
 The address is `https://diffpanel.localhost:8443` when `serve` uses Diffpanel's fallback proxy and port 443 does not
-reach it. Without a usable Caddy binary (on `PATH`, or downloaded by an earlier DevFn setup), or when the local proxy
+reach it. Without a usable Caddy binary (on `PATH`, or downloaded by an earlier Devroll setup), or when the local proxy
 cannot serve the name, `serve` uses `http://127.0.0.1:<port>` (port 7377 unless you set `--port` or `DIFFPANEL_PORT`)
 and says why. Coding agents send reviews to it over MCP: add `npx -y diffpanel mcp` to your
 agent as a stdio MCP server. It starts `diffpanel serve` when no daemon answers, and offers `publish_review`,
 `list_reviews`, `get_decisions`, `wait_for_decisions`, `mark_working`, `mark_applied`, `reply`, `add_assets` and
 `backup_status` (which records where a backup of an export stands).
+
+Run `npx devroll dev setup` to do the setup later.
 
 After upgrading, run `npx diffpanel serve --stop` and start `serve` again, so the running daemon is the new version.
 

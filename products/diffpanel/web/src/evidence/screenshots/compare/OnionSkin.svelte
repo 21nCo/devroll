@@ -1,6 +1,7 @@
 <script lang="ts">
   import CompareBar from "./CompareBar.svelte";
   import CompareStack from "./CompareStack.svelte";
+  import SideTag from "./SideTag.svelte";
   import { isChanged, type ScreenshotPair, type ScreenshotsEvidence } from "./pair";
 
   let { pair, threshold, marked = $bindable(false) }: {
@@ -16,10 +17,10 @@
 
 <div class="compare" data-compare="onion">
   <CompareBar diff={pair.diff} {threshold} {marked} onmark={(next) => (marked = next)} />
-  <div class="fade xs muted">
-    <span aria-hidden="true">Before</span>
+  <div class="fade">
+    <span aria-hidden="true"><SideTag side="Before" /></span>
     <input type="range" min="0" max="100" bind:value={strength} aria-label="Opacity of the after image" aria-valuetext="{strength}%" />
-    <span aria-hidden="true">After</span>
+    <span aria-hidden="true"><SideTag side="After" /></span>
   </div>
   <CompareStack {pair} {boxes} opacity={strength / 100} />
 </div>

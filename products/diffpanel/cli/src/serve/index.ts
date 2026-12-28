@@ -6,9 +6,9 @@ import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { aborted } from "node:util";
-import { isFetchBlockedPort } from "@devfn/ports";
-import { processIdentityStatus } from "@devfn/processes";
-import { ensurePlainNames } from "@devfn/proxy/attach";
+import { isFetchBlockedPort } from "@devroll/dev/ports";
+import { processIdentityStatus } from "@devroll/dev/processes";
+import { ensurePlainNames } from "@devroll/dev/proxy/attach";
 import {
   DAEMON_HOST, DaemonHttpError, sendEmpty, startLocalDaemon, type LocalDaemonInfo,
 } from "@devroll/local-daemon";
@@ -34,7 +34,7 @@ const DEFAULT_PORT = 7377;
 const MAX_PORT = 65535;
 const STOP_TIMEOUT_MS = 5_000;
 const STOP_POLL_MS = 25;
-// The ownerless recovery threshold used by @devfn/ports withFileLock.
+// The ownerless recovery threshold used by @devroll/dev/ports withFileLock.
 const OWNERLESS_LOCK_STALE_MS = 300_000;
 
 interface ReviewDaemonInfo extends LocalDaemonInfo {

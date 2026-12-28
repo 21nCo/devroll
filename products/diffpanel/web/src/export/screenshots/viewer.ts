@@ -16,6 +16,6 @@ const library = exportLibrary({ ...data, images });
 for (const target of document.querySelectorAll<HTMLElement>("[data-screenshots]")) {
   const block = JSON.parse(target.dataset.screenshots!);
   target.replaceChildren();
-  mount(Screenshots, { target, props: { block, library } });
+  mount(Screenshots, { target, props: { block, library, capped: true } });
 }
 flushSync();

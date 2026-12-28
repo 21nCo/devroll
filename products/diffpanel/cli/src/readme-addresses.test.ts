@@ -22,11 +22,11 @@ describe.each(readmes)("the %s README", (_package, readme) => {
     );
   });
 
-  it("says how port 443 and DevFn's proxy determine the address even if setup is declined", async () => {
+  it("says how port 443 and Devroll's proxy determine the address even if setup is declined", async () => {
     const address = (await paragraphs(readme)).filter((paragraph) => /[Tt]he address is `https:\/\/diffpanel\.localhost`/.test(paragraph));
     expect(address).toHaveLength(1);
     expect(address[0]).toContain(
-      "When `serve` uses DevFn's shared proxy, it prints `https://diffpanel.localhost` if port 443 reaches that proxy, "
+      "When `serve` uses Devroll's shared proxy, it prints `https://diffpanel.localhost` if port 443 reaches that proxy, "
       + "or the address with the proxy's own HTTPS port otherwise, even if you decline the setup.",
     );
   });

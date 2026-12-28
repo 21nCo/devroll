@@ -14,6 +14,8 @@ export interface InlineScreenshots {
   stored?: Record<string, StoredImage>;
   /** Why a ref is left out of `images`, when the library does hold it. */
   problems?: Record<string, ImageProblem>;
+  /** The size of each image's file by ref, only where the images are files beside the page. */
+  bytes?: Record<string, number>;
 }
 
 /** What the page's script element holds. The images are in the page itself, where they show without scripts too. */
@@ -32,17 +34,35 @@ export interface PageImages {
 
 export const pairKey = (before: string, after: string): string => `${before} ${after}`;
 
+/** The widest an exported image is, in pixels. A narrower one keeps its size. */
+export const MAX_WIDTH = 1600;
+
+/** The size at which a file carries an image of this size. */
+export function carriedSize({ width, height }: { width: number; height: number }): { width: number; height: number } {
+  if (width <= MAX_WIDTH) return { width, height };
+  return { width: MAX_WIDTH, height: Math.max(1, Math.round((height * MAX_WIDTH) / width)) };
+}
+
 /** An address that never loads, so the viewer shows the image as missing. */
 const MISSING = "data:,";
 
 /** The images and comparisons of a file, as the app's own viewer reads them. */
-export function exportLibrary({ images, diffs, stored = {}, problems = {} }: InlineScreenshots): ScreenshotLibrary {
+export function exportLibrary({ images, diffs, stored = {}, problems = {}, bytes }: InlineScreenshots): ScreenshotLibrary {
   return {
     image: (ref) => images[ref] ?? MISSING,
     mask: (before, after) => diffs[pairKey(before, after)]?.mask ?? MISSING,
     diff: async (before, after) => diffs[pairKey(before, after)]?.diff ?? null,
     turned: (ref) => stored[ref]?.orientation ? stored[ref] : undefined,
     problem: (ref) => problems[ref],
+    file: async (ref) => {
+      const uri = images[ref];
+      if (!uri) return null;
+      // Beside the page, as `assets/image-1.webp`, or inside it.
+      if (!uri.startsWith("data:")) return { type: `image/${uri.slice(uri.lastIndexOf(".") + 1)}`, bytes: bytes?.[ref] };
+      const data = uri.slice(uri.indexOf(",") + 1).replace(/=+$/, "");
+      return { type: uri.slice("data:".length, uri.indexOf(";")), bytes: Math.floor((data.length * 3) / 4) };
+    },
+    carried: carriedSize,
     retry: "export the review again",
   };
 }
