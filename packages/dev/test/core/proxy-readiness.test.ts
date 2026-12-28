@@ -7,6 +7,8 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 
 const listeners = vi.hoisted(() => ({ accepting: true }));
+const ps = vi.hoisted(() => ({ path: "/bin/ps" }));
+vi.mock("../../src/config/system-programs.js", async (importOriginal) => ({ ...await importOriginal<object>(), get PS() { return ps.path; } }));
 vi.mock("../../src/proxy/index.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/proxy/index.js")>();
   return {
@@ -196,11 +198,13 @@ it.skipIf(process.platform !== "darwin")("keeps the routes of an instance whose 
       id: `${instanceId}:app`, instanceId, hostname: `${instanceId}.localhost`, targetHost: "127.0.0.1", targetPort, tls: "off", updatedAt: new Date().toISOString() })) }));
     // macOS reads birth signatures through ps; this one cannot read the live owner's.
     await writeFile(path.join(toolsDir, "ps"), `#!/bin/sh\ncase " $* " in *" ${live.pid} "*) exit 1;; esac\nexec /bin/ps "$@"\n`, { mode: 0o700 });
+    ps.path = path.join(toolsDir, "ps");
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
     expect(await processBirthSignature(live.pid!)).toBeUndefined();
     expect(await recoverOrphanedProxyRoutes(stateDir)).toEqual(["dead"]);
     expect(await routedInstances(stateDir)).toEqual(["unverified"]);
   } finally {
+    ps.path = "/bin/ps";
     live.kill("SIGKILL");
     if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
     await rm(root, { recursive: true, force: true });

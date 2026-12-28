@@ -6,8 +6,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import net from "node:net";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+const ps = vi.hoisted(() => ({ path: "/bin/ps" }));
+vi.mock("../../src/config/system-programs.js", async (importOriginal) => ({ ...await importOriginal<object>(), get PS() { return ps.path; } }));
 import { processBirthSignature } from "../../src/processes/index.js";
 import { requestedProxySettings, allocateEphemeralPort, FilePortRegistry, isFetchBlockedPort, isPortAvailable, renderPolicyInventory, resolvePolicy, withFileLock } from "../../src/ports/index.js";
 import { inspectContainerRunning } from "../../src/ports/registry.js";
@@ -861,7 +863,6 @@ esac
 
   it.skipIf(process.platform !== "darwin")("keeps a live recorded owner whose birth signature cannot be read as possibly running", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "devfn-unverified-owner-"));
-    const originalPath = process.env.PATH;
     const registry = new FilePortRegistry(path.join(dir, "registry.json"));
     try {
       const birthSignature = await processBirthSignature(process.pid);
@@ -870,11 +871,11 @@ esac
       await registry.markActive("ready", { api: { process: { pid: process.pid, birthSignature: birthSignature! } } });
       // macOS reads birth signatures through ps; a failing ps leaves the live PID unverifiable.
       await writeFile(path.join(dir, "ps"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
-      process.env.PATH = `${dir}${path.delimiter}${originalPath ?? ""}`;
+      ps.path = path.join(dir, "ps");
       expect(await registry.instanceMayRun("one")).toBe(true);
       expect((await registry.reconcile()).allocations[0].state).toBe("active");
     } finally {
-      if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
+      ps.path = "/bin/ps";
       await rm(dir, { recursive: true, force: true });
     }
   });

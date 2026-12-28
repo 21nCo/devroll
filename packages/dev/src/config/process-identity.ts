@@ -3,10 +3,12 @@ import { readFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 
+import { PS, windowsSystemProgram } from "./system-programs.js";
+
 const execFileAsync = promisify(execFile);
 
 async function darwinStartTime(pid: number, env: NodeJS.ProcessEnv): Promise<string | undefined> {
-  const { stdout } = await execFileAsync("ps", ["-o", "lstart=", "-p", String(pid)], { env });
+  const { stdout } = await execFileAsync(PS, ["-o", "lstart=", "-p", String(pid)], { env });
   return stdout.trim() || undefined;
 }
 
@@ -35,7 +37,7 @@ export async function processBirthSignature(pid: number): Promise<string | undef
       return startTime ? `darwin-utc:${startTime}` : undefined;
     }
     if (process.platform === "win32") {
-      const { stdout } = await execFileAsync("powershell", ["-NoProfile", "-Command", `(Get-Process -Id ${pid}).StartTime.ToUniversalTime().ToString('O')`]);
+      const { stdout } = await execFileAsync(windowsSystemProgram("WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-Command", `(Get-Process -Id ${pid}).StartTime.ToUniversalTime().ToString('O')`]);
       const startTime = stdout.trim();
       return startTime ? `win32:${startTime}` : undefined;
     }
@@ -88,7 +90,7 @@ export function processExists(pid: number): boolean {
 /** Whether a PID signal 0 reaches is a darwin zombie; elsewhere processExists judges. */
 async function darwinZombie(pid: number): Promise<boolean> {
   if (process.platform !== "darwin") return false;
-  const { stdout } = await execFileAsync("ps", ["-o", "stat=", "-p", String(pid)]).catch(() => ({ stdout: "" }));
+  const { stdout } = await execFileAsync(PS, ["-o", "stat=", "-p", String(pid)]).catch(() => ({ stdout: "" }));
   return EXITED_STATE.test(stdout.trim());
 }
 
@@ -127,7 +129,7 @@ async function processGroupMemberStates(pgid: number): Promise<string[] | undefi
       return states;
     }
     if (process.platform === "darwin") {
-      const { stdout } = await execFileAsync("ps", ["-A", "-o", "pgid=,stat="]);
+      const { stdout } = await execFileAsync(PS, ["-A", "-o", "pgid=,stat="]);
       const rows = stdout.split("\n").filter((line) => line.trim()).map((line) => /^\s*(\d+)\s+(\S+)\s*$/.exec(line));
       if (rows.some((row) => !row)) return undefined;
       return rows.filter((row) => Number(row![1]) === pgid).map((row) => row![2]);

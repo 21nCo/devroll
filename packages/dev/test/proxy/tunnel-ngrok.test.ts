@@ -874,7 +874,7 @@ describe("ngrok connector lifecycle", () => {
       `const require = createRequire(import.meta.url);\nconst childProcess = require("node:child_process");\nconst fsPromises = require("node:fs/promises");\n` +
       `let remaining = ${failures};\nconst inject = (pid) => { if (pid === String(process.pid) || remaining <= 0) return false; remaining -= 1; appendFileSync(${JSON.stringify(injected)}, "x"); return true; };\n` +
       `const execFile = childProcess.execFile;\nconst patched = (...args) => execFile(...args);\n` +
-      `patched[promisify.custom] = (file, args, options) => file === "ps" && args.includes("lstart=") && inject(args.at(-1)) ? Promise.reject(new Error("injected identity read failure")) : execFile[promisify.custom](file, args, options);\n` +
+      `patched[promisify.custom] = (file, args, options) => file === "/bin/ps" && args.includes("lstart=") && inject(args.at(-1)) ? Promise.reject(new Error("injected identity read failure")) : execFile[promisify.custom](file, args, options);\n` +
       `childProcess.execFile = patched;\nconst readFile = fsPromises.readFile;\n` +
       `fsPromises.readFile = (file, ...rest) => { const match = /^\\/proc\\/(\\d+)\\/stat$/.exec(String(file)); return match && inject(match[1]) ? Promise.reject(new Error("injected identity read failure")) : readFile(file, ...rest); };\n` +
       `const spawn = childProcess.spawn;\nconst { fixture } = require(${JSON.stringify(fixtureIdentities)});\nchildProcess.spawn = (...args) => { const child = spawn(...args); writeFileSync(${JSON.stringify(path.join(dir, "gate.json"))}, JSON.stringify(fixture(child.pid))); return child; };\nsyncBuiltinESMExports();\n`);

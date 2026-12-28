@@ -7,6 +7,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 
+const ps = vi.hoisted(() => ({ path: "/bin/ps" }));
+vi.mock("../../src/config/system-programs.js", async (importOriginal) => ({ ...await importOriginal<object>(), get PS() { return ps.path; } }));
 vi.mock("../../src/proxy/index.js", async (importOriginal) => {
   const { mockProxyController } = await import("./proxy-controller-mock.js");
   return mockProxyController(await importOriginal<typeof import("../../src/proxy/index.js")>());
@@ -57,7 +59,8 @@ async function withLifecycle(prefix: string, action: (fixture: { root: string; s
     await action({ root, stateDir, toolsDir, registry: new FilePortRegistry(path.join(stateDir, "registry.json")), instanceId });
   } finally {
     // Restore real tools first so teardown can verify and stop what remains.
-    for (const tool of ["ps", "docker"]) await rm(path.join(toolsDir, tool), { force: true });
+    ps.path = "/bin/ps";
+    await rm(path.join(toolsDir, "docker"), { force: true });
     await new DevFnOrchestrator().down({ config, root, stateDir }).catch(() => undefined);
     if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -144,6 +147,7 @@ it.skipIf(process.platform !== "darwin")("keeps an owner whose identity cannot b
     const pid = ready.processes[0].pid;
     // macOS reads birth signatures through ps; this one cannot read the owner's.
     await writeFile(path.join(toolsDir, "ps"), `#!/bin/sh\ncase " $* " in *" ${pid} "*) exit 1;; esac\nexec /bin/ps "$@"\n`, { mode: 0o700 });
+    ps.path = path.join(toolsDir, "ps");
 
     const down = await orchestrator.down({ config, root, stateDir });
     expect(down.state).toBe("degraded");
@@ -171,7 +175,7 @@ it.skipIf(process.platform !== "darwin")("keeps an owner whose identity cannot b
     expect(await routedInstances(stateDir)).toEqual([instanceId]);
 
     // Once the identity is readable again, down stops it by that identity.
-    await rm(path.join(toolsDir, "ps"));
+    ps.path = "/bin/ps";
     const stopped = await orchestrator.down({ config, root, stateDir });
     expect(stopped).toMatchObject({ state: "stopped", cleanup: { errors: [], stoppedProcesses: ["app"] } });
     expect(await waitFor(() => !processExists(pid))).toBe(true);

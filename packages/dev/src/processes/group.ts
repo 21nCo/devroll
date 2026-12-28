@@ -3,6 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { PS, windowsSystemProgram } from "../config/system-programs.js";
 import { classifyLegacyDarwinIdentity, processBirthSignature, processExists, processGroupStatus, processIdentityStatus } from "./identity.js";
 import { ProcessError, type OrphanedProcessGroup, type ProcessOwnerIdentity } from "./types.js";
 
@@ -24,7 +25,7 @@ export async function describeOrphanedGroup(owner: ProcessOwnerIdentity, executa
   const ps = async (args: string[]) => {
     const timeout = Math.ceil(deadline - performance.now());
     if (timeout <= 0) throw new Error("Process listing timed out");
-    return await execFileAsync("/bin/ps", args, { env: { LC_ALL: "C", TZ: "UTC0" }, timeout, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024 });
+    return await execFileAsync(PS, args, { env: { LC_ALL: "C", TZ: "UTC0" }, timeout, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024 });
   };
   if (processExists(pid)) {
     if (!darwin) return; // processExists already recognizes Linux zombies.
@@ -89,7 +90,7 @@ type GroupMember = { pid: number; birthSignature: string };
 export async function snapshotProcessGroupMembers(group: number): Promise<GroupMember[]> {
   if (process.platform !== "darwin" && process.platform !== "linux") return [];
   const darwin = process.platform === "darwin";
-  const listing = execFileAsync("/bin/ps", ["-Aww", "-o", darwin ? "pid=,pgid=,stat=,lstart=" : "pid=,pgid=,stat="], {
+  const listing = execFileAsync(PS, ["-Aww", "-o", darwin ? "pid=,pgid=,stat=,lstart=" : "pid=,pgid=,stat="], {
     env: { LC_ALL: "C", TZ: "UTC0" }, timeout: ORPHAN_LIST_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024,
   });
   const rows = await listing.then(({ stdout }) => stdout.trimEnd().split("\n").map(line => {
@@ -160,11 +161,8 @@ export async function signalProcessGroup(pid: number, force: boolean): Promise<v
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
     return;
   }
-  // The system copy, never one found through PATH.
-  const systemRoot = process.env.SystemRoot;
-  const taskkill = path.win32.join(systemRoot && path.win32.isAbsolute(systemRoot) ? systemRoot : "C:\\Windows", "System32", "taskkill.exe");
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(taskkill, ["/pid", String(pid), "/T", ...(force ? ["/F"] : [])], { stdio: "ignore", windowsHide: true });
+    const child = spawn(windowsSystemProgram("taskkill.exe"), ["/pid", String(pid), "/T", ...(force ? ["/F"] : [])], { stdio: "ignore", windowsHide: true });
     child.once("error", reject);
     child.once("exit", (code) => code === 0 ? resolve() : reject(new Error(`taskkill exited with ${code}`)));
   });
