@@ -608,12 +608,11 @@ configs:
 
   it("avoids prelock Docker config calls when the selected graph has no sibling URL reference", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "devfn-compose-preflight-"));
+    const bin = await mkdtemp(path.join(os.tmpdir(), "devfn-compose-tools-"));
     const originalPath = process.env.PATH;
     const originalLog = process.env.TEST_DOCKER_LOG;
     try {
-      const bin = path.join(root, "bin");
       const log = path.join(root, "docker-calls.log");
-      await mkdir(bin);
       await writeFile(path.join(bin, "docker"), `#!/bin/sh
 printf '%s\\n' "$*" >> "$TEST_DOCKER_LOG"
 case " $* " in
@@ -637,6 +636,7 @@ esac
       if (originalLog === undefined) delete process.env.TEST_DOCKER_LOG;
       else process.env.TEST_DOCKER_LOG = originalLog;
       await rm(root, { recursive: true, force: true });
+      await rm(bin, { recursive: true, force: true });
     }
   }, 20_000);
 
