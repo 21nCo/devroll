@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { validateDevFnConfig, type DevFnConfig } from "../../src/config/index.js";
 import { resolveInstanceIdentity } from "../../src/core/identity.js";
+import { findRemoteRuntime } from "../../src/remote/command.js";
 import { remoteProfile } from "../../src/remote/profile.js";
 
 describe("remote profile preflight", () => {
@@ -35,6 +36,10 @@ describe("remote profile preflight", () => {
     const identity = await resolveInstanceIdentity(config.project.id, root);
     return remoteProfile(config, root, path.join(root, "devroll.config.json"), undefined, { web: "example" }, identity);
   }
+
+  it("leaves a checkout without a remote receipt to the normal local commands", async () => {
+    await expect(findRemoteRuntime({ cwd: root, stateDir: path.join(root, "state") })).resolves.toBeNull();
+  });
 
   it("uses the existing local name and passes the assigned remote port to one native process", async () => {
     const plan = await preflight();

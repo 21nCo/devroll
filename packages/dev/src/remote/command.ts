@@ -49,13 +49,12 @@ export async function remoteProvider(machine: RegisteredMachine) {
 export async function findRemoteRuntime({ cwd, runtime }: RuntimeOptions): Promise<LifecycleReceipt | null> {
   const selected = selectRuntime(runtime);
   let root = await realpath(cwd);
-  for (;;) {
+  for (let parent = path.dirname(root); root !== parent; parent = path.dirname(root)) {
     const receipt = await readStableRemoteReceipt(root, selected);
     if (receipt) return receipt;
-    const parent = path.dirname(root);
-    if (root === parent) return null;
     root = parent;
   }
+  return null;
 }
 
 async function controllerLive(receipt: LifecycleReceipt) {
