@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { ComposioLinearContextAdapter } from "../context-composio/index.js";
 import {
-  CODE_REFERENCES_ADAPTER_ID, CodeReferencesContextAdapter, codeReferencesOptions, effectiveRetention, FileArtifactStore, isPanelReport, harnessSecrets, loadPanelPolicy, sha256, verifyConfiguredTests, PANEL_REPORT_COPY_NAMES, panelReportCanceled, panelStructureIssues, PanelCoordinator, RepositoryMarkdownContextAdapter, renderMarkdownReport, renderPanelMarkdownReport,
+  CODE_REFERENCES_ADAPTER_ID, CodeReferencesContextAdapter, codeReferencesOptions, effectiveRetention, FileArtifactStore, isPanelReport, displayStoredReport, harnessSecrets, runSecrets, loadPanelPolicy, sha256, verifyConfiguredTests, PANEL_REPORT_COPY_NAMES, panelReportCanceled, panelStructureIssues, PanelCoordinator, RepositoryMarkdownContextAdapter, renderMarkdownReport, renderPanelMarkdownReport,
   ReviewFnError, safeDirectory, safeRead, validateConfig, validatePolicy,
   type ArtifactStore, type CodeAnchor, type ContextAdapter, type ExecutionAdapter, type PanelHarnessAdapter, type PanelPolicy, type PanelReport, type ReviewFnConfig, type ReviewPolicy, type ReviewReport,
 } from "../core/index.js";
@@ -302,7 +302,7 @@ export async function runPanelCommand(flags: Flags, dependencies: PanelCommandDe
   let owned: string | undefined;
   // The saved report's stdout line, printed only after the private snapshot is removed and the exit code is final.
   let savedOutput: {
-    saved: SavedPanelRun; report: PanelReport; live?: LiveReview; secrets: string[];
+    saved: SavedPanelRun; report: PanelReport; live?: LiveReview; secrets: string[]; testSecrets: string[];
     frozen: FrozenReview; config: ReviewFnConfig; artifacts: FileArtifactStore; verifiedAnchors: CodeAnchor[];
   } | undefined;
   const notice = reviewDirectoryNotice(stderr);
@@ -391,8 +391,9 @@ export async function runPanelCommand(flags: Flags, dependencies: PanelCommandDe
     const saved = await savePanelRun(report, quorumMet, { ownedArtifacts, ...setup.locations, reportDays }, signal, setup.reportStore);
     if (saved.reportPath !== undefined && saved.exitCode !== PANEL_EXIT_CODES.error) {
       const verifiedAnchors = invocation.json ? await collectVerifiedAnchors(live, sourceControl, request.root, signal) : [];
-      savedOutput = { saved, report, live, frozen, verifiedAnchors, config: setup.config, artifacts: setup.reportStore, secrets: harnessSecrets([setup.config.inference.credentialEnv,
-        ...setup.panelPolicy.slots.map(slot => slot.inference.credentialEnv)], environment) };
+      const credentialEnvs = [setup.config.inference.credentialEnv, ...setup.panelPolicy.slots.map(slot => slot.inference.credentialEnv)];
+      savedOutput = { saved, report, live, frozen, verifiedAnchors, config: setup.config, artifacts: setup.reportStore,
+        secrets: harnessSecrets(credentialEnvs, environment), testSecrets: runSecrets(credentialEnvs, environment) };
     }
     return saved.error === undefined ? saved.exitCode : fail(saved.exitCode, saved.error);
   } catch (error) {
@@ -408,13 +409,13 @@ export async function runPanelCommand(flags: Flags, dependencies: PanelCommandDe
     }
   }
   if (savedOutput === undefined) return code;
-  const { saved, report, live, secrets, frozen, config, artifacts, verifiedAnchors } = savedOutput;
+  const { saved, report, live, secrets, testSecrets, frozen, config, artifacts, verifiedAnchors } = savedOutput;
   let gate = !invocation.gate ? undefined : code === PANEL_EXIT_CODES.canceled
     ? { passed: false, reason: "canceled" as const }
     : live ? decideGate(live) : { passed: false, reason: "invalid" as const };
   if (gate && live?.kind === "panel" && (gateExit(gate) === 0 || gateExit(gate) === 5)) {
     try {
-      if (!await verifyConfiguredTests(config.execution.tests, report.gateReceipts, frozen.head, artifacts)) {
+      if (!await verifyConfiguredTests(config.execution.tests, report.gateReceipts, frozen.head, artifacts, testSecrets)) {
         gate = { passed: false, reason: "incomplete" };
       } else if (live.requirementsArtifact) {
         const bytes = await artifacts.get(live.requirementsArtifact.artifactId);
@@ -439,28 +440,30 @@ export async function runPanelCommand(flags: Flags, dependencies: PanelCommandDe
  * report must be structurally valid and not canceled, and publishes only under the `panel` profile, so it maintains
  * one summary comment and one neutral `Devroll review / panel` check.
  */
-export function publication(value: unknown, flags: Flags): { report: ReviewReport | PanelReport; rendered: string; profile: string } {
+export function publication(value: unknown, flags: Flags, environment: NodeJS.ProcessEnv = process.env): { report: ReviewReport | PanelReport; rendered: string; profile: string } {
   if (isPanelReport(value)) {
     const issues = panelStructureIssues("panelReport", value);
     if (issues.length) throw new Error(`Artifact is not a valid panel report: ${issues.slice(0, 5).map(issue => `${issue.path || "/"} ${issue.message}`).join("; ")}`);
     const profile = optional(flags, "profile") ?? "panel";
     if (profile !== "panel") throw new Error("A panel report publishes only under the panel profile.");
     if (panelReportCanceled(value)) throw new Error("The panel run was canceled; a canceled panel report is never published.");
-    return { report: value, rendered: renderPanelMarkdownReport(value), profile };
+    const report = displayStoredReport(value, runSecrets([], environment));
+    return { report, rendered: renderPanelMarkdownReport(report), profile };
   }
-  const report = value as ReviewReport;
+  const report = displayStoredReport(value as ReviewReport, runSecrets([], environment));
   if (report.execution !== "completed" || report.configuration.profile !== required(flags, "profile")) throw new Error("Artifact does not match trusted publication identity or is not completed.");
   return { report, rendered: renderMarkdownReport(report), profile: report.configuration.profile };
 }
 
 /**
- * Re-render a stored report. With `--panel`, require a structurally valid panel report.
+ * Re-render a stored report, with the commands of its test receipts in display form. With `--panel`, require a
+ * structurally valid panel report.
  */
-export async function renderStoredReport(flags: Flags, root: string): Promise<string> {
-  return (await readStoredReport(flags, root)).rendered;
+export async function renderStoredReport(flags: Flags, root: string, environment: NodeJS.ProcessEnv = process.env): Promise<string> {
+  return (await readStoredReport(flags, root, undefined, environment)).rendered;
 }
 
-export async function readStoredReport(flags: Flags, root: string, notice: (directory: ReviewDirectory) => void = () => {}): Promise<{ report: ReviewReport | PanelReport; rendered: string }> {
+export async function readStoredReport(flags: Flags, root: string, notice: (directory: ReviewDirectory) => void = () => {}, environment: NodeJS.ProcessEnv = process.env): Promise<{ report: ReviewReport | PanelReport; rendered: string }> {
   requireValues(flags, ["input", "root"]);
   const panelValue = flags.get("panel");
   if (typeof panelValue === "string") throw new Error(`--panel takes no value; use --input ${panelValue} to choose the report.`);
@@ -489,9 +492,11 @@ export async function readStoredReport(flags: Flags, root: string, notice: (dire
   const kind = typeof value === "object" && value !== null ? (value as { kind?: unknown }).kind : undefined;
   if (!panel) {
     if (kind === "reviewfn-panel") throw new ReviewFnError("REVIEWFN_REPORT_INVALID", `${path.relative(root, input)} is a panel report; use devroll review report --panel.`);
-    return { report: value as ReviewReport, rendered: renderMarkdownReport(value as ReviewReport) };
+    const report = displayStoredReport(value as ReviewReport, runSecrets([], environment));
+    return { report, rendered: renderMarkdownReport(report) };
   }
   const issues = panelStructureIssues("panelReport", value);
   if (issues.length) throw new ReviewFnError("REVIEWFN_REPORT_INVALID", `${path.relative(root, input)} is not a valid panel report: ${issues.slice(0, 5).map(issue => `${issue.path || "/"} ${issue.message}`).join("; ")}`, { issues });
-  return { report: value as PanelReport, rendered: renderPanelMarkdownReport(value as PanelReport) };
+  const report = displayStoredReport(value as PanelReport, runSecrets([], environment));
+  return { report, rendered: renderPanelMarkdownReport(report) };
 }

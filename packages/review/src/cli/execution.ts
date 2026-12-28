@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { ProcessCleanupError, runCapturedProcessGroup } from "@devroll/harness/kit";
-import { collectRunSecrets, hostLaunch, isolatedGitEnvironment, sha256, redactRetainedLog, type ArtifactStore, type ExecutionAdapter, type LiveGateReceipt, type PreflightResult, type ReviewPolicy, type TestReceipt } from "../core/index.js";
+import { collectRunSecrets, hostLaunch, isolatedGitEnvironment, sha256, redactRetainedLog, testReceiptId, type ArtifactStore, type ExecutionAdapter, type LiveGateReceipt, type PreflightResult, type ReviewPolicy, type TestReceipt } from "../core/index.js";
 
 // This image is resolved to a digest before executing any repository command.
 export const TEST_IMAGE = "node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5";
@@ -467,7 +467,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
           if (result.timedOut) limitations.push("Test batch deadline exhausted.");
           if (cleanup.container) limitations.push("Isolated test container cleanup could not be confirmed.");
           if (cleanup.archive) limitations.push("Isolated test archive descriptor could not be closed.");
-          receipts.push({ stdoutArtifact: stdoutArtifact?.id, stderrArtifact: stderrArtifact?.id, id: `test-${index}-${sha256(JSON.stringify(command)).slice(0, 12)}`, command, cwd: ".", commit: headCommit, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), runtimeMs: result.runtimeMs, exitCode, signal: result.signal, timedOut: result.timedOut, canceled, stdoutDigest: sha256(stdout), stderrDigest: sha256(stderr), limitations });
+          receipts.push({ stdoutArtifact: stdoutArtifact?.id, stderrArtifact: stderrArtifact?.id, id: testReceiptId(index, command), command, cwd: ".", commit: headCommit, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), runtimeMs: result.runtimeMs, exitCode, signal: result.signal, timedOut: result.timedOut, canceled, stdoutDigest: sha256(stdout), stderrDigest: sha256(stderr), limitations });
           if (setupFailed || result.timedOut || canceled || result.outputLimited || cleanup.container || cleanup.archive) break;
         }
         return receipts;

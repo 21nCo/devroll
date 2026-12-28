@@ -9,6 +9,7 @@ export * from "./policy.js";
 export * from "./prompt.js";
 export * from "./redaction.js";
 export * from "./render.js";
+export { displayStoredReport, displayTestCommand, testReceiptId } from "./test-command.js";
 export * from "./repository-context.js";
 export * from "./context/glob.js";
 export * from "./context/symbols.js";

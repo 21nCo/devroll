@@ -10,6 +10,7 @@ import { GitHubAdvisoryPublisher, GitHubApi } from "../../src/github/index.js";
 import { FakeExecutionAdapter, FakePanelHarness, abortableDelay, slotOutput, type SlotBehavior } from "../../src/testing/index.js";
 
 import { added, trusted } from "../core/fixtures/rev37-gates.mjs";
+import { passedReceipts, receiptEnvironment, receiptLog, refusedCommands, shownCommands, testCommands, testValues } from "../fixtures/test-receipts.js";
 import { initializePanelPolicy, PANEL_POLICY_TEMPLATE } from "../../src/cli/config.js";
 import { runReviewCli } from "../../src/cli/main.js";
 import { createReviewSnapshot, PANEL_EXIT_CODES, PANEL_HARNESS_PACKAGES, parseArguments, publication, renderStoredReport, resolvePanelHarnesses, runPanelCommand, savePanelRun, type PanelCommandDependencies, type PanelOutputLocations } from "../../src/cli/panel.js";
@@ -641,6 +642,61 @@ describe("reviewfn panel code references", () => {
 });
 
 describe("live panel gate", () => {
+  function implemented() {
+    const categories = [...new Set([...DEFAULT_POLICY.requiredCategories, ...config.review.categories])];
+    const requirements = categories.map((category, index) => ({
+      id: `R${index + 1}`, statement: "Return the fixture value", sources: [{ sourceId: "repo:README.md", anchor: "L1" }],
+      category, scope: "fixture", classification: "mandatory" as const, dependencies: [], extraction: { harness: "fixture", promptDigest: "test-prompt" },
+    }));
+    return slotOutput({
+      requirements,
+      assessments: requirements.map(({ id }) => ({ requirementId: id, status: "implemented", reasoning: "Fixture evidence", evidenceIds: ["E1"], gaps: [], confidence: 1 })),
+      evidence: [{ id: "E1", kind: "code", description: "Fixture implementation", code: { commit: head, path: "src/value.ts", startLine: 1 } }],
+    });
+  }
+
+  it("keeps credential values of test commands out of prompts and reports, and ties each receipt to its command", async () => {
+    await repository(panel([slot("one", 1), slot("two", 2)], { requirementsSlot: "one", quorum: { stage1: 1, stage2: 1 } }));
+    await writeFile(path.join(root, ".devroll/review", "config.json"), JSON.stringify({ ...config, execution: { ...config.execution, tests: testCommands } }));
+    const prompts: string[] = [];
+    const harness = codex({
+      one: input => { prompts.push(input.prompt); return implemented(); },
+      two: input => { prompts.push(input.prompt); return slotOutput(); },
+    });
+    const getArtifact = FileArtifactStore.prototype.get;
+    const get = vi.spyOn(FileArtifactStore.prototype, "get").mockImplementation(async function (this: FileArtifactStore, id) {
+      return id.startsWith("test-std") ? receiptLog : getArtifact.call(this, id);
+    });
+    try {
+      const env = { ...environment, ...receiptEnvironment };
+      const argv = ["--gate", "--base", base, "--head", head];
+      const result = await invoke(argv, harness, { environment: env, execution: () => new FakeExecutionAdapter(passedReceipts(testCommands, head)) });
+      expect(result).toMatchObject({ code: 0, stderr: "" });
+      const { report, markdown } = await stored();
+      for (const receipts of [report.gateReceipts, report.requirementsReport!.tests]) {
+        expect(receipts.map(receipt => receipt.command.join(" "))).toEqual(shownCommands);
+      }
+      const texts = [result.stdout, JSON.stringify(report), markdown, ...prompts];
+      const older = { ...report, gateReceipts: passedReceipts(testCommands, head), requirementsReport: { ...report.requirementsReport!, tests: passedReceipts(testCommands, head) } };
+      await writeFile(path.join(root, "older.json"), JSON.stringify(older));
+      texts.push(await renderStoredReport(parseArguments(["report", "--panel", "--input", "older.json"]).flags, root, env),
+        JSON.stringify(publication(older, parseArguments(["publish"]).flags, env)));
+      expect(texts).toHaveLength(7);
+      for (const text of texts) for (const value of testValues) expect(text).not.toContain(value);
+
+      const [configured] = passedReceipts(testCommands, head);
+      for (const command of refusedCommands) {
+        const changed = passedReceipts([command, ...testCommands.slice(1)], head);
+        // Even a receipt that has the ID of the configured command belongs to the command it holds.
+        for (const receipts of [changed, [{ ...changed[0], id: configured.id }, ...changed.slice(1)]]) {
+          const refused = await invoke([...argv, "--json"], harness, { environment: env, execution: () => new FakeExecutionAdapter(receipts) });
+          expect(refused.code).toBe(2);
+          expect(JSON.parse(refused.stdout)).toMatchObject({ gate: { passed: false, reason: "incomplete" } });
+        }
+      }
+    } finally { get.mockRestore(); }
+  });
+
   it.each([
     { moves: false, unconfirmed: false },
     { moves: true, unconfirmed: false },
@@ -649,19 +705,10 @@ describe("live panel gate", () => {
     await repository(panel([slot("one", 1), slot("extra", 1), slot("two", 2)], { requirementsSlot: "one", quorum: { stage1: 1, stage2: 1 } }));
     git(root, "commit", "--allow-empty", "-qm", "checkout");
     expect(git(root, "rev-parse", "HEAD")).not.toBe(head);
-    const categories = [...new Set([...DEFAULT_POLICY.requiredCategories, ...config.review.categories])];
-    const requirements = categories.map((category, index) => ({
-      id: `R${index + 1}`, statement: "Return the fixture value", sources: [{ sourceId: "repo:README.md", anchor: "L1" }],
-      category, scope: "fixture", classification: "mandatory" as const, dependencies: [], extraction: { harness: "fixture", promptDigest: "test-prompt" },
-    }));
     const harness = codex({
       one: () => {
         if (moves) git(root, "checkout", "--quiet", "--detach", head);
-        return slotOutput({
-          requirements,
-          assessments: requirements.map(({ id }) => ({ requirementId: id, status: "implemented", reasoning: "Fixture evidence", evidenceIds: ["E1"], gaps: [], confidence: 1 })),
-          evidence: [{ id: "E1", kind: "code", description: "Fixture implementation", code: { commit: head, path: "src/value.ts", startLine: 1 } }],
-        });
+        return implemented();
       },
       extra: () => {
         if (unconfirmed) throw new ProcessCleanupError("Fixture cleanup could not be confirmed.");

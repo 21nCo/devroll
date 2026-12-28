@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { initializeConfiguration, initializePanelPolicy } from "../../review/src/cli/config.js";
 import { LocalIsolatedExecutionAdapter } from "../../review/src/cli/execution.js";
 import { DEFAULT_CONFIG, RepositoryMarkdownContextAdapter } from "../../review/src/core/index.js";
+import { environmentValue, passedReceipts, testCommands, testValues } from "../../review/test/fixtures/test-receipts.js";
 import { run } from "../src/index.js";
 import { mountTools } from "../src/tools/review.js";
 
@@ -176,6 +177,12 @@ it("reports without trust and runs plain Review preflight without a record", asy
   };
   await writeFile(path.join(output, "report.json"), JSON.stringify(report));
   expect(await call("devroll_review_report", {})).toMatchObject({ isError: false, structuredContent: { report } });
+  // The tool shows the test commands of an older saved report in display form.
+  env.FIXTURE_TOKEN = environmentValue;
+  await writeFile(path.join(output, "report.json"), JSON.stringify({ ...report, tests: passedReceipts(testCommands, head) }));
+  const older = JSON.stringify(await call("devroll_review_report", {}));
+  expect(older).toContain("fixture-test");
+  for (const value of testValues) expect(older).not.toContain(value);
   const argv = ["review", "preflight", "--base", base, "--head", head, "--json"];
   expect(await run(argv, { cwd, env, stdout: new PassThrough(), stderr: new PassThrough() })).toBe(0);
   expect(harness.preflight).toHaveBeenCalledOnce();

@@ -8,6 +8,7 @@ import { buildReviewPrompt, REVIEW_PROMPT_VERSION } from "./prompt.js";
 import { collectRunSecrets, collectSecrets, redactHarnessEvents, redactHarnessOutput, redactText, verifyHarnessReferences, type KnownHarnessReferences, type SlotIdDigest } from "./redaction.js";
 import { combineContextManifests } from "./repository-context.js";
 import { renderMarkdownReport } from "./render.js";
+import { displayTestCommand, testReceiptId } from "./test-command.js";
 import type {
   ArtifactStore,
   ChangeDetail,
@@ -82,17 +83,19 @@ export function testCleanupConfirmed(execution: ExecutionAdapter, tests: readonl
     && !tests.some(receipt => receipt.limitations.includes("Isolated test container cleanup could not be confirmed."));
 }
 
-/** Verify every configured command against its live receipt and retained logs. */
+/**
+ * Verify every configured command against its live receipt and retained logs. A receipt holds its command in display
+ * form, and `secrets` are the values that form hides. `prepareReview` has compared the exact commands before.
+ */
 export async function verifyConfiguredTests(
-  commands: readonly string[][], receipts: readonly TestReceipt[], head: string, artifacts: Pick<ArtifactStore, "get">,
+  commands: readonly string[][], receipts: readonly TestReceipt[], head: string, artifacts: Pick<ArtifactStore, "get">, secrets: readonly string[] = [],
 ): Promise<boolean> {
   if (commands.length !== receipts.length) return false;
   const byId = new Map(receipts.map(receipt => [receipt.id, receipt]));
   if (byId.size !== receipts.length) return false;
   for (const [index, command] of commands.entries()) {
-    const argv = JSON.stringify(command);
-    const receipt = byId.get(`test-${index}-${sha256(argv).slice(0, 12)}`);
-    if (!receipt || JSON.stringify(receipt.command) !== argv || receipt.cwd !== "." || receipt.commit !== head
+    const receipt = byId.get(testReceiptId(index, command));
+    if (!receipt || JSON.stringify(receipt.command) !== JSON.stringify(displayTestCommand(command, secrets)) || receipt.cwd !== "." || receipt.commit !== head
       || receipt.exitCode !== 0 || receipt.timedOut !== false || receipt.canceled !== false || receipt.signal !== null
       || !Number.isFinite(Date.parse(receipt.startedAt)) || !Number.isFinite(Date.parse(receipt.finishedAt))
       || !Number.isFinite(receipt.runtimeMs) || receipt.runtimeMs < 0
@@ -124,6 +127,8 @@ export interface PreparedReview {
   context: ContextManifest;
   contextArtifact: { id: string; digest: string };
   tests: TestReceipt[];
+  /** Whether the receipts belong to exactly the configured commands, in their order. */
+  testCommandsMatch: boolean;
   executionErrors: string[];
   executionPolicy: ReviewPolicy;
 }
@@ -234,9 +239,17 @@ export async function prepareReview(
   const executionPolicy = { ...request.policy, retention, limits: { ...request.policy.limits, testTimeoutMs: Math.min(request.policy.limits.testTimeoutMs, request.config.execution.timeoutMs), maxOutputBytes: Math.min(request.policy.limits.maxOutputBytes, request.config.execution.maxOutputBytes) } };
   let tests: TestReceipt[] = [];
   const executionErrors: string[] = [];
-  try { tests = await dependencies.execution.run(request.root, change.headCommit, request.config.execution.tests, executionPolicy, request.signal, secrets); }
+  let testCommandsMatch = false;
+  try {
+    const commands = request.config.execution.tests;
+    const receipts = await dependencies.execution.run(request.root, change.headCommit, commands, executionPolicy, request.signal, secrets);
+    // Only the receipts of the adapter hold the exact commands. Prompts and reports get the display form.
+    testCommandsMatch = commands.length === receipts.length
+      && commands.every((command, index) => JSON.stringify(receipts[index].command) === JSON.stringify(command));
+    tests = receipts.map(receipt => ({ ...receipt, command: displayTestCommand(receipt.command, secrets) }));
+  }
   catch (error) { executionErrors.push(`Test execution failed: ${error instanceof Error ? error.message : String(error)}`); }
-  return { retention, change, changeDetail, context, contextArtifact, tests, executionErrors, executionPolicy };
+  return { retention, change, changeDetail, context, contextArtifact, tests, testCommandsMatch, executionErrors, executionPolicy };
 }
 
 /** Content identity of a single-harness review: the same inputs give the same run ID across attempts. */
@@ -454,7 +467,8 @@ export class ReviewCoordinator {
     const diagnostics = await this.preflight(request);
     const preflightErrors = diagnostics.filter((diagnostic) => diagnostic.level === "error");
     if (preflightErrors.length) throw new ReviewFnError("REVIEWFN_PREFLIGHT_FAILED", "Review preflight failed.", { diagnostics: preflightErrors });
-    const prepared = await prepareReview(this.dependencies, request, runSecrets([request.config.inference.credentialEnv], this.dependencies.environment));
+    const testSecrets = runSecrets([request.config.inference.credentialEnv], this.dependencies.environment);
+    const prepared = await prepareReview(this.dependencies, request, testSecrets);
     const { change, context, tests } = prepared;
     const harness = this.dependencies.harness;
     const prompt = buildReviewPrompt({ change, context, config: request.config, policy: request.policy, tests });
@@ -473,8 +487,8 @@ export class ReviewCoordinator {
     harnessCleanupUnconfirmed ||= unconfirmedHarnessCleanup(output);
     if (harnessCleanupUnconfirmed) this.dependencies.onCleanupWarning?.("Devroll could not confirm removal of a review container or termination of a review process.");
     const cleanupConfirmed = !harnessCleanupUnconfirmed && testCleanupConfirmed(this.dependencies.execution, tests);
-    const configuredTestsVerified = this.dependencies.gate === true
-      && await verifyConfiguredTests(request.config.execution.tests, tests, change.headCommit, this.dependencies.artifacts);
+    const configuredTestsVerified = this.dependencies.gate === true && prepared.testCommandsMatch
+      && await verifyConfiguredTests(request.config.execution.tests, tests, change.headCommit, this.dependencies.artifacts, testSecrets);
     const secrets = harnessSecrets([request.config.inference.credentialEnv], this.dependencies.environment);
     const canceledDuringInference = request.signal?.aborted;
     output = await normalizeReviewOutput(output, prepared, request, this.dependencies.sourceControl, { secrets, signal: request.signal });

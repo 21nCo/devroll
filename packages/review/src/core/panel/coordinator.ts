@@ -366,9 +366,10 @@ export class PanelCoordinator {
     const policy = request.panelPolicy;
     const environment = this.dependencies.environment ?? process.env;
     const credentialEnvs = [request.config.inference.credentialEnv, ...policy.slots.map(slot => slot.inference.credentialEnv)];
-    const prepared = await prepareReview(this.dependencies, request, runSecrets(credentialEnvs, environment));
-    const configuredTestsVerified = this.dependencies.gate === true
-      && await verifyConfiguredTests(request.config.execution.tests, prepared.tests, prepared.change.headCommit, this.dependencies.artifacts);
+    const testSecrets = runSecrets(credentialEnvs, environment);
+    const prepared = await prepareReview(this.dependencies, request, testSecrets);
+    const configuredTestsVerified = this.dependencies.gate === true && prepared.testCommandsMatch
+      && await verifyConfiguredTests(request.config.execution.tests, prepared.tests, prepared.change.headCommit, this.dependencies.artifacts, testSecrets);
     const executionCleanupUnconfirmed = !testCleanupConfirmed(this.dependencies.execution, prepared.tests);
     const policyDigest = panelPolicyDigest(policy);
     const identityChange = Object.fromEntries(Object.entries(prepared.change).filter(([key]) => key !== "capturedAt"));

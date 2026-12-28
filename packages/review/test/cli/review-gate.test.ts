@@ -8,8 +8,10 @@ import { initializeConfiguration } from "../../src/cli/config.js";
 import { LocalIsolatedExecutionAdapter } from "../../src/cli/execution.js";
 import { runReviewCli } from "../../src/cli/main.js";
 import { DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, ReviewFnError, sha256, type Assessment, type HarnessInput, type ReviewReport } from "../../src/core/index.js";
+import { GitHubAdvisoryPublisher } from "../../src/github/index.js";
 import { CodexHarnessAdapter } from "../../src/harness-codex/index.js";
 import { slotOutput } from "../../src/testing/index.js";
+import { passedReceipts, receiptEnvironment, receiptLog, refusedCommands, shownCommands, testCommands, testValues } from "../fixtures/test-receipts.js";
 
 let root: string, base: string, head: string;
 const environment = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot };
@@ -34,9 +36,9 @@ function completed(input: HarnessInput, status: Assessment["status"] = "implemen
   });
 }
 
-async function invoke(argv: string[], signal?: AbortSignal) {
+async function invoke(argv: string[], signal?: AbortSignal, env: NodeJS.ProcessEnv = environment) {
   const stdout: string[] = [], stderr: string[] = [];
-  const exit = await runReviewCli(argv, { cwd: root, env: environment, signal, stdout: text => stdout.push(text), stderr: text => stderr.push(text) });
+  const exit = await runReviewCli(argv, { cwd: root, env, signal, stdout: text => stdout.push(text), stderr: text => stderr.push(text) });
   return { exit, stdout: stdout.join(""), stderr: stderr.join("") };
 }
 
@@ -131,6 +133,69 @@ it("withholds a ready projection when the final configured test evidence is miss
   const output = JSON.parse(result.stdout);
   expect(output).toMatchObject({ coverage: "complete", verdict: "ready", gate: { passed: false, reason: "incomplete" } });
   expect(output).not.toHaveProperty("diffpanel");
+});
+
+it("keeps credential values of test commands out of prompts and reports, and ties each receipt to its command", async () => {
+  const configFile = path.join(root, ".devroll/review/config.json");
+  const config = JSON.parse(await readFile(configFile, "utf8"));
+  config.execution.tests = testCommands;
+  await writeFile(configFile, JSON.stringify(config));
+  const execute = vi.spyOn(LocalIsolatedExecutionAdapter.prototype, "run").mockImplementation(async (_root, commit, commands) => passedReceipts(commands, commit));
+  const get = FileArtifactStore.prototype.get;
+  vi.spyOn(FileArtifactStore.prototype, "get").mockImplementation(async function (this: FileArtifactStore, id) {
+    return id.startsWith("test-std") ? receiptLog : get.call(this, id);
+  });
+  const prompts: string[] = [];
+  vi.spyOn(CodexHarnessAdapter.prototype, "run").mockImplementation(async input => { prompts.push(input.prompt); return completed(input); });
+  const env = { ...environment, ...receiptEnvironment };
+  const argv = ["--gate", "--base", base, "--head", head];
+  const result = await invoke(argv, undefined, env);
+  expect(result).toMatchObject({ exit: 0, stderr: "" });
+  expect(execute.mock.calls[0][2]).toEqual(testCommands);
+  const output = path.join(root, ".devroll/review/output");
+  const saved = await readFile(path.join(output, "report.json"), "utf8");
+  expect((JSON.parse(saved) as ReviewReport).tests.map(receipt => receipt.command.join(" "))).toEqual(shownCommands);
+  const texts = [result.stdout, saved, await readFile(path.join(output, "report.md"), "utf8"), ...prompts];
+  expect(texts).toHaveLength(4);
+  for (const text of texts) for (const value of testValues) expect(text).not.toContain(value);
+
+  for (const command of refusedCommands) {
+    // Even a receipt that has the ID of the configured command belongs to the command it holds.
+    for (const relabel of [false, true]) {
+      execute.mockImplementation(async (_root, commit, commands) => passedReceipts([command, ...testCommands.slice(1)], commit)
+        .map((receipt, index) => relabel ? { ...receipt, id: passedReceipts(commands, commit)[index].id } : receipt));
+      const refused = await invoke([...argv, "--json"], undefined, env);
+      expect(refused.exit).toBe(2);
+      expect(JSON.parse(refused.stdout)).toMatchObject({ gate: { passed: false, reason: "incomplete" } });
+    }
+  }
+});
+
+it("shows and publishes an older saved report with its test commands in display form", async () => {
+  vi.spyOn(CodexHarnessAdapter.prototype, "run").mockImplementation(async input => completed(input));
+  expect((await invoke(["--base", base, "--head", head])).exit).toBe(0);
+  const file = path.join(root, ".devroll/review/output/report.json");
+  const report = JSON.parse(await readFile(file, "utf8")) as ReviewReport;
+  const older = JSON.stringify({ ...report, change: { ...report.change, pullRequest: 7 }, tests: passedReceipts(testCommands, head) });
+  await writeFile(file, older);
+  const env = { ...environment, ...receiptEnvironment };
+  const publish = vi.spyOn(GitHubAdvisoryPublisher.prototype, "publish").mockResolvedValue({ status: "published" });
+  const texts: string[] = [];
+  for (const argv of [["report"], ["report", "--json"], ["render", "--input", file], ["render", "--input", file, "--json"]]) {
+    const result = await invoke(argv, undefined, env);
+    expect(result.exit).toBe(0);
+    texts.push(result.stdout);
+  }
+  const published = await invoke(["publish", "--input", file, "--repository", "test-owner/test-repo", "--pull-request", "7", "--head", head,
+    "--profile", DEFAULT_CONFIG.profile], undefined, { ...env, GITHUB_TOKEN: "test-api-token" });
+  expect(published.exit).toBe(0);
+  expect(publish).toHaveBeenCalledOnce();
+  texts.push(JSON.stringify(publish.mock.calls[0][0]));
+  for (const text of texts) {
+    expect(text).toContain("fixture-test");
+    for (const value of testValues) expect(text).not.toContain(value);
+  }
+  expect(await readFile(file, "utf8")).toBe(older);
 });
 
 it("maps thrown and late cancellation to advisory 1 or gated 4 with no stdout", async () => {

@@ -5,7 +5,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
-import { createAttemptId, safeRead, FileArtifactStore, ReviewCoordinator, ReviewFnError, harnessSecrets, isCommitId, verifyConfiguredTests, renderMarkdownReport, type ReviewReport } from "../core/index.js";
+import { createAttemptId, safeRead, FileArtifactStore, ReviewCoordinator, ReviewFnError, harnessSecrets, runSecrets, displayStoredReport, isCommitId, verifyConfiguredTests, renderMarkdownReport, type ReviewReport } from "../core/index.js";
 import { resolveReviewDirectory } from "../core/review-directory.js";
 import { decideGate, gateExit, type LiveReview } from "../gate.js";
 import { githubRepositoryIdentity, GitHubAdvisoryPublisher, GitHubApi, GitSourceControlAdapter } from "../github/index.js";
@@ -92,7 +92,8 @@ async function runSingle(root: string, command: "review" | "preflight", flags: F
       finalize = async () => {
         let gate = gated ? decideGate(live) : undefined;
         if (gate && (gateExit(gate) === 0 || gateExit(gate) === 5)
-          && !await verifyConfiguredTests(config.execution.tests, result.report.tests, frozen.head, store)) {
+          && !await verifyConfiguredTests(config.execution.tests, result.report.tests, frozen.head, store,
+            runSecrets([config.inference.credentialEnv], environment))) {
           gate = { passed: false, reason: "incomplete" };
         }
         const current = !gate?.passed || await reviewStillCurrent(frozen, signal);
@@ -142,12 +143,12 @@ async function run(argv: readonly string[], options: ReviewCliOptions): Promise<
     return 0;
   }
   if (command === "render") {
-    const report = JSON.parse(await readFile(path.resolve(root, required(flags, "input")), "utf8")) as ReviewReport;
+    const report = displayStoredReport(JSON.parse(await readFile(path.resolve(root, required(flags, "input")), "utf8")) as ReviewReport, runSecrets([], environment));
     stdout(flags.has("json") ? json({ report }) : renderMarkdownReport(report));
     return 0;
   }
   if (command === "report") {
-    const { report, rendered } = await readStoredReport(flags, root, reviewDirectoryNotice(stderr));
+    const { report, rendered } = await readStoredReport(flags, root, reviewDirectoryNotice(stderr), environment);
     stdout(flags.has("json") ? json({ report }) : rendered);
     return 0;
   }
@@ -159,7 +160,7 @@ async function run(argv: readonly string[], options: ReviewCliOptions): Promise<
     if (!isCommitId(expectedHead)) throw new Error("Publication requires a full commit ID for --head.");
     if (repository.length !== 2 || repository.some(part => !part) || !environment.GITHUB_TOKEN) throw new Error("Publication requires repository, PR number and GITHUB_TOKEN.");
     const value: unknown = JSON.parse((await safeRead(input)).toString("utf8"));
-    const { report, rendered, profile } = publication(value, flags);
+    const { report, rendered, profile } = publication(value, flags, environment);
     if (report.change.headCommit !== expectedHead || report.change.pullRequest !== pullRequest) throw new Error("Artifact does not match trusted publication identity or is not completed.");
     if (githubRepositoryIdentity(report.change.repositoryId) !== repository.join("/").toLowerCase()) throw new Error("Artifact repository does not match the trusted publication target.");
     const publisher = new GitHubAdvisoryPublisher({ api: new GitHubApi({ owner: repository[0], repository: repository[1], token: environment.GITHUB_TOKEN }), pullRequest, publisherLogin: optional(flags, "publisher-login") });
