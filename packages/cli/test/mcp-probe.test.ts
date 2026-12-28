@@ -135,6 +135,9 @@ it("keeps configuration output off stdio, checks links before evaluation, and fi
     expect(await call("run_flow", { sessionId: "test-session", file: "flow.yaml" })).toMatchObject({
       isError: true, structuredContent: { error: { code: "E_CONFIG_INVALID", message: expect.stringContaining("workspace") } },
     });
+    expect(await call("page_open", { sessionId: "test-session", url: "view-source:file:///test" })).toMatchObject({
+      isError: true, structuredContent: { error: { code: "E_CONFIG_INVALID", message: "Agent tools open http, https, file, data and about addresses, not view-source:" } },
+    });
     expect(await call("report_export", { sessionId: "linked-session" })).toMatchObject({
       isError: true, structuredContent: { error: { code: "E_CONFIG_INVALID", message: expect.stringContaining("workspace") } },
     });

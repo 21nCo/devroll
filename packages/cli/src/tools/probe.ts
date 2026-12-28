@@ -15,6 +15,8 @@ import { workspacePath, WorkspacePathError } from "./workspace.js";
 const defaultArtifactRoot = ".artifacts";
 const defaultBaselineRoot = ".artifacts/baselines";
 
+const openedSchemes: ReadonlySet<string> = new Set(["http:", "https:", "file:", "data:", "about:"]);
+
 const metadata = {
   session_start: ["Start a configured browser session", false],
   session_stop: ["Stop a session and finalize evidence", false],
@@ -42,6 +44,8 @@ function invalidPath(error: unknown) {
 
 async function verifyFileUrl(cwd: string, value: string): Promise<string> {
   const url = URL.parse(value);
+  // A flow step's address without a scheme is checked once it is resolved.
+  if (url && !openedSchemes.has(url.protocol)) throw new WorkspacePathError(`Agent tools open http, https, file, data and about addresses, not ${url.protocol}`);
   if (url?.protocol !== "file:") return value;
   let filename: string;
   try { filename = fileURLToPath(url); }
@@ -97,6 +101,10 @@ export async function mountTools(context: ExecutorContext): Promise<MountedTools
     override async verifyNavigationUrl(url: string) {
       try { return await verifyFileUrl(cwd, url); }
       catch (error) { throw invalidPath(error); }
+    }
+
+    override localFileCheck() {
+      return (url: string) => verifyFileUrl(cwd, url);
     }
 
     protected override async verifyWorkspacePath({ filename, kind }: { filename: string; kind: "file" | "directory" }) {

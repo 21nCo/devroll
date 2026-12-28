@@ -46,6 +46,46 @@ it('uses a flushed flow window across rollover and bounds event references', asy
   }
 });
 
+it('ends a check whose address pattern takes too long', async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'devroll-flow-pattern-')));
+  try {
+    const slow = '^https://test.local/(a+)+$';
+    const url = `https://test.local/${'a'.repeat(60)}!`;
+    const sinks = { network: 'network.ndjson' };
+    const options = {
+      repoRoot: root, signal: new AbortController().signal, sinks, flowStart: {}, page: Object.assign(samplePage(url), { url: () => url }),
+      flushEvents: () => writeFile(path.join(root, sinks.network), [1, 2, 3].map(() => JSON.stringify({ ...network, url, status: 201 }) + '\n').join('')),
+    };
+    for (const step of [
+      { command: 'expect.url', matches: slow, timeoutMs: 60_000 },
+      { command: 'expect.network', urlMatches: slow },
+    ] as const) {
+      const started = performance.now();
+      const result = await evaluateFlowCheck(step, 0, options);
+      expect(performance.now() - started).toBeLessThan(5_000);
+      expect(result).toMatchObject({ passed: false, actual: null, diagnostic: 'pattern-timeout' });
+      expect(formatFailedFlowAssertion(result, result.diagnostic)).toBe(`Step 1 (${step.command}) failed: the address pattern took longer than 1000 ms. Simplify it.`);
+    }
+    await expect(evaluateFlowCheck({ command: 'expect.network', urlMatches: slow, method: 'GET', min: 0 }, 0, options)).resolves.toMatchObject({ actual: 0, passed: true });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('matches many addresses without counting the cost of each call', async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'devroll-flow-many-')));
+  try {
+    const sinks = { network: 'network.ndjson' };
+    const result = await evaluateFlowCheck({ command: 'expect.network', urlMatches: '/orders$', min: 20_000 }, 0, {
+      repoRoot: root, signal: new AbortController().signal, sinks, flowStart: {}, page: samplePage(),
+      flushEvents: () => writeFile(path.join(root, sinks.network), (JSON.stringify({ ...network, status: 201 }) + '\n').repeat(20_000)),
+    });
+    expect(result).toMatchObject({ actual: 20_000, passed: true });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
 const partialCapture = { ts, source: 'browser', type: 'network-capture-partial', reason: 'chromium-child-target' };
 it.each([
   { rows: [{ ...network, outcomeUnavailable: true }], min: 1, actual: 0, passed: false },

@@ -46,6 +46,8 @@ The compatibility server is `devroll probe mcp serve --stdio`. It serves the old
 
 Review the config, then run `devroll mcp trust devroll.probe.config.ts` from that folder. Record trust again after edits. Trust does not cover files the config imports, so read those too. Plain Probe commands, flow files, and tools that read saved evidence need no trust record.
 
+`devroll mcp` opens `http`, `https`, `file`, `data` and `about` addresses. A local page can load files only from the folder where the server started, including through links, frames, popups and scripts. Local pages need Chromium or WebKit, because Playwright cannot apply this limit in Firefox.
+
 ## MCP tools
 
 The MCP surface mirrors the core browser/session operations:

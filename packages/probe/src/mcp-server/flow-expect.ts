@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { createContext, Script } from 'node:vm';
 import type { Page } from 'playwright';
 import { readPageWithFormValues } from '../browser-runner/flow-page-read.js';
 import { readSemanticFlowCheck } from '../browser-runner/semantic-find.js';
@@ -27,6 +28,29 @@ export type FlowEventPositions = Partial<Record<CheckEventSink, EventPosition>>;
 const EVENT_RECORD_LIMIT = 1024 * 1024;
 const RETRY_INTERVAL_MS = 50;
 const SAMPLE_LIMIT_MS = 2000;
+const PATTERN_LIMIT_MS = 1000;
+const testPattern = new Script('new RegExp(pattern).test(url)');
+
+class PatternTimeout extends Error {}
+
+/** Tests addresses against a flow's pattern, which may take PATTERN_LIMIT_MS for the whole check. */
+function createPatternTest(pattern: string): (url: string) => boolean {
+  const context = createContext({ pattern, url: '' });
+  let remaining = PATTERN_LIMIT_MS;
+  return url => {
+    context.url = url;
+    const started = performance.now();
+    try {
+      if (remaining >= 1) return testPattern.runInContext(context, { timeout: Math.ceil(remaining) }) as boolean;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw error;
+    } finally {
+      // Entering the context costs a fraction of a millisecond, which many short addresses would add up.
+      remaining -= Math.max(0, performance.now() - started - 1);
+    }
+    throw new PatternTimeout();
+  };
+}
 
 function readFlowEvents(repoRoot: string, sink: string, start?: EventPosition) {
   return iterateEventSinkFamily(repoRoot, sink, {
@@ -62,7 +86,7 @@ function assertCompleteEvent(event: { nextPosition?: EventPosition; payload: Rec
   }
 }
 
-type CheckDiagnostic = 'partial-capture' | 'observation-failed';
+type CheckDiagnostic = 'partial-capture' | 'observation-failed' | 'pattern-timeout';
 type Observation = Pick<FlowAssertion, 'actual' | 'passed' | 'evidence'> & { diagnostic?: CheckDiagnostic };
 type BoundedObservation = Observation & Pick<FlowAssertion, 'expected'>;
 type EventCheck = Extract<FlowExpectStep, { command: 'expect.network' | 'expect.noConsoleErrors' }>;
@@ -85,7 +109,7 @@ export async function evaluateFlowCheck(step: FlowExpectStep, stepIndex: number,
   if (step.command === 'expect.network' || step.command === 'expect.noConsoleErrors') {
     await options.flushEvents();
     signal.throwIfAborted();
-    const events = await checkEvents(step, options);
+    const events = await checkEvents(step, options).catch(patternTimeout);
     if (step.command === 'expect.noConsoleErrors') observed = { ...events, expected: expectedValue(step) };
     else observed = boundObservation(step, events, await Promise.race([
       readFormValues(options.page), delay(SAMPLE_LIMIT_MS, undefined, { signal, ref: false }),
@@ -93,8 +117,9 @@ export async function evaluateFlowCheck(step: FlowExpectStep, stepIndex: number,
   } else {
     try {
       observed = await retryPageCheck(step, options.page, signal);
-    } catch {
+    } catch (error) {
       signal.throwIfAborted();
+      if (error instanceof PatternTimeout) observed = boundObservation(step, patternTimeout(error));
     }
   }
   signal.throwIfAborted();
@@ -103,6 +128,11 @@ export async function evaluateFlowCheck(step: FlowExpectStep, stepIndex: number,
     command: step.command,
     ...(observed ?? boundObservation(step, { actual: null, passed: false, evidence: {}, diagnostic: 'observation-failed' })),
   };
+}
+
+function patternTimeout(error: unknown): Observation {
+  if (!(error instanceof PatternTimeout)) throw error;
+  return { actual: null, passed: false, evidence: {}, diagnostic: 'pattern-timeout' };
 }
 
 function boundObservation(step: FlowExpectStep, observation: Observation, formValues?: string[]): BoundedObservation {
@@ -156,7 +186,7 @@ async function checkEvents(step: EventCheck, options: FlowCheckOptions): Promise
   const kinds: CheckEventSink[] = network ? ['network'] : ['console', 'page-errors'];
   const sinceStep = step.command === 'expect.noConsoleErrors' && step.since === 'step';
   const positions = sinceStep ? options.previousStepStart : options.flowStart;
-  const pattern = network?.urlMatches === undefined ? undefined : new RegExp(network.urlMatches);
+  const pattern = network?.urlMatches === undefined ? undefined : createPatternTest(network.urlMatches);
   const events: FlowAssertionEvent[] = [];
   let matches = 0;
   let partial = false;
@@ -191,9 +221,9 @@ async function checkEvents(step: EventCheck, options: FlowCheckOptions): Promise
           rememberEvent(events, record);
           continue;
         }
-        matched = (pattern ? pattern.test(request.url) : request.url.includes(network.urlContains!))
-          && (network.method === undefined || network.method === request.method)
-          && statusMatches(network.status, status);
+        matched = (network.method === undefined || network.method === request.method)
+          && statusMatches(network.status, status)
+          && (pattern ? pattern(request.url) : request.url.includes(network.urlContains!));
       } else if (kind === 'console' && event.type === 'console' && typeof event.level === 'string') {
         matched = event.level === 'error';
       } else if (kind === 'page-errors' && event.type === 'page-error') {
@@ -238,7 +268,7 @@ async function retryPageCheck(step: PageCheck, page: Page, signal: AbortSignal):
   const expired = new Promise<void>(resolve => { finish = resolve; });
   stop.addEventListener('abort', finish, { once: true });
   if (stop.aborted) finish();
-  const urlPattern = step.command === 'expect.url' && step.matches !== undefined ? new RegExp(step.matches) : undefined;
+  const urlPattern = step.command === 'expect.url' && step.matches !== undefined ? createPatternTest(step.matches) : undefined;
   try {
     while (!stop.aborted) {
       const result = await Promise.race([observePage(step, page, remember, urlPattern), expired]);
@@ -263,11 +293,11 @@ async function readFormValues(page: Page, selector = ':root'): Promise<string[] 
 }
 
 /** `remember` gets a result as soon as it is known, its text hidden, in case the step ends before the form values are read. */
-async function observePage(step: PageCheck, page: Page, remember: (observation: BoundedObservation) => void, urlPattern?: RegExp): Promise<BoundedObservation> {
+async function observePage(step: PageCheck, page: Page, remember: (observation: BoundedObservation) => void, urlPattern?: (url: string) => boolean): Promise<BoundedObservation> {
   const observed = (formValues: string[] | undefined, actual: Observation['actual'], passed: boolean) =>
     boundObservation(step, { actual, passed, evidence: {} }, formValues);
   if (step.command === 'expect.url') {
-    const matches = (url: string) => urlPattern ? urlPattern.test(url) : matchesText(url, step);
+    const matches = (url: string) => urlPattern ? urlPattern(url) : matchesText(url, step);
     const known = page.url();
     remember(observed(undefined, known, matches(known)));
     const { value: url, formValues } = await readPageWithFormValues(page, ':root', () => document.URL, undefined)
@@ -329,6 +359,7 @@ export function formatFailedFlowAssertion({ stepIndex, command, expected, actual
   if (diagnostic === 'observation-failed') {
     return `${prefix}: ${expected.selector !== undefined ? `could not evaluate selector ${target}` : 'could not observe the page'}.`;
   }
+  if (diagnostic === 'pattern-timeout') return `${prefix}: the address pattern took longer than ${PATTERN_LIMIT_MS} ms. Simplify it.`;
   const textComparison = expected.equals !== undefined ? `equal ${quote(expected.equals)}` : `contain ${quote(expected.contains ?? '')}`;
   let comparison: string;
   switch (command) {

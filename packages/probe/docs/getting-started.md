@@ -51,7 +51,7 @@ steps:
 | `expect.network` | Exactly one of `urlContains`, `urlMatches`. Optional `method`, `status`, and nonnegative integer `min` (default 1). | Enough requests match since the flow began. Status takes a number or `2xx` through `5xx`. |
 | `expect.noConsoleErrors` | Optional `since: flow` (default) or `since: step` | No console or page errors were captured in the flow or during the previous step. |
 
-The first five checks retry for up to `timeoutMs` (5,000 by default, 1–60,000 allowed). Event checks read captured events once after the prior step settles. Regex fields use JavaScript patterns without flags. Network checks see redacted URLs. An unknown outcome cannot match a status.
+The first five checks retry for up to `timeoutMs` (5,000 by default, 1–60,000 allowed). Event checks read captured events once after the prior step settles. Regex fields use JavaScript patterns without flags. A pattern that takes more than one second in a check fails that check. Network checks see redacted URLs. An unknown outcome cannot match a status.
 
 The whole file is checked before browser playback. Invalid checks exit 2 with `E_CONFIG_INVALID`. The first failed check stops playback, saves a failure checkpoint, and writes any report requested in the flow. It exits 1 with `E_ASSERTION_FAILED`. The terminal names the failing step and the retained evidence. JSON includes the checks in `error.details.assertions`. Step names in messages count from one, while `stepIndex` counts from zero. Checks apply to browser flows.
 

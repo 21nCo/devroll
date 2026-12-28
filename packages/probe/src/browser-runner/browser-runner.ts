@@ -9,6 +9,7 @@ import { createProbefnError, isProbefnError } from '../contracts/errors.js';
 import { ArtifactStore, assertArtifactIdentifier } from '../storage/index.js';
 
 import { attachBrowserEventCapture, type BrowserEventCapture } from './event-capture.js';
+import { limitLocalFiles, type LocalFileCheck } from './local-files.js';
 import { startTracing, stopTracing, TraceFinalizationError } from './trace.js';
 
 export interface LaunchBrowserSessionOptions {
@@ -18,6 +19,7 @@ export interface LaunchBrowserSessionOptions {
   deterministic: DeterministicSettings;
   storageStatePath?: string;
   initialUrl?: string;
+  localFileCheck?: LocalFileCheck | undefined;
   video?: { enabled: boolean };
   trace?: {
     enabled: boolean;
@@ -188,6 +190,7 @@ export class BrowserRunner {
 
       session.sinkPaths = sinkPaths;
       if (options.initialUrl) {
+        await limitLocalFiles(context, options.initialUrl, options.localFileCheck);
         await page.goto(options.initialUrl, {
           waitUntil: 'load',
         });

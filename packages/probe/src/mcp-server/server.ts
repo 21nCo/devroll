@@ -1,5 +1,6 @@
 import { streamPageVideo } from '../browser-runner/index.js';
 import { settleAction } from '../browser-runner/action-settlement.js';
+import { limitLocalFiles, type LocalFileCheck } from '../browser-runner/local-files.js';
 import { readEventSinkFamily, readEventSinkPage, type EventPageOptions, assertArtifactIdentifier, childArtifactIdentifier, MAX_ARTIFACT_IDENTIFIER_LENGTH } from '../storage/index.js';
 import { createServer, type Server as NetServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
@@ -406,7 +407,7 @@ export class ProbefnRuntime {
       const runner = new BrowserRunner({ repoRoot: this.repoRoot, artifactStore: scope.artifactStore, now: this.now });
       const id = childArtifactIdentifier(session.sessionId, 'resident', randomUUID());
       const started = runner.startSession({ sessionId: id, runId: session.runId, browser: session.browser,
-        deterministic: session.deterministic, initialUrl: session.resolvedUrl!, ...(storageStatePath ? { storageStatePath } : {}),
+        deterministic: session.deterministic, initialUrl: session.resolvedUrl!, localFileCheck: this.localFileCheck(), ...(storageStatePath ? { storageStatePath } : {}),
         trace: { enabled: true, relativeTracePath: this.traceDestination(scope, session.runId) } });
       owner.browser = { runner, id, started };
     }
@@ -587,6 +588,11 @@ export class ProbefnRuntime {
 
   public verifyNavigationUrl(url: string): Promise<string> {
     return Promise.resolve(url);
+  }
+
+  /** The files a page may load from this computer. Undefined sets no limit. */
+  public localFileCheck(): LocalFileCheck | undefined {
+    return undefined;
   }
 
   protected verifyWorkspacePath(entry: { filename: string; kind: 'file' | 'directory' }): Promise<string> {
@@ -787,6 +793,7 @@ export class ProbefnRuntime {
       deterministic: session.deterministic,
       ...(existingStorageStatePath ? { storageStatePath: existingStorageStatePath } : {}),
       initialUrl: session.resolvedUrl,
+      localFileCheck: this.localFileCheck(),
       ...(options.video ? { video: { enabled: true } } : {}),
       trace: {
         enabled: true,
@@ -1400,6 +1407,7 @@ export async function openPage(
     : new URL(input.url).toString());
 
   const playback = await runtime.withPlaybackSession(session, async ({ page, flushEvents }) => {
+    await limitLocalFiles(page.context(), targetUrl, runtime.localFileCheck());
     const navigate = async () => { await page.goto(targetUrl, { waitUntil: 'load' }); };
     if (settle) {
       await settleAction(page, {
