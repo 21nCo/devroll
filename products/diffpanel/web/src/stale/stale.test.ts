@@ -621,7 +621,7 @@ describe("repository folder changes during a review", () => {
     const failedChecks = new Set<number>();
     const folderWrites: string[] = [];
     const submitted: string[][] = [];
-    const behavior: { saveReply?: "lost" | { status: number; message: string }; saveReplyGate?: Promise<void>; submit?: Promise<void>; unreadable?: boolean; listGate?: Promise<void>; listName?: string } = {};
+    const behavior: { saveReply?: "lost" | { status: number; message: string }; saveReplyGate?: Promise<void>; submit?: Promise<void>; warning?: string; unreadable?: boolean; listGate?: Promise<void>; listName?: string } = {};
     const staleFor = (entry: RepositoryFolder) => {
       const stale = entry.folder && (options.staleAnyCheckout || entry.source === "set") ? ["code"] : [];
       return lateStale && entry.folder ? [...stale, "late"] : stale;
@@ -644,7 +644,10 @@ describe("repository folder changes during a review", () => {
       if (input === "/api/repositories") {
         if (behavior.unreadable) throw new TypeError("Failed to fetch");
         await behavior.listGate;
-        return Response.json({ repositories: [{ ...folder, repository: behavior.listName ?? folder.repository }] });
+        return Response.json({ repositories: [
+          { ...folder, repository: behavior.listName ?? folder.repository },
+          { repository: "example/another", folder: "/test/another", source: "found" },
+        ] });
       }
       if (input === "/api/repositories/folder") {
         const next = JSON.parse(String(init?.body)).folder as string;
@@ -654,7 +657,9 @@ describe("repository folder changes during a review", () => {
         folder = { ...folder, folder: normalizeForTest(next), source: "set" };
         await behavior.saveReplyGate;
         if (reply === "lost") throw new TypeError("Failed to fetch");
-        return Response.json({ repositories: [folder] });
+        return Response.json(behavior.warning === undefined ? { repositories: [folder] } : {
+          repositories: [{ repository: "example/another", folder: null, source: null }, folder], warning: behavior.warning,
+        });
       }
       if (input === "/api/reviews") return Response.json([]);
       if (input === base) return Response.json({ request, decisions, progress: [], replies: [], cursor: 0 });
@@ -784,6 +789,18 @@ describe("repository folder changes during a review", () => {
     expect(screen.queryByRole("button", { name: "Retry basis check" })).toBeNull();
     await decide();
     expect(daemon.decisions().decisions).toMatchObject([{ itemId: "code", basis: "stale" }]);
+  });
+
+  it("keeps the repositories found before and shows the warning of a saved folder", async () => {
+    const daemon = folderDaemon({ folder: oldFolder });
+    await waitFor(() => expect(gated()).toBe(false));
+    daemon.behavior.warning = "Git was not found.";
+    const settings = await openFolderEditor("Change");
+    await saveFolder(settings, newFolder);
+    await settings.findByText(newFolder);
+    expect(settings.getByText("/test/another")).toBeTruthy();
+    expect(settings.getByRole("alert").textContent).toContain("Git was not found.");
+    expect(settings.queryByRole("textbox", { name: /^Folder for/ })).toBeNull();
   });
 
   it("completes a fresh check before decisions when the save reply is lost after the daemon committed", async () => {
