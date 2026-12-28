@@ -1,6 +1,7 @@
 import { configEnvironment, trustConfig } from './trusted-fixture.js';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { connect } from 'node:net';
+import { Writable } from 'node:stream';
 import type { EventEmitter } from 'node:events';
 import path from 'node:path';
 import os from 'node:os';
@@ -174,6 +175,33 @@ it('keeps serving TCP clients when one connection fails to clean up', async () =
   await new Promise(resolve => setTimeout(resolve, 50));
   expect(unhandled).toEqual([]);
   await openAndClose();
+});
+
+it('accepts only the headers of an MCP frame over tcp', async () => {
+  const { root } = await spawnFixture();
+  const call = vi.spyOn(ProbefnRuntime.prototype, 'callTool');
+  let ready = '';
+  const controller = new AbortController();
+  const stderr = new Writable({ write(chunk, _encoding, done) { ready += String(chunk); done(); } });
+  const serving = serveMcpServer({ repoRoot: root, transport: 'tcp', tcpPort: 0, signal: controller.signal, io: { stdout: process.stdout, stderr } });
+  cleanups.push(async () => { controller.abort(); await serving; });
+  await vi.waitFor(() => expect(ready).toMatch(/127\.0\.0\.1:\d+/));
+  const port = Number(/127\.0\.0\.1:(\d+)/.exec(ready)![1]);
+
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'probefn_session_stop', arguments: { sessionId: 'none' } } });
+  const length = `Content-Length: ${Buffer.byteLength(body)}`;
+  /** What the server answers before the connection ends, or its first answer. */
+  const answer = (...headers: string[]) => new Promise<string>((resolve, reject) => {
+    const socket = connect(port, '127.0.0.1', () => { socket.write(`${headers.join('\r\n')}\r\n\r\n${body}`); });
+    socket.setEncoding('utf8').on('data', text => { resolve(String(text)); socket.destroy(); }).on('close', () => resolve('')).on('error', reject);
+  });
+  expect(await answer('POST / HTTP/1.1', 'Host: 127.0.0.1', 'Content-Type: text/plain', length)).toBe('');
+  expect(await answer('POST /Content-Length:1 HTTP/1.1', length)).toBe('');
+  expect(await answer(length, 'Origin: https://site.example')).toBe('');
+  expect(call).not.toHaveBeenCalled();
+  expect(await answer(length)).toContain('"id":1');
+  expect(await answer(length, 'Content-Type: application/json')).toContain('"id":1');
+  expect(call).toHaveBeenCalled();
 });
 
 it('does not signal a failed start again when its transport closes, and frees the session id', async () => {
