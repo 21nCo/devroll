@@ -98,7 +98,7 @@ describe("wait_for_feedback at its deadline", { timeout: 30_000 }, () => {
     const started = Date.now();
     const first = await ok(client, "wait_for_feedback", { timeoutSeconds: 1 });
     expect(Date.now() - started).toBeLessThan(2_000);
-    expect(first).toEqual({ outcome: "timeout", items: [], events: [] });
+    expect(first).toEqual({ outcome: "timeout", items: [], events: [], unacknowledged: 2 });
     // The documented recovery: an unfiltered listing shows every item, and its cursor counts them as seen.
     const listed = await ok(client, "list_feedback", {});
     expect((listed.items as Feedback[]).map((item) => item.id)).toEqual(["feedback-a", "feedback-b"]);

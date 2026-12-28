@@ -12,8 +12,8 @@ export const DEFAULT_HEARTBEAT_MS = 15_000;
 
 /**
  * What every MCP client receives at initialize, with or without the Iterbar skill. It prescribes the same loop as the
- * skill: work comes only from an unfiltered `list_feedback` with the latest cursor or from `wait_for_feedback`, since a
- * filtered listing hands the cursor back unchanged and the next wait would return its items again. Delivery is at
+ * skill: the cursor supplies new events, and unacknowledged feedback checks for earlier work. A filtered listing
+ * hands the cursor back unchanged and the next wait would return its items again. Delivery is at
  * least once (a cursor compacted after a large burst, or cut short by a wait's timeout, can hand an event over again),
  * so it also gives the rule for recognising an event the agent already handled, and the session rule for what still
  * needs the agent when a session starts or ends. It also says when to announce a preview update instead of replying.
@@ -21,13 +21,15 @@ export const DEFAULT_HEARTBEAT_MS = 15_000;
 export const ITERBAR_MCP_INSTRUCTIONS = `Iterbar collects UI feedback that users leave on a running dev page (comments on elements and choices between
 variants) and shows your replies and statuses in its dev bar. Every tool talks to the project's Iterbar daemon; when it
 is not running, tools fail with error code daemon_unavailable and you should ask the user to run \`iterbar dev\`.
-Loop: start with list_feedback without filters and keep its cursor, then pick out what still needs you as the session
-rule below says. After that, take new work only from list_feedback without filters and with your latest cursor (its
-events are what arrived since that cursor, and its cursor moves past them) or from wait_for_feedback with your latest
-cursor. For each item: get_feedback, set_status "working", change the code, read the thread again, reply with what
-you did, set_status "done" (or reply with a question and set_status "needs-info"). Always continue with the newest cursor, including one that a failed wait_for_feedback returns next to
-its error. Items the user sent together from the bar's draft tray share a batchId: when new or unfinished items carry one, read
-the batch with get_batch and work through its unfinished items as one change, replying on and closing each of them.
+Loop: start with list_feedback without filters, keep its cursor, and read list_unacknowledged_feedback for pending work.
+After that, for events arriving since your cursor, take new work only from list_feedback without filters and with
+your latest cursor or from wait_for_feedback with your latest cursor. Use the pending keys to decide which events
+still need handling, including earlier work your cursor already passed. Follow the session rule below for pending
+events and interrupted work. Always continue with the newest cursor, including one that a failed wait_for_feedback
+returns next to its error. An unfiltered list_feedback or any wait_for_feedback counts pending event keys in unacknowledged. Check
+list_unacknowledged_feedback when it is positive or null, including on a timeout. Items the user sent together from the bar's
+draft tray share a batchId: when pending original feedback carries one, read the batch with get_batch and work through
+its actionable pending comments and interrupted work you are resuming as one change.
 A later user reply on one item of a batch concerns that thread only. A filtered list_feedback (status, kind, since or batchId) hands your cursor back unchanged, so use it only to look
 things up, never to pick up work.
 ${ANNOUNCE_RULE}

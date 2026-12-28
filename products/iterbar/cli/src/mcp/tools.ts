@@ -11,6 +11,7 @@ import {
   MAX_ANNOUNCEMENT_ETA_SECONDS,
   MAX_ANNOUNCEMENT_NOTE_LENGTH,
   pageUrlSchema,
+  pendingEventKeys,
   timestampSchema,
   type Announcement,
   type AttachmentRef,
@@ -23,7 +24,7 @@ import { cursorProvenBy, decodeCursor, encodeCursor, observe, type FeedbackEvent
 import { DAEMON_REQUEST_TIMEOUT_MS, type DaemonClient } from "./daemon-client.js";
 import { DeliveryMarks } from "./delivery.js";
 import { IterbarToolError } from "./errors.js";
-import { DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS, MIN_WAIT_REQUEST_MS, waitForFeedback } from "./wait.js";
+import { countUnacknowledged, DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS, MIN_WAIT_REQUEST_MS, waitForFeedback } from "./wait.js";
 import { reconcileSlot } from "./winner-picks.js";
 
 /**
@@ -59,10 +60,14 @@ function failure(error: IterbarToolError): CallToolResult {
 }
 
 /** Runs a tool body, turning every failure into a typed tool error; unexpected ones are also reported. */
-export async function run(context: ToolContext, body: () => Promise<CallToolResult>): Promise<CallToolResult> {
+export async function run(
+  context: ToolContext, body: () => Promise<CallToolResult>, signal?: AbortSignal,
+): Promise<CallToolResult> {
   try {
+    signal?.throwIfAborted();
     return await body();
   } catch (error) {
+    if (signal?.aborted) return failure(new IterbarToolError("internal", "The tool call was cancelled"));
     if (error instanceof IterbarToolError) return failure(error);
     context.onError(error);
     return failure(new IterbarToolError("internal", `Unexpected error: ${error instanceof Error ? error.message : String(error)}`));
@@ -98,7 +103,10 @@ export const HANDLED_EVENT_RULE =
   "Events are delivered at least once: after a very large burst, or when a wait's timeout cuts its cursor upkeep " +
   "short, an event you already got can come back. A created event is identified by its feedbackId and a user_reply " +
   "event by its replyId: remember the ones you have handled (a user reply you read and answered counts) and skip an " +
-  "event you already handled. Any other event is new, including a user reply that arrived while you were working, " +
+  "event you already handled or that the stored backlog shows is acknowledged. The exception is a thread the user " +
+  "reopened: an open thread whose original-feedback key is pending again needs handling, also when you handled its " +
+  "created event before. Look for pending events, " +
+  "including a user reply that arrived while you were working, " +
   "even when your own reply now comes after it.";
 
 /**
@@ -106,19 +114,33 @@ export const HANDLED_EVENT_RULE =
  * user reply leaves a thread's status as it was, and who wrote a thread's last reply does not show whether an earlier
  * user reply was read: a user can reply on a resolved thread, or between the agent's get_feedback and its reply, and
  * the session can end before a cursor call returns that reply. So a session starts by checking the replies of every
- * listed item, whatever its status, re-reads a thread right before finishing it, and makes one more unfiltered cursor
- * call before it stops. Shared by the server instructions and tool descriptions.
+ * listed item, using stored acknowledgement to decide which events still need handling. It re-reads a thread right
+ * before finishing it and checks for pending work before stopping. Shared by the server and tool descriptions.
  */
 export const SESSION_RULE =
   "A listing without a cursor counts everything sent before it as seen, so at the start of a session check every " +
-  "item it returns, whatever its status, resolved and done ones included, using the replies each item carries: " +
-  "handle open and working items, and answer any user reply that no later agent reply answers, judged by what the " +
-  "replies say, not by who wrote last. Such a reply on a resolved or done thread reopens it: set_status working and " +
+  "item it returns, whatever its status, resolved and done ones included, using the replies each item carries. " +
+  "Call list_unacknowledged_feedback at startup and after a poll reports pending keys or an unknown count (null). Use its pendingKeys to " +
+  "decide what still needs handling, even if an event was returned by a cursor poll or the thread is still open. " +
+  "Use list_feedback to resume unfinished working items left by an interrupted session after checking that no agent " +
+  "is still working on them. Claiming acknowledges the original feedback, so these items may be absent from the pending list. " +
+  "On an archived, done or resolved thread, a pending original-feedback key needs no code or status change. " +
+  "Clear it with acknowledge_feedback after handling any pending user replies you read. Handle other pending new feedback. " +
+  "An open thread whose original-feedback key is pending again was reopened by the user and needs handling, also " +
+  "when you handled that event before. " +
+  "An acknowledgement never settles a winner pick: get_slot_picks decides what the pick still needs, also when the " +
+  "pending list omits it. " +
+  "Among pending replies, answer any user reply that no later agent reply answers, judged by what the replies say, " +
+  "not by who wrote last. " +
+  "Such a reply on a resolved or done thread reopens it: set_status working and " +
   "handle it like new feedback, except on a winner pick (a choose_variant item, or a comment get_slot_picks lists " +
   "as a pick), which a reply never reopens: answer it through get_slot_picks and the skill's collapse steps. For that check, call get_feedback only when you need an item's detail, with " +
-  "includeAttachments: false unless you need its screenshot or evidence. Right before you reply and set a thread " +
+  "includeAttachments: false unless you need its screenshot or evidence. For actionable feedback, read it first, " +
+  "set_status working with expectedStatus, then make the change. Right before you reply and set a thread " +
   "done or needs-info, read it again with get_feedback so your reply covers every user reply in it. Before you stop, " +
-  "call list_feedback without filters and with your latest cursor once more, and handle what it returns.";
+  "call list_feedback without filters and with your latest cursor once more. " +
+  "Before you stop, list_unacknowledged_feedback must return an empty items list. Read and handle its pending events " +
+  "even if your cursor is past them. Use acknowledge_feedback for a thread you have read and handled that needs no reply or status change.";
 
 /**
  * When an agent announces a preview update, and that it does so instead of replying in a thread. Shared by the server
@@ -135,7 +157,7 @@ export const ANNOUNCE_RULE =
 
 const cursorInput = z.string().max(1_000_000).optional();
 
-const feedbackId = idSchema.describe("The feedback item's id, as returned by list_feedback or wait_for_feedback.");
+const feedbackId = idSchema.describe("The feedback item's id, as returned by list_feedback, wait_for_feedback or list_unacknowledged_feedback.");
 
 /** The items of `items` in batch `batchId`. */
 function inBatch(items: readonly Feedback[], batchId: string): Feedback[] {
@@ -164,6 +186,14 @@ async function readAttachments(
   return { attachments, blocks };
 }
 
+/** The project-wide pending count of a result, or `null` with what to do instead when it could not be read. */
+function pendingCount(unacknowledged: number | null) {
+  return unacknowledged === null ? {
+    unacknowledged,
+    unacknowledgedUnavailable: "The full feedback listing could not be read. Call list_unacknowledged_feedback to check pending work.",
+  } : { unacknowledged };
+}
+
 /** Whether `a` and `b` are the same announcement; the daemon gives announcements no id. */
 function sameAnnouncement(a: Announcement, b: Announcement): boolean {
   return a.note === b.note && a.announcedAt === b.announcedAt && a.expiresAt === b.expiresAt;
@@ -172,7 +202,7 @@ function sameAnnouncement(a: Announcement, b: Announcement): boolean {
 /** A read that stores who received the feedback: it writes, removes nothing, and repeating it changes nothing more. */
 const RECORDS_DELIVERY = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 
-/** Registers the nine Iterbar feedback tools on `context.server`; each one is a client of the project's daemon. */
+/** Registers the Iterbar feedback tools on `context.server`; each one is a client of the project's daemon. */
 export function registerTools(context: ToolContext): void {
   const { server, client } = context;
   /** Delivery is recorded under the name this connection's replies carry. */
@@ -185,9 +215,10 @@ export function registerTools(context: ToolContext): void {
       "with its thread of replies, status and attachment references. Filters are optional. Also returns a cursor for " +
       "wait_for_feedback. Pass your latest cursor in: without filters, the result says what is new since that cursor " +
       "and the cursor moves past it; with filters, your cursor comes back unchanged, so nothing the filters hid is " +
-      "skipped, but the items it shows come back too: take work only from an unfiltered listing (or a wait) and use " +
-      "filters to look things up. An unfiltered listing also returns controlRuns: the latest dev control runs agents made " +
-      "with run_control (oldest first, large values truncated), history to read, never work to handle. " + SESSION_RULE + " " + HANDLED_EVENT_RULE,
+      "skipped, but the items it shows come back too. Use filters to look things up and the unacknowledged list to " +
+      "find pending work. An unfiltered listing also returns controlRuns: the latest dev control runs agents made " +
+      "with run_control (oldest first, large values truncated), history to read, never work to handle, and " +
+      "unacknowledged, the number of pending event keys across all threads, or null if the count could not be read. " + SESSION_RULE + " " + HANDLED_EVENT_RULE,
     inputSchema: {
       status: feedbackStatusSchema.optional().describe("Only items with this status (a lookup; it leaves your cursor unchanged)."),
       kind: feedbackKindSchema.optional().describe("\"comment\" or \"choose_variant\"."),
@@ -203,22 +234,36 @@ export function registerTools(context: ToolContext): void {
     const filtered = input.status !== undefined || input.kind !== undefined || input.since !== undefined
       || input.batchId !== undefined;
     // Lists every item updated at or after `since`; observe() uses it to keep a cursor small enough to issue.
-    const relist = (since: string | undefined) => client.listFeedback(since === undefined ? {} : { since });
+    let relisted = false;
+    const relist = async (since: string | undefined) => {
+      const more = await client.listFeedback(since === undefined ? {} : { since });
+      relisted = true;
+      return more;
+    };
+    // Items merged from several listings can hold a thread deleted in between, so they are counted from a new listing.
+    // The feedback and its cursor are complete by then, so a failed count never costs the agent the result.
+    const countPending = async (items: readonly Feedback[]) => pendingCount(
+      relisted ? await client.listFeedback().then(countUnacknowledged).catch(() => null) : countUnacknowledged(items));
     if (!filtered) {
       // The control runs agents made on the dev page are listed next to the feedback; they are not events.
       const { items, controlRuns } = await client.listFeedbackAndRuns();
       if (cursor) {
         // Every listed event is shown to the agent, so the cursor may move past all of them.
         const observed = await observe(cursor, items, relist);
+        const count = await countPending(observed.items);
         const delivery = await marks.record(observed.items, signal);
         return success({
-          items: observed.items, events: describeEvents(observed.events), controlRuns, cursor: encodeCursor(observed.cursor), ...delivery,
+          items: observed.items, events: describeEvents(observed.events), controlRuns, cursor: encodeCursor(observed.cursor),
+          ...count, ...delivery,
         });
       }
       // A second listing proves when the first was committed, so the cursor keeps only the newest events by key.
       const observed = await observe(cursorProvenBy(items), await client.listFeedback(), relist);
+      const count = await countPending(observed.items);
       const delivery = await marks.record(observed.items, signal);
-      return success({ items: observed.items, controlRuns, cursor: encodeCursor(observed.cursor), ...delivery });
+      return success({
+        items: observed.items, controlRuns, cursor: encodeCursor(observed.cursor), ...count, ...delivery,
+      });
     }
     // The agent sees only the filtered items, so the cursor must not count anything else as seen: an agent's cursor
     // comes back unchanged. Without one, the cursor starts now; it is taken before the filtered listing, so an item
@@ -236,6 +281,41 @@ export function registerTools(context: ToolContext): void {
     if (!signal.aborted) marks.show(items);
     return success({ items, cursor: encodeCursor(next) });
   }));
+
+  server.registerTool("list_unacknowledged_feedback", {
+    title: "List unacknowledged Iterbar feedback",
+    description:
+      "List every thread with at least one unacknowledged event, oldest first, including delivered feedback and " +
+      "user replies on done threads. Each item carries pendingKeys. This lookup leaves delivery and your cursor " +
+      "unchanged. Before you stop, this tool must return an empty items list. An older daemon returns daemon_outdated.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, ({ signal }) => {
+    const ended = AbortSignal.any([signal, context.closing]);
+    return run(context, async () => {
+      const listed = await client.listFeedback({}, ended, "reopenPending");
+      const items = listed.map((item) => ({ ...item, pendingKeys: pendingEventKeys(item) }))
+        .filter((item) => item.pendingKeys.length > 0);
+      ended.throwIfAborted();
+      marks.show(items);
+      return success({ items });
+    }, ended);
+  });
+
+  server.registerTool("acknowledge_feedback", {
+    title: "Acknowledge Iterbar feedback",
+    description:
+      "Acknowledge a thread you have handled without posting a reply or changing its status. Acknowledges the " +
+      "original feedback and the user replies this connection already showed you, for all agents. Read the thread " +
+      "first. Unseen replies remain pending. Returns the acknowledged events and their delivery marks. Fails with " +
+      "status_changed when the original feedback is still pending and the thread's status is no longer the one you saw: " +
+      "it then stays pending. Original feedback that is already acknowledged is confirmed again, whatever the status. " +
+      "An older daemon returns daemon_outdated and changes nothing.",
+    inputSchema: { feedbackId },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, (input, { signal }) => {
+    const ended = AbortSignal.any([signal, context.closing]);
+    return run(context, async () => success({ events: await marks.acknowledgeFeedback(input.feedbackId, ended) }), ended);
+  });
 
   server.registerTool("get_feedback", {
     title: "Read Iterbar feedback",
@@ -267,11 +347,13 @@ export function registerTools(context: ToolContext): void {
       "how many it holds once all are sent, and complete says whether all have arrived. When complete is false and " +
       "lastArrivedAt is under a minute ago, wait_for_feedback with timeoutSeconds no longer than what is left of that " +
       "minute and call get_batch again; otherwise the rest was " +
-      "not sent (the user may have dropped a failed comment), so work on the items present. Work through the batch as one change: read all of it " +
-      "first, then set each unfinished item working, make the edits, reply on each of those items and set each one " +
-      "done. Leave items already done alone: a comment retried later arrives on its own. An entry with supersededBy " +
-      "is an earlier copy of a comment the user sent again (perhaps edited): act on the copy it names, and on this one " +
-      "reply that it was sent again and set it resolved. Judge the newest copy against the code as it is now: if the " +
+      "not sent (the user may have dropped a failed comment). Read the whole batch for context. Use " +
+      "list_unacknowledged_feedback to select only items whose original feedback is pending and actionable, and add " +
+      "the unfinished working items you are resuming from this result: claiming acknowledged them, so that list may omit them. Leave acknowledged open items alone and handle later user replies " +
+      "separately. Work through the selected items as one change: set them working, make the edits, reply and set " +
+      "each one done. A comment retried later arrives on its own. A selected entry with supersededBy " +
+      "is an earlier copy of a comment the user sent again (perhaps edited): reply that it was sent again and set it " +
+      "resolved. Act on the named copy only if it also needs action. Judge the newest copy against the code as it is now: if the " +
       "code already does what it asks, reply that it is done and set it done; otherwise make the change.",
     inputSchema: {
       batchId: idSchema.describe("The batch's id: the batchId of any item in it."),
@@ -450,49 +532,61 @@ export function registerTools(context: ToolContext): void {
       "something new, what is new in each, and a cursor. Pass the cursor from the previous list_feedback or " +
       "wait_for_feedback call so nothing in between is missed, and continue with the cursor it returns; without one, " +
       "only what arrives after the call counts. " +
-      "Your own replies and status changes never end the wait. " + SESSION_RULE + " " + HANDLED_EVENT_RULE,
+      "Your own replies and status changes never end the wait. Every result includes unacknowledged, the number " +
+      "of pending event keys across all threads, or null if the count could not be read. " + SESSION_RULE + " " + HANDLED_EVENT_RULE,
     inputSchema: {
       cursor: cursorInput.describe("The cursor from the previous list_feedback or wait_for_feedback result."),
       timeoutSeconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).default(DEFAULT_WAIT_SECONDS)
         .describe(`How long to wait, in seconds (default ${DEFAULT_WAIT_SECONDS}, at most ${MAX_WAIT_SECONDS}).`),
     },
     annotations: RECORDS_DELIVERY,
-  }, (input, extra) => run(context, async () => {
-    const cursor = input.cursor === undefined ? undefined : decodeCursor(input.cursor);
-    const progressToken = extra._meta?.progressToken;
-    const deadline = Date.now() + input.timeoutSeconds * 1000;
+  }, (input, extra) => {
     const ended = AbortSignal.any([extra.signal, context.closing]);
-    const result = await waitForFeedback(client, {
-      ...(cursor ? { cursor } : {}),
-      timeoutMs: input.timeoutSeconds * 1000,
-      signal: ended,
-      heartbeatMs: context.heartbeatMs,
-      // Progress keeps clients that reset their request timeout on progress waiting for the whole timeout.
-      ...(progressToken === undefined ? {} : {
-        onHeartbeat: (elapsedMs: number) => {
-          void extra.sendNotification({
-            method: "notifications/progress",
-            params: {
-              progressToken,
-              // Seconds waited; strictly increasing, as progress must be.
-              progress: elapsedMs / 1000,
-              total: input.timeoutSeconds,
-              message: "Waiting for feedback",
-            },
-          }).catch(() => undefined);
-        },
-      }),
-    });
-    // Bounded like the wait's own requests, so slow marks cannot hold back what the wait found.
-    const markTime = AbortSignal.timeout(Math.min(Math.max(deadline - Date.now(), MIN_WAIT_REQUEST_MS), DAEMON_REQUEST_TIMEOUT_MS));
-    const delivery = await marks.record(result.items, ended, markTime);
-    return success({
-      outcome: result.outcome,
-      items: result.items,
-      events: describeEvents(result.events),
-      // Missing only when a wait without a cursor timed out before its baseline listings: nothing was handed over.
-      ...(result.cursor ? { cursor: encodeCursor(result.cursor) } : {}),
-      ...delivery,
-    });
-  }));
+    return run(context, async () => {
+      const cursor = input.cursor === undefined ? undefined : decodeCursor(input.cursor);
+      const progressToken = extra._meta?.progressToken;
+      const deadline = Date.now() + input.timeoutSeconds * 1000;
+      return waitForFeedback(client, {
+        ...(cursor ? { cursor } : {}),
+        timeoutMs: input.timeoutSeconds * 1000,
+        signal: ended,
+        heartbeatMs: context.heartbeatMs,
+        // Progress keeps clients that reset their request timeout on progress waiting for the whole timeout.
+        ...(progressToken === undefined ? {} : {
+          onHeartbeat: (elapsedMs: number) => {
+            void extra.sendNotification({
+              method: "notifications/progress",
+              params: {
+                progressToken,
+                // Seconds elapsed, including time spent finishing the response.
+                progress: elapsedMs / 1000,
+                message: "Waiting for feedback",
+              },
+            }).catch(() => undefined);
+          },
+        }),
+      }, async (result) => {
+        const finishTime = AbortSignal.timeout(Math.min(Math.max(deadline - Date.now(), MIN_WAIT_REQUEST_MS), DAEMON_REQUEST_TIMEOUT_MS));
+        const requests = AbortSignal.any([ended, finishTime]);
+        // The event scan and cursor are already complete. If the scan was filtered, count separately within the
+        // response budget. A slow count cannot discard that result or consume the time allowed for delivery marks.
+        const [unacknowledged, delivery] = await Promise.all([
+          result.unacknowledged ?? client.listFeedback({}, requests).then(countUnacknowledged).catch(() => null),
+          marks.recordDelivery(result.items, requests),
+        ]);
+        ended.throwIfAborted();
+        const response = success({
+          outcome: result.outcome,
+          items: result.items,
+          events: describeEvents(result.events),
+          ...pendingCount(unacknowledged),
+          // Missing only when a wait without a cursor timed out before its baseline listings: nothing was handed over.
+          ...(result.cursor ? { cursor: encodeCursor(result.cursor) } : {}),
+          ...delivery,
+        });
+        marks.show(result.items);
+        return response;
+      });
+    }, ended);
+  });
 }

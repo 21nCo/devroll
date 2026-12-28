@@ -13,10 +13,10 @@ second line of the text block); continue with that cursor.
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | `daemon_unavailable` | No daemon serves the project: none was started, it stopped, or `.iterbar/daemon.json` is stale or for another project. | Ask the user to run `iterbar dev` in the project root, then retry. |
-| `daemon_outdated` | The running daemon is older than this server and lacks what the call needs (`expectedStatus` on `set_status`, or `announce_update`). Nothing was sent. | Ask the user to update Iterbar in the project and restart the dev server, then retry. Never retry without `expectedStatus`. For `announce_update`, go on without announcing. |
+| `daemon_outdated` | The running daemon is older than this server and lacks what the call needs (`expectedStatus` on `set_status`, or `announce_update`). Nothing was sent. This also applies when the daemon lacks support for `list_unacknowledged_feedback` or `acknowledge_feedback`. | Ask the user to update Iterbar in the project and restart the dev server, then retry. Never retry without `expectedStatus`. For `announce_update`, go on without announcing. |
 | `not_found` | No feedback item (or attachment) has that id. | List again; the id came from somewhere else. |
 | `invalid_request` | The input was refused, for example a `cursor` that no tool returned. | Fix the input. |
-| `status_changed` | `set_status` was given `expectedStatus`, and the item's status is no longer that one: the user or another agent changed it since you read it. | Read it again with `get_feedback` and handle it from what it says now; change no code for the change that failed. |
+| `status_changed` | `set_status` was given `expectedStatus`, and the item's status is no longer that one: the user or another agent changed it since you read it. `acknowledge_feedback` fails with it too, when the original feedback is still pending and the thread's status is no longer the one you saw. | Read it again with `get_feedback` and handle it from what it says now; change no code for the change that failed. |
 | `unsupported_schema_version` | The daemon speaks a newer protocol than this server. | Ask the user to update Iterbar. |
 | `internal` | Anything unexpected. | Report the message to the user. |
 
@@ -57,22 +57,65 @@ seen only what you were shown:
 - no filters, with a cursor: every listed item is shown, so the cursor moves past all of it;
 - filters, with a cursor: your cursor comes back unchanged, so events on items the filters hid (a user's answer on a
   `needs-info` thread while you list `open` ones) are still returned by the next wait. So are the events of the items
-  it did show: take work from an unfiltered listing with your cursor, whose `events` say what is new, and use a
-  filtered one only to look things up;
+  it did show. Use an unfiltered listing with your cursor to see what arrived, the unacknowledged list to find pending
+  work, and a filtered listing only to look things up;
 - without a cursor: the cursor starts now, and everything sent before the call counts as seen.
 
+An unfiltered listing also returns `unacknowledged`, the number of pending event keys across all threads. Advancing
+the cursor and recording delivery leave those keys pending. Filtered listings omit the count. It is `null` if the count
+could not be read; the items, events and cursor are still complete, and `unacknowledgedUnavailable` explains what to do next.
+
 A listing without a cursor counts everything sent before it as seen, so at the start of a session check every item it
-returns, whatever its status, resolved and done ones included, using the replies each item carries: handle `open` and
-`working` items, and answer any user reply that no later agent reply answers, judged by what the replies say, not by
-who wrote last (a user can reply after you read a thread and before you reply, so their reply comes first and is still
+returns, whatever its status, resolved and done ones included, using the replies each item carries. Call
+`list_unacknowledged_feedback` at startup and after a poll reports pending keys or an unknown count (`null`). Its `pendingKeys` tell you which
+events still need handling, including when the cursor returns an event again or an acknowledged thread is still
+open. Use `list_feedback` to resume unfinished `working` items left by an interrupted session once you know no agent
+is still working on them. Claiming acknowledges the original feedback, so these items may be absent from the pending
+list. A pending original comment on a thread marked archived, done or resolved needs no code or status change. Clear
+its key with `acknowledge_feedback` after handling any pending user replies you read. Handle other pending new feedback.
+An open thread whose original-feedback key is pending again was reopened by the user and needs handling, also when you
+handled that event before.
+An acknowledgement never settles a winner pick: `get_slot_picks` decides what the pick still needs, also when the pending
+list omits it.
+Among pending replies, answer any user reply that no later agent reply answers, judged by what the replies say, not
+by who wrote last (a user can reply after you read a thread and before you reply, so their reply comes first and is still
 unanswered; a user reply leaves the status as it was, so a resolved thread can hold one). Such a reply on a resolved or
 done thread reopens it: `set_status` `working` and handle it like new feedback, except on a winner pick (a
 `choose_variant` item, or a comment `get_slot_picks` lists as a pick), which a reply never reopens: answer it through
 `get_slot_picks` and the skill's collapse steps. For that check, call `get_feedback` only
 when you need an item's detail, with `includeAttachments: false` unless you need its screenshot or evidence. Right
 before you reply and set a thread done or needs-info, read it again with `get_feedback` so your reply covers every user
-reply in it. Before you stop, call `list_feedback` without filters and with your latest cursor once more, and handle
-what it returns.
+reply in it. Before you stop, call `list_feedback` without filters and with your latest cursor once more, then check
+the pending list.
+
+## `list_unacknowledged_feedback`
+
+No inputs. Returns `{ items }` with every thread that has at least one pending event, oldest first. An item includes
+`pendingKeys` in thread order: `feedback:<id>` for the original feedback and `reply:<id>` for user replies. It
+includes events that were delivered and still need acknowledgement, including new replies on done threads. Delivery
+marks and the cursor stay unchanged.
+
+On older feedback without delivery state, open, working and needs-info threads count as pending, and done,
+resolved and archived threads count as acknowledged. Before you stop, `list_unacknowledged_feedback` must return an
+empty `items` list. Read and handle any pending events it returns, even if your cursor is past them, then check again.
+
+## `acknowledge_feedback`
+
+Input: `feedbackId`. Use it after reading and handling a thread that needs no reply or status change. It
+acknowledges the original feedback and the user replies this MCP connection showed you before the call. New and
+unseen replies remain pending. The acknowledgement applies to all agents and keeps the first acknowledgement time
+on retry. Status, replies and delivery marks stay as they were.
+
+Result: `{ events }`, each with `feedbackId`, `key` and `delivery` including `acknowledgedAt`.
+
+When the user reopens a finished thread, its original feedback is pending again. So pending original feedback is
+acknowledged only while the thread has the status you last saw: otherwise the call fails with `status_changed`, and the
+original feedback stays pending. Original feedback that is already acknowledged is confirmed again, whatever the status.
+A thread you have not read on this connection fails with `invalid_request`.
+
+Both acknowledgement tools require a daemon that supports reopening this way (`reopenPending` in its features). On any
+other daemon the tools fail with `daemon_outdated` before making a request. If the tools are missing
+from the MCP server, update Iterbar and restart the MCP server to make them available.
 
 ## `get_feedback`
 
@@ -116,8 +159,8 @@ Inputs: `batchId` (any item's `batchId`); `includeAttachments` (default `true`).
 
 Result: `{ batchId, count, expectedCount, complete, lastArrivedAt, items }`, where each entry of `items` is
 `{ feedback, attachments }` as `get_feedback` returns them, plus `supersededBy` (the newest copy's id) on an earlier copy
-of a comment the user sent again after a lost answer, perhaps edited: act on the copy it names, reply on this one that
-it was sent again and set it `resolved`. Judge the newest copy against the code as it is now: if the code already
+of a comment the user sent again after a lost answer, perhaps edited: act on the copy it names only if that copy
+also needs action (see the selection below), reply on this one that it was sent again and set it `resolved`. Judge the newest copy against the code as it is now: if the code already
 does what it asks, reply that it is done and set it `done`; otherwise make the change. Attachments are inlined up to
 24 MiB per call; past that an attachment has `inlined: false` and is read from its `path`. Entries come in the order the user put them in the tray (by `batchIndex`; a retried comment keeps its place), then any
 without an index in arrival order. If `wait_for_feedback` returns events for other threads while you wait for the rest of
@@ -130,8 +173,11 @@ have arrived (`null` when no item gives a size; a comment stored twice counts on
 `wait_for_feedback` with a `timeoutSeconds` no longer than what is left of that minute, then `get_batch` again.
 Otherwise the rest will not come (the user may have dropped a comment that failed to send, or deleted one from the
 inbox, which `expectedCount` does not account for): work on the items present.
-Work only on unfinished items; one retried later arrives on its own and leaves the done ones alone. Fails with `not_found` when no item has that `batchId`. It is a lookup like a filtered `list_feedback`: it never moves
-your cursor.
+Read the whole batch for context. Use `list_unacknowledged_feedback` to work only on actionable items whose original
+feedback is pending, plus the unfinished `working` items you are resuming, taken from this result: claiming
+acknowledged them, so the unacknowledged list may omit them. Leave acknowledged `open` items alone. Handle
+later user replies individually. Fails with `not_found` when no item has that `batchId`. It is a lookup like a filtered
+`list_feedback`: it never moves your cursor.
 
 ## `reply`
 
@@ -252,24 +298,31 @@ Events are delivered at least once, by `list_feedback` and `wait_for_feedback` a
 leave too much (feedback committed faster than the daemon lists it), or a wait's timeout cuts them short, the cursor
 keeps its position but forgets which recent events it returned, so some of them can be handed over again; none is
 skipped. A `created` event is identified by its `feedbackId` and a `user_reply` event by its `replyId`: remember the
-ones you have handled (a user reply you read and answered counts) and skip an event you already handled. Any other
-event is new, including a user reply that arrived while you were working, even when your own reply now comes after it.
+ones you have handled (a user reply you read and answered counts) and skip an event you already handled or that the
+stored backlog shows is acknowledged. The exception is a thread the user reopened: an open thread whose
+original-feedback key is pending again needs handling, also when you handled its `created` event before. Look for
+pending events, including a user reply that arrived while you were working, even when your own reply now comes after it.
 
-The wait ends at its timeout however much else changes meanwhile: every daemon request it makes, including both
+The event wait ends at its timeout however much else changes meanwhile: every event request it makes, including both
 baseline listings and the extra listings after a burst, is cut short at the timeout. The returned cursor stays at the
 last listing that finished, so nothing a cut-short listing would have found counts as seen: a later call returns it.
-A `timeoutSeconds` of 0 checks once and returns (within about a second).
+A `timeoutSeconds` of 0 checks once. The wait uses a full event listing for the project-wide count when one is
+available. Otherwise it tries a separate count, with at least one second and at most the normal daemon request
+timeout (30 seconds) from the remaining budget. If the count fails, the wait still returns its items, events and
+cursor. Continue with that cursor and call `list_unacknowledged_feedback` to check for pending work.
 
-Result: `{ outcome, items, events, cursor }`:
+Result: `{ outcome, items, events, cursor, unacknowledged }`:
 
 - `outcome`: `feedback` or `timeout`;
 - `items`: the items with something new, oldest first (empty on timeout);
 - `events`: `[{ feedbackId, kind: "created" | "user_reply", at, replyId? }]`;
+- `unacknowledged`: the number of pending event keys across all threads, including on timeout, or `null` if
+  the count could not be read. In that case `unacknowledgedUnavailable` explains what to do next;
 - `cursor`: pass it to the next wait. It is missing only when a wait without a cursor timed out or failed before its
   baseline listings finished, so nothing was handed to you. Then call `list_feedback` without filters, which shows
   every item, including anything sent meanwhile, and continue with its cursor.
 
-A client that sends a progress token receives a progress notification every 15 seconds while the wait lasts,
+A client that sends a progress token receives a progress notification every 15 seconds until the response is ready,
 so clients that reset their request timeout on progress keep waiting. If the daemon stops during the wait, the call
 fails with `daemon_unavailable`. Once `iterbar dev` runs again, wait again with the `cursor` in the failure, or with
 the one you passed when the failure has none; if neither exists, start with `list_feedback` without filters.
