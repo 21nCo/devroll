@@ -23,6 +23,7 @@ export interface RemoteRuntimeRecord {
   controller?: { pid: number; birthSignature: string; startedAt: string };
   reason?: string;
   cleanupPending?: true;
+  notFound?: true;
 }
 
 const activeDirectory = (stateDir: string) => path.join(stateDir, "remote-active");

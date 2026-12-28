@@ -80,7 +80,9 @@ export async function remoteProfile(
     (spec.health?.type === "http" && spec.health.url)) {
     unsupported("Remote preview requires a readiness check on its local HTTP port.");
   }
-  const effectiveManifest = path.relative(root, await resolveContainedPath(root, manifest, "manifest")).split(path.sep).join("/");
+  const manifestRelative = path.relative(root, manifest);
+  await resolveContainedPath(root, manifestRelative, "manifest");
+  const effectiveManifest = manifestRelative.split(path.sep).join("/");
   const cwd = path.relative(root, await resolveContainedPath(root, spec.cwd ?? ".", "remote process cwd")).split(path.sep).join("/") || ".";
   const refresh = await Promise.all(restartOn.map(async (file) =>
     path.relative(root, await resolveContainedPath(root, file, "remote restart file")).split(path.sep).join("/")));

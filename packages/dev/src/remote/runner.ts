@@ -8,7 +8,7 @@ import { loadDevFnPolicy, loadTrustedDevFnConfig } from "../config/index.js";
 import { resolveInstanceIdentity } from "../core/identity.js";
 import { resolveAllocationUrls, selectedProxyRoutes } from "../core/orchestrator.js";
 import { readStableRemoteReceipt, writeReceipt } from "../core/runtime.js";
-import type { LifecycleReceipt } from "../core/types.js";
+import { DevFnError, type LifecycleReceipt } from "../core/types.js";
 import { FilePortRegistry, readLocalNameClaims, withRoutingLock } from "../ports/index.js";
 import { processBirthSignature } from "../processes/index.js";
 import { CaddyProxyController, resolveProxySettings } from "../proxy/index.js";
@@ -72,11 +72,15 @@ async function run() {
   const { signal } = shutdown;
   for (const stop of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(stop, () => shutdown.abort());
   remote.controller = { pid: process.pid, birthSignature: processIdentity, startedAt: new Date().toISOString() };
-  const persist = async (state: LifecycleReceipt["state"], reason?: string) => {
+  let journal = Promise.resolve();
+  const persist = (state: LifecycleReceipt["state"], reason?: string) => {
     receipt.state = state;
     remote.reason = reason;
     receipt.updatedAt = new Date().toISOString();
-    await writeReceipt(receipt);
+    const next = structuredClone(receipt);
+    const written = journal.then(() => writeReceipt(next));
+    journal = written.catch(() => undefined);
+    return written;
   };
   await persist("starting");
   const registered = await readRegisteredMachine(stateDir, remote.machine);
@@ -227,6 +231,7 @@ async function run() {
       gate.setState({ state: "ready", expiresAt: remote.expiresAt });
       ready = true;
       remote.bootId = ack.bootId;
+      remote.notFound = undefined;
       remote.sourceDigest = ack.digest;
       remote.launchId = status.launchId;
       await persist("ready");
@@ -262,6 +267,7 @@ async function run() {
         const expired = remote.expiresAt !== undefined && remote.expiresAt <= Date.now();
         invalidate(expired ? "expired" : errorCode === "TRANSFER_FAILED" ? "copy-failed" : "disconnected");
         if (errorCode === "NOT_FOUND" || errorCode === "MACHINE_LOST") {
+          if (errorCode === "NOT_FOUND") remote.notFound = true;
           machine = undefined;
           void persist("degraded", `Preview unavailable. Run devroll up --on ${remote.machine} to recover.`).catch(() => {});
         } else {
@@ -293,7 +299,7 @@ async function run() {
       }).finally(() => { activeProbe = false; });
     }, 2_000);
     await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
-  } catch {
+  } catch (error) {
     invalidate("disconnected");
     if (!signal.aborted) {
       if (!remote.ref && !machine) {
@@ -301,13 +307,15 @@ async function run() {
         remote.cleanupPending = remote.createRequested;
         if (!remote.cleanupPending) await releaseMachineClaim(stateDir, receipt).catch(() => {});
       }
-      await persist("failed", "The remote preview could not start. Check the machine registration and view the runtime status.");
+      await persist("failed", error instanceof DevFnError ? error.message :
+        "The remote preview could not start. Check the machine registration and view the runtime status.");
     }
   } finally {
     clearInterval(heartbeat);
     await sourceSync?.close();
     await forward?.close().catch(() => {});
     await gate.close();
+    await journal;
     if (ownsRoutes) await proxy.removeInstance(instanceId).catch(() => {});
     if (registeredController) await registry.release({ invocationId: invocation }).catch(() => {});
     await sdk?.close();

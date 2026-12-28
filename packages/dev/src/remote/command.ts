@@ -64,10 +64,11 @@ async function controllerLive(receipt: LifecycleReceipt) {
 }
 
 export async function startRemote(options: StartOptions) {
-  const { config, cwd, stateDir, manifest, runtime, machine, profile, signal } = options;
+  const { config, cwd, stateDir, runtime, machine, profile, signal } = options;
   const identity = await resolveInstanceIdentity(config.project.id, cwd, runtime);
   const instanceId = identity.instanceId;
   const root = await realpath(cwd);
+  const manifest = path.resolve(root, path.relative(cwd, options.manifest));
   const stateRoot = await realpath(stateDir).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
     return path.resolve(stateDir);
@@ -94,7 +95,8 @@ export async function startRemote(options: StartOptions) {
     if (previous?.remote && previous.remote.registration !== registered.revision) {
       throw new DevFnError("DEVFN_RUNTIME_INVALID", "This runtime's machine registration changed. Restore it before recovering or stopping the runtime.");
     }
-    if (previous?.remote?.ref && previous.remote.expiresAt !== undefined && previous.remote.expiresAt <= Date.now()) {
+    if (previous?.remote?.ref && (previous.remote.notFound ||
+      previous.remote.expiresAt !== undefined && previous.remote.expiresAt <= Date.now())) {
       const ended = await stopRemoteLocked(previous, stateDir);
       if (!ended.ok) throw new DevFnError("DEVFN_REMOTE_STOP_UNCONFIRMED", ended.cleanup.errors[0]!);
       await clearPreviousRemote(previous);
