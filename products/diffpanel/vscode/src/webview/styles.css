@@ -9,25 +9,25 @@
 html, body, #root { width: 100%; min-width: 0; }
 body { margin: 0; overflow-x: hidden; }
 main { width: 100%; min-width: 0; padding: 14px; overflow-x: hidden; }
-header { padding-bottom: 14px; border-bottom: 1px solid var(--vscode-panel-border); }
-h1 { font-size: 18px; line-height: 1.25; margin: 4px 0 10px; }
-h2 { font-size: 15px; margin: 4px 0 8px; }
+header { padding-bottom: 14px; border-bottom: var(--uifn-border-width-default) solid var(--vscode-panel-border); }
+h1 { font-size: 18px; line-height: 1.25; margin: var(--uifn-space-1) 0 10px; }
+h2 { font-size: 15px; margin: var(--uifn-space-1) 0 var(--uifn-space-2); }
 h3 { color: var(--vscode-descriptionForeground); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; margin: 16px 0 6px; }
 p { line-height: 1.5; color: var(--vscode-descriptionForeground); }
 .eyebrow, .chapter-number { color: var(--vscode-textLink-foreground); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .metrics { display: flex; flex-wrap: wrap; gap: 6px; }
 .metrics span { padding: 3px 7px; border-radius: 999px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); font-size: 10px; }
-.prologue, .chapter, .waiting { padding: 14px 0; border-bottom: 1px solid var(--vscode-panel-border); }
+.prologue, .chapter, .waiting { padding: 14px 0; border-bottom: var(--uifn-border-width-default) solid var(--vscode-panel-border); }
 .review-guide { display: grid; gap: 10px; margin-top: 18px; }
 .review-guide > h3 { margin-bottom: 0; }
-.subtopic { min-width: 0; padding: 12px; border: 1px solid var(--vscode-panel-border); border-radius: 6px; background: var(--vscode-editor-background); }
+.subtopic { min-width: 0; padding: 12px; border: var(--uifn-border-width-default) solid var(--vscode-panel-border); border-radius: 6px; background: var(--vscode-editor-background); }
 .subtopic .subtopic { margin-top: 10px; }
 .subtopic-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .subtopic-heading h2 { margin-bottom: 0; }
 .subtopic-count { flex: 0 0 auto; color: var(--vscode-descriptionForeground); font-size: 10px; white-space: nowrap; }
 .review-items { margin-top: 10px; }
 .review-items summary { color: var(--vscode-textLink-foreground); cursor: pointer; font-size: 11px; font-weight: 600; }
-.complexity { display: grid; gap: 4px; margin-top: 12px; padding: 10px; border-left: 3px solid var(--vscode-textLink-foreground); background: var(--vscode-textBlockQuote-background); }
+.complexity { display: grid; gap: var(--uifn-space-1); margin-top: 12px; padding: 10px; border-left: 3px solid var(--vscode-textLink-foreground); background: var(--vscode-textBlockQuote-background); }
 .complexity span { color: var(--vscode-descriptionForeground); font-size: 12px; }
 .focus { padding: 9px 0; }
 .focus p { margin: 5px 0 0; }
@@ -36,7 +36,7 @@ p { line-height: 1.5; color: var(--vscode-descriptionForeground); }
 .severity-medium { color: var(--vscode-editorWarning-foreground); background: var(--vscode-inputValidation-warningBackground); }
 .severity-info { color: var(--vscode-textLink-foreground); background: var(--vscode-textCodeBlock-background); }
 .files { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 5px; margin-top: 10px; }
-.files button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-width: 0; max-width: 100%; overflow: hidden; padding: 7px 8px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; color: var(--vscode-foreground); background: var(--vscode-editor-background); cursor: pointer; text-align: left; }
+.files button { display: flex; align-items: center; justify-content: space-between; gap: var(--uifn-space-2); width: 100%; min-width: 0; max-width: 100%; overflow: hidden; padding: 7px var(--uifn-space-2); border: var(--uifn-border-width-default) solid var(--vscode-panel-border); border-radius: var(--uifn-radius-sm); color: var(--vscode-foreground); background: var(--vscode-editor-background); cursor: pointer; text-align: left; }
 .files button:hover { background: var(--vscode-list-hoverBackground); }
 .file-path { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-meta { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; min-width: 0; color: var(--vscode-descriptionForeground); white-space: nowrap; }
@@ -45,38 +45,38 @@ p { line-height: 1.5; color: var(--vscode-descriptionForeground); }
 .questions { padding-left: 10px; border-left: 2px solid var(--vscode-editorInfo-foreground); }
 .questions p { color: var(--vscode-foreground); }
 .empty { display: grid; min-height: 220px; place-content: center; text-align: center; }
-.empty h2 { margin: 8px 0 0; }
+.empty h2 { margin: var(--uifn-space-2) 0 0; }
 .empty p { max-width: 240px; }
 .mark { color: var(--vscode-textLink-foreground); font-size: 28px; }
 code { font-family: var(--vscode-editor-font-family); background: var(--vscode-textCodeBlock-background); padding: 1px 3px; border-radius: 3px; }
 
-button { font: inherit; color: var(--vscode-button-secondaryForeground, var(--vscode-foreground)); background: var(--vscode-button-secondaryBackground, var(--vscode-editor-background)); border: 1px solid var(--vscode-panel-border); border-radius: 4px; padding: 6px 8px; cursor: pointer; overflow-wrap: anywhere; }
+button { font: inherit; color: var(--vscode-button-secondaryForeground, var(--vscode-foreground)); background: var(--vscode-button-secondaryBackground, var(--vscode-editor-background)); border: var(--uifn-border-width-default) solid var(--vscode-panel-border); border-radius: var(--uifn-radius-sm); padding: 6px var(--uifn-space-2); cursor: pointer; overflow-wrap: anywhere; }
 button:hover { background: var(--vscode-list-hoverBackground); }
 button:focus-visible, summary:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 2px; }
 button[aria-pressed="true"] { border-color: var(--vscode-focusBorder); }
 summary { cursor: pointer; overflow-wrap: anywhere; line-height: 1.5; }
-details { margin-top: 8px; min-width: 0; }
-.review-navigation, .evidence-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+details { margin-top: var(--uifn-space-2); min-width: 0; }
+.review-navigation, .evidence-toolbar { display: flex; flex-wrap: wrap; gap: var(--uifn-space-2); align-items: center; margin: 12px 0; }
 .evidence-toolbar span, .old-path { color: var(--vscode-descriptionForeground); font-size: 11px; overflow-wrap: anywhere; }
-.file-group { padding-bottom: 10px; border-bottom: 1px solid var(--vscode-panel-border); }
+.file-group { padding-bottom: 10px; border-bottom: var(--uifn-border-width-default) solid var(--vscode-panel-border); }
 .file-heading { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .file-heading .file-open { flex: 1 1 auto; width: auto; }
 .file-heading .hunk-toggle { flex: 0 0 auto; width: auto; font-size: 11px; white-space: nowrap; }
-.hunk-scope { font-size: 11px; margin: 6px 8px; }
-.file-group > details, .old-path { margin: 6px 8px 0; }
-.hunk-list, .other-chapters { padding-left: 8px; }
-.transformation { padding: 10px; border: 1px solid var(--vscode-panel-border); border-radius: 5px; background: var(--vscode-editor-background); }
+.hunk-scope { font-size: 11px; margin: 6px var(--uifn-space-2); }
+.file-group > details, .old-path { margin: 6px var(--uifn-space-2) 0; }
+.hunk-list, .other-chapters { padding-left: var(--uifn-space-2); }
+.transformation { padding: 10px; border: var(--uifn-border-width-default) solid var(--vscode-panel-border); border-radius: 5px; background: var(--vscode-editor-background); }
 .transformation > summary { font-weight: 600; }
-.transformation button { margin: 4px 0; }
+.transformation button { margin: var(--uifn-space-1) 0; }
 .patch { max-height: 240px; overflow: auto; font-family: var(--vscode-editor-font-family); font-size: 12px; background: var(--vscode-textCodeBlock-background); padding: 10px; }
-.mapping { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center; width: 100%; margin-top: 8px; text-align: left; }
+.mapping { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: var(--uifn-space-2); align-items: center; width: 100%; margin-top: var(--uifn-space-2); text-align: left; }
 .mapping > span, .mapping code { overflow-wrap: anywhere; min-width: 0; }
-.mapping small { display: block; color: var(--vscode-descriptionForeground); margin-top: 4px; }
-.diagram-canvas { max-width: 100%; overflow: auto; background: #fff; color: #222; border-radius: 4px; }
+.mapping small { display: block; color: var(--vscode-descriptionForeground); margin-top: var(--uifn-space-1); }
+.diagram-canvas { max-width: 100%; overflow: auto; background: #fff; color: #222; border-radius: var(--uifn-radius-sm); }
 .diagram-canvas-dark { background: var(--vscode-editor-background, #1e1e1e); color: var(--vscode-foreground, #ccc); }
 .diagram-canvas:empty { display: none; }
 .diagram-canvas svg { display: block; min-width: 280px; max-width: 100%; height: auto; margin: 0 auto; }
-.diagram-directory { padding: 8px 0 12px; border-bottom: 1px solid var(--vscode-panel-border); }
+.diagram-directory { padding: var(--uifn-space-2) 0 12px; border-bottom: var(--uifn-border-width-default) solid var(--vscode-panel-border); }
 .diagram-directory > button { display: block; width: 100%; text-align: left; margin-top: 5px; }
 .diagram-directory p, .compression-summary { font-size: 12px; }
 .capture-coverage p { overflow-wrap: anywhere; }

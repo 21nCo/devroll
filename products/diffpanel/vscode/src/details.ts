@@ -2,6 +2,7 @@ import { join } from "node:path";
 import * as vscode from "vscode";
 import type { Chapter } from "diffpanel";
 import type { StoredRun } from "@diffpanel/storage";
+import { screenshotRefsInGeneratedReview } from "../../storage/src/screenshot-refs.js";
 import { provesOpenFile } from "./library-file.js";
 import { screenshotLibrary, screenshotPath, screenshotUris } from "./screenshot-assets.js";
 import type { ScreenshotDiff } from "./screenshot-diff.js";
@@ -18,6 +19,8 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
   private library: string | null | undefined;
   /** The page's last request for images. An earlier one is not answered any further. */
   private imageRequest: unknown;
+  /** The refs of the images the page was given since it was loaded. */
+  private readonly given = new Set<string>();
   private readonly readImage: (job: { path: string }) => Promise<ArrayBuffer | null>;
   private readonly compare: (job: { before: string; after: string }) => Promise<ScreenshotDiff | null>;
 
@@ -44,10 +47,14 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
     view.webview.html = this.html(view.webview);
     view.webview.onDidReceiveMessage((message: { type?: string; runId?: string; itemId?: string; chapterId?: string; request?: unknown; refs?: unknown; before?: unknown; after?: unknown }) => {
       // The page asks for the selection once it listens, so one sent while it was loading is not lost.
-      if (message.type === "ready") this.pushSelection();
+      if (message.type === "ready") {
+        this.given.clear();
+        this.pushSelection();
+      }
+      if (message.type === "checkImages") this.reportGoneImages();
       if (message.type === "resolveImages") void this.sendImages(view, message.request, message.refs);
       if (message.type === "compareImages" && typeof message.before === "string" && typeof message.after === "string") {
-        void this.sendComparison(view, message.before, message.after);
+        void this.sendComparison(view, message.request, message.before, message.after);
       }
       if (message.type === "openDiagram" && typeof message.runId === "string" && message.runId === this.selection?.run.summary.runId
         && (message.chapterId === undefined || typeof message.chapterId === "string")) {
@@ -84,26 +91,47 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
         const path = typeof ref === "string" ? screenshotPath(library, ref) : null;
         const image = path === null ? null : await this.readImage({ path });
         if (!isCurrent()) return;
-        if (image) await send({ [ref]: image }, false);
+        if (image) {
+          this.given.add(ref);
+          await send({ [ref]: image }, false);
+        }
         if (!isCurrent()) return;
       }
       void send({}, true);
       return;
     }
-    void send(library ? screenshotUris(view.webview, library, refs) : {}, true);
+    const uris = library ? screenshotUris(view.webview, library, refs) : {};
+    for (const ref of Object.keys(uris)) this.given.add(ref);
+    void send(uris, true);
+  }
+
+  /**
+   * Tells the page which images of the review shown it was given and the library no longer has. The page asks only for
+   * images it does not hold, so it would go on showing these.
+   */
+  private reportGoneImages(): void {
+    const review = this.selection?.run.review;
+    if (!this.view || !review || this.given.size === 0) return;
+    const { library } = this;
+    const shown = new Set(screenshotRefsInGeneratedReview(review).map(({ ref }) => ref));
+    const refs = [...shown].filter((ref) => this.given.has(ref) && !(library && screenshotPath(library, ref)));
+    if (refs.length === 0) return;
+    for (const ref of refs) this.given.delete(ref);
+    void this.view.webview.postMessage({ type: "imagesGone", refs });
   }
 
   /** Answers a pair of refs with their comparison, or with null when there is none. */
-  private async sendComparison(view: vscode.WebviewView, before: string, after: string): Promise<void> {
+  private async sendComparison(view: vscode.WebviewView, request: unknown, before: string, after: string): Promise<void> {
     const [beforePath, afterPath] = [before, after].map((ref) => this.library ? screenshotPath(this.library, ref) : null);
     const diff = beforePath && afterPath ? await this.compare({ before: beforePath, after: afterPath }) : null;
-    if (this.view === view) void view.webview.postMessage({ type: "comparison", before, after, diff });
+    if (this.view === view) void view.webview.postMessage({ type: "comparison", request, before, after, diff });
   }
 
   private pushSelection(): void {
     if (!this.view) return;
     this.allowLibrary(this.view.webview);
     void this.view.webview.postMessage({ type: "selection", payload: this.selection ?? null });
+    this.reportGoneImages();
   }
 
   /**

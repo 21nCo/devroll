@@ -45,6 +45,14 @@ function App(): React.JSX.Element {
     return () => window.removeEventListener("message", listener);
   }, []);
 
+  // The extension checks the images when it opens a chapter. One opened here is news to it.
+  const checkImages = () => vscodeApi.postMessage({ type: "checkImages" });
+  const open = (next: DetailsSelection) => {
+    checkImages();
+    setSelection(next);
+    setAllFiles(false);
+  };
+
   const images = useLibraryImages(selection?.run.review, (message) => vscodeApi.postMessage(message));
 
   if (!selection) {
@@ -61,7 +69,7 @@ function App(): React.JSX.Element {
   const selectedChildren = chapter && review ? childChapters(review.chapters, chapter.id) : [];
   const labels = review ? chapterLabels(review.chapters) : new Map<string, string>();
   return (
-    <Navigation.Provider value={{ chapters: review?.chapters ?? [], onChapter: (next) => { setSelection({ run, chapter: next }); setAllFiles(false); } }}>
+    <Navigation.Provider value={{ chapters: review?.chapters ?? [], onChapter: (next) => open({ run, chapter: next }) }}>
     <LibraryImagesContext.Provider value={images}>
     <main key={`${run.summary.runId}:${chapter?.id ?? "overview"}`}>
       <header>
@@ -82,15 +90,15 @@ function App(): React.JSX.Element {
       </header>
 
       <nav className="review-navigation" aria-label="Review views">
-        <button onClick={() => { setSelection({ run }); setAllFiles(false); }}>Review overview</button>
-        <button aria-pressed={allFiles} onClick={() => setAllFiles(!allFiles)}>{allFiles ? "Return to chapters" : "All review files"}</button>
+        <button onClick={() => open({ run })}>Review overview</button>
+        <button aria-pressed={allFiles} onClick={() => { if (allFiles) checkImages(); setAllFiles(!allFiles); }}>{allFiles ? "Return to chapters" : "All review files"}</button>
       </nav>
 
       <CaptureCoverage manifest={run.manifest} />
       {!allFiles && chapter?.diagram?.trim() && <button onClick={() => vscodeApi.postMessage({ type: "openDiagram", runId: run.summary.runId, chapterId: chapter.id })}>Open chapter diagram</button>}
       {!chapter && !allFiles && review && <DiagramDirectory review={review} onOpen={(chapterId) => vscodeApi.postMessage({ type: "openDiagram", runId: run.summary.runId, ...(chapterId ? { chapterId } : {}) })} />}
 
-      {allFiles ? <FileList matches={[...items.values()]} chapters={review?.chapters ?? []} onChapter={(next) => { setSelection({ run, chapter: next }); setAllFiles(false); }} onOpen={(itemId) => vscodeApi.postMessage({ type: "openItem", runId: run.summary.runId, itemId })} /> : <>
+      {allFiles ? <FileList matches={[...items.values()]} chapters={review?.chapters ?? []} onChapter={(next) => open({ run, chapter: next })} onOpen={(itemId) => vscodeApi.postMessage({ type: "openItem", runId: run.summary.runId, itemId })} /> : <>
 
       {!chapter && review && (
         <section className="prologue">
