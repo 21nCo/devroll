@@ -4,8 +4,8 @@
     exportUrl, type BackupStatus as ReviewBackupStatus, type ExportClient, type ExportFormPreview, type ExportWritten, type LastExport, type StoredReview,
   } from "../../lib/api";
   import Icon from "../../shell/Icon.svelte";
+  import Sheet from "../../shell/Sheet.svelte";
   import { plural } from "../../submit/model";
-  import { portal } from "../../submit/portal";
   import BackupStatus from "../backup/BackupStatus.svelte";
   import { bundleFiles } from "../model";
   import { exportPlan, formReason, type ExportChoice } from "./model";
@@ -62,10 +62,7 @@
 
   let sheet: HTMLElement | undefined = $state();
   let mounted = false;
-  onMount(() => {
-    mounted = true;
-    sheet?.querySelector<HTMLElement>('[aria-pressed="true"], a[href]')?.focus();
-  });
+  onMount(() => { mounted = true; });
 
   let busy = $state(false);
   // What a save answered, with the revision and report it was asked for: it shows only while those are what the
@@ -174,33 +171,9 @@
       busy = false;
     }
   }
-
-  /** Escape closes the sheet; Tab stays inside it while it is open. */
-  function onkeydown(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      onclose();
-      return;
-    }
-    if (event.key !== "Tab" || !sheet) return;
-    const focusable = [...sheet.querySelectorAll<HTMLElement>("button:not(:disabled), a[href]")];
-    const first = focusable[0];
-    const last = focusable.at(-1);
-    if (!first || !last) return;
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
 </script>
 
-<!-- Moved to the end of the page, like the submit sheet: the pinned bar would clip a fixed scrim to the bar. The page behind it is inert. -->
-<div class="layer" use:portal>
-<div class="scrim" role="presentation" onclick={onclose}></div>
-<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="export-title" tabindex="-1" bind:this={sheet} {onkeydown}>
+<Sheet class="export-sheet" labelledby="export-title" initial={'[aria-pressed="true"], a[href]'} {onclose} bind:element={sheet}>
   <div class="row">
     <h2 id="export-title">Export</h2>
     <span class="grow"></span>
@@ -269,17 +242,13 @@
   </section>
 
   <BackupStatus backup={effectiveBackup} {exported} />
-
-</div>
-</div>
+</Sheet>
 
 <style>
-  .scrim { position: fixed; inset: 0; z-index: 40; background: var(--dp-scrim); }
-  .sheet {
-    position: fixed; z-index: 41; top: 10vh; left: 50%; transform: translateX(-50%); width: min(580px, calc(100vw - 32px));
-    max-height: 80vh; overflow: auto; display: grid; gap: 12px; padding: 18px 20px; border-radius: 12px; background: var(--dp-card); box-shadow: var(--dp-shadow);
+  :global(.export-sheet) {
+    top: 10vh; left: 50%; transform: translateX(-50%); width: min(580px, calc(100vw - 32px));
+    max-height: 80vh; overflow: auto; gap: 12px; padding: 18px 20px;
   }
-  .sheet:focus { outline: none; }
   h2 { font-size: 17px; }
   .seg { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--dp-sunken); }
   .seg button { flex: 1; min-width: 0; display: grid; gap: 1px; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--dp-muted); font-size: var(--dp-text-sm); text-align: left; cursor: pointer; }

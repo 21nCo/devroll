@@ -7,6 +7,18 @@
 
 Devroll is a monorepo of developer tools from 21n that share code. Each tool keeps its own name, packages and docs; code that two or more tools need lives once in `packages/`.
 
+## Devroll CLI
+
+The `devroll` command starts worktree environments, runs browser flows, reviews committed changes, and serves MCP tools.
+
+```sh
+npm install --global devroll
+devroll --help
+devroll list
+```
+
+See the [Devroll CLI guide](packages/devroll/README.md) for first-time setup, command examples, MCP, and the pull request Action.
+
 ## Tools
 
 | Tool | What it does | Packages | Docs |
@@ -18,7 +30,11 @@ Devroll is a monorepo of developer tools from 21n that share code. Each tool kee
 
 ```text
 packages/
-  devroll/            the `devroll` npm package: the catalog of Devroll tools
+  devroll/            the `devroll` front door and product catalog
+  cli/                the CLI dispatcher and MCP commands
+  dev/                local development environments
+  probe/              browser flows and evidence
+  review/             committed-change review and GitHub Action
   <shared>/           shared `@devroll/*` packages used by more than one tool
 products/
   diffpanel/          Diffpanel's CLI, VS Code extension, packages and agent skill
@@ -57,10 +73,17 @@ If GitHub's run is still queued, the script cancels it first. Before each run th
 
 Public packages are released by pushing a package-specific version tag in the form `<slug>-v<version>`. The **Publish tagged package** workflow resolves the slug through `release-packages.json`, checks that the tag matches the package's exact `package.json` version, builds and tests that package, verifies its tarball in a clean consumer, then hands that tarball to a separate publish job that publishes it through npm trusted publishing (OIDC). Each package's trusted publisher on npm points at `21nCo/devroll` and `publish-tag.yml`. The workflow has no npm token. npm can only attach a trusted publisher to a package that already exists, so before a new package's first tag a maintainer claims the name with a `0.0.0` placeholder. In a new empty directory outside the repository, write a `package.json` containing only the package's `"name"` and `"version": "0.0.0"`, check that `npm pack --dry-run` lists only `package.json`, then run `npm publish --access public` with 2FA. Don't hand-publish the real version, or its tag will fail at `npm publish` because that version already exists. Then add the trusted publisher with **Allow npm publish** enabled and push the release tag within 2 days, because npm expires a trusted publisher configuration that has not completed a successful publish within 2 days of creation. After that release, deprecate the placeholder with `npm deprecate <name>@0.0.0 "Name placeholder; install a released version"`. Prerelease versions (for example `0.1.0-beta.1`) publish under the `next` dist-tag. The placeholder keeps `latest` until the package's first stable release, so make the first release a stable version; after a prerelease-only first release, an unqualified install gets the empty placeholder and users have to install by the prerelease's dist-tag.
 
-```bash
-git tag devroll-v0.0.1
-git push origin devroll-v0.0.1
-```
+Release the seven Devroll CLI packages at the same version from the same commit. Publish in this tag order, waiting for each publication before starting the next.
+
+1. `devroll-dev-v<version>`
+2. `devroll-harness-v<version>`
+3. `devroll-probe-v<version>`
+4. `devroll-review-v<version>`
+5. `devroll-tools-v<version>`
+6. `devroll-cli-v<version>`
+7. `devroll-v<version>`
+
+The Probe release stages macOS helpers for both architectures from that release commit. Diffpanel and Iterbar have separate versions.
 
 Iterbar's nine packages are released together at one version, in this order, each tag after the previous one's run has published: `iterbar-core-v<version>`, `iterbar-cli-v<version>`, `iterbar-variants-v<version>`, `iterbar-controls-v<version>`, `iterbar-bar-v<version>`, `iterbar-vite-v<version>`, `iterbar-react-v<version>`, `iterbar-svelte-v<version>`, then `iterbar-v<version>`. pnpm packs each Iterbar workspace dependency as that exact version, so each run checks that the Iterbar packages its package depends on are already on npm at its version. `iterbar` is the front door: its root export is `@iterbar/core`, pinned to the same version, and its `iterbar` command runs `@iterbar/cli` at the same version. `scripts/release-targets.test.mjs` fails when the nine versions differ or when a package is listed before one it depends on. The framework packages (`@iterbar/variants`, `@iterbar/bar`, `@iterbar/vite`, `@iterbar/react` and `@iterbar/svelte`) had their first version, 0.3.0, published by hand, as [products/iterbar/RELEASE-FIRST-PUBLISH.md](products/iterbar/RELEASE-FIRST-PUBLISH.md) lists; every later release takes the tags above. `@iterbar/controls` joins the release at 0.4.0: before its first tag, a maintainer claims the name with the `0.0.0` placeholder and adds its trusted publisher, as described above.
 

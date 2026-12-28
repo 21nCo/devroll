@@ -10,7 +10,7 @@ const LOCK_TIMEOUT_MS = 1000;
 export async function startLocalDaemon<Route, Info extends LocalDaemonInfo>(
   options: StartLocalDaemonOptions<Route, Info>,
 ): Promise<RunningLocalDaemon<Info>> {
-  const { PortRegistryError, withFileLock } = await import("@devfn/ports");
+  const { PortRegistryError, withFileLock } = await import("@devroll/dev/ports");
   const lockPath = join(options.dataDirectory, "daemon.lock");
   return new Promise((resolveStarted, rejectStarted) => {
     let acquired = false;

@@ -6,21 +6,24 @@ import type * as Os from "node:os";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { allocateEphemeralPort, FilePortRegistry, readLocalNameClaims } from "@devfn/ports";
-import { startedProcessBirthSignature } from "@devfn/processes";
-import type * as DevfnAttach from "@devfn/proxy/attach";
-import type { AttachFallback, AttachHandle, PlainNames } from "@devfn/proxy/attach";
+import { allocateEphemeralPort, FilePortRegistry, readLocalNameClaims } from "@devroll/dev/ports";
+import { startedProcessBirthSignature } from "@devroll/dev/processes";
+import type * as DevfnAttach from "@devroll/dev/proxy/attach";
+import type { AttachFallback, AttachHandle, PlainNames } from "@devroll/dev/proxy/attach";
 import { defaultDiffpanelHome } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stopStartedDaemon } from "../testing/stop-started-daemon.js";
-import { serve, standardLibraryFolder, startReviewDaemon, stopReviewDaemon } from "./index.js";
+import { openInBrowser, serve, standardLibraryFolder, startReviewDaemon, stopReviewDaemon } from "./index.js";
 
 // DevFn and the browser are fakes: no test claims a name, starts a proxy or opens a window on this computer.
 const fakes = vi.hoisted(() => ({
-  ensurePlainNames: vi.fn(), attach: vi.fn(), release: vi.fn(), spawn: vi.fn(), userInfo: vi.fn(),
+  ensurePlainNames: vi.fn(), attach: vi.fn(), release: vi.fn(), spawn: vi.fn(), userInfo: vi.fn(), hostProgram: vi.fn(),
 }));
-vi.mock("@devfn/proxy/attach", async (original) => ({
+vi.mock("@diffpanel/git", async (original) => ({
+  ...await original<typeof import("@diffpanel/git")>(), hostProgram: fakes.hostProgram,
+}));
+vi.mock("@devroll/dev/proxy/attach", async (original) => ({
   ...await original<typeof DevfnAttach>(),
   ensurePlainNames: fakes.ensurePlainNames,
   attach: fakes.attach,
@@ -75,6 +78,7 @@ beforeEach(async () => {
   fakes.attach.mockReset().mockResolvedValue(handle(PLAIN_URL));
   fakes.release.mockReset().mockResolvedValue(undefined);
   fakes.spawn.mockReset().mockReturnValue({ once: vi.fn(), unref: vi.fn() });
+  fakes.hostProgram.mockReset().mockImplementation(async (name: string) => ({ file: join(userHome, "bin", name), env: process.env }));
 });
 
 afterEach(async () => {
@@ -175,6 +179,27 @@ it("prints and opens the plain name, and releases it on serve --stop", async () 
   await serve({ stop: true });
   await serving;
   expect(fakes.release).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["linux", "xdg-open", "/usr/bin/xdg-open", []],
+  ["darwin", "open", "/usr/bin/open", []],
+  ["win32", "rundll32.exe", "C:\\Windows\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler"]],
+] as const)("opens a review with the selected %s program", async (platform, name, file, args) => {
+  fakes.hostProgram.mockResolvedValueOnce({ file, env: process.env });
+  await openInBrowser(PLAIN_URL, platform);
+  expect(fakes.hostProgram).toHaveBeenCalledWith(name, process.env);
+  expect(fakes.spawn).toHaveBeenCalledWith(file, [...args, PLAIN_URL], expect.objectContaining({ detached: true }));
+});
+
+it("prints the address once and serves the review without an opener", async () => {
+  fakes.hostProgram.mockRejectedValueOnce(Object.assign(new Error("Program unavailable"), { code: "ENOENT" }));
+  const port = await startServing();
+  expect(await status(port, {
+    "sec-fetch-site": "same-origin", host: "diffpanel.localhost", origin: PLAIN_URL,
+  })).toBe(200);
+  expect(stdout).toBe(`${PLAIN_URL}\n`);
+  expect(fakes.spawn).not.toHaveBeenCalled();
 });
 
 describe("only the library in the standard folder gets the plain name", () => {
@@ -366,8 +391,8 @@ describe("without the setup, where DevFn's shared proxy would need port 443", ()
     const proxy = await startOwnProxyServing();
 
     expect(proxy.signalCode).toBeNull();
-    // Shared state holds the live name claim without writing proxy-owner.json or proxy-routes.json, so `devfn up`
-    // for another app keeps its own ports while `devfn up --name diffpanel` honors the live holder.
+    // Shared state holds the live name claim without writing proxy-owner.json or proxy-routes.json, so `devroll up`
+    // for another app keeps its own ports while `devroll up --name diffpanel` honors the live holder.
     const liveClaims = await readLocalNameClaims(join(home, "devfn"));
     expect(liveClaims.claims).toEqual([expect.objectContaining({
       hostname: "diffpanel.localhost", kind: "attach", pid: process.pid, url: `${PLAIN_URL}:8443`,
@@ -681,7 +706,7 @@ describe("one live owner across the shared and separate proxy folders", () => {
 
     // Free ports, so that the real attach never asks a proxy of this computer, also if the held name did not refuse it.
     const ports = await Promise.all(PROXY_PORTS.map(async (name) => [name, String(await allocateEphemeralPort())]));
-    const realAttach = (await vi.importActual<typeof DevfnAttach>("@devfn/proxy/attach")).attach;
+    const realAttach = (await vi.importActual<typeof DevfnAttach>("@devroll/dev/proxy/attach")).attach;
     await expect(realAttach({
       name: "diffpanel",
       port,
@@ -709,7 +734,7 @@ describe("one live owner across the shared and separate proxy folders", () => {
     expect((await readLocalNameClaims(join(home, "devfn"))).claims).toEqual([]);
   });
 
-  /** The live holder `devfn up --name diffpanel` finds: it skips a claim without a live invocation in the registry. */
+  /** The live holder `devroll up --name diffpanel` finds: it skips a claim without a live invocation in the registry. */
   async function lifecycleHolder() {
     const registry = new FilePortRegistry(join(home, "devfn", "registry.json"));
     const { invocations } = await registry.read();
@@ -723,7 +748,7 @@ describe("one live owner across the shared and separate proxy folders", () => {
   }
   const sharedInvocations = async () => (await new FilePortRegistry(join(home, "devfn", "registry.json")).read()).invocations;
 
-  it("holds the name against devfn up while serving on its own 8443 proxy, and frees it on stop", async () => {
+  it("holds the name against devroll up while serving on its own 8443 proxy, and frees it on stop", async () => {
     vi.stubEnv("DEVFN_PROXY_HTTPS_PORT", "443");
     fakes.ensurePlainNames.mockResolvedValue(DECLINED);
     fakes.attach.mockResolvedValue(handle(`${PLAIN_URL}:8443`));

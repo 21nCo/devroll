@@ -3,10 +3,10 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import type * as Os from "node:os";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defaultStateDir, FIXED_PUBLIC_ORIGIN_PORT, FORWARD_TARGET_PORT, readLocalNameClaims, type ProxySettings } from "@devfn/ports";
-import type * as DevfnPorts from "@devfn/ports";
-import type * as DevfnAttach from "@devfn/proxy/attach";
-import type { AttachFallback, AttachHandle, AttachOptions, PlainNames } from "@devfn/proxy/attach";
+import { defaultStateDir, FIXED_PUBLIC_ORIGIN_PORT, FORWARD_TARGET_PORT, readLocalNameClaims, type ProxySettings } from "@devroll/dev/ports";
+import type * as DevfnPorts from "@devroll/dev/ports";
+import type * as DevfnAttach from "@devroll/dev/proxy/attach";
+import type { AttachFallback, AttachHandle, AttachOptions, PlainNames } from "@devroll/dev/proxy/attach";
 import { defaultDiffpanelHome } from "@diffpanel/storage";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { stopStartedDaemon } from "../testing/stop-started-daemon.js";
@@ -20,7 +20,7 @@ const fakes = vi.hoisted(() => ({
   spawn: vi.fn(),
   userInfo: vi.fn(),
 }));
-vi.mock("@devfn/ports", async (original) => {
+vi.mock("@devroll/dev/ports", async (original) => {
   const ports = await original<typeof DevfnPorts>();
   return {
     ...ports,
@@ -30,7 +30,7 @@ vi.mock("@devfn/ports", async (original) => {
     forwardTargetPortFor: () => ports.FORWARD_TARGET_PORT,
   };
 });
-vi.mock("@devfn/proxy/attach", async (original) => ({
+vi.mock("@devroll/dev/proxy/attach", async (original) => ({
   ...await original<typeof DevfnAttach>(), attach: fakes.attach, ensurePlainNames: fakes.ensurePlainNames,
 }));
 vi.mock("node:child_process", async (original) => ({ ...await original<typeof ChildProcess>(), spawn: fakes.spawn }));

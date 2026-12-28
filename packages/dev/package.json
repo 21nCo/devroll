@@ -1,0 +1,130 @@
+{
+  "name": "@devroll/dev",
+  "version": "0.1.0",
+  "description": "Run worktree development environments and manage local routes.",
+  "type": "module",
+  "license": "MIT",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "types": "./dist/core/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/core/index.d.ts",
+      "import": "./dist/core/index.js",
+      "default": "./dist/core/index.js"
+    },
+    "./core": {
+      "types": "./dist/core/index.d.ts",
+      "import": "./dist/core/index.js",
+      "default": "./dist/core/index.js"
+    },
+    "./config": {
+      "types": "./dist/config/index.d.ts",
+      "import": "./dist/config/index.js",
+      "default": "./dist/config/index.js"
+    },
+    "./host-programs": {
+      "types": "./dist/config/host-programs.d.ts",
+      "import": "./dist/config/host-programs.js",
+      "default": "./dist/config/host-programs.js"
+    },
+    "./compose": {
+      "types": "./dist/compose/index.d.ts",
+      "import": "./dist/compose/index.js",
+      "default": "./dist/compose/index.js"
+    },
+    "./processes": {
+      "types": "./dist/processes/index.d.ts",
+      "import": "./dist/processes/index.js",
+      "default": "./dist/processes/index.js"
+    },
+    "./ports": {
+      "types": "./dist/ports/index.d.ts",
+      "import": "./dist/ports/index.js",
+      "default": "./dist/ports/index.js"
+    },
+    "./proxy": {
+      "types": "./dist/proxy/index.d.ts",
+      "import": "./dist/proxy/index.js",
+      "default": "./dist/proxy/index.js"
+    },
+    "./proxy/attach": {
+      "types": "./dist/proxy/attach.d.ts",
+      "import": "./dist/proxy/attach.js",
+      "default": "./dist/proxy/attach.js"
+    },
+    "./proxy/forward-443": {
+      "types": "./dist/proxy/bundled/forward-443.d.ts",
+      "import": "./dist/proxy/bundled/forward-443.js",
+      "default": "./dist/proxy/bundled/forward-443.js"
+    },
+    "./proxy/oauth-relay": {
+      "types": "./dist/proxy/oauth-relay/index.d.ts",
+      "import": "./dist/proxy/oauth-relay/index.js",
+      "default": "./dist/proxy/oauth-relay/index.js"
+    },
+    "./proxy/tunnel": {
+      "types": "./dist/proxy/tunnel/index.d.ts",
+      "import": "./dist/proxy/tunnel/index.js",
+      "default": "./dist/proxy/tunnel/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "import": "./dist/testing/index.js",
+      "default": "./dist/testing/index.js"
+    },
+    "./testing/networking": {
+      "types": "./dist/testing/networking/index.d.ts",
+      "import": "./dist/testing/networking/index.js",
+      "default": "./dist/testing/networking/index.js"
+    },
+    "./cli": {
+      "types": "./dist/cli/index.d.ts",
+      "import": "./dist/cli/index.js",
+      "default": "./dist/cli/index.js"
+    }
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/devroll.git",
+    "directory": "packages/dev"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/cli/postbuild.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "lint": "eslint src",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\""
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  },
+  "peerDependencies": {
+    "@clifn/core": "0.13.2",
+    "typescript": "^5.8.3"
+  },
+  "peerDependenciesMeta": {
+    "@clifn/core": {
+      "optional": true
+    },
+    "typescript": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@clifn/core": "0.13.2",
+    "@types/node": "^22.15.30",
+    "tsx": "^4.20.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

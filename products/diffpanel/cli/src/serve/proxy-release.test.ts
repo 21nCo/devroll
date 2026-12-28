@@ -5,19 +5,19 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { defaultStateDir, FilePortRegistry, readLocalNameClaims, withRoutingLock } from "@devfn/ports";
-import type * as DevfnProcesses from "@devfn/processes";
-import { startedProcessBirthSignature } from "@devfn/processes";
-import { CaddyProxyController } from "@devfn/proxy";
-import type * as DevfnAttach from "@devfn/proxy/attach";
-import { AttachError, type AttachHandle } from "@devfn/proxy/attach";
+import { defaultStateDir, FilePortRegistry, readLocalNameClaims, withRoutingLock } from "@devroll/dev/ports";
+import type * as DevfnProcesses from "@devroll/dev/processes";
+import { startedProcessBirthSignature } from "@devroll/dev/processes";
+import { CaddyProxyController } from "@devroll/dev/proxy";
+import type * as DevfnAttach from "@devroll/dev/proxy/attach";
+import { AttachError, type AttachHandle } from "@devroll/dev/proxy/attach";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { attachToDevFn } from "./devfn-proxy.js";
 
 // DevFn's attach is a fake that writes real state files: no test claims a name or starts Caddy on this computer.
 const fakes = vi.hoisted(() => ({ attach: vi.fn(), release: vi.fn(), stopProcessGroup: vi.fn() }));
-vi.mock("@devfn/proxy/attach", async (original) => ({ ...await original<typeof DevfnAttach>(), attach: fakes.attach }));
-vi.mock("@devfn/processes", async (original) => ({
+vi.mock("@devroll/dev/proxy/attach", async (original) => ({ ...await original<typeof DevfnAttach>(), attach: fakes.attach }));
+vi.mock("@devroll/dev/processes", async (original) => ({
   ...await original<typeof DevfnProcesses>(), stopProcessGroup: fakes.stopProcessGroup,
 }));
 
@@ -160,7 +160,7 @@ beforeEach(async () => {
     }
   });
 
-  const processes = await vi.importActual<typeof DevfnProcesses>("@devfn/processes");
+  const processes = await vi.importActual<typeof DevfnProcesses>("@devroll/dev/processes");
   fakes.stopProcessGroup.mockReset().mockImplementation(processes.stopProcessGroup);
   fakes.release.mockReset().mockRejectedValue(new Error(RELEASE_FAILED));
   fakes.attach.mockReset().mockImplementation(async () => {
@@ -229,7 +229,7 @@ describe("when DevFn's release fails", () => {
 
   it("still stops the proxy when the supervisor does not stop", async () => {
     const attached = await attachOwn();
-    const { stopProcessGroup } = await vi.importActual<typeof DevfnProcesses>("@devfn/processes");
+    const { stopProcessGroup } = await vi.importActual<typeof DevfnProcesses>("@devroll/dev/processes");
     fakes.stopProcessGroup.mockImplementation(async (...args: Parameters<typeof stopProcessGroup>) => {
       if (args[0].pid === supervisor.pid) throw new Error(STOP_FAILED);
       await stopProcessGroup(...args);

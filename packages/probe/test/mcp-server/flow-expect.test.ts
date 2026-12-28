@@ -1,0 +1,224 @@
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { Page } from 'playwright';
+import { expect, it } from 'vitest';
+import { parseBrowserFlow } from '../../src/contracts/flow-expect-schema.js';
+import type { FlowAssertion, FlowExpectStep } from '../../src/contracts/flow-expect.js';
+import { captureFlowEventPositions, evaluateFlowCheck, formatFailedFlowAssertion } from '../../src/mcp-server/flow-expect.js';
+
+function samplePage(value: string | null = null, formValues: string[] = []): Page {
+  return {
+    mainFrame: () => ({ _connection: { toImpl: () => ({ selectors: {
+      _parseSelector: () => ({ world: 'utility' }),
+      callOnSelector: async () => ({ result: { value, formValues } }),
+    } }) } }),
+  } as unknown as Page;
+}
+
+const ts = '2026-12-27T00:00:00.000Z';
+const network = {
+  ts, startedAt: ts, source: 'browser', type: 'network-request', url: 'https://test.local/api/orders',
+  method: 'POST', pageUrl: 'https://test.local/cart', resourceType: 'fetch', durationMs: 10,
+};
+
+it('uses a flushed flow window across rollover and bounds event references', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'devroll-flow-events-'));
+  try {
+    const repoRoot = await realpath(root);
+    const signal = new AbortController().signal;
+    const sinks = { network: 'network.ndjson' };
+    const events = (records: object[]) => records.map(record => JSON.stringify(record)).join('\n') + '\n';
+    await writeFile(path.join(repoRoot, sinks.network), events([{ ...network, status: 201 }]));
+    const flowStart = await captureFlowEventPositions(repoRoot, sinks, signal);
+    const step = { command: 'expect.network', urlMatches: '/orders$', method: 'POST', status: 201, min: 25 } as const;
+    const result = await evaluateFlowCheck(step, 1, {
+      repoRoot, signal, sinks, flowStart, page: samplePage(),
+      flushEvents: () => writeFile(path.join(repoRoot, 'network-0002.ndjson'), events(
+        Array.from({ length: 25 }, () => ({ ...network, status: 201 })),
+      )),
+    });
+    expect(result).toMatchObject({ actual: 25, passed: true });
+    expect(result.evidence.events).toHaveLength(20);
+    expect(result.evidence.events?.[0]).toEqual({ relativePath: 'network-0002.ndjson', lineNumber: 1 });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('ends a check whose address pattern takes too long', async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'devroll-flow-pattern-')));
+  try {
+    const slow = '^https://test.local/(a+)+$';
+    const url = `https://test.local/${'a'.repeat(60)}!`;
+    const sinks = { network: 'network.ndjson' };
+    const options = {
+      repoRoot: root, signal: new AbortController().signal, sinks, flowStart: {}, page: Object.assign(samplePage(url), { url: () => url }),
+      flushEvents: () => writeFile(path.join(root, sinks.network), [1, 2, 3].map(() => JSON.stringify({ ...network, url, status: 201 }) + '\n').join('')),
+    };
+    for (const step of [
+      { command: 'expect.url', matches: slow, timeoutMs: 60_000 },
+      { command: 'expect.network', urlMatches: slow },
+    ] as const) {
+      const started = performance.now();
+      const result = await evaluateFlowCheck(step, 0, options);
+      expect(performance.now() - started).toBeLessThan(5_000);
+      expect(result).toMatchObject({ passed: false, actual: null, diagnostic: 'pattern-timeout' });
+      expect(formatFailedFlowAssertion(result, result.diagnostic)).toBe(`Step 1 (${step.command}) failed: the address pattern took longer than 1000 ms. Simplify it.`);
+    }
+    await expect(evaluateFlowCheck({ command: 'expect.network', urlMatches: slow, method: 'GET', min: 0 }, 0, options)).resolves.toMatchObject({ actual: 0, passed: true });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('matches many addresses without counting the cost of each call', async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'devroll-flow-many-')));
+  try {
+    const sinks = { network: 'network.ndjson' };
+    const result = await evaluateFlowCheck({ command: 'expect.network', urlMatches: '/orders$', min: 20_000 }, 0, {
+      repoRoot: root, signal: new AbortController().signal, sinks, flowStart: {}, page: samplePage(),
+      flushEvents: () => writeFile(path.join(root, sinks.network), (JSON.stringify({ ...network, status: 201 }) + '\n').repeat(20_000)),
+    });
+    expect(result).toMatchObject({ actual: 20_000, passed: true });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+const partialCapture = { ts, source: 'browser', type: 'network-capture-partial', reason: 'chromium-child-target' };
+it.each([
+  { rows: [{ ...network, outcomeUnavailable: true }], min: 1, actual: 0, passed: false },
+  { rows: [{ ...network, status: 201, failureText: 'Test interruption', interrupted: true }], min: 1, actual: 0, passed: false },
+  { rows: [{ ...network, status: 201 }, partialCapture], min: 1, actual: 1, passed: true },
+  { rows: [{ ...network, status: 201 }, partialCapture], min: 2, actual: 1, passed: false },
+])('checks the confirmed network minimum $min against $actual matches', async ({ rows, min, actual, passed }) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'devroll-flow-partial-'));
+  try {
+    const repoRoot = await realpath(root);
+    const sinks = { network: 'network.ndjson' };
+    const result = await evaluateFlowCheck({ command: 'expect.network', urlContains: '/api/orders', status: '2xx', min }, 0, {
+      repoRoot, page: samplePage(), signal: new AbortController().signal, sinks, flowStart: {},
+      flushEvents: () => writeFile(path.join(repoRoot, sinks.network), rows.map(row => JSON.stringify(row) + '\n').join('')),
+    });
+    expect(result).toMatchObject({ actual, passed });
+    if (!passed) expect(formatFailedFlowAssertion(result, result.diagnostic)).toContain(`got ${actual} (capture was partial).`);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('compares the full value and bounds only the redacted stored text', async () => {
+  const selector = 'h1';
+  const credential = ['ghp', 'TestCredentialForRedaction'].join('_');
+  const actual = `Bearer ${credential} ${'x'.repeat(210)} suffix`;
+  const step = parseBrowserFlow({ version: 1, steps: [{ command: 'expect.text', selector, contains: 'suffix' }] }).steps[0] as FlowExpectStep;
+  const result = await evaluateFlowCheck(step, 0, {
+    page: samplePage(actual),
+    signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+  });
+  expect(result.passed).toBe(true);
+  expect(result.actual).toContain('Bearer [REDACTED]');
+  expect(result.actual).not.toContain(credential);
+  expect(result.actual).toHaveLength(200);
+});
+
+it('suppresses page evidence and string expectations when the controls cannot be sampled', async () => {
+  const value = ['test', 'unreadable'].join('-');
+  const result = await evaluateFlowCheck({ command: 'expect.text', selector: 'main', equals: value }, 0, {
+    page: { mainFrame: () => { throw new Error(value); } } as unknown as Page,
+    signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+  });
+  expect(result).toMatchObject({ actual: null, expected: { equals: '[REDACTED]' }, passed: false, diagnostic: 'observation-failed' });
+  expect(formatFailedFlowAssertion(result, result.diagnostic)).not.toContain(value);
+});
+
+it.each([
+  ['a network check', { command: 'expect.network', urlContains: '/api/orders' }],
+  ['an address check', { command: 'expect.url', contains: '/orders' }],
+  ['a count check', { command: 'expect.count', selector: 'li', equals: 2 }],
+] as const)('keeps the result of %s and hides its text while the page navigates', async (_name, step) => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'devroll-flow-sample-')));
+  try {
+    const page = {
+      mainFrame: () => { throw new Error('Execution context was destroyed.'); },
+      url: () => 'https://test.local/orders',
+      locator: () => ({ count: async () => 2 }),
+    } as unknown as Page;
+    const result = await evaluateFlowCheck(step as FlowExpectStep, 0, {
+      page, signal: new AbortController().signal, repoRoot: root, sinks: { network: 'network.ndjson' }, flowStart: {},
+      flushEvents: () => writeFile(path.join(root, 'network.ndjson'), JSON.stringify({ ...network, status: 201 }) + '\n'),
+    });
+    expect(result.passed).toBe(true);
+    expect(result.diagnostic).toBeUndefined();
+    expect(JSON.stringify([result.expected, result.actual])).not.toContain('orders');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  ['address', { command: 'expect.url', contains: '/orders', timeoutMs: 50 }],
+  ['count', { command: 'expect.count', selector: 'li', equals: 2, timeoutMs: 50 }],
+] as const)('keeps a passing %s when the form values are not read before the deadline', async (_name, step) => {
+  const page = Object.assign(samplePage(), {
+    mainFrame: () => ({ _connection: { toImpl: () => ({ selectors: {
+      _parseSelector: () => ({ world: 'utility' }), callOnSelector: () => new Promise(() => {}),
+    } }) } }),
+    url: () => 'https://test.local/orders',
+    locator: () => ({ count: async () => 2 }),
+  });
+  const result = await evaluateFlowCheck(step as FlowExpectStep, 0, {
+    page, signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+  });
+  expect(result.passed).toBe(true);
+  expect(JSON.stringify([result.expected, result.actual])).not.toContain('orders');
+});
+
+it('keeps the readable result of an earlier try when the last one runs out of time', async () => {
+  let reads = 0;
+  const page = Object.assign(samplePage(), {
+    mainFrame: () => ({ _connection: { toImpl: () => ({ selectors: {
+      _parseSelector: () => ({ world: 'utility' }),
+      callOnSelector: () => ++reads === 1 ? Promise.resolve({ result: { value: null, formValues: [] } }) : new Promise(() => {}),
+    } }) } }),
+    locator: () => ({ count: async () => 2 }),
+  });
+  const result = await evaluateFlowCheck({ command: 'expect.count', selector: 'li.item', equals: 3, timeoutMs: 1_000 }, 0, {
+    page, signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+  });
+  expect(reads).toBe(2);
+  expect(result).toMatchObject({ passed: false, actual: 2, expected: { selector: 'li.item', equals: 3 } });
+});
+
+it('suppresses an excerpt containing a short control value after comparing it', async () => {
+  const value = ['p', '1', 'n'].join('');
+  const result = await evaluateFlowCheck({ command: 'expect.text', selector: 'main', contains: value }, 0, {
+    page: samplePage(`Test code: ${value}`, [value]),
+    signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+  });
+  expect(result).toMatchObject({ actual: '[REDACTED]', expected: { contains: '[REDACTED]' }, passed: true });
+});
+
+it('preserves cancellation when an in-flight selector observation rejects', async () => {
+  const controller = new AbortController();
+  const canceled = new Error('Test flow canceled.');
+  await expect(evaluateFlowCheck({ command: 'expect.count', selector: 'input{', equals: 1 }, 0, {
+    page: Object.assign(samplePage(), { locator: () => ({ count: async () => {
+      controller.abort(canceled);
+      throw new Error('Test browser retired the selector.');
+    } }) }),
+    signal: controller.signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+  })).rejects.toBe(canceled);
+});
+
+it.each([
+  ['expect.url', { equals: 'https://test.local/orders' }, 'https://test.local/cart', 'the address to equal "https://test.local/orders", got "https://test.local/cart"'],
+  ['expect.url', { matches: '/orders$' }, 'https://test.local/cart', 'the address to match "/orders$", got "https://test.local/cart"'],
+  ['expect.text', { query: 'Place order', contains: 'confirmed' }, 'Payment declined', '"Place order" to contain "confirmed", got "Payment declined"'],
+  ['expect.hidden', { query: 'Place order' }, 2, '"Place order" to be hidden, got 2 visible matches'],
+  ['expect.network', { urlMatches: '/orders$', min: 1 }, 0, 'at least 1 request matching "/orders$", got 0'],
+] as const)('formats %s without changing the frozen comparison wording', (command, expected, actual, comparison) => {
+  const assertion: FlowAssertion = { stepIndex: 6, command, expected, actual, passed: false, evidence: {} };
+  expect(formatFailedFlowAssertion(assertion)).toBe(`Step 7 (${command}) failed: expected ${comparison}.`);
+});

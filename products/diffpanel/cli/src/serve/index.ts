@@ -6,12 +6,13 @@ import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { aborted } from "node:util";
-import { isFetchBlockedPort } from "@devfn/ports";
-import { processIdentityStatus } from "@devfn/processes";
-import { ensurePlainNames } from "@devfn/proxy/attach";
+import { isFetchBlockedPort } from "@devroll/dev/ports";
+import { processIdentityStatus } from "@devroll/dev/processes";
+import { ensurePlainNames } from "@devroll/dev/proxy/attach";
 import {
   DAEMON_HOST, DaemonHttpError, sendEmpty, startLocalDaemon, type LocalDaemonInfo,
 } from "@devroll/local-daemon";
+import { hostProgram } from "@diffpanel/git";
 import { defaultDiffpanelHome, DiffpanelStore } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { extractBearerTokenFromHeader } from "@superfunctions/auth";
@@ -33,7 +34,7 @@ const DEFAULT_PORT = 7377;
 const MAX_PORT = 65535;
 const STOP_TIMEOUT_MS = 5_000;
 const STOP_POLL_MS = 25;
-// The ownerless recovery threshold used by @devfn/ports withFileLock.
+// The ownerless recovery threshold used by @devroll/dev/ports withFileLock.
 const OWNERLESS_LOCK_STALE_MS = 300_000;
 
 interface ReviewDaemonInfo extends LocalDaemonInfo {
@@ -529,11 +530,16 @@ async function attachPlainName(
 }
 
 /** Opens the address in the default browser. The address is printed too, so a computer without one loses nothing. */
-function openInBrowser(url: string): void {
-  const [command, ...args] = process.platform === "darwin" ? ["open"]
-    : process.platform === "win32" ? ["rundll32", "url.dll,FileProtocolHandler"]
-    : ["xdg-open"];
-  const child = spawn(command!, [...args, url], { detached: true, stdio: "ignore" });
+export async function openInBrowser(url: string, platform = process.platform): Promise<void> {
+  const [command, ...args] = platform === "darwin" ? ["open"] as const
+    : platform === "win32" ? ["rundll32.exe", "url.dll,FileProtocolHandler"] as const
+    : ["xdg-open"] as const;
+  const opener = await hostProgram(command, process.env).catch((error: unknown) => {
+    if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return undefined;
+  });
+  if (!opener) return;
+  const child = spawn(opener.file, [...args, url], { detached: true, stdio: "ignore", env: opener.env });
   child.once("error", () => undefined);
   child.unref();
 }
@@ -588,7 +594,7 @@ export async function serve({ port, stop }: { port?: string; stop?: boolean }): 
     if (!stopping.signal.aborted) {
       process.stdout.write(`${address.url}\n`);
       if (address.reason) process.stderr.write(`diffpanel: ${address.reason}\n`);
-      if (interactive) openInBrowser(address.url);
+      if (interactive) await openInBrowser(address.url);
     }
     await daemon.closed;
   } finally {

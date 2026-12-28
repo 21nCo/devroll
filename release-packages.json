@@ -1,4 +1,10 @@
 [
+  { "slug": "devroll-dev", "path": "packages/dev", "name": "@devroll/dev" },
+  { "slug": "devroll-harness", "path": "packages/harness", "name": "@devroll/harness" },
+  { "slug": "devroll-probe", "path": "packages/probe", "name": "@devroll/probe" },
+  { "slug": "devroll-review", "path": "packages/review", "name": "@devroll/review" },
+  { "slug": "devroll-tools", "path": "packages/tools", "name": "@devroll/tools" },
+  { "slug": "devroll-cli", "path": "packages/cli", "name": "@devroll/cli" },
   { "slug": "devroll", "path": "packages/devroll", "name": "devroll" },
   { "slug": "diffpanel", "path": "products/diffpanel/core", "name": "diffpanel" },
   { "slug": "diffpanel-generation", "path": "products/diffpanel/generation", "name": "@diffpanel/generation" },
