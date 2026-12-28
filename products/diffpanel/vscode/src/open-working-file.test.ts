@@ -108,6 +108,22 @@ describe("Open Working File", () => {
     expectRefused(join("linked", "example.ts"));
   });
 
+  it("refuses a current path missing from a folder linked out of the repository even when the previous path is inside", async () => {
+    mkdirSync(join(root, "outside"));
+    put(join(repository, "previous.ts"));
+    link(join(root, "outside"), join(repository, "linked"));
+    await openWorkingFile({ filePath: "linked/example.ts", oldPath: "previous.ts" });
+    expectRefused(join("linked", "example.ts"));
+  });
+
+  it("opens the previous path when the current path is missing from a folder linked inside the repository", async () => {
+    const path = put(join(repository, "previous.ts"));
+    mkdirSync(join(repository, "packages"));
+    link(join(repository, "packages"), join(repository, "linked"));
+    await openWorkingFile({ filePath: "linked/example.ts", oldPath: "previous.ts" });
+    expectOpened(path);
+  });
+
   it("refuses the previous path of a renamed file when it is linked out of the repository", async () => {
     put(join(root, "outside", "previous.ts"));
     link(join(root, "outside"), join(repository, "linked"));
