@@ -238,3 +238,66 @@ it("shows a previously loaded comparison immediately on a return visit", async (
   expect(screen.getByRole("group", { name: "Viewports and themes" })).toBe(strip);
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+it("keeps viewer choices with the original block when a different block with the same ID comes first", async () => {
+  stubLibrary();
+  const shots = [desktop, { ...phone, after: AFTER }];
+  const options = { mode: "slider" } as const;
+  const { rerender } = show(shots, options);
+  const checkout = screen.getByRole("region", { name: "Screenshots: Checkout" });
+  await fireEvent.click(button(/Phone.*390×844/));
+  await fireEvent.click(await screen.findByRole("button", { name: "Onion skin" }));
+  await fireEvent.click(button("Mark changes"));
+
+  const [, payment] = props([desktop, phone], { ...options, title: "Payment" }).evidence;
+  const snapshot = structuredClone(props(shots, options));
+  await rerender({ evidence: [payment!, ...snapshot.evidence] });
+  const inserted = within(screen.getByRole("region", { name: "Screenshots: Payment" }));
+  expect(inserted.getByRole("button", { name: /Desktop.*1440×900/ }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("region", { name: "Screenshots: Checkout" })).toBe(checkout);
+  expect(within(checkout).getByRole("button", { name: /Phone.*390×844/ }).getAttribute("aria-pressed")).toBe("true");
+  expect(within(checkout).getByRole("button", { name: "Onion skin" }).getAttribute("aria-pressed")).toBe("true");
+  expect(within(checkout).getByRole("button", { name: "Mark changes" }).getAttribute("aria-pressed")).toBe("true");
+
+  await rerender(snapshot);
+  expect(screen.getByRole("region", { name: "Screenshots: Checkout" })).toBe(checkout);
+});
+
+it("retries an unavailable comparison after an in-place review refresh", async () => {
+  const fetch = stubLibrary();
+  fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  const { rerender } = show([desktop]);
+  expect(await screen.findByText("Comparison unavailable")).toBeTruthy();
+
+  const { evidence } = structuredClone(props([desktop]));
+  await rerender({ evidence: [{ type: "link", label: "New source", url: "https://example.test/new" }, ...evidence] });
+  expect(await screen.findByRole("button", { name: "Mark changes" })).toBeTruthy();
+  expect(screen.queryByText("Comparison unavailable")).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("compares an unopened tab again when its failed source recovers", async () => {
+  const fetch = stubLibrary();
+  const shots = [desktop, { ...phone, before: MISSING, after: AFTER }];
+  const snapshot = { ...props(shots), switcher: "tabs" as const };
+  const { container, rerender } = render(EvidenceList, snapshot);
+  const sources = () => [...container.querySelectorAll<HTMLImageElement>(`img[hidden][src="/api/assets/${encodeURIComponent(MISSING)}"]`)];
+  await screen.findByRole("button", { name: "Mark changes" });
+  expect(fetch).toHaveBeenCalledWith(expect.stringContaining(encodeURIComponent(MISSING)), expect.anything());
+  const [failed] = sources();
+  await fireEvent.error(failed!);
+  expect(screen.getByRole("tab", { name: "Phone Missing" })).toBeTruthy();
+
+  // The same ref is available in the next snapshot; the open desktop pair is still cached.
+  fetch.mockResolvedValue(Response.json({
+    beforeSize: { width: 144, height: 80 }, afterSize: { width: 140, height: 90 },
+    width: 144, height: 90, changedPixels: 1296, totalPixels: 12960, areas: [],
+  }));
+  await rerender(structuredClone(snapshot));
+  const retry = sources().find((img) => img !== failed);
+  expect(retry).toBeTruthy();
+  await fireEvent.load(retry!);
+  expect(await screen.findByRole("tab", { name: "Phone Changed" })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "Desktop Changed" }).getAttribute("aria-selected")).toBe("true");
+  expect(fetch).toHaveBeenCalledTimes(3);
+});

@@ -6,7 +6,7 @@
   import IssueList from "./IssueList.svelte";
   import { safeHref, type Evidence } from "./model";
   import type { ScreenshotsEvidence } from "./screenshots/compare/pair";
-  import { daemonLibrary } from "./screenshots/library";
+  import { daemonLibrary, shotKey } from "./screenshots/library";
   import Screenshots from "./screenshots/Screenshots.svelte";
   import SequenceDiagram from "./SequenceDiagram.svelte";
 
@@ -21,15 +21,32 @@
     screenshots?: Snippet<[ScreenshotsEvidence]>;
   } = $props();
 
+  type ScreenshotKey = { key: symbol; signature: string };
+  let previousScreenshots = new Map<string, ScreenshotKey[]>();
+
   const entries = $derived.by(() => {
-    const occurrences = new Map<string, number>();
-    return evidence.map((entry, index) => {
+    const counts = new Map<string, number>();
+    for (const entry of evidence) {
+      if (entry.type === "screenshots") counts.set(entry.id, (counts.get(entry.id) ?? 0) + 1);
+    }
+
+    const nextScreenshots = new Map<string, ScreenshotKey[]>();
+    const keyed = evidence.map((entry, index) => {
       if (entry.type !== "screenshots") return { entry, key: index };
-      // Older reviews can contain more than one screenshot block with the same ID.
-      const occurrence = occurrences.get(entry.id) ?? 0;
-      occurrences.set(entry.id, occurrence + 1);
-      return { entry, key: JSON.stringify([entry.id, occurrence]) };
+      const signature = JSON.stringify([entry.title, entry.caption, [...entry.for.items].sort(), entry.shots.map(shotKey).sort()]);
+      const previous = previousScreenshots.get(entry.id) ?? [];
+      // A unique ID survives edits. When IDs collide, match the content before falling back to occurrence among identical blocks.
+      const match = previous.length === 1 && counts.get(entry.id) === 1
+        ? 0
+        : previous.findIndex((candidate) => candidate.signature === signature);
+      const key = match < 0 ? Symbol() : previous.splice(match, 1)[0]!.key;
+      const next = nextScreenshots.get(entry.id) ?? [];
+      next.push({ key, signature });
+      nextScreenshots.set(entry.id, next);
+      return { entry, key };
     });
+    previousScreenshots = nextScreenshots;
+    return keyed;
   });
 </script>
 

@@ -34,15 +34,19 @@
   const before = $derived(shot?.before);
   const after = $derived(shot?.after);
   const label = $derived(shot?.label ?? "");
-  let result = $state.raw<{ key: string; diff: LibraryDiff | null }>();
+  let unavailable = $state<string>();
   const compared = new SvelteMap<string, LibraryDiff>();
-  const diff = $derived(key ? compared.get(key) ?? (result?.key === key ? result.diff : undefined) : undefined);
+  const diff = $derived(key ? compared.get(key) ?? (unavailable === key ? null : undefined) : undefined);
   const pair = $derived(diff && before && after
     ? linkedPair(library, label, { ref: before, ...diff.beforeSize }, { ref: after, ...diff.afterSize }, diff)
     : null);
   const missingImages = new SvelteSet<string>();
-  const missing = $derived((!!before && missingImages.has(before)) || (!!after && missingImages.has(after)));
+  const missing = $derived(!!shot && isMissing(shot));
   let retryComparison = $state(0);
+
+  function isMissing(view: Shot) {
+    return (!!view.before && missingImages.has(view.before)) || (!!view.after && missingImages.has(view.after));
+  }
 
   // Only a fresh block retries failed sources. Keep each placeholder visible until that image loads.
   const retrySources = $derived.by(() => {
@@ -51,41 +55,35 @@
   });
 
   function recovered(ref: string) {
-    missingImages.delete(ref);
-    if (key && (ref === before || ref === after) && !missing && !compared.has(key)) {
+    if (!missingImages.delete(ref)) return;
+    const views = tabs ? block.shots : shot ? [shot] : [];
+    if (views.some((view) => (view.before === ref || view.after === ref)
+      && view.before && view.after && !isMissing(view) && !compared.has(shotKey(view)))) {
       retryComparison += 1;
     }
   }
 
   $effect(() => {
     retryComparison;
-    if (!key || !before || !after || untrack(() => compared.has(key))) return;
-    const current = key;
+    // A fresh snapshot can restore comparison metadata even when both source images were already available.
+    const views = block.shots;
+    const open = shot;
     const controller = new AbortController();
-    void library.diff(before, after, controller.signal).then((nextDiff) => {
-      if (controller.signal.aborted) return;
-      result = { key: current, diff: nextDiff };
-      if (nextDiff) compared.set(current, nextDiff);
-    }).catch(() => {
-      if (!controller.signal.aborted) result = { key: current, diff: null };
-    });
-    return () => controller.abort();
-  });
 
-  // Every tab says whether its shot changed, so the other comparisons load too: one at a time, the open one last,
-  // because the effect above already loads it. The list is a string, so a refresh with the same shots starts nothing.
-  const tabPairs = $derived(JSON.stringify(tabs && block.shots.length > 1 ? block.shots.filter((view) => view.before && view.after) : []));
-  $effect(() => {
-    const open = untrack(() => key);
-    const views = (JSON.parse(tabPairs) as Shot[]).sort((a, b) => Number(shotKey(a) === open) - Number(shotKey(b) === open));
-    const controller = new AbortController();
-    void (async () => {
-      for (const view of views) {
-        if (controller.signal.aborted) return;
-        if (untrack(() => compared.has(shotKey(view)))) continue;
-        const loaded = await library.diff(view.before!, view.after!, controller.signal).catch(() => null);
-        if (loaded && !controller.signal.aborted) compared.set(shotKey(view), loaded);
-      }
+    async function compare(view: Shot) {
+      const current = shotKey(view);
+      if (controller.signal.aborted || !view.before || !view.after
+        || untrack(() => isMissing(view) || compared.has(current))) return;
+      const loaded = await library.diff(view.before, view.after, controller.signal).catch(() => null);
+      if (controller.signal.aborted) return;
+      if (loaded) compared.set(current, loaded);
+      else if (view === open) unavailable = current;
+    }
+
+    if (open) void compare(open);
+    // Every tab shows whether its shot changed. Load the unopened comparisons in order, alongside the open one.
+    if (tabs) void (async () => {
+      for (const view of views) if (view !== open) await compare(view);
     })();
     return () => controller.abort();
   });
@@ -99,7 +97,7 @@
   const sources = $derived([...new Set((tabs ? block.shots : shot ? [shot] : []).flatMap((view) => [view.before, view.after]))]);
 
   function statusOf(view: Shot): "Missing" | "New" | "Removed" | "Changed" | "Same" | undefined {
-    if ((view.before && missingImages.has(view.before)) || (view.after && missingImages.has(view.after))) return "Missing";
+    if (isMissing(view)) return "Missing";
     if (!view.before) return "New";
     if (!view.after) return "Removed";
     const comparedDiff = compared.get(shotKey(view));
