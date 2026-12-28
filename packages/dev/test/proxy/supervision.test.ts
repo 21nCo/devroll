@@ -1,6 +1,6 @@
 import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { closeSync } from "node:fs";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { resolveDevFnManifestPath } from "../../src/config/index.js";
+import { noteProjectFolder } from "../../src/config/host-programs.js";
 import { allocateEphemeralPort } from "../../src/ports/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 import { CaddyProxyController, CADDY_LOG_MAX_BYTES, proxySupervisionStatus, readSupervisorRecord, RESTART_LIMIT, runProxySupervisor, type ProxyRoute } from "../../src/proxy/index.js";
@@ -238,14 +238,15 @@ for (const port of ports) for (const host of ["127.0.0.1", "::1"]) http.createSe
 
 it.skipIf(process.platform === "win32")("never starts a Caddy from the project again after Caddy is killed", async () => {
   const stateDir = await stateDirectory(), tools = await stateDirectory(), project = await stateDirectory();
-  const started = path.join(tools, "started.txt"), bin = path.join(project, "bin");
+  const started = path.join(tools, "started.txt"), bin = path.join(project, "bin"), links = path.join(tools, "links");
   await mkdir(bin);
+  await mkdir(links);
+  await symlink(path.join(bin, "caddy"), path.join(links, "caddy"));
   for (const folder of [bin, tools]) await writeFile(path.join(folder, "caddy"), caddyStandIn(started), { mode: 0o700 });
   // The project lies outside the working directory, as with --config and devroll mcp.
-  await writeFile(path.join(project, "devroll.config.json"), "{}");
-  await resolveDevFnManifestPath({ configPath: path.join(project, "devroll.config.json") });
+  noteProjectFolder(project);
   const saved = process.env.PATH;
-  process.env.PATH = [bin, tools, saved].join(path.delimiter);
+  process.env.PATH = [bin, links, tools, saved].join(path.delimiter);
   try { await killAndRestart(stateDir); }
   finally { process.env.PATH = saved; }
   expect((await readFile(started, "utf8")).trim().split("\n")).toEqual([path.join(tools, "caddy"), path.join(tools, "caddy")]);

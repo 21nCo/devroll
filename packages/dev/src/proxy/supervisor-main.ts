@@ -1,15 +1,18 @@
-// The detached Caddy supervisor a DevFn activation starts: node supervisor-main.js <state directory>.
+// The detached Caddy supervisor a DevFn activation starts: node supervisor-main.js <state directory> [project folder ...].
 import path from "node:path";
 
+import { noteProjectFolder } from "../config/host-programs.js";
 import { processBirthSignature } from "../processes/index.js";
 import { CaddyProxyController } from "./index.js";
 import { logSupervisorLineSync, recordSupervisorCrashSync, runProxySupervisor } from "./supervision.js";
 
 const stateDir = process.argv[2] ? path.resolve(process.argv[2]) : undefined;
 if (!stateDir) {
-  process.stderr.write("usage: supervisor-main <state directory>\n");
+  process.stderr.write("usage: supervisor-main <state directory> [project folder ...]\n");
   process.exit(2);
 }
+// A restart takes no Caddy from these projects either, however PATH leads there.
+for (const project of process.argv.slice(3)) noteProjectFolder(project);
 const abort = new AbortController();
 const selfBirth = await processBirthSignature(process.pid);
 let abortedBy: string | undefined;

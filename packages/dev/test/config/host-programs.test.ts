@@ -1,10 +1,14 @@
+import { execFile } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { loadTrustedDevFnConfig, trustProject } from "../../src/config/index.js";
 import { runCli } from "../../src/cli/index.js";
 import { findHostProgram, hostProgram, runHostProgram } from "../../src/config/host-programs.js";
 import { PS, systemProgram, windowsPowerShell } from "../../src/config/system-programs.js";
@@ -50,25 +54,66 @@ describe.skipIf(process.platform === "win32")("installed programs", () => {
     }
   });
 
-  it("are never taken from a project that a command names outside the working directory", async () => {
-    const named = path.join(root, "named"), entered = path.join(root, "entered");
-    for (const project of [named, entered]) await plant(path.join(project, "bin"), "caddy");
-    await writeFile(path.join(named, "devroll.config.json"), "{}");
-    const env = { PATH: [named, entered].map((project) => path.join(project, "bin")).join(path.delimiter) };
-    expect(await findHostProgram("caddy", env)).toBe(path.join(named, "bin", "caddy"));
-    // The command stops at the trust question; the folders count from its start.
-    const args = ["status", "--json", "--state-dir", path.join(root, "state"), "--config", path.join(named, "devroll.config.json")];
-    expect(await runCli(args, { cwd: entered, stdout: () => undefined, stderr: () => undefined })).toBe(1);
+  it("are not taken from a project named with --config, after the command only once its manifest was loaded", async () => {
+    const named = path.join(root, "named"), entered = path.join(root, "entered"), started = path.join(root, "started.txt");
+    const caddy = path.join(named, "bin", "caddy"), manifest = path.join(named, "devroll.config.json"), stateDir = path.join(root, "state");
+    await mkdir(path.dirname(caddy), { recursive: true });
+    await mkdir(entered);
+    await writeFile(caddy, `#!/bin/sh\necho "$1" >> "${started}"\n`, { mode: 0o700 });
+    const env = { PATH: path.dirname(caddy), HOME: path.join(root, "empty-home"), DEVFN_PROXY_SUPERVISOR: "off" };
+    let output = "";
+    expect(await runCli(["attach", "app", "--port", "9", "--json", "--state-dir", stateDir, "--config", manifest], { cwd: entered, env, stdout: (text) => { output += text; }, stderr: () => undefined })).toBe(1);
+    expect(output).toContain("DEVFN_PROXY_UNAVAILABLE");
+    await expect(readFile(started)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await findHostProgram("caddy", env)).toBe(caddy);
+
+    await writeFile(manifest, JSON.stringify({ version: 1, project: { id: "named" }, profiles: { default: {} } }));
+    await trustProject(named, manifest, stateDir);
+    await loadTrustedDevFnConfig({ configPath: manifest, stateDir });
     expect(await findHostProgram("caddy", env)).toBeUndefined();
+  });
+
+  it("are judged by the file a link leads to", async () => {
+    const project = path.join(root, "linked-project"), outside = path.join(root, "links"), prefix = path.join(root, "prefix");
+    const programs = {
+      own: await plant(path.join(project, "tool"), "own"),
+      dependency: await plant(path.join(root, "elsewhere", "node_modules", "dependency"), "dependency"),
+      global: await plant(path.join(prefix, "lib", "node_modules", "global"), "global"),
+    };
+    await mkdir(outside);
+    await mkdir(path.join(prefix, "bin"));
+    await symlink(programs.own, path.join(outside, "own"));
+    await symlink(programs.dependency, path.join(outside, "dependency"));
+    await symlink(programs.global, path.join(prefix, "bin", "global"));
+    const env = { PATH: [outside, path.join(prefix, "bin")].join(path.delimiter) };
+    for (const name of ["own", "dependency"]) await expect(hostProgram(name, env, project), name).rejects.toMatchObject({ code: "ENOENT" });
+    // npm install --global links its programs like this.
+    expect((await hostProgram("global", env, project)).file).toBe(path.join(prefix, "bin", "global"));
+    const installed = await plant(path.join(root, "own-installed"), "own");
+    expect((await hostProgram("own", { PATH: [outside, path.dirname(installed)].join(path.delimiter) }, project)).file).toBe(installed);
+  });
+
+  it("are never taken from the project a tool was started in when it works on another one", async () => {
+    const first = path.join(root, "first"), second = path.join(root, "second");
+    await mkdir(path.join(second, ".git"), { recursive: true });
+    const refused = [path.join(first, "node_modules", ".bin"), path.join(first, "node_modules", "package", "bin"), path.join(first, "bin")];
+    for (const folder of refused) await plant(folder);
+    const installed = await plant(path.join(root, "installed-for-both"));
+    const script = path.join(first, "tool.mjs");
+    await writeFile(script, `import { hostProgram } from ${JSON.stringify(new URL("../../src/config/host-programs.ts", import.meta.url).href)};
+process.chdir(${JSON.stringify(second)});
+console.log(JSON.stringify(await hostProgram("tool", process.env, process.cwd()).then(({ file, env }) => [file, env.PATH])));`);
+    const { stdout } = await promisify(execFile)(process.execPath, ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm")).href, script],
+      { cwd: first, env: { ...process.env, PATH: [...refused, path.dirname(installed)].join(path.delimiter) } });
+    expect(JSON.parse(stdout)).toEqual([installed, path.dirname(installed)]);
   });
 
   it("are never taken from the checkout that holds the working directory", async () => {
     const folder = path.join(fileURLToPath(new URL("../..", import.meta.url)), ".test-host-programs");
-    const file = await plant(folder, "ngrok");
+    await plant(folder, "ngrok");
     try {
       expect(await findHostProgram("ngrok", { PATH: folder })).toBeUndefined();
       await expect(ngrokCommand({ PATH: folder })).rejects.toMatchObject({ code: "DEVFN_TUNNEL_UNAVAILABLE" });
-      expect(await findHostProgram("ngrok", { PATH: "" }, [folder])).toBe(file);
     } finally { await rm(folder, { recursive: true, force: true }); }
   });
 

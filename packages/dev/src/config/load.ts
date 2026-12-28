@@ -60,7 +60,6 @@ export async function resolveDevFnManifestPath(options: ManifestPathOptions = {}
   if (options.configPath) {
     const resolved = path.resolve(start, options.configPath);
     if (!await exists(resolved)) throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", `Config file not found: ${resolved}`);
-    noteProjectFolder(path.dirname(resolved));
     return { root: path.dirname(resolved), path: resolved };
   }
   let root = path.resolve(start);
@@ -74,7 +73,6 @@ export async function resolveDevFnManifestPath(options: ManifestPathOptions = {}
         if (options.stderr) options.stderr(warning);
         else process.stderr.write(warning);
       }
-      noteProjectFolder(root);
       return { root, path: path.join(root, selected) };
     }
     const parent = path.dirname(root);
@@ -99,6 +97,7 @@ export async function loadDevFnConfig(options: ManifestPathOptions = {}): Promis
       exportNames: ["config", "devfnConfig"],
       validate: validateDevFnConfig,
     });
+    noteProjectFolder(root);
     return { ...loaded, root };
   } catch (error) {
     if (error instanceof DevFnConfigError) throw error;
@@ -113,6 +112,12 @@ export async function loadDevFnConfig(options: ManifestPathOptions = {}): Promis
 }
 
 export async function loadTrustedDevFnConfig(options: ManifestPathOptions & { stateDir?: string; signal?: AbortSignal } = {}): Promise<{ config: DevFnConfig; path: string; root: string }> {
+  const loaded = await readTrustedDevFnConfig(options);
+  noteProjectFolder(loaded.root);
+  return loaded;
+}
+
+async function readTrustedDevFnConfig(options: ManifestPathOptions & { stateDir?: string; signal?: AbortSignal }): Promise<{ config: DevFnConfig; path: string; root: string }> {
   options.signal?.throwIfAborted();
   const resolved = await resolveDevFnManifestPath(options);
   options.signal?.throwIfAborted();

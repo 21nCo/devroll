@@ -85,7 +85,11 @@ export async function listRuntimeReceipts(config: DevFnConfig, root: string): Pr
     const value = await parseReceipt(path.join(directory!, name), root, name.slice(0, -".json".length));
     if (!value || value.projectId !== config.project.id) continue;
     const runtime = value.runtime ?? DEFAULT_RUNTIME;
-    const derived = typeof runtime === "string" ? await resolveInstanceIdentity(config.project.id, root, runtime).then((identity) => identity.instanceId, () => undefined) : undefined;
+    const derived = typeof runtime === "string" ? await resolveInstanceIdentity(config.project.id, root, runtime).then((identity) => identity.instanceId, (error: unknown) => {
+      // Only a recorded name that is no runtime name belongs to nobody.
+      if (error instanceof DevFnError && error.code === "DEVFN_RUNTIME_INVALID") return undefined;
+      throw error;
+    }) : undefined;
     runtimes.push({ runtime: String(runtime), instanceId: value.instanceId, state: value.state, profile: value.profile, updatedAt: value.updatedAt, attributed: derived === value.instanceId });
   }
   return runtimes.sort((a, b) => a.runtime < b.runtime ? -1 : a.runtime > b.runtime ? 1 : 0);

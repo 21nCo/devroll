@@ -21,6 +21,22 @@ describe("instance identity", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it("fails in a Git checkout when git cannot run, instead of giving it another identity", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devfn-git-missing-"));
+    const originalPath = process.env.PATH;
+    try {
+      await mkdir(path.join(root, "app"));
+      process.env.PATH = path.join(root, "nothing-here");
+      const plain = await resolveInstanceIdentity("fixture", path.join(root, "app"));
+      await mkdir(path.join(root, ".git"));
+      await expect(resolveInstanceIdentity("fixture", path.join(root, "app"))).rejects.toMatchObject({ code: "DEVFN_PREREQUISITE_MISSING", message: expect.stringContaining("git could not run") });
+      expect(plain.instanceId).toMatch(/^[0-9a-f]{12}$/);
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("gives the primary worktree a canonical alias and distinguishes paths with the old six-hex collision", async () => {
     const parent = await mkdtemp(path.join(tmpdir(), "devfn-aliases-"));
     const root = path.join(parent, "primary");

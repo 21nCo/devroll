@@ -1,12 +1,28 @@
 import { createHash } from "node:crypto";
-import { realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import path from "node:path";
 
 import { noteProjectFolder, runHostProgram } from "../config/host-programs.js";
 import { DevFnError, type RoutingIdentity } from "./types.js";
 
+async function hasGitData(root: string): Promise<boolean> {
+  for (let folder = await realpath(root); ; folder = path.dirname(folder)) {
+    if (await lstat(path.join(folder, ".git")).catch(() => undefined)) return true;
+    if (path.dirname(folder) === folder) return false;
+  }
+}
+
+/**
+ * The answer of Git, or undefined where it has none, such as outside a checkout. In a checkout, a Git that cannot run is
+ * an error: without it the same checkout would get another identity, and its running lifecycle would seem to be gone.
+ */
 async function git(root: string, args: string[]): Promise<string | undefined> {
-  try { return (await runHostProgram("git", ["-C", root, ...args], { cwd: root, timeout: 5000 })).stdout.trim() || undefined; } catch { return undefined; }
+  try { return (await runHostProgram("git", ["-C", root, ...args], { cwd: root, timeout: 5000 })).stdout.trim() || undefined; }
+  catch (error) {
+    const { code, killed } = error as { code?: unknown; killed?: boolean };
+    if ((typeof code !== "string" && !killed) || !await hasGitData(root)) return undefined;
+    throw new DevFnError("DEVFN_PREREQUISITE_MISSING", `${root} is in a Git checkout, but git could not run: ${error instanceof Error ? error.message : String(error)} Devroll needs git to recognize the checkout.`);
+  }
 }
 
 /** Remove leading and trailing hyphens without a backtracking pattern. */
@@ -51,8 +67,8 @@ export const isNamedRuntime = (runtime: string | undefined): boolean => (runtime
 export async function resolveInstanceIdentity(projectId: string, root: string, requestedRuntime?: string): Promise<RoutingIdentity> {
   const runtime = selectRuntime(requestedRuntime);
   const named = isNamedRuntime(runtime);
-  noteProjectFolder(root);
   const manifestPath = await realpath(root);
+  noteProjectFolder(root);
   const topLevel = await git(root, ["rev-parse", "--show-toplevel"]);
   const worktreePath = topLevel ? await realpath(topLevel) : manifestPath;
   const commonDirectory = await git(root, ["rev-parse", "--git-common-dir"]);

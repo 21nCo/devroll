@@ -4,7 +4,7 @@ import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
-import { hostEnvironment } from "../config/host-programs.js";
+import { hostEnvironment, hostProjects } from "../config/host-programs.js";
 import { PS } from "../config/system-programs.js";
 import { isProcessId, parseProxyOwner, PortRegistryError, proxyOwnerStatus, type ProxyOwner, type ProxySettings } from "../ports/index.js";
 import { processBirthSignature, processIdentityStatus } from "../processes/index.js";
@@ -306,13 +306,14 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
     previous = current ?? previous;
   }
   const launcher = await describeSupervisorLauncher();
-  // The supervisor runs in the state directory and cannot tell which project started it, so it gets a PATH without that project.
+  // The supervisor runs in the state directory and cannot tell which projects started it, so it gets them and a PATH without them.
+  const projects = await hostProjects();
   const hostEnv = await hostEnvironment(env);
   // A Caddy runs and holds the log, so it is not renamed here.
   const log = await openCaddyLog(directory, false);
   let child: ChildProcess;
   try {
-    child = spawn(command.command, [...command.args, directory], { cwd: directory, detached: process.platform !== "win32", stdio: ["ignore", log, log], windowsHide: true, env: hostEnv });
+    child = spawn(command.command, [...command.args, directory, ...projects], { cwd: directory, detached: process.platform !== "win32", stdio: ["ignore", log, log], windowsHide: true, env: hostEnv });
   } finally { closeSync(log); }
   child.once("error", () => undefined);
   if (!child.pid) return undefined;

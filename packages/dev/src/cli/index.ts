@@ -24,7 +24,7 @@ import {
 } from "../core/index.js";
 import { FilePortRegistry, renderPortInventory } from "../ports/index.js";
 import { attach, listAttachedNames, planPlainNames, reclaimDeadAttaches, setUpPlainNames, type AttachedName, type AttachTlsMode } from "../proxy/attach.js";
-import { noteProjectFolder } from "../config/host-programs.js";
+import { withProjectFolders } from "../config/host-programs.js";
 import { defaultStateDir } from "../config/index.js";
 import { forwardCommand } from "./forward-443.js";
 
@@ -1138,9 +1138,12 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
   const output = createOutput({ mode: args.json ? "json" : "text", stdout: options.stdout, stderr: options.stderr, color: false });
   const env = options.env ?? process.env;
   const stateDir = args.stateDir === undefined ? path.resolve(defaultStateDir(env)) : path.resolve(cwd, args.stateDir);
-  // Attach and cleanup look for programs before a manifest is read.
-  noteProjectFolder(cwd);
-  if (args.configPath) noteProjectFolder(path.dirname(path.resolve(cwd, args.configPath)));
+  // Attach and cleanup look for programs before a manifest is read. A folder without a manifest counts for this call only.
+  const folders = [cwd, ...(args.configPath ? [path.dirname(path.resolve(cwd, args.configPath))] : [])];
+  return await withProjectFolders(folders, async () => await runCommand(args, { cwd, env, stateDir, output }, options));
+}
+
+async function runCommand(args: ParsedArgs, { cwd, env, stateDir, output }: { cwd: string; env: NodeJS.ProcessEnv; stateDir: string; output: ReturnType<typeof createOutput> }, options: CliOptions): Promise<number> {
   try {
     // Before any command dispatches, so none silently ignores it.
     if (args.timeoutSeconds !== undefined && args.command !== "up" && args.command !== "restart") throw new DevFnError("DEVFN_RUNTIME_INVALID", "--timeout applies only to up and restart.");
