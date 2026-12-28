@@ -326,15 +326,17 @@ async function dispatch(
     const build = (download: boolean) => buildExport(store, exports.renderer, wanted, exports.now, exports.screenshots,
       pair && ((read) => pairScreenshots.get(pair.id, pair.wanted, exports.now, read, ({ incomplete }) => !incomplete, download)));
     // The page and its form read the screenshots after the build, so the pair is kept until they have.
-    const pairedDownload = async <T>(task: (built: BuiltExport) => Promise<T>) =>
-      pair ? downloadPairs.use(pair.id, pair.wanted, exports.now, () => build(true), task) : task(await build(true));
+    const rendered = async <T>(render: (built: BuiltExport) => Promise<T>) =>
+      pair ? downloadPairs.use(pair.id, pair.wanted, exports.now, () => build(true), render) : render(await build(true));
     if (format === "form") {
       // The follow-up form request at download time uses the very same export as the two file links.
       const downloading = url.searchParams.get("download") === "1";
-      const form = downloading ? await pairedDownload((built) => built.form(true)) : await (await build(false)).form(false);
+      const form = downloading ? await rendered((built) => built.form(true)) : await (await build(false)).form(false);
       return sendJson(response, 200, form, headers);
     }
-    const { built, page } = await pairedDownload(async (built) => ({ built, page: format === "html" ? await built.page(true) : undefined }));
+    const { built, page } = format === "html"
+      ? await rendered(async (built) => ({ built, page: await built.page(true) }))
+      : { built: await (pair ? downloadPairs.get(pair.id, pair.wanted, exports.now, () => build(true)) : build(true)), page: undefined };
     const data = Buffer.from(page?.data ?? built.json);
     const pageType = page?.form === "bundle" ? "application/zip" : "text/html; charset=utf-8";
     response.writeHead(200, {

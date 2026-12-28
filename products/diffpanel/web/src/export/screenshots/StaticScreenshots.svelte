@@ -48,7 +48,7 @@
 </div>
 
 <style>
-  .screenshots { display: grid; gap: 8px; min-width: 0; }
-  .sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .screenshots { display: grid; gap: var(--uifn-space-2, 8px); min-width: 0; }
+  .sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--uifn-space-2, 8px); }
   p { margin: 0; overflow-wrap: anywhere; }
 </style>

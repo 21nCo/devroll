@@ -2,8 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { crc32, deflateSync } from "node:zlib";
-import { AssetStore } from "@diffpanel/storage";
+import { AssetStore, readImageMetadata, type AssetType } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { isDecisionItem, type ReviewRequest } from "diffpanel";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -11,8 +10,10 @@ import { LibraryImages } from "../assets/library-images.js";
 import { startReviewDaemon } from "../serve/index.js";
 import { TINY_PNGS } from "../testing/tiny-pngs.js";
 import { exportAndNotify } from "./backup.js";
+import { DownloadPairs } from "./download-pairs.js";
 import { buildExport } from "./export.js";
 import { clock, mondayBundle, renderer } from "./fixture.js";
+import { grayProfile, pngChunk, profileChunk, solidPng, wideProfile } from "./image-fixture.js";
 import { colourProfile, exifOrientation } from "./image-metadata.js";
 import { librarySource } from "./screenshots.js";
 
@@ -88,25 +89,14 @@ function exif(orientation: number, order: "II" | "MM" = "MM"): Buffer {
   return segment(0xe1, Buffer.concat([Buffer.from("Exif\0\0", "latin1"), data]));
 }
 
-function pngChunk(name: string, data: Uint8Array): Buffer {
-  const chunk = Buffer.concat([Buffer.alloc(4), Buffer.from(name, "latin1"), data, Buffer.alloc(4)]);
-  chunk.writeUInt32BE(data.length, 0);
-  chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
-  return chunk;
-}
 /** Where the first chunk after the header starts. */
 const AFTER_HEADER = 33;
 const withChunk = (png: Buffer, chunk: Buffer) => Buffer.concat([png.subarray(0, AFTER_HEADER), chunk, png.subarray(AFTER_HEADER)]);
 /** A PNG with a valid structure whose pixel data cannot be unpacked. */
 const DAMAGED = Buffer.concat([TINY_PNGS[0]!.subarray(0, AFTER_HEADER), pngChunk("IDAT", Buffer.from("not compressed")), pngChunk("IEND", Buffer.alloc(0))]);
 
-/** The start of a profile: its colour space is what an export looks at. */
-function profile(space = "RGB ", length = 200): Buffer {
-  const data = Buffer.alloc(length, 7);
-  data.write(space, 16, "latin1");
-  return data;
-}
-const profiled = (png: Buffer, icc: Buffer) => withChunk(png, pngChunk("iCCP", Buffer.concat([Buffer.from("Sample\0\0", "latin1"), deflateSync(icc)])));
+const profileOf = (type: AssetType, bytes: Buffer) => colourProfile(readImageMetadata(type, bytes));
+const turnOf = (type: AssetType, bytes: Buffer) => exifOrientation(type, readImageMetadata(type, bytes));
 
 /** The turn each image of the page is drawn with, by its label. */
 const turns = (html: string) => Object.fromEntries([...html.matchAll(/<svg[^>]*viewBox="([^"]*)"[^>]*aria-label="([^"]*)"[^>]*>\s*<g transform="([^"]*)"/g)]
@@ -156,54 +146,66 @@ it("still stops for a failure that is about more than one image", async () => {
   await expect(page([null, ref!])).rejects.toThrow("EIO");
 });
 
-it("carries the colour profile of a PNG into the exported image", async () => {
-  const icc = profile();
-  const [ref] = await add(profiled(TINY_PNGS[0]!, icc));
-  const { html } = await page([null, ref!]);
+/** The ICC profile in the first image of a page. */
+function exportedProfile(html: string): Buffer | undefined {
   const image = Buffer.from(/href="data:image\/webp;base64,([^"]+)"/.exec(html)![1]!, "base64");
-  const at = image.indexOf("ICCP");
-  expect(at).toBe(30);
-  expect(image.subarray(at + 8, at + 8 + image.readUInt32LE(at + 4)).equals(icc)).toBe(true);
+  return readImageMetadata("image/webp", image).profile;
+}
+
+it.each([["a small one", 0], ["one above 1 MB", 1024 * 1024]])("carries the colour profile of a PNG into the exported image: %s", async (_, extra) => {
+  const icc = wideProfile(extra);
+  const [ref] = await add(solidPng([200, 40, 40], profileChunk(icc)));
+  const { html } = await page([null, ref!]);
+  expect(exportedProfile(html)?.equals(icc)).toBe(true);
 });
 
-it("reads a profile of each type, and leaves out one that is not for RGB, damaged or too large", () => {
-  const icc = profile("RGB ", 301);
+it("gives a grey PNG's pixels an RGB profile with the curve of its own", async () => {
+  const [ref] = await add(solidPng([100], profileChunk(grayProfile(1.2))));
+  const { html } = await page([null, ref!]);
+  const icc = exportedProfile(html)!;
+  expect(icc.toString("latin1", 12, 24)).toBe("mntrRGB XYZ ");
+  expect(icc.readUInt32BE(0)).toBe(icc.length);
+  const tags = Array.from({ length: icc.readUInt32BE(128) }, (_, index) => 132 + index * 12)
+    .map((at) => [icc.toString("latin1", at, at + 4), icc.subarray(icc.readUInt32BE(at + 4), icc.readUInt32BE(at + 4) + icc.readUInt32BE(at + 8))] as const);
+  expect(tags.map(([name]) => name)).toEqual(["desc", "cprt", "wtpt", "rXYZ", "gXYZ", "bXYZ", "rTRC", "gTRC", "bTRC"]);
+  for (const [name, data] of tags) {
+    if (name.endsWith("TRC")) expect(data.readUInt16BE(12)).toBe(Math.round(1.2 * 256));
+  }
+});
+
+it("reads a profile of each type, and leaves out one that is damaged, incomplete or for other colours", () => {
+  const icc = wideProfile();
   const parts = [[2, icc.subarray(150)], [1, icc.subarray(0, 150)]] as const;
   const inSegments = (total: number) => photo(90, [8, 8], ...parts.map(([number, data]) =>
     segment(0xe2, Buffer.concat([Buffer.from("ICC_PROFILE\0", "latin1"), Buffer.from([number, total]), data]))));
-  const riff = (name: string, data: Buffer) => {
-    const head = Buffer.from(`${name}\0\0\0\0`, "latin1");
-    head.writeUInt32LE(data.length, 4);
-    return Buffer.concat([head, data, Buffer.alloc(data.length % 2)]);
-  };
-  const webp = Buffer.concat([Buffer.from("RIFF\0\0\0\0WEBP", "latin1"), riff("VP8X", Buffer.alloc(10)), riff("ICCP", icc), riff("VP8 ", Buffer.alloc(9))]);
-  expect(colourProfile("image/png", profiled(TINY_PNGS[0]!, icc))).toEqual(icc);
-  expect(colourProfile("image/jpeg", inSegments(2))).toEqual(icc);
-  expect(colourProfile("image/webp", webp)).toEqual(icc);
+  expect(profileOf("image/png", solidPng([9, 9, 9], profileChunk(icc)))).toEqual(icc);
+  expect(profileOf("image/jpeg", inSegments(2))).toEqual(icc);
 
-  expect(colourProfile("image/jpeg", inSegments(3))).toBeUndefined();
-  expect(colourProfile("image/png", profiled(TINY_PNGS[0]!, profile("GRAY")))).toBeUndefined();
-  expect(colourProfile("image/png", profiled(TINY_PNGS[0]!, profile("RGB ", 1024 * 1024 + 1)))).toBeUndefined();
-  expect(colourProfile("image/png", withChunk(TINY_PNGS[0]!, pngChunk("iCCP", Buffer.from("Sample\0\0damaged"))))).toBeUndefined();
-  expect(colourProfile("image/png", TINY_PNGS[0]!)).toBeUndefined();
+  expect(profileOf("image/jpeg", inSegments(3))).toBeUndefined();
+  expect(profileOf("image/png", solidPng([9, 9, 9], profileChunk(grayProfile(1.2))))).toBeUndefined();
+  expect(profileOf("image/png", solidPng([9], profileChunk(grayProfile(1.2).subarray(0, 140))))).toBeUndefined();
+  expect(profileOf("image/png", solidPng([9, 9, 9], pngChunk("iCCP", Buffer.from("Sample\0\0damaged"))))).toBeUndefined();
+  expect(profileOf("image/png", solidPng([9, 9, 9]))).toBeUndefined();
 });
 
 it("reads an orientation from 2 to 8, and passes over anything else", () => {
   for (const order of ["II", "MM"] as const) {
-    for (const value of [2, 3, 4, 5, 6, 7, 8]) expect(exifOrientation("image/jpeg", photo(90, [8, 8], exif(value, order)))).toBe(value);
-    for (const value of [0, 1, 9]) expect(exifOrientation("image/jpeg", photo(90, [8, 8], exif(value, order)))).toBeUndefined();
+    for (const value of [2, 3, 4, 5, 6, 7, 8]) expect(turnOf("image/jpeg", photo(90, [8, 8], exif(value, order)))).toBe(value);
+    for (const value of [0, 1, 9]) expect(turnOf("image/jpeg", photo(90, [8, 8], exif(value, order)))).toBeUndefined();
   }
-  expect(exifOrientation("image/jpeg", photo(90, [8, 8]))).toBeUndefined();
+  expect(turnOf("image/jpeg", photo(90, [8, 8]))).toBeUndefined();
   const whole = exif(6);
   // Cut short anywhere, the data gives no orientation and no error.
   for (let length = 4; length < whole.length - 6; length += 1) {
-    expect(() => exifOrientation("image/jpeg", photo(90, [8, 8], segment(0xe1, whole.subarray(4, length))))).not.toThrow();
+    expect(() => turnOf("image/jpeg", photo(90, [8, 8], segment(0xe1, whole.subarray(4, length))))).not.toThrow();
   }
-  expect(exifOrientation("image/png", TINY_PNGS[0]!)).toBeUndefined();
+  expect(turnOf("image/png", TINY_PNGS[0]!)).toBeUndefined();
   // A PNG holds the same data without the name in front. A browser turns it too, and does not turn a WebP.
   const turned = withChunk(TINY_PNGS[0]!, pngChunk("eXIf", whole.subarray(10)));
-  expect(exifOrientation("image/png", turned)).toBe(6);
-  expect(exifOrientation("image/webp", turned)).toBeUndefined();
+  expect(turnOf("image/png", turned)).toBe(6);
+  expect(exifOrientation("image/webp", readImageMetadata("image/png", turned))).toBeUndefined();
+  // A marker without a length may stand in front of the data.
+  expect(turnOf("image/jpeg", photo(90, [8, 8], Buffer.from([0xff, 0x01]), exif(6)))).toBe(6);
 });
 
 it("does not read the screenshots of an export that a newer Submit replaced", async () => {
@@ -218,7 +220,7 @@ it("does not read the screenshots of an export that a newer Submit replaced", as
   expect(screenshots).toHaveBeenCalledTimes(1);
 });
 
-it("keeps a pair while its page reads the screenshots, also when 4 other pairs finish meanwhile", async () => {
+it.each([["page", false], ["JSON file", true]])("keeps a pair while its page reads the screenshots and 4 other pairs finish, when the %s came first", async (_, jsonFirst) => {
   const [before, after] = await add(TINY_PNGS[0]!, TINY_PNGS[1]!);
   showing([before!, after!]);
   const store = await ReviewStore.open(home);
@@ -244,6 +246,7 @@ it("keeps a pair while its page reads the screenshots, also when 4 other pairs f
     { headers: { authorization: `Bearer ${daemon.info.token}` }, signal: AbortSignal.timeout(20_000) },
   )).text();
   try {
+    if (jsonFirst) expect(JSON.parse(await download("json", 1))).toMatchObject({ exportedAt: EXPORTED_AT });
     const first = download("html", 1);
     first.catch(() => {});
     await vi.waitFor(() => expect(reads).toBe(1), 5_000);
@@ -263,3 +266,51 @@ it("keeps a pair while its page reads the screenshots, also when 4 other pairs f
     await daemon.close();
   }
 }, 30_000);
+
+it("gives every request the pair a page is made from, and lets it go at the end of its time", async () => {
+  vi.useFakeTimers({ now: new Date(EXPORTED_AT) });
+  try {
+    const pairs = new DownloadPairs<number>();
+    const build = vi.fn(async () => build.mock.calls.length);
+    const wanted = { reviewId: "synthetic-review", revision: 1 };
+    const now = () => new Date();
+    const ask = () => pairs.get("sheet-1", wanted, now, build);
+    const start = () => {
+      let finish!: () => void;
+      const done = pairs.use("sheet-1", wanted, now, build, (built) => new Promise<number>((resolve) => { finish = () => resolve(built); }));
+      return { done, finish: () => finish() };
+    };
+    // The page of a pair that is there already ends after the pair's time.
+    expect(await ask()).toBe(1);
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    const late = start();
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    expect(await ask()).toBe(1);
+    late.finish();
+    expect(await late.done).toBe(1);
+    // It is gone from memory, not only too old: a clock set back does not bring it back.
+    vi.setSystemTime(new Date(EXPORTED_AT));
+    expect(await ask()).toBe(2);
+
+    // A page that ends in time leaves the pair the rest of it, and no more.
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    const early = start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    early.finish();
+    expect(await early.done).toBe(2);
+    await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+    expect(await ask()).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    vi.setSystemTime(new Date(EXPORTED_AT));
+    expect(await ask()).toBe(3);
+
+    // A new page never starts from a pair whose time is over.
+    vi.setSystemTime(new Date("2026-12-20T09:41:00.000Z"));
+    const next = start();
+    await vi.advanceTimersByTimeAsync(0);
+    next.finish();
+    expect(await next.done).toBe(4);
+  } finally {
+    vi.useRealTimers();
+  }
+});

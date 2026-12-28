@@ -1,4 +1,4 @@
-import { crc32 } from "node:zlib";
+import { crc32, inflateSync } from "node:zlib";
 import { AssetError } from "./errors.js";
 
 export const MAX_ASSET_BYTES = 10 * 1024 * 1024;
@@ -29,10 +29,10 @@ export function inspectImage(bytes: Uint8Array): ImageInfo {
   if (bytes.length > MAX_ASSET_BYTES) throw tooLarge(bytes.length);
   const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let info: Omit<ImageInfo, "type"> & { type?: AssetType };
-  if (startsWith(view, PNG_MAGIC)) info = { type: "image/png", ...readPng(view) };
-  else if (startsWith(view, [0xff, 0xd8, 0xff])) info = { type: "image/jpeg", ...readJpeg(view) };
+  if (startsWith(view, PNG_MAGIC)) info = { type: "image/png", ...sizeOf(readPngParts(view)) };
+  else if (startsWith(view, [0xff, 0xd8, 0xff])) info = { type: "image/jpeg", ...sizeOf(readJpeg(view)) };
   else if (view.length >= 12 && view.toString("latin1", 0, 4) === "RIFF" && view.toString("latin1", 8, 12) === "WEBP") {
-    info = { type: "image/webp", ...readWebp(view) };
+    info = { type: "image/webp", ...sizeOf(readWebp(view)) };
   } else if (looksLikeSvg(view)) {
     throw new AssetError("svg", "SVG is not kept in the library; use a PNG, JPEG or WebP.");
   } else {
@@ -49,11 +49,53 @@ export function inspectImage(bytes: Uint8Array): ImageInfo {
   return info as ImageInfo;
 }
 
+/** What an image file says beside its pixels. */
+export interface ImageMetadata {
+  /** Whether the file stores shades of grey and no colours. */
+  gray: boolean;
+  /** The EXIF data, from its byte order on. */
+  exif?: Buffer;
+  /** The ICC profile, unpacked. One that is damaged or above the byte limit of a file is left out. */
+  profile?: Buffer;
+}
+
+/** Reads what decoded pixels leave out of an image. The type is the one `inspectImage` found. */
+export function readImageMetadata(type: AssetType, bytes: Uint8Array): ImageMetadata {
+  const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (type === "image/png") {
+    const { colorType, exif, packedProfile } = readPngParts(view);
+    return { gray: colorType === 0 || colorType === 4, exif, profile: packedProfile && unpackPngProfile(packedProfile) };
+  }
+  if (type === "image/jpeg") {
+    const { components, exif, profileParts } = readJpeg(view);
+    return { gray: components === 1, exif, profile: joinJpegProfile(profileParts) };
+  }
+  return { gray: false, profile: readWebp(view).profile };
+}
+
+function unpackPngProfile(data: Buffer): Buffer | undefined {
+  try {
+    // The profile's name, a zero byte and the compression method, then the compressed profile.
+    return inflateSync(data.subarray(data.indexOf(0) + 2), { maxOutputLength: MAX_ASSET_BYTES });
+  } catch {
+    return undefined;
+  }
+}
+
+/** A profile over 64 KB is in several segments, each with its number and how many there are. */
+function joinJpegProfile(parts: Buffer[]): Buffer | undefined {
+  const sorted = [...parts].sort((a, b) => a[0]! - b[0]!);
+  if (!sorted.length || !sorted.every((part, index) => part[0] === index + 1 && part[1] === sorted.length)) return undefined;
+  return Buffer.concat(sorted.map((part) => part.subarray(2)));
+}
+
 export function tooLarge(actual: number): AssetError {
   return new AssetError("too-large", `The file is ${actual} bytes; the limit is ${MAX_ASSET_BYTES} bytes.`, {
     name: "maxBytes", max: MAX_ASSET_BYTES, actual,
   });
 }
+
+const sizeOf = ({ width, height }: { width: number; height: number }) => ({ width, height });
 
 function startsWith(view: Buffer, magic: number[]): boolean {
   return view.length >= magic.length && magic.every((byte, index) => view[index] === byte);
@@ -88,6 +130,9 @@ export interface PngParts {
   interlaced: boolean;
   /** The compressed pixel data, one piece for each IDAT chunk. */
   data: Buffer[];
+  /** The EXIF data and the packed ICC profile, when they are in front of the pixel data. */
+  exif?: Buffer;
+  packedProfile?: Buffer;
   /** Where the datastream ends, after the IEND chunk. */
   end: number;
 }
@@ -97,6 +142,7 @@ export function readPngParts(view: Buffer): PngParts {
   let offset = PNG_MAGIC.length;
   let header: Omit<PngParts, "data" | "end"> | null = null;
   const data: Buffer[] = [];
+  const beside: Pick<PngParts, "exif" | "packedProfile"> = {};
   let sawPalette = false;
   while (offset + 12 <= view.length) {
     const length = view.readUInt32BE(offset);
@@ -121,25 +167,36 @@ export function readPngParts(view: Buffer): PngParts {
       sawPalette = true;
     } else if (name === "acTL" && data.length === 0) {
       throw new AssetError("animated", "Animated images are not kept in the library; use a still PNG.");
+    } else if ((name === "eXIf" || name === "iCCP") && data.length === 0) {
+      beside[name === "eXIf" ? "exif" : "packedProfile"] ??= view.subarray(offset + 8, offset + 8 + length);
     } else if (name === "IDAT") {
       data.push(view.subarray(offset + 8, offset + 8 + length));
     } else if (name === "IEND") {
       if (data.length === 0) throw corrupt("PNG", "it has no image data");
-      return { ...header, data, end };
+      return { ...header, ...beside, data, end };
     }
     offset = end;
   }
   throw corrupt("PNG", "it ends before its last chunk");
 }
 
-function readPng(view: Buffer): { width: number; height: number } {
-  const { width, height } = readPngParts(view);
-  return { width, height };
+interface JpegParts {
+  width: number;
+  height: number;
+  components: number;
+  /** The EXIF data and the pieces of the ICC profile, when they are in front of the first scan. */
+  exif?: Buffer;
+  profileParts: Buffer[];
 }
 
-function readJpeg(view: Buffer): { width: number; height: number } {
+const EXIF_NAME = "Exif\0\0";
+const PROFILE_NAME = "ICC_PROFILE\0";
+
+function readJpeg(view: Buffer): JpegParts {
   let offset = 2;
-  let size: { width: number; height: number } | null = null;
+  let size: Pick<JpegParts, "width" | "height" | "components"> | null = null;
+  let exif: Buffer | undefined;
+  const profileParts: Buffer[] = [];
   let sawScan = false;
   let sawEnd = false;
   while (offset + 2 <= view.length) {
@@ -156,14 +213,20 @@ function readJpeg(view: Buffer): { width: number; height: number } {
       if (marker > 0xc2) throw new AssetError("unsupported-type", "Only baseline and progressive JPEG are kept in the library.");
       if (length < 8) throw corrupt("JPEG", "the frame header is short");
       if (size !== null) throw corrupt("JPEG", "it has more than one frame header");
-      size = requireSize("JPEG", view.readUInt16BE(offset + 7), view.readUInt16BE(offset + 5));
+      size = { ...requireSize("JPEG", view.readUInt16BE(offset + 7), view.readUInt16BE(offset + 5)), components: view[offset + 9]! };
+    } else if (!sawScan && (marker === 0xe1 || marker === 0xe2)) {
+      const segment = view.subarray(offset + 4, offset + 2 + length);
+      const isNamed = (name: string) => segment.toString("latin1", 0, name.length) === name;
+      if (marker === 0xe1 && isNamed(EXIF_NAME)) exif ??= segment.subarray(EXIF_NAME.length);
+      // Each piece starts with its number and how many there are.
+      if (marker === 0xe2 && isNamed(PROFILE_NAME) && segment.length > PROFILE_NAME.length + 2) profileParts.push(segment.subarray(PROFILE_NAME.length));
     }
     offset += 2 + length;
     if (marker === 0xda) { sawScan = true; offset = skipScan(view, offset); }
   }
   if (size === null) throw corrupt("JPEG", "it has no frame header");
   if (!sawScan || !sawEnd) throw corrupt("JPEG", "it ends before its image data does");
-  return size;
+  return { ...size, exif, profileParts };
 }
 
 /** Skips the entropy-coded data of a scan, up to the next marker that is not a restart marker. */
@@ -195,11 +258,12 @@ function webpBitstreamSize(view: Buffer, name: string, data: number, length: num
   return null;
 }
 
-function readWebp(view: Buffer): { width: number; height: number } {
+function readWebp(view: Buffer): { width: number; height: number; profile?: Buffer } {
   const limit = view.readUInt32LE(4) + 8;
   if (limit > view.length) throw corrupt("WebP", "the file is shorter than its header says");
   let canvas: { width: number; height: number } | null = null;
   let image: { width: number; height: number } | null = null;
+  let profile: Buffer | undefined;
   let offset = 12;
   while (offset + 8 <= limit) {
     const name = view.toString("latin1", offset, offset + 4);
@@ -217,6 +281,7 @@ function readWebp(view: Buffer): { width: number; height: number } {
       if (own === null) throw corrupt("WebP", `the ${name.trim()} image header is not valid`);
       if (image === null) image = own;
     } else if (offset === 12) throw corrupt("WebP", "the first chunk is not an image header");
+    else if (name === "ICCP") profile ??= view.subarray(data, data + length);
     offset = data + length + (length & 1);
   }
   if (image === null) throw corrupt("WebP", "it has no image data");
@@ -224,5 +289,5 @@ function readWebp(view: Buffer): { width: number; height: number } {
   if (canvas !== null && (canvas.width !== image.width || canvas.height !== image.height)) {
     throw corrupt("WebP", "the canvas size and the image size differ");
   }
-  return image;
+  return { ...image, profile };
 }

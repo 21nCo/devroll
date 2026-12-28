@@ -1,4 +1,4 @@
-import { AssetError, decodeImage } from "@diffpanel/storage";
+import { AssetError, decodeImage, readImageMetadata } from "@diffpanel/storage";
 import { isNotStored, LibraryImages } from "../assets/library-images.js";
 import { colourProfile, exifOrientation } from "./image-metadata.js";
 
@@ -33,7 +33,8 @@ export async function librarySource(home: string): Promise<ScreenshotSource> {
       if (!library) return null;
       try {
         const { record: { type }, bytes } = await library.image(ref);
-        return { ...decodeImage(type, bytes), profile: colourProfile(type, bytes), orientation: exifOrientation(type, bytes) };
+        const metadata = readImageMetadata(type, bytes);
+        return { ...decodeImage(type, bytes), profile: colourProfile(metadata), orientation: exifOrientation(type, metadata) };
       } catch (error) {
         if (isNotReadable(error)) return "unreadable";
         if (error instanceof AssetError && error.code === "corrupt-image") return "unconverted";
