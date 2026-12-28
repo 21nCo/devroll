@@ -370,3 +370,25 @@ it("loads the newly selected tab immediately without restarting an in-flight tab
   expect(await screen.findByRole("tab", { name: "Phone Same" })).toBeTruthy();
   expect(fetch).toHaveBeenCalledTimes(3);
 });
+
+it("keeps viewer choices in place when an edit makes two same-ID blocks identical", async () => {
+  stubLibrary();
+  const shots = [desktop, { ...phone, after: AFTER }];
+  const [, checkout] = props(shots, { mode: "slider" }).evidence;
+  const [, payment] = props(shots, { mode: "slider", title: "Payment" }).evidence;
+  const { rerender } = render(EvidenceList, { evidence: [checkout!, payment!] });
+  const originalPayment = screen.getByRole("region", { name: "Screenshots: Payment" });
+  const paymentViewer = within(originalPayment);
+  await fireEvent.click(paymentViewer.getByRole("button", { name: /Phone.*390×844/ }));
+  await fireEvent.click(await paymentViewer.findByRole("button", { name: "Onion skin" }));
+  await fireEvent.click(paymentViewer.getByRole("button", { name: "Mark changes" }));
+
+  await rerender({ evidence: structuredClone([payment!, payment!]) });
+
+  const [edited, unchanged] = screen.getAllByRole("region", { name: "Screenshots: Payment" });
+  expect(unchanged).toBe(originalPayment);
+  expect(within(edited!).getByRole("button", { name: /Desktop.*1440×900/ }).getAttribute("aria-pressed")).toBe("true");
+  expect(paymentViewer.getByRole("button", { name: /Phone.*390×844/ }).getAttribute("aria-pressed")).toBe("true");
+  expect(paymentViewer.getByRole("button", { name: "Onion skin" }).getAttribute("aria-pressed")).toBe("true");
+  expect(paymentViewer.getByRole("button", { name: "Mark changes" }).getAttribute("aria-pressed")).toBe("true");
+});

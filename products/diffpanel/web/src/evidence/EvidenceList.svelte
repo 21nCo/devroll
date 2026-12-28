@@ -43,8 +43,20 @@
       return { entry, identity };
     });
     for (const [id, next] of nextScreenshots) {
-      const previous = [...(previousScreenshots.get(id) ?? [])];
-      const unmatched = next.filter((identity) => {
+      const prior = previousScreenshots.get(id) ?? [];
+      const reserved = new Set<ScreenshotKey>();
+      const unassigned = next.filter((identity, index) => {
+        const samePosition = prior[index];
+        if (prior.length !== next.length || samePosition?.signature !== identity.signature) return true;
+        // An edit can duplicate another block's signature. Give the unchanged occurrence first claim.
+        const sameSignature = ({ signature }: ScreenshotKey) => signature === identity.signature;
+        if (next.filter(sameSignature).length <= prior.filter(sameSignature).length) return true;
+        identity.key = samePosition.key;
+        reserved.add(samePosition);
+        return false;
+      });
+      const previous = prior.filter((identity) => !reserved.has(identity));
+      const unmatched = unassigned.filter((identity) => {
         const match = previous.findIndex(({ signature }) => signature === identity.signature);
         if (match < 0) return true;
         identity.key = previous.splice(match, 1)[0]!.key;
