@@ -81,7 +81,7 @@ Claude Code reports both: each assistant message in its stream carries the usage
 | Process | One long-lived `claude -p` process with streaming JSON in both directions | One `codex exec --json` process per turn, then `codex exec resume` |
 | Text | Streams in deltas | Whole messages only |
 | Approvals | The host answers permission prompts | None: the sandbox decides |
-| MCP servers | Per session (`mcpServers`) | Read from the Codex home; `mcpServers` is ignored with a notice |
+| MCP servers | Per session (`mcpServers`), passed in a private file that is deleted when the session ends | Read from the Codex home; `mcpServers` is ignored with a notice |
 | `permission: "edit"` | `--permission-mode acceptEdits`; other actions ask the host | `--sandbox workspace-write` |
 | `permission: "read-only"` | `--permission-mode plan` | `--sandbox read-only` |
 | Cancel a turn | Interrupt request; if it is not honoured in time, the process is stopped and the next message resumes the conversation | The turn's process group is stopped; the next message resumes the thread |

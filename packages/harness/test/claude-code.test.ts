@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { processExists } from "@devroll/dev/processes";
@@ -129,12 +129,19 @@ describe("Claude Code adapter", () => {
     const { session, reader } = startSession(claudeCode, cli, { model: "fake-large", resumeToken: "earlier-session", permission: "read-only", mcpServers, appendSystemPrompt: "--be brief" });
     await session.send({ text: "hello" });
     expect(await reader.until("session.started")).toMatchObject({ sessionId: "earlier-session", resumeToken: "earlier-session", model: "fake-large" });
-    expect(cli.invocations()[0]!.argv).toEqual([
-      "-p", "--mcp-config", JSON.stringify({ mcpServers }),
+    const { argv } = cli.invocations()[0]!;
+    const config = argv[2]!;
+    expect(argv).toEqual([
+      "-p", "--mcp-config", config,
       "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
       "--permission-mode", "plan", "--permission-prompt-tool", "stdio",
       "--model", "fake-large", "--resume", "earlier-session", "--append-system-prompt=--be brief",
     ]);
+    // The servers are in a file of this user while the session runs.
+    expect(JSON.parse(readFileSync(config, "utf8"))).toEqual({ mcpServers });
+    expect([statSync(config).mode & 0o777, statSync(path.dirname(config)).mode & 0o777]).toEqual([0o600, 0o700]);
+    await session.close();
+    expect(existsSync(path.dirname(config))).toBe(false);
   });
 
   it("runs several turns in one process", async () => {

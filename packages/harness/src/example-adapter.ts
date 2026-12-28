@@ -77,6 +77,7 @@ function start(options: StartOptions): AgentSession {
     if (checked.permission === "read-only") list.push("--read-only");
     if (checked.model) list.push("--model", checked.model);
     if (resume) list.push("--resume", checkResumeToken(resume));
+    // An adapter for a real CLI passes a private file when the `env` of a server holds a token.
     if (options.mcpServers && Object.keys(options.mcpServers).length > 0) list.push("--mcp", JSON.stringify(options.mcpServers));
     assertNoBypassArgs(list);
     // Free text is joined to its flag, so it can never be read as an option of its own.

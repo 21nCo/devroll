@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 import { defineAgentAdapter } from "./adapter.js";
 import { Approvals, unknownApproval } from "./approvals.js";
@@ -84,9 +87,20 @@ function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterO
   /** The newest whole message. Whether it is the turn's final answer is known only once the turn goes on or ends. */
   let heldMessage: { readonly messageId: string; readonly text: string } | null = null;
 
+  /** The MCP servers are passed in a file that only this user can read. It is deleted when the session ends. */
+  let mcpConfig: string | null = null;
+  const mcpConfigFile = (): string => {
+    if (mcpConfig !== null) return mcpConfig;
+    const directory = mkdtempSync(path.join(tmpdir(), "devroll-mcp-"));
+    void core.closed.then(() => { rmSync(directory, { recursive: true, force: true }); });
+    const file = path.join(directory, "servers.json");
+    writeFileSync(file, JSON.stringify({ mcpServers: options.mcpServers }), { mode: 0o600, flag: "wx" });
+    return mcpConfig = file;
+  };
+
   const args = (): string[] => {
     const list = ["-p"];
-    if (options.mcpServers && Object.keys(options.mcpServers).length > 0) list.push("--mcp-config", JSON.stringify({ mcpServers: options.mcpServers }));
+    if (options.mcpServers && Object.keys(options.mcpServers).length > 0) list.push("--mcp-config", mcpConfigFile());
     list.push(
       "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
       "--permission-mode", checked.permission === "edit" ? "acceptEdits" : "plan",
