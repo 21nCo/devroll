@@ -7,6 +7,7 @@ import { screenshotBlocks } from "./screenshots/model";
 import { screenshotScripts } from "./screenshots/scripts";
 
 export { exportReviewPrefix } from "./model";
+export { screenshotForm } from "./bundle";
 
 // The server-side entry of an HTML export (built by vite.export.config.ts): the same report renderer as the app, in
 // export mode, rendered to one self-contained page, and the JSON file that holds its source.

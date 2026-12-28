@@ -129,7 +129,18 @@ export async function startReviewDaemon({
     onError: (error) => process.stderr.write(`diffpanel: submit export failed: ${String(error)}\n`),
     async onSummary(summary) {
       const line = `diffpanel: ${summary}\n`;
-      process.stderr.write(line);
+      // A pipe can fail after write returns. Keep the listener through that write's error event.
+      const stderr = process.stderr;
+      const ignore = () => undefined;
+      try {
+        stderr.once("error", ignore);
+        stderr.write(line, (error) => {
+          if (error) setImmediate(() => stderr.off("error", ignore));
+          else stderr.off("error", ignore);
+        });
+      } catch {
+        stderr.off("error", ignore);
+      }
       try {
         const log = await open(join(home, "daemon.log"),
           constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);

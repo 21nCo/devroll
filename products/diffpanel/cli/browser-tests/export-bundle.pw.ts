@@ -1,14 +1,13 @@
-import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
+import { unzipSync } from "fflate";
 import { TINY_PNGS } from "../src/testing/tiny-pngs";
 
-// Unpacks an export with 30 MB of images with the system's own unzip, and opens its page from disk with the network blocked.
+// Unpacks an export with 30 MB of images and opens its page from disk with the network blocked.
 type Screenshots = { images: Record<string, string>; diffs: Record<string, { mask: string }> };
 type Input = { request: unknown; decisions: unknown; exportedAt: string; screenshots?: Screenshots };
 const { inlineScreenshots, renderExport } = (await import(new URL("../../web/dist/export/render.js", import.meta.url).href)) as {
@@ -32,9 +31,9 @@ test("loads every image of an unpacked bundle from assets/ in every mode, with t
     shots: [{ id: "changed", label: "Changed", viewport: size, theme: "light", before, after }],
   }];
   const input = { request, decisions: await example("monday-decisions"), exportedAt: "2026-12-20T09:21:00Z" };
-  const screenshots = await inlineScreenshots(input, async () => ({
-    image: async (ref: string) => ({ ...size, data: new Uint8Array(400 * 200 * 4).fill(ref === before ? 90 : 200) }),
-    diff: async () => ({
+  const screenshots = await inlineScreenshots(input, () => Promise.resolve({
+    image: (ref: string) => Promise.resolve({ ...size, data: new Uint8Array(400 * 200 * 4).fill(ref === before ? 90 : 200) }),
+    diff: () => Promise.resolve({
       diff: { ...size, beforeSize: size, afterSize: size, changedPixels: 80_000, totalPixels: 80_000, areas: [{ x: 0, y: 0, ...size }] },
       mask: TINY_PNGS[0]!,
     }),
@@ -47,8 +46,11 @@ test("loads every image of an unpacked bundle from assets/ in every mode, with t
   }
   const { form, bundle } = renderExport({ ...input, screenshots });
   expect(form).toBe("bundle");
-  await writeFile(join(folder, "export.zip"), bundle!);
-  await promisify(execFile)("unzip", ["-q", join(folder, "export.zip"), "-d", folder]);
+  for (const [path, content] of Object.entries(unzipSync(bundle!))) {
+    const file = join(folder, path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, content);
+  }
   expect((await stat(join(folder, "review.html"))).size).toBeLessThan(5_000_000);
 
   const requests: string[] = [];
@@ -64,6 +66,6 @@ test("loads every image of an unpacked bundle from assets/ in every mode, with t
     await expect.poll(() => images.evaluateAll((all) => all.map((image) => (image as HTMLImageElement).naturalWidth))).toEqual(mode === "diff" ? [400, 1] : [400, 400]);
   }
   const root = pathToFileURL(folder).href;
-  const files = [...new Set(requests.filter((url) => !url.startsWith("data:")))].sort();
+  const files = [...new Set(requests.filter((url) => !url.startsWith("data:")))].sort((a, b) => a.localeCompare(b));
   expect(files).toEqual(["assets/changes-1.png", "assets/image-1.webp", "assets/image-2.webp", "review.html"].map((path) => `${root}/${path}`));
 });

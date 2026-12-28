@@ -94,7 +94,8 @@ export function exportReviewPrefix(reviewId: string): string {
  */
 export function exportFiles({ request, reportId, revisioned }: Pick<ExportInput, "request" | "reportId" | "revisioned">): ExportFiles {
   if (revisioned) {
-    const stem = `${exportReviewPrefix(request.reviewId)}${request.revision}${reportId === undefined ? "" : `-${namePart(reportId, 40, "report")}`}`;
+    const report = reportId === undefined ? "" : "-" + namePart(reportId, 40, "report");
+    const stem = `${exportReviewPrefix(request.reviewId)}${request.revision}${report}`;
     return { html: `${stem}.html`, json: `${stem}.json` };
   }
   const clean = (text: string) => text.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+|-+$/g, "").slice(0, 80);

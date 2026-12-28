@@ -30,13 +30,19 @@ export function exportPlan({ request }: Pick<StoredReview, "request">, choice: E
 }
 
 const LIMIT = `${IMAGE_BUDGET / 1_000_000} MB`;
-const size = (bytes: number) => bytes < 100_000 ? "less than 0.1 MB" : `${(bytes / 1_000_000).toFixed(1)} MB`;
+function size(bytes: number): string {
+  if (bytes < 100_000) return "less than 0.1 MB";
+  const rounded = `${(bytes / 1_000_000).toFixed(1)} MB`;
+  if (bytes > IMAGE_BUDGET && rounded === `${(IMAGE_BUDGET / 1_000_000).toFixed(1)} MB`) return `just over ${LIMIT}`;
+  return rounded;
+}
 
 /** Which form the export has and why; the rule itself while the size is not known. */
 export function formReason(form: ExportForm | undefined, checking = false): string {
   if (!form) return `${checking ? "Checking the size of the images. " : ""}Up to ${LIMIT} of images stay inside one HTML file; more make it a ZIP file.`;
   const { screenshots, imageBytes } = form;
   if (screenshots === 0) return "One file: the image library has none of its screenshots.";
-  const images = `the images of ${screenshots === 1 ? "its 1 screenshot" : `its ${screenshots} screenshots`} take ${size(imageBytes)}`;
+  const noun = screenshots === 1 ? "screenshot" : "screenshots";
+  const images = `the images of its ${screenshots} ${noun} take ${size(imageBytes)}`;
   return form.form === "bundle" ? `ZIP file, because ${images}. One file holds up to ${LIMIT}.` : `One file, because ${images}. Over ${LIMIT} it becomes a ZIP file.`;
 }

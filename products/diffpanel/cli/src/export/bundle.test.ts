@@ -22,12 +22,16 @@ let home: string;
 let request: ReviewRequest;
 let imageSize: number;
 let reads: number;
+let archives: number;
+let omitOversizedMask: boolean;
 let imagePath: string;
 
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "diffpanel-export-bundle-"));
   imageSize = 15_000_000;
   reads = 0;
+  archives = 0;
+  omitOversizedMask = false;
   const library = await AssetStore.open(home);
   const refs: string[] = [];
   for (const png of TINY_PNGS.slice(0, 2)) refs.push((await library.addBytes(png)).asset.ref);
@@ -52,8 +56,16 @@ const large = async (): Promise<ExportRenderer> => {
   const real = await renderer();
   return {
     ...real,
-    inlineScreenshots: async (...input) => {
-      const read = await real.inlineScreenshots!(...input) as { images: Record<string, string> };
+    renderExport(input) {
+      const result = real.renderExport(input);
+      if (result.bundle) archives += 1;
+      return result;
+    },
+    inlineScreenshots: async (input, open) => {
+      const read = await real.inlineScreenshots!(input, async () => {
+        const source = await open();
+        return omitOversizedMask ? { ...source, diff: () => Promise.resolve(undefined) } : source;
+      }) as { images: Record<string, string> };
       if (Object.keys(read.images).length) reads += 1;
       return { ...read, images: Object.fromEntries(Object.keys(read.images).map((ref) => [ref, `data:image/webp;base64,${randomBytes(imageSize).toString("base64")}`])) };
     },
@@ -316,6 +328,14 @@ describe("exclusive ZIP publication", () => {
     expect(await names()).toEqual([]);
   });
 
+  it("returns the published paths when a temporary name cannot be removed", async () => {
+    const saved = await writeBundle(built(), directory, {
+      writeFile, link, rm: () => Promise.reject(errno("EACCES")),
+    });
+    expect(saved.paths).toEqual({ html: join(directory, "a (1).zip"), json: join(directory, "a (1).zip.json") });
+    await expectPair("test", basename(saved.paths.html));
+  });
+
   it("writes a numbered pair when both ID parts reach their filename limit", async () => {
     const review = await mondayBundle(Number.MAX_SAFE_INTEGER);
     review.reviewId = "Review".repeat(600);
@@ -351,11 +371,13 @@ describe("the daemon", () => {
     const form = await call("?format=form&revision=1&pair=sheet-1");
     expect(form.status).toBe(200);
     expect(await form.json()).toEqual({ form: "bundle", screenshots: 2, imageBytes: expect.any(Number) });
+    expect(archives).toBe(0);
     time = "2026-12-20T09:25:00.000Z";
     const page = await call("?format=html&revision=1&pair=sheet-1");
     expect(page.headers.get("content-type")).toBe("application/zip");
     expect(page.headers.get("content-disposition")).toBe(`attachment; filename="${request.reviewId}-r1.zip"`);
     expect(Buffer.from(await page.arrayBuffer()).toString("latin1", 0, 2)).toBe("PK");
+    expect(archives).toBe(1);
     const source = await call("?format=json&revision=1&pair=sheet-1");
     expect(source.headers.get("content-disposition")).toBe(`attachment; filename="${request.reviewId}-r1.json"`);
     expect(await source.json()).toMatchObject({ exportedAt: time });
@@ -368,6 +390,17 @@ describe("the daemon", () => {
   it("answers a save with the form and the count", async () => {
     const saved = await call("", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision: 1 }) });
     expect(await saved.json()).toMatchObject({ files: { html: `${request.reviewId}-r1 (1).zip`, json: `${request.reviewId}-r1 (1).zip.json` }, form: "bundle", screenshots: 2 });
+  });
+
+  it("reuses the preview images when a comparison exceeds the mask limit", async () => {
+    omitOversizedMask = true;
+    const pair = "revision=1&pair=large-mask";
+    const preview = await call(`?format=form&${pair}`);
+    expect(await preview.json()).toEqual({ form: "bundle", screenshots: 2, imageBytes: 30_000_000 });
+    const page = await call(`?format=html&${pair}`);
+    expect(page.headers.get("content-type")).toBe("application/zip");
+    await page.arrayBuffer();
+    expect(reads).toBe(1);
   });
 
   it("writes the repeat ZIP totals from Submit to the daemon log", async () => {

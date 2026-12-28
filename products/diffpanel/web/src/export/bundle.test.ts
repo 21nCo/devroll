@@ -46,6 +46,7 @@ function exported(imageSize: number) {
 
 const data = (html: string) => JSON.parse(/<script type="application\/json" id="diffpanel-screenshots">(.*?)<\/script>/.exec(html)![1]!) as InlineScreenshots;
 const bytes = (uri: string) => Buffer.from(uri.slice(uri.indexOf(",") + 1), "base64");
+const footer = (html: string) => /<p class="xs muted foot[^"]*">([\s\S]*?)<\/p>/.exec(html)?.[1];
 
 describe("an export with 30 MB of images", () => {
   let folder: string;
@@ -66,10 +67,10 @@ describe("an export with 30 MB of images", () => {
     const page = await readFile(join(folder, "review.html"), "utf8");
     expect(page).toBe(result.html);
     expect(page).not.toMatch(/data:image\/(?:webp|png)/);
-    const rendered = page.replace(/<!--.*?-->/g, "");
-    expect(rendered).toContain("stay inside it. Its images are in the <code");
-    expect(rendered).toContain("Source: the JSON file paired with this ZIP.");
-    expect(rendered).not.toContain(`Source: <code>${result.files.json}</code>`);
+    expect(footer(page)).toContain("stay inside it");
+    expect(footer(page)).toContain("Its images are in the <code>assets</code> folder");
+    expect(footer(page)).toContain("the JSON file paired with this ZIP");
+    expect(footer(page)).not.toContain(`<code>${result.files.json}</code>`);
     const { images, diffs } = data(page);
     const paths = [...Object.values(images), ...Object.values(diffs).map(({ mask }) => mask)];
     expect(new Set(paths).size).toBe(18);
@@ -87,7 +88,7 @@ it("stays one file under the budget, with every image inside", () => {
   expect(result).toMatchObject({ form: "file", screenshots: 12, imageBytes: 18_000 });
   expect(result.bundle).toBeUndefined();
   expect(result.files.html).toBe(`${monday.reviewId}-r1.html`);
-  expect(result.html.replace(/<!--.*?-->/g, "")).toContain(`Source: <code>${result.files.json}</code>`);
+  expect(footer(result.html)).toContain(`<code>${result.files.json}</code>`);
   expect(data(result.html)).toEqual(screenshots);
   expect(result.html).not.toContain("assets/");
   expect(result.html).not.toContain("Its images are in the");

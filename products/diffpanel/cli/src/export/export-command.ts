@@ -51,7 +51,9 @@ export async function runExport(options: ExportCommandOptions, dependencies: Exp
       return `${JSON.stringify({ reviewId: options.reviewId, revision, directory, files, paths, form, screenshots, imageBytes }, null, 2)}\n`;
     }
     const summary = await repeatZipSummary(exported);
-    return `${paths.html}\n${paths.json}\n${summary ? `${summary}\n` : ""}`;
+    const lines = [paths.html, paths.json];
+    if (summary) lines.push(summary);
+    return lines.join("\n") + "\n";
   } finally {
     await store.close();
   }

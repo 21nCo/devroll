@@ -105,6 +105,23 @@ describe("the form of an export in the Export sheet", () => {
     await waitFor(() => expect(page(dialog).label).toBe("Download ZIP"));
   });
 
+  it("refreshes a complete preview from the download and starts a fresh pair when returning to a scope", async () => {
+    const preview = vi.fn().mockResolvedValueOnce(LARGE).mockResolvedValueOnce(SMALL).mockResolvedValueOnce(LARGE);
+    const dialog = await open(preview);
+    const download = await within(dialog).findByRole("link", { name: "Download ZIP" });
+    download.addEventListener("click", (event) => event.preventDefault(), { once: true });
+    await fireEvent.click(download);
+    const params = (index: number) => new URL(preview.mock.calls[index]![0], "http://localhost").searchParams;
+    expect(params(1).get("download")).toBe("1");
+    expect(params(1).get("pair")).toBe(params(0).get("pair"));
+    await within(dialog).findByRole("link", { name: "Download HTML" });
+
+    await fireEvent.click(within(dialog).getByRole("button", { name: /This report/ }));
+    await fireEvent.click(within(dialog).getByRole("button", { name: /Whole review/ }));
+    await within(dialog).findByRole("link", { name: "Download ZIP" });
+    expect(params(2).get("pair")).not.toBe(params(0).get("pair"));
+  });
+
   it("shows the saved filename while a download of unknown form stays neutral", async () => {
     const zip = `${ID}-r1 (1).zip`;
     const dialog = await open(undefined, LARGE, zip);
@@ -175,6 +192,7 @@ describe("the form of an export in the Export sheet", () => {
   it("reads well for one screenshot, small images and none", () => {
     expect(formReason({ form: "file", screenshots: 1, imageBytes: 900 })).toContain("the images of its 1 screenshot take less than 0.1 MB");
     expect(formReason({ form: "file", screenshots: 0, imageBytes: 0 })).toBe("One file: the image library has none of its screenshots.");
+    expect(formReason({ form: "bundle", screenshots: 2, imageBytes: 25_000_001 })).toContain("take just over 25 MB");
   });
 });
 

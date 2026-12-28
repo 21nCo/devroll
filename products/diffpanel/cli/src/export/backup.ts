@@ -96,10 +96,18 @@ export async function repeatZipSummary({ form, directory, files, reviewPrefix }:
   if (form !== "bundle" || !reviewPrefix) return undefined;
   try {
     const names = (await readdir(directory)).filter((name) => name.startsWith(reviewPrefix) && EXPORT_SUFFIX.test(name.slice(reviewPrefix.length)));
-    const entries = await Promise.all(names.map(async (name) => ({ name, file: await lstat(join(directory, name)) })));
-    const exports = entries.filter(({ file }) => file.isFile());
+    const entries = await Promise.all(names.map(async (name) => {
+      try {
+        const file = await lstat(join(directory, name));
+        return file.isFile() ? { name, bytes: file.size } : undefined;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        throw error;
+      }
+    }));
+    const exports = entries.filter((entry) => entry !== undefined);
     if (!exports.some(({ name }) => name !== files.html && name.endsWith(".zip"))) return undefined;
-    const bytes = exports.reduce((total, { file }) => total + file.size, 0);
+    const bytes = exports.reduce((total, entry) => total + entry.bytes, 0);
     return `${exports.length} export files for this review (${bytes} bytes total).`;
   } catch {
     return undefined;

@@ -38,8 +38,11 @@
   const choice = $derived<ExportChoice>(choosable ? picked : "review");
   const plan = $derived(exportPlan(review, choice, reportId));
 
-  // Both files downloaded from one open sheet come from one export. `randomUUID` is missing on a page that is not secure.
-  const pair = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  // Both files in the current scope use one snapshot. Returning to a scope starts a new pair so it can retry missing images.
+  const pair = $derived.by(() => {
+    void target;
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  });
   const place = $derived(review.request.items.findIndex((item) => item.id === plan.reportId));
   function downloadUrl(format: "html" | "json" | "form", pairId?: string): string {
     return exportUrl(reviewId, revision, format, plan.reportId, { item: place < 0 ? undefined : place, pair: pairId });
@@ -51,7 +54,7 @@
   function download({ currentTarget: link }: { currentTarget: HTMLAnchorElement }, format: "html" | "json") {
     link.href = downloadUrl(format, pair);
     setTimeout(() => link.setAttribute("href", downloadUrl(format)));
-    if (format === "html" && unknown && formUrl) {
+    if (format === "html" && formUrl) {
       void checkForm(formUrl, `${formUrl}&download=1`);
     }
   }

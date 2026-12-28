@@ -330,18 +330,19 @@ async function dispatch(
       // The follow-up form request at download time uses the very same export as the two file links.
       const downloading = url.searchParams.get("download") === "1";
       const built = await (downloading ? pairedDownload() : build(false));
-      const { form, screenshots, imageBytes } = await built.page();
+      const form = await built.form();
       const incomplete = !downloading && await built.incompleteScreenshots();
-      return sendJson(response, 200, { form, screenshots, imageBytes, ...(incomplete ? { incomplete } : {}) }, headers);
+      return sendJson(response, 200, { ...form, ...(incomplete ? { incomplete } : {}) }, headers);
     }
     const built = await pairedDownload();
     const page = format === "html" ? await built.page() : undefined;
     const data = Buffer.from(page?.data ?? built.json);
+    const pageType = page?.form === "bundle" ? "application/zip" : "text/html; charset=utf-8";
     response.writeHead(200, {
       ...headers,
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
-      "content-type": !page ? "application/json; charset=utf-8" : page.form === "bundle" ? "application/zip" : "text/html; charset=utf-8",
+      "content-type": page ? pageType : "application/json; charset=utf-8",
       "content-length": data.byteLength,
       // A download is data, never a page that runs in the daemon's origin.
       "content-security-policy": "default-src 'none'; sandbox",

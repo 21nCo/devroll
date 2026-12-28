@@ -45,6 +45,8 @@ export interface ExportFileNames {
 export interface ExportRenderer {
   /** Reads the screenshots the export shows, each once, into data the page carries. */
   inlineScreenshots?(input: ExportRenderInput, open: () => Promise<ScreenshotSource>): Promise<unknown>;
+  /** Describes the export from the encoded images without rendering its page or ZIP. */
+  screenshotForm?(screenshots: unknown): ExportForm;
   /** The filename prefix shared by exports of this review, from the same rules as `files`. */
   exportReviewPrefix?(reviewId: string): string;
   /** `bundle` is the ZIP file, when the export is one. */
@@ -114,6 +116,7 @@ export interface BuiltExport {
   html: () => Promise<string>;
   /** What to save or send as the page, and how many screenshots it holds. */
   page: () => Promise<ExportPage>;
+  form: () => Promise<ExportForm>;
   /** Whether the image library lacked images or change masks for this page. */
   incompleteScreenshots: () => Promise<boolean>;
   json: string;
@@ -148,14 +151,16 @@ export async function buildExport(
     }
   }
   const renderer = await load();
-  const { renderExport, inlineScreenshots } = renderer;
+  const { renderExport, inlineScreenshots, screenshotForm } = renderer;
   const input: ExportRenderInput = {
     request, decisions, exportedAt: now().toISOString(), revisioned: true, ...(reportId === undefined ? {} : { reportId }),
   };
-  const result = renderExport(input);
-  const render = async () => {
-    if (!openScreenshots || !inlineScreenshots) return { page: result, incomplete: false };
-    const { screenshots, incomplete } = await keep(async () => {
+  let result: ReturnType<typeof renderExport> | undefined;
+  const base = () => result ??= renderExport(input);
+  let read: Promise<ExportScreenshotRead> | undefined;
+  const readScreenshots = (): Promise<ExportScreenshotRead> => {
+    if (!openScreenshots || !inlineScreenshots) return Promise.resolve({ screenshots: undefined, incomplete: false });
+    return read ??= keep(async () => {
       let opened = false;
       let incomplete = false;
       const screenshots = await inlineScreenshots(input, async () => {
@@ -172,22 +177,31 @@ export async function buildExport(
         };
       });
       return { screenshots: opened ? screenshots : undefined, incomplete };
-    });
-    // The library is opened only for a page that shows screenshots; any other page is already whole.
-    return { page: screenshots === undefined ? result : renderExport({ ...input, screenshots }), incomplete };
+    }).catch((error: unknown) => { read = undefined; throw error; });
+  };
+  const render = async () => {
+    const { screenshots } = await readScreenshots();
+    return screenshots === undefined ? base() : renderExport({ ...input, screenshots });
   };
   let whole: ReturnType<typeof render> | undefined;
   // A failed read is not kept, so the next call tries again.
   const rendered = () => whole ??= render().catch((error: unknown) => { whole = undefined; throw error; });
   return {
-    revision: request.revision, json: result.json, files: result.files,
+    revision: request.revision,
+    get json() { return base().json; },
+    get files() { return base().files; },
     reviewPrefix: renderer.exportReviewPrefix?.(request.reviewId),
-    html: async () => (await rendered()).page.html,
+    html: async () => (await rendered()).html,
     page: async () => {
-      const { html, bundle, files, form = "file", screenshots = 0, imageBytes = 0 } = (await rendered()).page;
+      const { html, bundle, files, form = "file", screenshots = 0, imageBytes = 0 } = await rendered();
       return { name: files.html, data: bundle ?? html, form, screenshots, imageBytes };
     },
-    incompleteScreenshots: async () => (await rendered()).incomplete,
+    form: async () => {
+      if (screenshotForm) return screenshotForm((await readScreenshots()).screenshots);
+      const { form = "file", screenshots = 0, imageBytes = 0 } = await rendered();
+      return { form, screenshots, imageBytes };
+    },
+    incompleteScreenshots: async () => (await readScreenshots()).incomplete,
   };
 }
 
@@ -272,10 +286,12 @@ function temporaryPath(directory: string, name: string): string {
   return join(directory, `.${name}.${randomBytes(6).toString("hex")}.tmp`);
 }
 
+const BUNDLE_FS = { writeFile, link, rm };
+
 /** Publishes a complete ZIP pair without replacing any directory entry. The JSON link claims the number. */
 export async function writeBundle(
   built: { html: Uint8Array; json: string; files: ExportFileNames }, directory: string,
-  fs: { writeFile: typeof writeFile; link: typeof link } = { writeFile, link },
+  fs: Pick<typeof BUNDLE_FS, "writeFile" | "link"> & Partial<Pick<typeof BUNDLE_FS, "rm">> = BUNDLE_FS,
 ): Promise<WrittenExport> {
   const target = resolve(directory);
   await mkdir(target, { recursive: true, mode: 0o700 });
@@ -309,7 +325,9 @@ export async function writeBundle(
       return;
     }
   }, async () => {
-    await Promise.all(temporary.map((path) => rm(path, { force: true })));
+    // Report the paths of a published pair even if its temporary names cannot be removed.
+    const remove = fs.rm ?? rm;
+    await Promise.allSettled(temporary.map((path) => remove(path, { force: true })));
   });
   return { directory: target, paths };
 }
