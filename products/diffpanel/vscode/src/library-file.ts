@@ -60,7 +60,8 @@ export function readLibraryFile(path: string): Buffer {
     let total = 0;
     while (total < bytes.length) {
       const count = readSync(descriptor, bytes, total, bytes.length - total, total);
-      if (count === 0) break;
+      // Cut short since its size was taken. The rest of the buffer is zeros that no read delivered.
+      if (count === 0) throw changed(path);
       total += count;
     }
     if (createHash("sha256").update(bytes).digest("hex") !== basename(path, extname(path))) throw changed(path);
