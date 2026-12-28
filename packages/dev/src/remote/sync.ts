@@ -50,6 +50,8 @@ export interface RemoteSourceSyncOptions {
   loadState(): Promise<RemoteSourceSyncState | undefined>;
   /** Atomically persist the state and any receipt work implied by a new acknowledgement. */
   saveState(state: RemoteSourceSyncState, acknowledgement?: RemoteSourceAcknowledgement): Promise<void>;
+  /** Validate the exact destination manifest, including when replaying a staged batch. */
+  validateApply?(entries: readonly WorkspaceEntry[]): void | Promise<void>;
   /** Runs after durable staging and before the host can change any live file. */
   onApplying?(event: { digest: string; changedPaths: readonly string[]; recovering: boolean }): void | Promise<void>;
   /** Runs in the same serial queue after the final verified scan, including unchanged scans. */
@@ -191,6 +193,8 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
       (before.pendingOperationId === undefined || before.pendingOperationId === pending.operationId);
     if (before && !atBase && !(recovering && alreadyCommitted)) throw refused("disagrees with the workspace journal");
 
+    await options.validateApply?.(entries);
+    signal.throwIfAborted();
     if (!recovering) await options.saveState({ acknowledged: state.acknowledged, pending });
     await options.onApplying?.({ digest: pending.digest, changedPaths: [...changedPaths], recovering });
     signal.throwIfAborted();

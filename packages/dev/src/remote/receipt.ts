@@ -23,6 +23,7 @@ export interface RemoteRuntimeRecord {
   controller?: { pid: number; birthSignature: string; startedAt: string };
   reason?: string;
   cleanupPending?: true;
+  machineStopped?: true;
   notFound?: true;
 }
 

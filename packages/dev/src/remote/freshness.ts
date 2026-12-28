@@ -35,7 +35,7 @@ export interface FreshnessGate {
   readonly port: number;
   /** Stage the private forward and source generation. Publish with setState({ state: "ready" }). */
   setTarget(target: FreshnessTarget): void;
-  setState(status: FreshnessStatus): void;
+  setState(status: FreshnessStatus): boolean | void;
   close(): Promise<void>;
 }
 
@@ -304,9 +304,19 @@ export async function createFreshnessGate(options: FreshnessGateOptions = {}): P
 
   function relayHttp(request: http.IncomingMessage, response: http.ServerResponse, target: FreshnessTarget): void {
     const pageEpoch = epoch;
+    const destination = request.headers["sec-fetch-dest"];
+    const navigation = /^(document|iframe|frame)$/.test(String(destination ?? ""));
+    const inject = navigation || destination === undefined;
+    const requestHeaders = messageHeaders(request.headers, "request");
+    if (inject && (request.method === "GET" || request.method === "HEAD")) {
+      requestHeaders["accept-encoding"] = "identity";
+      for (const header of ["if-none-match", "if-modified-since", "if-range", "range"]) {
+        delete requestHeaders[header];
+      }
+    }
     const upstream = http.request({
       host: LOOPBACK, port: target.port, agent: false,
-      method: request.method, path: request.url, headers: messageHeaders(request.headers, "request"),
+      method: request.method, path: request.url, headers: requestHeaders,
     });
     const cancel = (reason: FreshnessFailure) => {
       request.unpipe(upstream).resume();
@@ -340,9 +350,8 @@ export async function createFreshnessGate(options: FreshnessGateOptions = {}): P
       const redirect = code >= 300 && code < 400 && code !== 304 && reply.headers.location !== undefined;
       const attachment = /^\s*attachment\s*(?:;|$)/i.test(reply.headers["content-disposition"] ?? "");
       const html = mime === "text/html" || mime === "application/xhtml+xml";
-      const navigation = /^(document|iframe|frame)$/.test(String(request.headers["sec-fetch-dest"] ?? ""));
       const noBody = code === 204 || code === 205;
-      if (redirect || attachment || noBody || (!html && !(navigation && !type))) {
+      if (!inject || redirect || attachment || noBody || (!html && !(navigation && !type))) {
         response.writeHead(code, headers);
         reply.pipe(response);
         return;
@@ -490,31 +499,40 @@ export async function createFreshnessGate(options: FreshnessGateOptions = {}): P
     host: LOOPBACK,
     port,
     setTarget(target) {
-      if (closing || checkExpiry()) return;
+      if (closing) return;
+      checkExpiry();
       if (!Number.isInteger(target.port) || target.port < 1 || target.port > 65_535 || target.port === port ||
           !Number.isSafeInteger(target.generation) || target.generation < 0) throw new RangeError("Invalid private freshness target.");
       if (published && target.port !== published.port) invalidate("disconnected");
       staged = { port: target.port, generation: target.generation };
     },
     setState(status) {
-      if (closing || checkExpiry()) return;
-      if (isFailure(status.state)) { invalidate(status.state); return; }
+      if (closing) return false;
       if (status.state === "ready") {
-        if (!staged) throw new Error("Stage a verified private freshness target before publishing readiness.");
-        if (status.expiresAt !== undefined) {
-          if (!Number.isSafeInteger(status.expiresAt) || status.expiresAt < 0) throw new RangeError("Invalid freshness expiry.");
-          expiry = status.expiresAt;
-          scheduleExpiry();
-          if (checkExpiry()) return;
+        const nextExpiry = status.expiresAt ?? expiry;
+        if (nextExpiry !== undefined && (!Number.isSafeInteger(nextExpiry) || nextExpiry < 0)) {
+          throw new RangeError("Invalid freshness expiry.");
         }
+        if (nextExpiry !== undefined && Date.now() >= nextExpiry) {
+          invalidate("expired");
+          return false;
+        }
+        if (!staged) throw new Error("Stage a verified private freshness target before publishing readiness.");
+        expiry = nextExpiry;
         published = staged;
         state = "ready";
+        scheduleExpiry();
+        if (checkExpiry()) return false;
         clearCommitTimer();
         for (const item of queue) {
           item.release();
           item.run(published);
         }
-      } else if (published && state !== "committing") {
+        return true;
+      }
+      if (checkExpiry()) return;
+      if (isFailure(status.state)) { invalidate(status.state); return; }
+      if (published && state !== "committing") {
         state = status.state;
         if (state === "committing") {
           commitTimer = setTimeout(() => invalidate("copy-failed"), commitTimeoutMs);

@@ -400,7 +400,7 @@ export async function writePrivateFile(file: string, text: string): Promise<void
   const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   try {
     const handle = await open(temp, "wx", 0o600);
-    try { await handle.writeFile(text, "utf8"); await handle.sync(); }
+    try { await handle.chmod(0o600); await handle.writeFile(text, "utf8"); await handle.sync(); }
     finally { await handle.close(); }
     await rename(temp, file);
   } catch (error) {

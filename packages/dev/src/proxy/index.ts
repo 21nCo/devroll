@@ -8,7 +8,7 @@ import net from "node:net";
 import { lookup } from "node:dns/promises";
 import { promisify } from "node:util";
 
-import { bindProbe, clientHttpsPort, connectionRefused, defaultProxySettings, effectiveProxySettings, forwardTargetPortFor, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, proxySettingsConflict, requestedProxySettings, sameProxySettings, scanListenerState, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type ProxyOwner, type ProxySettings } from "../ports/index.js";
+import { bindProbe, clientHttpsPort, connectionRefused, defaultProxySettings, effectiveProxySettings, forwardTargetPortFor, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, proxySettingsConflict, requestedProxySettings, sameProxySettings, scanListenerState, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type PersistedProxyRoute, type ProxyOwner, type ProxySettings } from "../ports/index.js";
 import { matchesProcessIdentity, processGroupStatus, startedProcessBirthSignature, stopProcessGroup } from "../processes/index.js";
 import { domainContains, DomainError, ipv6LoopbackAvailable, readRegisteredDomains, verifyCertificate, verifyLocalDns } from "./domains.js";
 import { PREVIEW_STOPPED_HEADER } from "../remote/freshness.js";
@@ -78,26 +78,8 @@ async function caddyCommand(env: NodeJS.ProcessEnv): Promise<string> {
 /** A plain-HTTP Caddy site address; an empty host matches every host. */
 const plainHttpSite = (host: string): string => `http://${host}`;
 
-export interface ProxyRoute {
-  id: string; instanceId: string; hostname: string; targetHost: string; targetPort: number;
-  tls: "off" | "internal" | "certificate"; updatedAt: string;
-  path?: string; match?: "exact" | "prefix"; stripPrefix?: boolean;
-  registeredDomain?: string; projectId?: string; repositoryIdentity?: string;
-  certificateFile?: string; keyFile?: string;
-  /** Private, immutable copy of the certificate used by an activated route. */
-  certificateDigest?: string;
-  /** A route to a process group leader DevFn started outside a lifecycle; the next transition that changes routes drops it once that whole group is verified gone. */
-  serviceProcess?: { pid: number; birthSignature: string };
-  /** A remote preview guarded by its own local freshness service. */
-  remotePreview?: true;
-  /** A public tunnel origin route: served only on PUBLIC_ORIGIN_PORT with internal TLS. */
-  exposure?: "public";
-  /** The tunnel binding's public domain; the hostname is one of its subdomains. */
-  publicDomain?: string;
-  /** Manifest root of the lifecycle serving an exact local name, named when another start asks for that name. */
-  holder?: string;
-  /** Named runtime of that lifecycle; absent for the default runtime. */
-  holderRuntime?: string;
+export interface ProxyRoute extends Omit<PersistedProxyRoute, "targetHost"> {
+  targetHost: string;
 }
 interface ProxyState { version: 1; routes: ProxyRoute[] }
 

@@ -24,7 +24,7 @@ describe("remote profile preflight", () => {
       project: { id: "preview-fixture" },
       ports: { app: { env: "PORT" } },
       processes: { web: { adapter: "command", command: ["node", "preview.mjs"], ports: ["app"],
-        health: { type: "http", port: "app", path: "/health" } } },
+        health: { type: "http", port: "app", path: "/health?deep=1" } } },
       hostnames: { web: { target: "app", tls: "internal" } },
       profiles: { default: { processes: ["web"], proxy: true,
         remote: { process: "web", port: "app", install: "frozen-lockfile", restartOn: ["settings.json"] } } },
@@ -44,7 +44,8 @@ describe("remote profile preflight", () => {
   it("uses the existing local name and passes the assigned remote port to one native process", async () => {
     const plan = await preflight();
     expect(plan.names).toEqual({ web: "example" });
-    expect(plan.readinessPath).toBe("/health");
+    expect(plan.readinessPath).toBe("/health?deep=1");
+    expect(plan.readinessStatus).toBe(200);
     expect(plan.restartOn).toEqual(new Set(["devroll.config.json", "package-lock.json", "package.json", "settings.json"]));
     expect(plan.build(50123)).toMatchObject({ argv: ["node", "preview.mjs"], cwd: ".", env: { PORT: "50123" }, port: 50123 });
   });

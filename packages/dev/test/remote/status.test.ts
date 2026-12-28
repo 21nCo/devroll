@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -7,6 +7,7 @@ import { runCli } from "../../src/cli/index.js";
 import { resolveInstanceIdentity } from "../../src/core/identity.js";
 import { findRemoteRuntime, writeReceipt } from "../../src/core/runtime.js";
 import type { LifecycleReceipt } from "../../src/core/types.js";
+import { tailRemoteLogs } from "../../src/remote/command.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 
 let root: string;
@@ -45,4 +46,24 @@ it("records that the local helper ended without writing it", async () => {
   expect(output).toContain(`route web (example.localhost): unhealthy, ${reason}`);
   expect(output).not.toContain("undefined");
   for (const receipt of [stable, copy]) expect(receipt).toMatchObject({ state: "degraded", remote: { reason } });
+});
+
+
+it("stops remote discovery at an inner manifest or the workspace boundary", async () => {
+  await status((await processBirthSignature(process.pid))!);
+  const inner = path.join(root, "inner");
+  await mkdir(inner);
+  expect((await findRemoteRuntime(inner))?.root).toBe(root);
+  expect(await findRemoteRuntime(inner, undefined, false)).toBeNull();
+  await writeFile(path.join(inner, "devroll.config.json"), "{}");
+  expect(await findRemoteRuntime(inner)).toBeNull();
+});
+
+
+it.each([
+  [["one\ntw", "o\nthree\n"], 1, "three\n"],
+  [["one\n", "\nlast"], 2, "\nlast"],
+  [["three\n"], 0, ""],
+] as const)("tails complete lines across log chunks", (chunks, tail, expected) => {
+  expect(tailRemoteLogs(chunks, tail)).toBe(expected);
 });

@@ -948,7 +948,7 @@ async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, l
     }
     const { startRemote } = await import("../remote/command.js");
     return startRemote({ config: loaded.config, cwd: loaded.root, manifest: loaded.path, stateDir,
-      profile: args.profile, runtime: args.runtime, localNames: args.localNames, machine: args.onMachine, env, signal });
+      profile: args.profile, runtime: args.runtime, localNames: args.localNames, machine: args.onMachine, env, signal, explicitTimeout: args.timeoutSeconds !== undefined });
   }
   const orchestrator = new DevFnOrchestrator();
   const lifecycle = { config: loaded.config, root: loaded.root, stateDir, ...(args.runtime ? { runtime: args.runtime } : {}) };
@@ -1255,7 +1255,7 @@ async function runCommand(args: ParsedArgs, { cwd, env, stateDir, output }: { cw
       } else {
         if (!args.onMachine && ["up", "status", "logs", "down", "url", "restart"].includes(args.command)) {
           const location = args.configPath ? path.dirname(path.resolve(cwd, args.configPath)) : cwd;
-          const receipt = await findRemoteRuntime(location, args.runtime);
+          const receipt = await findRemoteRuntime(location, args.runtime, !args.configPath && options.discoverAncestors !== false);
           if (receipt) {
             const remote = await import("../remote/command.js");
             if (args.command === "up" || args.command === "restart") {

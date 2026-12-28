@@ -242,6 +242,18 @@ describe("freshness gate", () => {
     expect(await status()).toMatchObject({ code: 503, body: { reason: "expired" } });
   });
 
+  it("can publish a verified extension after the previous gate lease expires", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const { gate, status } = await fixture();
+    gate.setTarget({ port: 31301, generation: 1 });
+    expect(gate.setState({ state: "ready", expiresAt: Date.now() + 50 })).toBe(true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(await status()).toMatchObject({ code: 503, body: { reason: "expired" } });
+    gate.setTarget({ port: 31301, generation: 2 });
+    expect(gate.setState({ state: "ready", expiresAt: Date.now() + 50 })).toBe(true);
+    expect(await status()).toMatchObject({ code: 200, body: { generation: 2 } });
+  });
+
   it("preserves same-origin WebSockets and both head buffers, then tears down streams on invalidation", async () => {
     const { gate, request, upgrade, status, upstreams } = await fixture();
     ready(gate);
@@ -309,6 +321,38 @@ describe("freshness gate", () => {
     expect(gate.close()).toBe(gate.close());
     await gate.close();
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("requests a complete identity document for browser navigations", async () => {
+    const { gate, request, respond, upstreams } = await fixture();
+    ready(gate);
+    const response = request("/", {
+      "sec-fetch-dest": "document",
+      "accept-encoding": "gzip",
+      "if-none-match": '"local-preview"',
+      "if-modified-since": "Mon, 01 Jan 2024 00:00:00 GMT",
+      "if-range": '"local-preview"',
+      "range": "bytes=0-99",
+    });
+    const headers = upstreams[0]!.options.headers;
+    expect(headers).toMatchObject({ "accept-encoding": "identity" });
+    for (const header of ["if-none-match", "if-modified-since", "if-range", "range"]) {
+      expect(headers).not.toHaveProperty(header);
+    }
+    respond(200, { "content-type": "text/html" }, "<html><head></head><body>Preview</body></html>");
+    await finished(response);
+    expect(response.code).toBe(200);
+    expect(response.body).toContain("data-devroll-epoch");
+  });
+
+  it("passes HTML fragments and their cache validators through intact", async () => {
+    const { gate, request, respond, upstreams } = await fixture();
+    ready(gate);
+    const response = request("/fragment", { "sec-fetch-dest": "empty", "if-none-match": '"fragment"' });
+    expect(upstreams[0]!.options.headers).toMatchObject({ "if-none-match": '"fragment"' });
+    respond(200, { "content-type": "text/html" }, "<p>Fragment</p>");
+    await finished(response);
+    expect(response.body).toBe("<p>Fragment</p>");
   });
 
   it("injects at the HTML head, removes stale validators and refuses unsupported HTML", async () => {

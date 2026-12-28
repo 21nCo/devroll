@@ -111,18 +111,21 @@ export async function loadDevFnConfig(options: ManifestPathOptions = {}): Promis
   }
 }
 
-export async function loadTrustedDevFnConfig(options: ManifestPathOptions & { stateDir?: string; signal?: AbortSignal } = {}): Promise<{ config: DevFnConfig; path: string; root: string }> {
+export async function loadTrustedDevFnConfig(options: ManifestPathOptions & { stateDir?: string; signal?: AbortSignal; expectedDigest?: string } = {}): Promise<{ config: DevFnConfig; path: string; root: string }> {
   const loaded = await readTrustedDevFnConfig(options);
   noteProjectFolder(loaded.root);
   return loaded;
 }
 
-async function readTrustedDevFnConfig(options: ManifestPathOptions & { stateDir?: string; signal?: AbortSignal }): Promise<{ config: DevFnConfig; path: string; root: string }> {
+async function readTrustedDevFnConfig(options: ManifestPathOptions & { stateDir?: string; signal?: AbortSignal; expectedDigest?: string }): Promise<{ config: DevFnConfig; path: string; root: string }> {
   options.signal?.throwIfAborted();
   const resolved = await resolveDevFnManifestPath(options);
   options.signal?.throwIfAborted();
   const snapshot = await readTrustedManifest(resolved.root, resolved.path, options.stateDir ?? defaultStateDir());
   options.signal?.throwIfAborted();
+  if (options.expectedDigest !== undefined && snapshot.digest !== options.expectedDigest) {
+    throw new Error("DevFn manifest is not trusted for the current source snapshot.");
+  }
   const source = snapshot.bytes.toString("utf8");
   if (resolved.path.endsWith(".json")) {
     try { return { config: validateDevFnConfig(JSON.parse(source)), path: resolved.path, root: resolved.root }; }

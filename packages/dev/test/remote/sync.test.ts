@@ -88,6 +88,30 @@ describe("remote source sync", () => {
     await sync.close();
   });
 
+  it("validates the exact manifest before staging and again before recovering a batch", async () => {
+    const fake = fixture();
+    const untrusted = { "devroll.config.json": '{"project":"untrusted-fixture"}' };
+    const trusted = snapshot({ "devroll.config.json": '{"project":"trusted-fixture"}' });
+    fake.setSource(untrusted);
+    const validateApply = vi.fn<NonNullable<RemoteSourceSyncOptions["validateApply"]>>().mockImplementation((entries) => {
+      if (entries[0]?.digest !== trusted.files.get("devroll.config.json")?.digest) throw new Error("Untrusted source snapshot");
+    });
+    const sync = createRemoteSourceSync({ ...fake.options, validateApply });
+    await expect(sync.sync()).rejects.toThrow("Untrusted source snapshot");
+    expect(fake.options.saveState).not.toHaveBeenCalled();
+    expect(fake.options.workspace.apply).not.toHaveBeenCalled();
+
+    const older = createRemoteSourceSync(fake.options);
+    fake.options.workspace.apply.mockRejectedValueOnce(new Error("Connection lost"));
+    await expect(older.sync()).rejects.toThrow("Connection lost");
+    fake.setSource({ "devroll.config.json": '{"project":"trusted-fixture"}' });
+    fake.options.workspace.apply.mockClear();
+    await expect(sync.sync()).rejects.toThrow("Untrusted source snapshot");
+    expect(fake.options.workspace.apply).not.toHaveBeenCalled();
+    await older.close();
+    await sync.close();
+  });
+
   it("recovers the saved exact batch before acknowledging newer edits", async () => {
     const fake = fixture();
     fake.setSource({ "index.html": "before interruption" });

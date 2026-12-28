@@ -5,12 +5,14 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Machine, PortForward, ServiceStatus } from "@runfn/core";
 import { loadDevFnPolicy, loadTrustedDevFnConfig } from "../config/index.js";
+import { isProjectDigestTrusted } from "../config/trust.js";
 import { resolveInstanceIdentity } from "../core/identity.js";
 import { resolveAllocationUrls, selectedProxyRoutes } from "../core/orchestrator.js";
 import { readStableRemoteReceipt, writeReceipt } from "../core/runtime.js";
 import { DevFnError, type LifecycleReceipt } from "../core/types.js";
 import { FilePortRegistry, readLocalNameClaims, withRoutingLock } from "../ports/index.js";
 import { processBirthSignature } from "../processes/index.js";
+import { resolveHttpReadinessUrl } from "../processes/readiness.js";
 import { CaddyProxyController, resolveProxySettings } from "../proxy/index.js";
 import { remoteProvider } from "./command.js";
 import { createFreshnessGate, type FreshnessFailure } from "./freshness.js";
@@ -53,8 +55,7 @@ async function waitService(machine: Machine, generation: number, signal: AbortSi
 }
 
 async function health(port: number, pathname: string, expected: number | undefined, signal: AbortSignal) {
-  const url = new URL("http://127.0.0.1:" + port);
-  url.pathname = pathname;
+  const url = resolveHttpReadinessUrl({ type: "http", port: "forward", path: pathname }, { forward: port });
   const response = await fetch(url, { redirect: "manual", signal: AbortSignal.any([AbortSignal.timeout(1600), signal]) });
   await response.body?.cancel();
   if (expected === undefined ? response.status >= 500 : response.status !== expected) throw new Error("Remote preview is not ready.");
@@ -66,12 +67,12 @@ async function run() {
   if (!saved?.remote || saved.instanceId !== instanceId || saved.invocationId !== invocation) return;
   const receipt = saved;
   const remote = saved.remote;
+  if (remote.controller?.pid !== process.pid) return;
   const processIdentity = await processBirthSignature(process.pid);
-  if (!processIdentity) return;
+  if (!processIdentity || processIdentity !== remote.controller.birthSignature) return;
   const shutdown = new AbortController();
   const { signal } = shutdown;
   for (const stop of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(stop, () => shutdown.abort());
-  remote.controller = { pid: process.pid, birthSignature: processIdentity, startedAt: new Date().toISOString() };
   let journal = Promise.resolve();
   const persist = (state: LifecycleReceipt["state"], reason?: string) => {
     receipt.state = state;
@@ -237,7 +238,9 @@ async function run() {
       verified.throwIfAborted();
       if (forward !== active) throw new Error("The private forward closed during verification.");
       gate.setTarget({ port: active.port, generation: ack.generation });
-      gate.setState({ state: "ready", expiresAt: remote.expiresAt });
+      if (!gate.setState({ state: "ready", expiresAt: remote.expiresAt })) {
+        throw new Error("The verified remote lease expired before readiness could be published.");
+      }
       ready = true;
       remote.bootId = ack.bootId;
       remote.notFound = undefined;
@@ -245,6 +248,8 @@ async function run() {
       remote.launchId = status.launchId;
       await persist("ready");
     }
+    let validatedProfile = profile;
+    let profileDigest: string | undefined;
     sourceSync = createRemoteSourceSync({
       workspace: {
         async apply(request) { return (await ensureMachine()).workspace!.apply(request); },
@@ -253,19 +258,26 @@ async function run() {
       readSource: (signal) => readRemoteSource(root, { runtimeDir: loaded.config.runtimeDir, signal }),
       loadState: () => json(syncFile),
       saveState: (state) => writeRemoteInput(syncFile, state),
-      async onApplying({ changedPaths, recovering }) {
-        if (changedPaths.includes(profile.manifest) && remote.sourceDigest) {
-          invalidate("restarting");
-          const trusted = await loadTrustedDevFnConfig({ cwd: root, configPath: manifest, stateDir, signal });
-          const updated = await remoteProfile(trusted.config, root, manifest, receipt.profile, receipt.localNames ?? {}, identity);
-          const changedRoutes = await selectedProxyRoutes(updated.config, updated.plan, identity, root,
-            { [updated.portName]: gate.port }, suffix, stateDir);
-          if (trusted.config.project.id !== receipt.projectId || trusted.config.runtimeDir !== loaded.config.runtimeDir ||
-            updated.portName !== profile.portName || updated.processName !== profile.processName || JSON.stringify(changedRoutes) !== JSON.stringify(routes)) {
-            throw new Error("The manifest changed runtime identity or routing. Run devroll down before starting it again.");
-          }
-          profile = updated;
+      async validateApply(entries) {
+        const digest = entries.find((entry) => entry.path === profile.manifest)?.digest;
+        if (!digest || !await isProjectDigestTrusted(root, manifest, digest, stateDir)) {
+          throw new DevFnError("DEVFN_MANIFEST_UNTRUSTED", "The remote source is missing its trusted manifest.");
         }
+        if (digest === profileDigest) return;
+        const trusted = await loadTrustedDevFnConfig({ cwd: root, configPath: manifest, stateDir, signal, expectedDigest: digest });
+        const updated = await remoteProfile(trusted.config, root, manifest, receipt.profile, receipt.localNames ?? {}, identity);
+        const changedRoutes = await selectedProxyRoutes(updated.config, updated.plan, identity, root,
+          { [updated.portName]: gate.port }, suffix, stateDir);
+        if (trusted.config.project.id !== receipt.projectId || trusted.config.runtimeDir !== loaded.config.runtimeDir ||
+          updated.portName !== profile.portName || updated.processName !== profile.processName || JSON.stringify(changedRoutes) !== JSON.stringify(routes)) {
+          throw new Error("The manifest changed runtime identity or routing. Run devroll down before starting it again.");
+        }
+        validatedProfile = updated;
+        profileDigest = digest;
+      },
+      onApplying({ changedPaths, recovering }) {
+        if (changedPaths.includes(profile.manifest) && remote.sourceDigest) invalidate("restarting");
+        profile = validatedProfile;
         if (recovering) invalidate("copy-failed");
         else if (ready) gate.setState({ state: changedPaths.length > 1 ? "committing" : "pending" });
       },
@@ -307,7 +319,7 @@ async function run() {
         }
       }).finally(() => { activeProbe = false; });
     }, 2_000);
-    await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+    if (!signal.aborted) await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
     // First of all: whoever stops this process may not wait for the cleanup.
     await persist("degraded", "The local helper of this preview was stopped.");
   } catch (error) {
@@ -334,8 +346,16 @@ async function run() {
   }
 }
 
+async function launchAuthorized(): Promise<boolean> {
+  if (!process.connected) return false;
+  return new Promise((resolve) => {
+    process.once("disconnect", () => resolve(false));
+    process.once("message", (message) => resolve(message === invocation));
+  });
+}
+
 try {
-  await run();
+  if (await launchAuthorized()) await run();
 } catch {
   if (root && instanceId && runtime && invocation) {
     const receipt = await readStableRemoteReceipt(root, runtime).catch(() => null);

@@ -21,7 +21,7 @@ devroll logs
 devroll down
 ```
 
-Use `--trust` after reviewing the current manifest. Add `remote: { process: "web", port: "app", install: "frozen-lockfile" }` to the desired profile and select that native process and HTTP port. Set one local root route to `tls: "internal"`. Use the same `--name` you use locally. Use an npm or pnpm lockfile. Optionally set `restartOn` to relative settings paths. Package or lockfile changes trigger a frozen install. Manifest or settings changes restart the remote process. For ordinary edits your dev server handles reloads.
+Use `--trust` after reviewing the current manifest. Add `remote: { process: "web", port: "app", install: "frozen-lockfile" }` to the desired profile and select that native process and HTTP port. Set one local root route to `tls: "internal"`. Use the same `--name` you use locally. Use an npm or pnpm lockfile. For pnpm, install Corepack on the remote host so the frozen install can run `corepack pnpm`. Optionally set `restartOn` to relative settings paths. Package or lockfile changes trigger a frozen install. Manifest or settings changes restart the remote process. For ordinary edits your dev server handles reloads.
 
 The server keeps running across client disconnects. Run the same `up --on` command to reconnect or refresh the deadline. The lifetime is at most 14 days from an explicit `up` and can be shortened at registration with `--max-life-ms`. The page reports when Devroll loses the connection or has yet to confirm a source update. Git-excluded files and recognised credential files stay local. Files edited on the host never sync back.
 

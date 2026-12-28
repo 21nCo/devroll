@@ -104,12 +104,13 @@ export async function remoteProfile(
     };
   };
   build(49152);
+  const readiness = route.health ?? (spec.health?.type === "http" ? spec.health : undefined);
   return {
     plan, config: named.config, names: named.names, install,
     manifest: effectiveManifest,
     restartOn: new Set([effectiveManifest, install.lock, "package.json", ...refresh]),
-    readinessPath: route.health?.path ?? (spec.health?.type === "http" ? spec.health.path : undefined) ?? "/",
-    readinessStatus: route.health?.expectedStatus ?? (spec.health?.type === "http" ? spec.health.expectedStatus : undefined),
+    readinessPath: readiness?.path ?? "/",
+    readinessStatus: readiness ? readiness.expectedStatus ?? 200 : undefined,
     portName: port,
     processName: process,
     build,

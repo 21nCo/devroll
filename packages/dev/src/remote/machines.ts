@@ -1,10 +1,11 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
-import { constants, lstat, mkdir, open, rename, unlink } from "node:fs/promises";
+import { constants, lstat, mkdir, open } from "node:fs/promises";
 import { isIP } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
 
 import { withFileLock } from "../ports/lock.js";
+import { writePrivateFile } from "../proxy/tunnel/state.js";
 
 export const MAX_MACHINE_LIFE_MS = 14 * 24 * 60 * 60 * 1_000;
 
@@ -138,20 +139,9 @@ export async function withMachineRegistryLock<T>(stateDir: string, action: () =>
 async function writeRegistry(stateDir: string, machines: RegisteredMachine[]): Promise<void> {
   const contents = `${JSON.stringify({ version: 1, machines }, null, 2)}\n`;
   if (Buffer.byteLength(contents) > maxFileBytes) throw invalidState();
-  const target = registryPath(stateDir);
-  const temporary = `${target}.${randomUUID()}.tmp`;
-  const handle = await open(temporary, "wx", 0o600).catch(() => { throw invalidState(); });
   try {
-    try {
-      await handle.chmod(0o600);
-      await handle.writeFile(contents, "utf8");
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    await rename(temporary, target);
+    await writePrivateFile(registryPath(stateDir), contents);
   } catch {
-    await unlink(temporary).catch(() => undefined);
     throw invalidState();
   }
 }
