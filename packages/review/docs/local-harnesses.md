@@ -88,7 +88,7 @@ A slot names its executable and a profile. The profile itself lives in the panel
 
 For the `codex` and `claude-code` adapters, `harness.executable` is likewise an absolute path or a bare command name. A relative path is refused.
 
-Review leaves relative `PATH` entries and folders that lie in the repository under review, or are reached by a link through it, out of the `PATH` it gives a harness, `git` and `docker`. A project `node_modules/.bin` that `npx` or `npm run` adds is one such folder.
+Review leaves relative `PATH` entries and folders that lie in the repository under review, or are reached by a link through it, out of the `PATH` it gives a harness, `git` and `docker`. A project `node_modules/.bin` that `npx` or `npm run` adds is one such folder. Review checks the programs it starts itself, but not the helpers that `git` and `docker` then start on their own.
 
 ## Trust and limits
 
