@@ -6,6 +6,7 @@ import path from "node:path";
 import { processBirthSignature, processIdentityStatus, resolveContainedPath, type DevFnConfig } from "../config/index.js";
 import { withFileLock } from "../ports/index.js";
 
+import { fileIdentityKey, sameFile } from "../config/file-identity.js";
 import { DEFAULT_RUNTIME, isNamedRuntime, resolveInstanceIdentity } from "./identity.js";
 import { checkoutReceipts, DEFAULT_RUNTIME_ENV, devfnStateDirectories, isStateDirectoryEntry, runtimeDirectory, runtimeOutputPath, writeReceipt, writeRuntimeEnvFile, type RuntimePath } from "./runtime.js";
 import { DevFnError, type InstanceIdentity, type LifecycleReceipt } from "./types.js";
@@ -209,7 +210,7 @@ async function fileIdentity(file: string): Promise<string | undefined> {
 /** A regular file's identity and whether it has more than one name. */
 async function linkedIdentity(file: string): Promise<{ id: string; linked: boolean } | undefined> {
   const info = await stat(file, { bigint: true }).catch(() => undefined);
-  return info?.isFile() ? { id: `${info.dev}:${info.ino}`, linked: info.nlink > 1n } : undefined;
+  return info?.isFile() ? { id: fileIdentityKey(info), linked: info.nlink > 1n } : undefined;
 }
 
 const digest = (content: string | Buffer): string => createHash("sha256").update(content).digest("hex");
@@ -478,7 +479,7 @@ async function holderOfIdentity(holders: readonly Holder[], identity: string, li
     for (const directory of holder.runtimeDirectories) {
       for await (const file of regularFiles(directory.path)) {
         const info = await lstat(file, { bigint: true }).catch(() => undefined);
-        if (info?.isFile() && info.nlink > 1n && `${info.dev}:${info.ino}` === identity) return { holder, file };
+        if (info?.isFile() && info.nlink > 1n && fileIdentityKey(info) === identity) return { holder, file };
       }
     }
   }
@@ -688,7 +689,7 @@ async function overwriteInPlace<T>(target: string, content: string, mode: number
   }
   try {
     const info = await file.stat({ bigint: true });
-    const owner = info.nlink > 1n ? await held(`${info.dev}:${info.ino}`) : undefined;
+    const owner = info.nlink > 1n ? await held(fileIdentityKey(info)) : undefined;
     if (owner !== undefined) return { aliased: owner };
     await file.truncate(0);
     await file.writeFile(content, "utf8");
@@ -926,7 +927,7 @@ async function directoryBinding(target: string): Promise<{ canonical: string; id
   const canonical = await realpath(target);
   const info = await stat(canonical, { bigint: true });
   if (!info.isDirectory()) throw Object.assign(new Error(`${target} is not a directory`), { code: "ENOTDIR" });
-  return { canonical, id: `${info.dev}:${info.ino}` };
+  return { canonical, id: fileIdentityKey(info) };
 }
 
 /** Check a generated path in the real runtime directory. A stop may only touch regular, unlinked files. */
@@ -1030,7 +1031,7 @@ async function removeDefaultOutput(runtimePath: RuntimePath, digests: readonly s
     const info = await file.stat({ bigint: true });
     const currentFile = async () => {
       const current = await lstat(await runtimePath(DEFAULT_RUNTIME_ENV), { bigint: true });
-      if (!info.isFile() || !current.isFile() || current.dev !== info.dev || current.ino !== info.ino || current.nlink !== 1n) {
+      if (!info.isFile() || !current.isFile() || !sameFile(current, info) || current.nlink !== 1n) {
         throw new DevFnError("DEVFN_RUNTIME_INVALID", `Cannot remove ${target}: the generated file changed during stop.`);
       }
       return current;

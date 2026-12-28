@@ -22,6 +22,7 @@ import {
   DevFnError, DevFnOrchestrator, lifecycleOwnerMayRun, listRuntimeReceipts, oauthRelayStatus, selectRuntime, planPublicUrls, readRegisteredDomains, readTunnelBindings, recoverOrphanedProxyRoutes, recoverTunnel, registerDomain, registerTunnelBinding,
   ephemeralOriginDomain, resolveInstanceIdentity, resolveTunnelBinding, startOAuthRelay, stopOAuthRelay, tunnelStatus, unregisterDomain, unregisterTunnelBinding, type TunnelBindingInput,
 } from "../core/index.js";
+import { sameFile } from "../config/file-identity.js";
 import { FilePortRegistry, renderPortInventory } from "../ports/index.js";
 import { attach, listAttachedNames, planPlainNames, reclaimDeadAttaches, setUpPlainNames, type AttachedName, type AttachTlsMode } from "../proxy/attach.js";
 import { withProjectFolders } from "../config/host-programs.js";
@@ -332,7 +333,7 @@ async function openIgnoreFile(ignorePath: string, flags: number, expected?: BigI
   try {
     const stats = await handle.stat({ bigint: true });
     const atPath = await lstat(ignorePath, { bigint: true }).catch(() => undefined);
-    const same = (other: BigIntStats | undefined) => other?.isFile() === true && other.dev === stats.dev && other.ino === stats.ino;
+    const same = (other: BigIntStats | undefined) => other?.isFile() === true && sameFile(other, stats);
     if (!stats.isFile() || !same(atPath) || (expected !== undefined && !same(expected))) throw ignoreNotAFile();
     return { handle, stats };
   } catch (error) {

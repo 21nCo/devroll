@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { DevFnConfigError, resolveContainedPath } from "../config/index.js";
+import { sameFile } from "../config/file-identity.js";
 
 import { createProcessEnvironment, resolveAdapterCommand } from "./adapters.js";
 import { describeOrphanedGroup, stopProcessGroup } from "./group.js";
@@ -43,6 +44,16 @@ async function presentEntry(file: string): Promise<Stats | undefined> {
   });
 }
 
+/** Empty the opened log. Windows refuses that through a handle opened to append, so there a second handle to the same file does it. */
+function emptyLog(logPath: string, logFd: number, opened: Stats): void {
+  if (process.platform !== "win32") { ftruncateSync(logFd, 0); return; }
+  const writable = openSync(logPath, constants.O_RDWR);
+  try {
+    if (!sameFile(fstatSync(writable), opened)) throw new Error("The log changed while it was opened.");
+    ftruncateSync(writable, 0);
+  } finally { closeSync(writable); }
+}
+
 /** The opened unshared log, or the stat of the multiply-linked inode the name led to. */
 async function openUnsharedLog(logPath: string, resetSensitiveHistory: boolean): Promise<{ logFd: number; logOffset: number } | Stats> {
   if ((await presentEntry(logPath))?.isSymbolicLink()) throw new ProcessError("DEVFN_PROCESS_START_FAILED", `Refusing symlinked process log ${logPath}.`);
@@ -51,7 +62,7 @@ async function openUnsharedLog(logPath: string, resetSensitiveHistory: boolean):
   try {
     const opened = fstatSync(logFd);
     if (opened.nlink > 1) return opened;
-    if (resetSensitiveHistory) ftruncateSync(logFd, 0);
+    if (resetSensitiveHistory) emptyLog(logPath, logFd, opened);
     fchmodSync(logFd, 0o600);
     kept = true;
     return { logFd, logOffset: resetSensitiveHistory ? 0 : opened.size };
@@ -63,7 +74,7 @@ async function openUnsharedLog(logPath: string, resetSensitiveHistory: boolean):
 /** Remove the log name, only while it still names the multiply-linked inode that was opened. */
 async function detachLinkedLog(logPath: string, opened: Stats): Promise<void> {
   const current = await presentEntry(logPath);
-  if (current?.dev !== opened.dev || current.ino !== opened.ino) return;
+  if (!current || !sameFile(current, opened)) return;
   await unlink(logPath).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
 }
 
@@ -292,7 +303,8 @@ export class ProcessSupervisor {
     const child = spawn(process.execPath, [wrapperPath], {
       cwd,
       env: { ...environment, DEVFN_WRAPPED_COMMAND: JSON.stringify(command), DEVFN_REDACT_KEYS: JSON.stringify(input.redactKeys ?? []), ...input.wrapperEnvironment },
-      detached: process.platform !== "win32",
+      // Windows ends a process that is not detached together with the one that started it.
+      detached: true,
       windowsHide: true,
       // The IPC channel gates the command until its identity is recorded.
       stdio: ["ignore", logFd, logFd, "ipc"],
