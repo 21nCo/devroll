@@ -19,6 +19,8 @@ The CLI and extension must use the same local review library. Override its locat
 
 The extension refreshes automatically. You can also run **Diffpanel: Refresh Reviews** from the Command Palette.
 
+When a screenshot leaves the image library, its chapter shows it as missing the next time you open a chapter. Add the image again with `diffpanel assets add <file>`, then open the review again.
+
 On Windows, the chapter webview shows Before and After screenshots side by side with **Comparison unavailable**. Compare modes, the change summary, **Mark changes**, and Changed/Same labels are unavailable because the extension cannot verify the opened file's location before reading its pixels.
 
 ## Settings
