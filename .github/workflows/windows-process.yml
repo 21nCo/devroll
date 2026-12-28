@@ -23,7 +23,7 @@ concurrency:
 jobs:
   process-tree:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -47,6 +47,19 @@ jobs:
         run: pnpm --filter @devroll/dev exec vitest run test/processes/group-stop.test.ts -t "verified Windows tree stop"
       - name: Build the Devroll CLI family
         run: pnpm --filter '@devroll/cli...' build
+      - name: Test the programs a review starts
+        run: pnpm --filter @devroll/review exec vitest run test/core/harness-executable.test.ts test/core/process.test.ts
+      - name: Test how Devroll tells files apart
+        run: |
+          pnpm --filter @devroll/dev exec vitest run test/config/file-identity.test.ts test/processes/supervisor.test.ts
+          pnpm --filter @devroll/probe exec vitest run test/storage/file-identity.test.ts test/storage/ownership-races.test.ts test/storage/durable-quota.test.ts
+          pnpm --filter @devroll/review exec vitest run test/core/safe-files.test.ts test/core/core.test.ts
+      - name: Test the stop of a Probe dev server
+        run: pnpm --filter @devroll/probe exec vitest run test/dev-server/windows-stop.test.ts test/dev-server/windows-process-tree.test.ts test/dev-server/process-ownership.test.ts
+      - name: Test the processes Devroll dev starts
+        run: pnpm --filter @devroll/cli exec vitest run test/windows-dev-processes.test.ts
+      - name: Test Devroll in a checkout with programs of its own
+        run: pnpm --filter @devroll/cli exec vitest run test/windows-programs.test.ts
       - name: Run packed Devroll init with the native Windows file helper
         shell: bash
         run: pnpm exec node scripts/verify-devroll-consumer.mjs --windows
