@@ -14,7 +14,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { exportAndNotify } from "../export/backup.js";
-import { clock, mondayBundle, renderer } from "../export/fixture.js";
+import { clock, mondayBundle, oversizedRenderer, renderer } from "../export/fixture.js";
 import { librarySource } from "../export/screenshots.js";
 import { registerBackupTool } from "../mcp/backup.js";
 import { DaemonClient } from "../mcp/daemon-client.js";
@@ -326,19 +326,10 @@ describe("diffpanel-backup skill", () => {
       const store = await ReviewStore.open(home);
       try {
         await store.publish(request);
-        const real = await renderer();
         const directory = join(home, "exports");
         const zip = await exportAndNotify(store, {
           directory, now: clock(EXPORT_TIME), screenshots: () => librarySource(home),
-          renderer: async () => ({
-            ...real,
-            async inlineScreenshots(input, open) {
-              const inlined = await real.inlineScreenshots!(input, open) as { images: Record<string, string> };
-              // Keep the real refs and masks while simulating two pre-compressed 15 MB screenshots.
-              const largeImage = `data:image/webp;base64,${"AAAA".repeat(5_000_000)}`;
-              return { ...inlined, images: Object.fromEntries(Object.keys(inlined.images).map((ref) => [ref, largeImage])) };
-            },
-          }),
+          renderer: oversizedRenderer,
         }, { reviewId: request.reviewId });
         expect(zip).toMatchObject({ form: "bundle", screenshots: 2 });
         expect((await readFile(zip!.paths.html)).includes("assets/changes-1.png")).toBe(true);
