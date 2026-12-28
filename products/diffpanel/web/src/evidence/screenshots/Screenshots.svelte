@@ -224,9 +224,10 @@
             {@const status = statusOf(view)}
             <button type="button" class="thumb" aria-pressed={shot.id === view.id} onclick={() => (selectedId = view.id)}>
               <span class="preview" aria-hidden="true">
-                {#if thumbnail}
-                  {#key thumbnail}<img src={library.image(thumbnail)} alt="" loading="lazy" onerror={() => missingImages.add(thumbnail)} />{/key}
-                {/if}
+                <!-- The error can arrive after a source check has already picked the other thumbnail. -->
+                {#each thumbnail ? [thumbnail] : [] as ref (ref)}
+                  <img src={library.image(ref)} alt="" loading="lazy" onerror={() => missingImages.add(ref)} />
+                {/each}
               </span>
               <span class="name xs">
                 <strong>{view.label}</strong>
