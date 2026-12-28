@@ -92,19 +92,23 @@ export interface ComposeLaunch {
 }
 
 export class ComposeError extends Error {
-  public constructor(public readonly code: "DEVFN_COMPOSE_UNAVAILABLE" | "DEVFN_COMPOSE_START_FAILED" | "DEVFN_COMPOSE_STOP_FAILED", message: string, public readonly details?: Record<string, unknown>) {
+  public constructor(public readonly code: "DEVFN_COMPOSE_UNAVAILABLE" | "DEVFN_COMPOSE_START_FAILED" | "DEVFN_COMPOSE_STOP_FAILED" | "DEVFN_COMPOSE_NOT_OWNED", message: string, public readonly details?: Record<string, unknown>) {
     super(message); this.name = "ComposeError";
   }
 }
 
+function composeOwnerSuffix(instanceId: string): string {
+  const ownerDigest = createHash("sha256").update(instanceId).digest("hex").slice(0, 20);
+  return `o-${ownerDigest}`;
+}
+
 /** The effective Docker Compose namespace shared by startup and endpoint resolution. */
 export function composeProjectName(prefix: string, instanceId: string): string {
-  const ownerDigest = createHash("sha256").update(instanceId).digest("hex").slice(0, 20);
   // The readable prefix is lossy (punctuation and length are normalized).
   // Hash the exact accepted prefix: punctuation, length and case are all
   // significant to the declared project even though Docker renders them alike.
   const prefixDigest = createHash("sha256").update(prefix).digest("hex").slice(0, 12);
-  const suffix = `p-${prefixDigest}-o-${ownerDigest}`;
+  const suffix = `p-${prefixDigest}-${composeOwnerSuffix(instanceId)}`;
   const budget = 48 - suffix.length - 1;
   let safePrefix = "";
   for (const character of prefix.toLowerCase()) {
@@ -1836,6 +1840,25 @@ export class ComposeController {
         try { await this.run("docker", [...action, id], options); }
         catch (retryError) { if (!dockerContainerMissing(retryError)) throw retryError; }
       }
+    }
+  }
+
+  /** Refuse a recorded service unless its project is this instance's and every container it names carries that project. A container that is gone passes. */
+  public async verifyOwner(service: ManagedComposeService, instanceId: string): Promise<void> {
+    const ids = [...new Set([...service.containerIds, ...service.startedContainerIds ?? [], ...service.createdContainerIds ?? []])];
+    const refuse = (reason: string) => new ComposeError("DEVFN_COMPOSE_NOT_OWNED", `The receipt of Compose service ${service.name} ${reason}, so Devroll leaves its containers alone.`);
+    if (!service.projectName.endsWith(`-${composeOwnerSuffix(instanceId)}`)) throw refuse("names a Compose project of another runtime");
+    if (ids.some((id) => !/^[A-Za-z0-9]/.test(id))) throw refuse("names an invalid container");
+    const environment = directDockerEnvironment(service.dockerEnvironment);
+    for (const id of ids) {
+      let project: string;
+      try {
+        ({ stdout: project } = await this.run("docker", ["inspect", "--type", "container", "--format", '{{ index .Config.Labels "com.docker.compose.project" }}', id], { env: environment, timeout: 10_000, maxBuffer: 1024 * 1024 }));
+      } catch (error) {
+        if (dockerContainerMissing(error)) continue;
+        throw error;
+      }
+      if (project.trim() !== service.projectName) throw refuse(`names container ${id}, which belongs to another project`);
     }
   }
 

@@ -603,6 +603,29 @@ describe("ComposeController", () => {
     expect(observed).toEqual([undefined, "tcp://ambient.example:2376"]);
   });
 
+  it("accepts only recorded containers of the instance's own Compose project", async () => {
+    const projectName = composeProjectName("devfn", "instance-one");
+    const projects: Record<string, string> = { own: projectName, other: "another-project", unlabeled: "" };
+    const inspected: string[] = [];
+    const controller = stubbed(async (_file, args) => {
+      const id = args.at(-1)!;
+      inspected.push(id);
+      if (id === "gone") throw Object.assign(new Error("inspect failed"), { stderr: "Error: No such container: gone" });
+      if (id === "unreadable") throw new Error("Cannot connect to the Docker daemon");
+      return { stdout: `${projects[id]}\n`, stderr: "" };
+    });
+    const service = { name: "api", composeService: "api", projectName, files: [], containerIds: ["own", "gone"], preExisting: false, wasRunning: false, startedAt: new Date().toISOString() };
+    await expect(controller.verifyOwner(service, "instance-one")).resolves.toBeUndefined();
+    expect(inspected).toEqual(["own", "gone"]);
+    const refused = { code: "DEVFN_COMPOSE_NOT_OWNED" };
+    for (const id of ["other", "unlabeled", "--format=x", ""]) await expect(controller.verifyOwner({ ...service, containerIds: ["own", id] }, "instance-one"), id).rejects.toMatchObject(refused);
+    await expect(controller.verifyOwner({ ...service, createdContainerIds: ["other"] }, "instance-one")).rejects.toMatchObject(refused);
+    await expect(controller.verifyOwner({ ...service, containerIds: ["unreadable"] }, "instance-one")).rejects.toThrow("Docker daemon");
+    inspected.length = 0;
+    await expect(controller.verifyOwner(service, "instance-two")).rejects.toMatchObject(refused);
+    expect(inspected).toEqual([]);
+  });
+
   it("preserves user-owned services but reclaims abandoned DevFn containers", async () => {
     const root = tempDir("devfn-compose-owner-");
     const runCase = async (projectName: string | undefined) => {

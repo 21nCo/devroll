@@ -1835,7 +1835,11 @@ export class DevFnOrchestrator {
     for (const item of started) {
       try {
         if (item.kind === "process") await stopVerifiedProcess(item.value, supervisor, result, receipt.runtime, noteUnverified);
-        else { await compose.stop(item.value); result.stoppedServices.push(item.value.name); }
+        else {
+          await compose.verifyOwner(item.value, receipt.instanceId);
+          await compose.stop(item.value);
+          result.stoppedServices.push(item.value.name);
+        }
       } catch (error) {
         result.errors.push(error instanceof Error ? error.message : String(error));
       }
@@ -2158,6 +2162,7 @@ export class DevFnOrchestrator {
     for (const service of receipt.services.filter((item) => !options.name || item.name === options.name)) {
       const currentSpec = options.config.services?.[service.name];
       const effective = { ...service, logsDisabled: Boolean(service.logsDisabled || currentSpec?.secretEnv?.length) };
+      if (!effective.logsDisabled) await compose.verifyOwner(service, identity.instanceId);
       output[service.name] = redact(await compose.logs(effective, options.tail), currentSpec?.secretEnv);
     }
     return output;

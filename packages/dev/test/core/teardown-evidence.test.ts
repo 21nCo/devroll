@@ -14,6 +14,7 @@ vi.mock("../../src/proxy/index.js", async (importOriginal) => {
   return mockProxyController(await importOriginal<typeof import("../../src/proxy/index.js")>());
 });
 
+import { composeProjectName } from "../../src/compose/index.js";
 import { validateDevFnConfig } from "../../src/config/index.js";
 import { requestedProxySettings, FilePortRegistry } from "../../src/ports/index.js";
 import { gatedLauncherStatus, processBirthSignature, processExists, ProcessError, ProcessSupervisor } from "../../src/processes/index.js";
@@ -386,6 +387,25 @@ exit 1
     expect(await routedInstances(stateDir)).toEqual([]);
   });
 }, 120_000);
+
+it.skipIf(process.platform === "win32")("neither stops nor reads a recorded container of another Compose project", async () => {
+  await withLifecycle("devfn-teardown-other-project-", async ({ root, stateDir, toolsDir, instanceId }) => {
+    const orchestrator = new DevFnOrchestrator();
+    await orchestrator.up({ config, root, stateDir });
+    const receipt = (await readReceipt(config, root, instanceId))!;
+    const service = { name: "db", composeService: "db", projectName: composeProjectName("devfn", instanceId), files: [], containerIds: ["another-container"], preExisting: false, wasRunning: false, startedAt: new Date().toISOString() };
+    await writeReceipt({ ...receipt, services: [service], startedNodes: [...receipt.startedNodes ?? [], { name: "db", kind: "service" }] });
+    const acted = path.join(toolsDir, "docker-acted");
+    await writeFile(path.join(toolsDir, "docker"), `#!/bin/sh\nif [ "$1" = inspect ]; then echo another-project; else echo "$*" >> "${acted}"; fi\n`, { mode: 0o700 });
+    await expect(orchestrator.logs({ config, root, name: "db" })).rejects.toMatchObject({ code: "DEVFN_COMPOSE_NOT_OWNED" });
+    const down = await orchestrator.down({ config, root, stateDir });
+    expect(down.state).toBe("degraded");
+    expect(down.cleanup).toMatchObject({ stoppedProcesses: ["app"], stoppedServices: [] });
+    expect(down.cleanup?.errors.join("\n")).toContain("belongs to another project");
+    expect(existsSync(acted)).toBe(false);
+    await writeReceipt({ ...(await readReceipt(config, root, instanceId))!, services: [] });
+  });
+}, 60_000);
 
 it("never revives an ended claim when a later lifecycle reuses its container", async () => {
   await withLifecycle("devfn-teardown-reused-container-", async ({ root, stateDir, toolsDir, registry }) => {
