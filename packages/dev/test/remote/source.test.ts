@@ -1,0 +1,150 @@
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { manifestDigest } from "@runfn/core";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { compareRemoteSource, readRemoteSource, type RemoteSourceGit } from "../../src/remote/source.js";
+
+function nul(paths: readonly string[]): Buffer {
+  return Buffer.from(paths.length ? `${paths.join("\0")}\0` : "");
+}
+
+function gitView(view: { tracked?: string[]; untracked?: string[]; ignored?: string[] }): RemoteSourceGit {
+  return async (_root, args) => {
+    expect(args[0]).toBe("ls-files");
+    if (args.includes("--cached") && args.includes("--ignored")) {
+      expect(args).toContain("--exclude-standard");
+      return nul(view.ignored ?? []);
+    }
+    if (args.includes("--cached")) return nul(view.tracked ?? []);
+    expect(args).toContain("--others");
+    expect(args).toContain("--exclude-standard");
+    return nul(view.untracked ?? []);
+  };
+}
+
+let root: string;
+beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), "devroll-remote-source-")); });
+afterEach(async () => { await rm(root, { recursive: true, force: true }); });
+
+async function put(relative: string, text: string | Buffer): Promise<void> {
+  const dest = path.join(root, relative);
+  await mkdir(path.dirname(dest), { recursive: true });
+  await writeFile(dest, text);
+}
+
+describe("readRemoteSource", () => {
+  it("combines working-tree bytes, untracked files and ignores, and excludes tracked state", async () => {
+    const denied = [
+      ".git", "site/.env.example", ".dev.vars.local", "site/.npmrc", "tls/server.pem",
+      "site/id_ed25519", "site/github-token.json", "site/node_modules/dep/index.js",
+      "site/.iterbar/feedback.json", "site/.svelte-kit/generated.js", "dist/chunk.js",
+      ".devfn/receipt.json", "local/run/receipt.json",
+    ];
+    await Promise.all(denied.map((name) => put(name, "test-private-data")));
+    await put("local/run-notes.md", "public notes");
+    await put("tracked.txt", "dirty contents");
+    await put("untracked.txt", "new contents");
+    await put("ignored-tracked.txt", "excluded by an ignore rule");
+    const source = await readRemoteSource(root, {
+      runtimeDir: "./local/run/",
+      git: gitView({
+        tracked: ["missing.txt", "tracked.txt", "ignored-tracked.txt", ...denied],
+        untracked: ["untracked.txt", "local/run-notes.md"],
+        ignored: ["ignored-tracked.txt"],
+      }),
+    });
+    expect([...source.files.keys()]).toEqual(["local/run-notes.md", "tracked.txt", "untracked.txt"]);
+    expect(Buffer.from(source.files.get("tracked.txt")!.bytes).toString()).toBe("dirty contents");
+    expect(source.digest).toBe(manifestDigest([...source.files.values()].reverse()));
+  });
+
+  it("reports add, change, rename, deletion, and executable mode changes", async () => {
+    const tracked = ["a.txt", "delete.txt", "old.txt", "run.sh", "stable.txt"];
+    for (const name of tracked) await put(name, `public ${name}`);
+    const before = await readRemoteSource(root, { git: gitView({ tracked }) });
+    await put("a.txt", "edited");
+    await put("addition.txt", "new");
+    await put("new.txt", "public old.txt");
+    await chmod(path.join(root, "run.sh"), 0o700);
+    await rm(path.join(root, "delete.txt"));
+    await rm(path.join(root, "old.txt"));
+    const after = await readRemoteSource(root, { git: gitView({ tracked, untracked: ["new.txt", "addition.txt"] }) });
+
+    const delta = compareRemoteSource(before, after);
+    expect(delta.updates.map(({ path, executable }) => [path, executable])).toEqual([
+      ["a.txt", false], ["addition.txt", false], ["new.txt", false], ["run.sh", true],
+    ]);
+    expect(delta.deletes).toEqual(["delete.txt", "old.txt"]);
+    expect(delta.changedPaths).toEqual(["a.txt", "addition.txt", "delete.txt", "new.txt", "old.txt", "run.sh"]);
+    expect(before.digest).not.toBe(after.digest);
+  });
+
+  it.each<[string, () => string]>([
+    ["GitHub classic", () => ["ghp", "x".repeat(36)].join("_")],
+    ["GitHub fine-grained", () => ["github", "pat", "z".repeat(22), "x".repeat(59)].join("_")],
+    ["npm", () => ["npm", "x".repeat(36)].join("_")],
+    ["AWS access ID", () => ["AK", "IA", "X".repeat(16)].join("")],
+    ["AWS temporary ID", () => ["AS", "IA", "X".repeat(16)].join("")],
+    ["AWS labeled secret", () => ["AWS_SECRET_ACCESS_KEY=", "x".repeat(40)].join("")],
+    ["Slack token", () => ["xoxb", "0".repeat(12), "1".repeat(12), "x".repeat(24)].join("-")],
+    ["Slack app token", () => ["xapp", "1", "A000TEST", "0".repeat(12), "x".repeat(24)].join("-")],
+    ["Slack webhook", () => ["https://hooks.slack.com", "services", "T000TEST", "B000TEST", "x".repeat(24)].join("/")],
+    ["Stripe secret", () => ["sk", "test", "x".repeat(24)].join("_")],
+    ["Stripe restricted", () => ["rk", "live", "x".repeat(24)].join("_")],
+    ["Stripe webhook", () => ["whsec", "x".repeat(32)].join("_")],
+    ["PEM header", () => ["-----BEGIN", "OPENSSH", "PRIVATE KEY-----", "\nTEST"].join(" ")],
+  ])("refuses the %s form without exposing its value", async (_label, makeValue) => {
+    const value = makeValue();
+    await put("blob.bin", Buffer.concat([Buffer.from([0, 0xff]), Buffer.from(`"${value}"`)]));
+    await expect(readRemoteSource(root, { git: gitView({ tracked: ["blob.bin"] }) }))
+      .rejects.toThrow(/^Remote source contains credential-like content\. Run devroll up to start locally\.$/);
+  });
+
+  it("includes code that handles secrets and publishes no token hidden in a filename", async () => {
+    await put("secrets.ts", "export const credentialName = 'API_TOKEN';");
+    const normal = await readRemoteSource(root, { git: gitView({ tracked: ["secrets.ts"] }) });
+    expect(normal.files.size).toBe(1);
+    const name = [Array.from("gho").join(""), "x".repeat(36)].join("_") + ".txt";
+    await put(name, "public bytes with a private filename");
+    await expect(readRemoteSource(root, { git: gitView({ tracked: [name] }) }))
+      .rejects.toThrow(/^Remote source contains a credential path\. Run devroll up to start locally\.$/);
+  });
+
+  it("refuses links including links through an ancestor and portable path aliases", async () => {
+    await put("real/file.txt", "public");
+    await symlink("real/file.txt", path.join(root, "link"));
+    await symlink("real", path.join(root, "linked-dir"), "dir");
+    for (const name of ["link", "linked-dir/file.txt", "../escape.txt", "a\\b.txt", "CON"]) {
+      await expect(readRemoteSource(root, { git: gitView({ tracked: [name] }) })).rejects.toThrow();
+    }
+    await expect(readRemoteSource(path.join(root, "linked-dir"), { git: gitView({ tracked: ["file.txt"] }) }))
+      .rejects.toThrow("checkout is missing or is a link");
+  });
+
+  it("rejects a file changed during the second Git listing", async () => {
+    await put("tracked.txt", "before");
+    const listing = gitView({ tracked: ["tracked.txt"] });
+    let rounds = 0;
+    const git: RemoteSourceGit = async (cwd, args, signal) => {
+      if (args.includes("--cached") && !args.includes("--ignored") && ++rounds === 2) {
+        await put("tracked.txt", "different length");
+      }
+      return listing(cwd, args, signal);
+    };
+    await expect(readRemoteSource(root, { git })).rejects.toThrow("changed during the scan");
+  });
+
+  it("rejects a candidate set that changes during the scan and invalid UTF-8 path data", async () => {
+    const view = { tracked: ["tracked.txt"], untracked: [] as string[] };
+    const listing = gitView(view);
+    let rounds = 0;
+    const git: RemoteSourceGit = async (cwd, args, signal) => {
+      if (args.includes("--cached") && !args.includes("--ignored") && ++rounds === 2) view.untracked.push("new.txt");
+      return listing(cwd, args, signal);
+    };
+    await expect(readRemoteSource(root, { git })).rejects.toThrow("Git file selection changed");
+    await expect(readRemoteSource(root, { git: async () => Buffer.from([0xff, 0]) }))
+      .rejects.toThrow();
+  });
+});

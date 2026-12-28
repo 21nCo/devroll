@@ -126,6 +126,7 @@ export interface ProfileSpec {
   tunnel?: ProfileTunnelSpec;
   /** Selected target name by resource; overrides the resource's defaultTarget. */
   resources?: Record<string, string>;
+  remote?: { process: string; port: string; install: "frozen-lockfile"; restartOn?: string[] };
 }
 
 /**

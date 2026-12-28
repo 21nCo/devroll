@@ -294,6 +294,14 @@ function profileSpec(value: unknown, field: string): ProfileSpec {
   const tunnel = input.tunnel === undefined ? undefined : profileTunnelSpec(input.tunnel, `${field}.tunnel`);
   const resources = input.resources === undefined ? undefined : Object.fromEntries(Object.entries(record(input.resources, `${field}.resources`))
     .map(([name, target]) => [name, string(target, `${field}.resources.${name}`)]));
+  const remoteInput = input.remote === undefined ? undefined : record(input.remote, `${field}.remote`);
+  if (remoteInput && remoteInput.install !== "frozen-lockfile") fail(`${field}.remote.install must be frozen-lockfile.`, `${field}.remote.install`);
+  const remote: ProfileSpec["remote"] = remoteInput && {
+    process: string(remoteInput.process, `${field}.remote.process`),
+    port: string(remoteInput.port, `${field}.remote.port`),
+    install: "frozen-lockfile",
+    restartOn: stringArray(remoteInput.restartOn, `${field}.remote.restartOn`),
+  };
   return {
     ...(stringArray(input.processes, `${field}.processes`) ? { processes: stringArray(input.processes, `${field}.processes`) } : {}),
     ...(stringArray(input.services, `${field}.services`) ? { services: stringArray(input.services, `${field}.services`) } : {}),
@@ -301,6 +309,7 @@ function profileSpec(value: unknown, field: string): ProfileSpec {
     ...(proxy === undefined ? {} : { proxy }),
     ...(tunnel ? { tunnel } : {}),
     ...(resources ? { resources } : {}),
+    ...(remote ? { remote } : {}),
   };
 }
 

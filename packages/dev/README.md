@@ -8,6 +8,25 @@ Install `devroll` on Node.js 22.13.0 or newer. From the project root, run `devro
 
 For a local HTTPS name, install Caddy and run `devroll dev setup`. Then add `hostnames: { web: { target: "app" } }` to the manifest and `proxy: true` to its profile, where `app` is the port to serve. With one local route, `devroll up --name shop` serves `https://shop.localhost`. Without `--name`, the address contains a hash that identifies the worktree. Run `devroll ps` for health, `devroll logs` for output, and `devroll down` to stop the runtime.
 
+## Run on your own machine
+
+Register an existing SSH alias for a trusted Linux host. The alias needs a literal host and user, an existing identity file and a pinned server host key in its known-hosts file. The host needs Node.js 20.19 or newer, the project's package manager, and a running systemd user manager with lingering enabled. Install Caddy and set up local HTTPS on the computer where you open the preview.
+
+```sh
+devroll dev machine register workshop --provider ssh --ssh-host workshop-example --sign-in no
+devroll dev machine list
+devroll up --on workshop --name shop --trust
+devroll ps
+devroll logs
+devroll down
+```
+
+Use `--trust` after reviewing the current manifest. Add `remote: { process: "web", port: "app", install: "frozen-lockfile" }` to the desired profile and select that native process and HTTP port. Set one local root route to `tls: "internal"`. Use the same `--name` you use locally. Use an npm or pnpm lockfile. Optionally set `restartOn` to relative settings paths. Package or lockfile changes trigger a frozen install. Manifest or settings changes restart the remote process. For ordinary edits your dev server handles reloads.
+
+The server keeps running across client disconnects. Run the same `up --on` command to reconnect or refresh the deadline. The lifetime is at most 14 days from an explicit `up` and can be shortened at registration with `--max-life-ms`. The page reports when Devroll loses the connection or has yet to confirm a source update. Git-excluded files and recognised credential files stay local. Files edited on the host never sync back.
+
+Choose local `devroll up` for sign-in, secrets, Docker, multiple programs, additional routes or resources. Remote preview supports one private native program and no browser credentials.
+
 ## Configuration and SDK
 
 Devroll still reads `devfn.config.*` and preserves `.devfn/`, machine state, and `DEVFN_*` names. Trust attaches to the path and contents. Inspect and trust the file again after moving it.

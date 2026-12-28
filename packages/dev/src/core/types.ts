@@ -6,6 +6,7 @@ import type { ProxyRoute } from "../proxy/index.js";
 
 import type { ResourcePlan } from "./resources.js";
 import type { TaskReceipt } from "./tasks.js";
+import type { RemoteRuntimeRecord } from "../remote/receipt.js";
 
 export type LifecycleState = "planning" | "starting" | "ready" | "stopping" | "degraded" | "failed" | "stopped";
 
@@ -104,6 +105,7 @@ export interface LifecycleReceipt {
   /** Finite tasks of this invocation in start order, with their attempts; absent without tasks. */
   tasks?: TaskReceipt[];
   cleanup?: CleanupResult;
+  remote?: RemoteRuntimeRecord;
   error?: { code: string; message: string };
 }
 
@@ -158,6 +160,9 @@ export class DevFnError extends Error {
       | "DEVFN_LOG_SOURCE_NOT_FOUND"
       | "DEVFN_START_FAILED"
       | "DEVFN_RUNTIME_INVALID"
+      | "DEVFN_REMOTE_UNSUPPORTED"
+      | "DEVFN_REMOTE_UNAVAILABLE"
+      | "DEVFN_REMOTE_STOP_UNCONFIRMED"
       | "DEVFN_PREREQUISITE_MISSING"
       | "DEVFN_PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED"
       | "DEVFN_MANIFEST_UNTRUSTED"

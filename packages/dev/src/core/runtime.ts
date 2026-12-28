@@ -62,6 +62,24 @@ export async function readReceipt(config: DevFnConfig, root: string, instanceId:
   return null;
 }
 
+/** A remote lifecycle is reachable even if its manifest has been removed. */
+export async function readStableRemoteReceipt(root: string, runtime: string): Promise<LifecycleReceipt | null> {
+  const directory = await resolveContainedPath(root, path.join(".devfn", "receipts"), "receipt");
+  const names = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [] as string[];
+    throw error;
+  });
+  const found = [];
+  for (const name of names.filter((file) => /^[0-9a-f]{12}\.json$/.test(file))) {
+    const value = await parseReceipt(path.join(directory, name), root, name.slice(0, -5));
+    if (!value?.remote || value.state === "stopped" || (value.runtime ?? DEFAULT_RUNTIME) !== runtime) continue;
+    const identity = await resolveInstanceIdentity(value.projectId, root, runtime);
+    if (identity.instanceId === value.instanceId) found.push(value);
+  }
+  if (found.length > 1) throw new DevFnError("DEVFN_RUNTIME_INVALID", "Several remote receipts claim this runtime.");
+  return found[0] ?? null;
+}
+
 /**
  * A runtime of this checkout as its receipt records it. `attributed` is false
  * when the recorded runtime name does not derive the receipt's instance ID:
