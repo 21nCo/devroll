@@ -1,4 +1,4 @@
-import { constants } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import { open, readlink, stat, type FileHandle } from "node:fs/promises";
 import { extname, join, sep } from "node:path";
 import { invalidRequest, notFound, type LocalDaemonInfo, type LocalRouteContext } from "@devroll/local-daemon";
@@ -41,6 +41,11 @@ async function openChecked(file: string): Promise<FileHandle | null> {
   return null;
 }
 
+// Another file can be moved to the same path after the check. On Windows the server keeps to the check of the path.
+function isCheckedFile(checked: BigIntStats, opened: BigIntStats): boolean {
+  return process.platform === "win32" || (checked.dev === opened.dev && checked.ino === opened.ino);
+}
+
 // Reads `path` under `root/scope` only when its real path stays inside the real `scope` directory.
 // A subdirectory scope must itself resolve strictly inside the real web root, so symlinks cannot
 // reach files beside it; only the page scope (".") may be the web root itself. The image library's `assets` folder is
@@ -55,11 +60,13 @@ export async function asset(root: string, scope: "." | "assets", path: string): 
     const file = await canonicalPath(join(canonicalScope, path));
     if (!file || !inside(canonicalScope, file)) return null;
     // Only a regular file is opened: a folder or a socket cannot be read, and a pipe would wait.
-    if (!(await stat(file)).isFile()) return null;
+    const checked = await stat(file, { bigint: true });
+    if (!checked.isFile()) return null;
     const handle = await openChecked(file);
     if (!handle) return null;
     try {
-      return (await handle.stat()).isFile() ? await handle.readFile() : null;
+      const opened = await handle.stat({ bigint: true });
+      return opened.isFile() && isCheckedFile(checked, opened) ? await handle.readFile() : null;
     } finally {
       await handle.close();
     }
