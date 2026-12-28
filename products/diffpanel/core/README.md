@@ -18,9 +18,15 @@ npx diffpanel doctor
 ```
 
 The `diffpanel` command runs [`@diffpanel/cli`](https://www.npmjs.com/package/@diffpanel/cli) at exactly this
-package's version. It uses a copy installed next to this package or in your project, and otherwise has npm fetch that
-version on first run, so `npm install diffpanel` installs only the core and its one dependency, `zod`: none of the
-command line's packages. Requires Node.js 22.13 or newer.
+package's version. It uses the copy installed next to this package, and otherwise has npm fetch that version once, on
+first run, into `~/.local/share/devroll/cli` (`%LOCALAPPDATA%\devroll\cli` on Windows). npm then runs the install script
+of `better-sqlite3`, the review store's native module, and of no other package. It does so even when your npm settings
+switch install scripts off. When `npx` or another npm command starts `diffpanel`, npm passes the project's settings on as
+lower-case `npm_config_*` variables, so those do not count: set a registry of your own in `~/.npmrc` or, except on
+Windows, as `NPM_CONFIG_REGISTRY`.
+
+`npm install diffpanel` installs only the core and its one dependency, `zod`: none of the command line's packages.
+Requires Node.js 22.13 or newer.
 
 A review run starts with a snapshot, which a coding agent then reviews in chapters:
 
