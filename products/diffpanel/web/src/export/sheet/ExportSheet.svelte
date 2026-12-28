@@ -138,7 +138,10 @@
 
   // Only the daemon knows how large the images become, so it says which form the export has. It keeps the images it read
   // for this pair, and the download uses them again.
-  const formUrl = $derived(plan.screenshots && client.exportForm ? downloadUrl("form", pair) : undefined);
+  const formUrl = $derived.by(() => {
+    const pairId = pair; // Track the visit even when the scope has no screenshots to preview.
+    return plan.screenshots && client.exportForm ? downloadUrl("form", pairId) : undefined;
+  });
   let checked = $state.raw<{ url: string; form?: ExportFormPreview }>();
   let formRequest: AbortController | undefined;
   function checkForm(url: string, downloaded?: DownloadPair) {
