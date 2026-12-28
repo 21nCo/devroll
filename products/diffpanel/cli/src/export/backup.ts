@@ -1,6 +1,6 @@
 import { lstat, readdir } from "node:fs/promises";
 import { basename, join } from "node:path";
-import type { ExportReadyPaths, ExportReadyScope } from "@diffpanel/storage/reviews";
+import type { ExportReadyOptions, ExportReadyPaths, ExportReadyScope } from "@diffpanel/storage/reviews";
 import type { ReviewDecisions } from "diffpanel";
 import {
   buildExport, ExportError, writeBundle, writeExport,
@@ -13,7 +13,7 @@ export interface ExportNotificationTarget extends ExportSource {
     revision: number,
     scope: ExportReadyScope,
     paths: ExportReadyPaths,
-    options?: { sourceSubmitSequence?: number },
+    options?: ExportReadyOptions,
   ): Promise<number>;
 }
 
@@ -76,7 +76,7 @@ export async function exportAndNotify(
       built.revision,
       exportScopeFor(request.reportId),
       paths,
-      options.sourceSubmitSequence === undefined ? undefined : { sourceSubmitSequence: options.sourceSubmitSequence },
+      { sourceSubmitSequence: options.sourceSubmitSequence, screenshots: built.form.screenshots },
     );
     return {
       revision: built.revision, directory, files: { html: basename(paths.html), json: basename(paths.json) }, paths,

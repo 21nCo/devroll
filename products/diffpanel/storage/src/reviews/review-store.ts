@@ -30,6 +30,11 @@ export interface ExportReadyPaths {
   html: string;
   json: string;
 }
+export interface ExportReadyOptions {
+  sourceSubmitSequence?: number;
+  /** Unique source screenshots in the saved export, excluding change masks. */
+  screenshots?: number;
+}
 export type BackupFailedStage = "upload" | "summary";
 export interface ReviewBackupStatus {
   revision: number;
@@ -52,6 +57,8 @@ export interface ReviewLastExport {
   sequence: number;
   /** Sequence of the `submitted` event that triggered this automatic export, or null for manual exports. */
   sourceSubmitSequence?: number | null;
+  /** Unique source screenshots in the saved export, absent for older events. */
+  screenshots?: number;
   /** Latest backup status explicitly bound to this export via `exportSequence`, when present. */
   backup?: ReviewBackupStatus | null;
 }
@@ -79,7 +86,7 @@ type ReviewEventDetail =
   | { kind: "cleared"; itemId: string }
   | { kind: "refresh_requested"; itemId: string | null }
   | { kind: "submitted" | "reopened"; itemId: null }
-  | { kind: "export_ready"; itemId: string | null; scope: ExportReadyScope; paths: ExportReadyPaths; sourceSubmitSequence?: number | null }
+  | { kind: "export_ready"; itemId: string | null; scope: ExportReadyScope; paths: ExportReadyPaths; sourceSubmitSequence?: number | null; screenshots?: number }
   | { kind: "backup_status"; itemId: null; step: BackupStep; note?: string; url?: string; exportSequence?: number }
   | ReportReceiptEvent
   | ({ kind: "progress" } & ReviewProgress)
@@ -336,6 +343,7 @@ function toLastExport(
     exportedAt: row.created_at,
     sequence: row.sequence,
     ...(row.detail_json.sourceSubmitSequence !== undefined ? { sourceSubmitSequence: row.detail_json.sourceSubmitSequence } : {}),
+    ...(row.detail_json.screenshots !== undefined ? { screenshots: row.detail_json.screenshots } : {}),
     ...(boundBackup !== undefined ? { backup: boundBackup } : {}),
   };
 }
@@ -942,7 +950,7 @@ export class ReviewStore {
     revision: number,
     scope: ExportReadyScope,
     paths: ExportReadyPaths,
-    options: { sourceSubmitSequence?: number } = {},
+    options: ExportReadyOptions = {},
   ): Promise<number> {
     return this.kysely.connection().execute(async () => this.database.transaction(() => {
       requireWellFormedText(paths.html, "HTML export path");
@@ -953,6 +961,9 @@ export class ReviewStore {
       if (options.sourceSubmitSequence !== undefined &&
           (!Number.isSafeInteger(options.sourceSubmitSequence) || options.sourceSubmitSequence < 1)) {
         throw new ReviewStoreError("invalid-input", "sourceSubmitSequence must be a positive integer");
+      }
+      if (options.screenshots !== undefined && (!Number.isSafeInteger(options.screenshots) || options.screenshots < 0)) {
+        throw new ReviewStoreError("invalid-input", "screenshots must be a non-negative integer");
       }
       const request = existingRevisionSync(this.database, reviewId, revision);
       let normalizedScope: ExportReadyScope;
@@ -978,6 +989,7 @@ export class ReviewStore {
         paths: { html: paths.html, json: paths.json },
         // Explicit null marks a manual export so callers can distinguish it from an older daemon omitting the field.
         sourceSubmitSequence: options.sourceSubmitSequence ?? null,
+        ...(options.screenshots !== undefined ? { screenshots: options.screenshots } : {}),
       });
     }).immediate());
   }

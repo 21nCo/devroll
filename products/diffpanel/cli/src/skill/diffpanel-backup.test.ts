@@ -1,19 +1,24 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { BACKUP_STEPS } from "@diffpanel/storage/reviews";
+import { AssetStore } from "@diffpanel/storage";
+import { BACKUP_STEPS, ReviewStore, type ReviewEvent } from "@diffpanel/storage/reviews";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { createReviewDecisions, hashReviewSnapshot, reviewDecisionsSchema, validateReviewRequest } from "diffpanel";
+import { createReviewDecisions, hashReviewSnapshot, isDecisionItem, reviewDecisionsSchema, validateReviewRequest } from "diffpanel";
+import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { renderer } from "../export/fixture.js";
+import { exportAndNotify } from "../export/backup.js";
+import { clock, mondayBundle, renderer } from "../export/fixture.js";
+import { librarySource } from "../export/screenshots.js";
 import { registerBackupTool } from "../mcp/backup.js";
 import { DaemonClient } from "../mcp/daemon-client.js";
+import { TINY_PNGS } from "../testing/tiny-pngs.js";
 
 const exec = promisify(execFile);
 const skillRoot = new URL("../../../skills/diffpanel-backup/", import.meta.url);
@@ -92,6 +97,34 @@ async function readRunbook() {
     example: configSchema.parse(await readJson(new URL("references/example-input.json", skillRoot))),
     workflow: workflowSchema.parse(await readJson(new URL("references/workflow.json", skillRoot))),
   };
+}
+
+type ExportReadyEvent = Extract<ReviewEvent, { kind: "export_ready" }>;
+
+// Exercise the runbook with a private copy, using only the archive's page for verification.
+async function dryRunBackup(
+  event: ExportReadyEvent, staging: string, attach: (path: string) => Promise<void>, runbook: Awaited<ReturnType<typeof readRunbook>>,
+) {
+  const pagePath = join(staging, basename(event.paths.html));
+  const jsonPath = join(staging, basename(event.paths.json));
+  await Promise.all([copyFile(event.paths.html, pagePath), copyFile(event.paths.json, jsonPath)]);
+  const source = JSON.parse(await readFile(jsonPath, "utf8"));
+  const archive = pagePath.endsWith(".zip");
+  const pageBytes = await readFile(pagePath);
+  const pageEntry = archive ? unzipSync(pageBytes, { filter: ({ name }) => name === "review.html" })["review.html"] : pageBytes;
+  const footerTime = pageEntry && strFromU8(pageEntry).match(/<p class="[^"]*\bfoot\b[^"]*">Exported <time datetime="([^"]+)">/)?.[1];
+  const review = event.scope.kind === "report" ? source.review : source.request;
+  if (source.schema !== "diffpanel.export/1" || review?.reviewId !== event.reviewId || review.revision !== event.revision ||
+      source.scope?.kind !== event.scope.kind || (event.scope.kind === "report" && source.scope.itemId !== event.scope.itemId) ||
+      !footerTime || footerTime !== source.exportedAt || footerTime > event.createdAt) {
+    throw new Error(runbook.workflow.onFailure.notes.prepare);
+  }
+
+  const countArg = event.screenshots === undefined ? [] : ["--screenshots", String(event.screenshots)];
+  const { stdout } = await exec(process.execPath, [script, jsonPath, runbook.example.diffpanelOrigin, ...countArg], { timeout: 5_000 });
+  await attach(pagePath);
+  await attach(jsonPath);
+  return { summary: stdout, footerTime };
 }
 
 describe("diffpanel-backup skill", () => {
@@ -264,5 +297,98 @@ describe("diffpanel-backup skill", () => {
     expect(calls).toEqual(expected);
     expect(row.files).toEqual(outcome === "attach_files" ? new Map([[paths.html, html]]) : files);
     expect(row.body).toBe(outcome === "success" || outcome === "resume" ? summary : "");
+  });
+
+  it("describes both attachment forms at the skill entry point", async () => {
+    const skillText = await readFile(new URL("SKILL.md", skillRoot), "utf8");
+    expect(skillText).toContain("standalone HTML file or a ZIP");
+    expect(skillText).toContain("inspect only `review.html` inside the staged archive and attach the intact ZIP with its source JSON");
+  });
+
+  it("stages and backs up the selected saved event, including ZIP, zero and legacy counts", { timeout: 20_000 }, async () => {
+    const runbook = await readRunbook();
+    const home = await mkdtemp(join(tmpdir(), "diffpanel-backup-archive-"));
+    try {
+      const request = await mondayBundle();
+      const assets = await AssetStore.open(home);
+      const refs: string[] = [];
+      try {
+        for (const png of TINY_PNGS.slice(0, 2)) refs.push((await assets.addBytes(png)).asset.ref);
+      } finally {
+        assets.close();
+      }
+      const shot = { id: "one", label: "One", viewport: { width: 1440, height: 900 }, theme: "light" as const, before: refs[0]!, after: refs[1]! };
+      request.items.find(isDecisionItem)!.evidence = [{
+        type: "screenshots", id: "shots", title: "Before and after", for: { items: ["hunk-1"] },
+        shots: [shot, { ...shot, id: "repeated", label: "Same source images again" }],
+      }];
+
+      const store = await ReviewStore.open(home);
+      try {
+        await store.publish(request);
+        const real = await renderer();
+        const directory = join(home, "exports");
+        const zip = await exportAndNotify(store, {
+          directory, now: clock(EXPORT_TIME), screenshots: () => librarySource(home),
+          renderer: async () => ({
+            ...real,
+            async inlineScreenshots(input, open) {
+              const inlined = await real.inlineScreenshots!(input, open) as { images: Record<string, string> };
+              // Keep the real refs and masks while simulating two pre-compressed 15 MB screenshots.
+              const largeImage = `data:image/webp;base64,${"AAAA".repeat(5_000_000)}`;
+              return { ...inlined, images: Object.fromEntries(Object.keys(inlined.images).map((ref) => [ref, largeImage])) };
+            },
+          }),
+        }, { reviewId: request.reviewId });
+        expect(zip).toMatchObject({ form: "bundle", screenshots: 2 });
+        expect((await readFile(zip!.paths.html)).includes("assets/changes-1.png")).toBe(true);
+        expect((await store.getReview(request.reviewId))?.lastExport).toMatchObject({ sequence: zip!.cursor, screenshots: 2 });
+
+        const later = await exportAndNotify(store, { directory, now: clock("2026-12-20T09:21:01.000Z"), renderer }, { reviewId: request.reviewId });
+        expect(later).toMatchObject({ form: "file", screenshots: 0 });
+        expect((await store.getReview(request.reviewId))?.lastExport).toMatchObject({ sequence: later!.cursor, screenshots: 0 });
+        const legacySequence = await store.recordExportReady(request.reviewId, later!.revision, { kind: "review" }, later!.paths);
+        expect((await store.getReview(request.reviewId))?.lastExport).not.toHaveProperty("screenshots");
+
+        const events = await store.listEvents(request.reviewId);
+        const select = (sequence: number | undefined): ExportReadyEvent => {
+          const event = events.find((entry) => entry.sequence === sequence);
+          if (event?.kind !== "export_ready") throw new Error("Expected a saved export event");
+          return event;
+        };
+        const zipEvent = select(zip!.cursor);
+        const zeroEvent = select(later!.cursor);
+        const legacyEvent = select(legacySequence);
+        expect(zipEvent).toMatchObject({ paths: zip!.paths, screenshots: zip!.screenshots });
+        expect(zeroEvent).toMatchObject({ paths: later!.paths, screenshots: later!.screenshots });
+        expect(legacyEvent).not.toHaveProperty("screenshots");
+
+        const attach = vi.fn(async (path: string) => { await readFile(path); });
+        const stage = await mkdtemp(join(home, "stage-"));
+        const backedUp = await dryRunBackup(zipEvent, stage, attach, runbook);
+        expect(backedUp.footerTime).toBe(EXPORT_TIME);
+        const originalPaths = [zip!.paths.html, zip!.paths.json];
+        const stagedPaths = originalPaths.map((path) => join(stage, basename(path)));
+        expect(attach.mock.calls.flat()).toEqual(stagedPaths);
+        for (const original of originalPaths) {
+          expect((await readFile(join(stage, basename(original)))).equals(await readFile(original))).toBe(true);
+        }
+        expect(backedUp.summary.match(/^Screenshots: .*$/gm)).toEqual([`Screenshots: ${zip!.screenshots}`]);
+
+        const zero = await dryRunBackup(zeroEvent, stage, attach, runbook);
+        const legacy = await dryRunBackup(legacyEvent, stage, attach, runbook);
+        expect(zero.summary.match(/^Screenshots: .*$/gm)).toEqual([`Screenshots: ${later!.screenshots}`]);
+        expect(legacy.summary).toBe(zero.summary.replace(/^Screenshots: 0\n/m, ""));
+
+        attach.mockClear();
+        await expect(dryRunBackup({ ...zipEvent, paths: { ...zipEvent.paths, json: later!.paths.json } }, stage, attach, runbook))
+          .rejects.toThrow("Could not verify the export for backup.");
+        expect(attach).not.toHaveBeenCalled();
+      } finally {
+        await store.close();
+      }
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
 });
