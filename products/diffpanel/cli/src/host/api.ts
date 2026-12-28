@@ -1,12 +1,12 @@
 import {
-  invalidRequest, sendJson, readBody, decodeUtf8, mediaType,
+  DaemonHttpError, invalidRequest, sendJson, readBody, decodeUtf8, mediaType,
   type LocalDaemonInfo, type LocalRouteContext,
 } from "@devroll/local-daemon";
 import type { HttpMethod } from "@superfunctions/http";
 import { editorIds } from "diffpanel";
 import type { LinearOptions } from "../basis/linear-basis.js";
 import type { HostScanner } from "./editors.js";
-import { repositoryKey, reportRepositories } from "./repositories.js";
+import { isGitUnavailable, repositoryKey, reportRepositories } from "./repositories.js";
 import { isAppearance, isAutoArchiveDays, resolveEditor, SettingsError, type HostSettings, type SettingsStore } from "./settings.js";
 
 export interface HostServices {
@@ -20,9 +20,20 @@ export interface HostServices {
 
 /** Looks up the folder for each repository, as the repository list shows it. */
 export async function folderLookup(host: HostServices): Promise<(repository: string) => string | null> {
-  const { repositories } = await reportRepositories(await host.settings.read(), { capturedRoots: await host.capturedRoots() });
-  const folders = new Map(repositories.map((entry) => [repositoryKey(entry.repository), entry.folder]));
-  return (repository) => folders.get(repositoryKey(repository)) ?? null;
+  const settings = await host.settings.read();
+  const capturedRoots = await host.capturedRoots();
+  try {
+    const { repositories } = await reportRepositories(settings, { capturedRoots });
+    const folders = new Map(repositories.map((entry) => [repositoryKey(entry.repository), entry.folder]));
+    return (repository) => folders.get(repositoryKey(repository)) ?? null;
+  } catch (error) {
+    if (!isGitUnavailable(error)) throw error;
+    return (repository) => {
+      const folder = settings.folders[repositoryKey(repository)];
+      if (folder === undefined) throw error;
+      return folder;
+    };
+  }
 }
 
 export type HostRoute = "host" | "rescan" | "settings" | "update-settings" | "repositories" | "set-folder";
@@ -57,8 +68,8 @@ function settingsView(settings: HostSettings, currentEditor: string | null) {
   return { ...settings, currentEditor };
 }
 
-async function repositoryReport(host: HostServices) {
-  const report = await reportRepositories(await host.settings.read(), { capturedRoots: await host.capturedRoots() });
+async function repositoryReport(host: HostServices, allowMissingGit = false) {
+  const report = await reportRepositories(await host.settings.read(), { capturedRoots: await host.capturedRoots(), allowMissingGit });
   await host.settings.remember(report.repositories.map((entry) => entry.repository));
   return report;
 }
@@ -105,11 +116,14 @@ export async function handleHostRoute(route: HostRoute, { request, response, hea
         if (typeof repository !== "string") throw invalidRequest("Expected a repository");
         if (folder !== null && typeof folder !== "string") throw invalidRequest("Expected a folder or null");
         await host.settings.setFolder(repository, folder);
-        return reply(await repositoryReport(host));
+        return reply(await repositoryReport(host, true));
       }
     }
   } catch (error) {
     if (error instanceof SettingsError) throw invalidRequest(error.message);
+    if (isGitUnavailable(error)) {
+      throw new DaemonHttpError(503, "git_unavailable", error.message);
+    }
     throw error;
   }
 }

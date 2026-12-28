@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { hostProgram } from "./program-lookup.js";
 import { runTaskkill, windowsTaskkillPath } from "./windows-process.js";
 
 export interface ProcessResult {
@@ -41,8 +42,11 @@ export async function runProcess(
     if (name.toUpperCase() === "DIFFPANEL_LINEAR_API_KEY") delete env[name];
   }
 
+  const executable = command === "git" ? (await hostProgram(command, env, cwd)).file : command;
+  if (options.signal?.aborted) throw abortError(command);
+
   return await new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
+    const child = spawn(executable, args, {
       cwd,
       detached: process.platform !== "win32",
       env,
