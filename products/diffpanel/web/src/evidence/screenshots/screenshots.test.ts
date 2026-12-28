@@ -171,3 +171,23 @@ it("accepts AltGr and macOS Option brackets while preserving command shortcuts",
     platform.mockRestore();
   }
 });
+
+it("keeps the before image when the missing after image fails in both the probe and the filmstrip", async () => {
+  stubLibrary(true);
+  const { container } = show([{ ...desktop, after: MISSING }, phone], { mode: "toggle" });
+  await screen.findByRole("button", { name: "Toggle" });
+  const missingSrc = `/api/assets/${encodeURIComponent(MISSING)}`;
+  const source = container.querySelector<HTMLImageElement>(`img[hidden][src="${missingSrc}"]`);
+  const thumbnail = button(/^Desktop/).querySelector("img");
+  expect(source).toBeTruthy();
+  expect(thumbnail?.getAttribute("src")).toBe(missingSrc);
+
+  // The checks for the same broken file can both fail before the thumbnail changes to Before.
+  source!.dispatchEvent(new Event("error"));
+  await fireEvent.error(thumbnail!);
+
+  expect(screen.getByText("The after image is missing from the library")).toBeTruthy();
+  expect(screen.queryByText("The before image is missing from the library")).toBeNull();
+  expect(screen.getByAltText("Desktop, before")).toBeTruthy();
+  expect(button(/^Desktop/).querySelector("img")?.getAttribute("src")).toBe(`/api/assets/${encodeURIComponent(BEFORE)}`);
+});
