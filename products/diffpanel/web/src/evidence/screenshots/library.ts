@@ -19,6 +19,8 @@ export interface ScreenshotLibrary extends ScreenshotLinks {
   diff: (before: string, after: string, signal: AbortSignal) => Promise<LibraryDiff | null>;
   /** The file type of an image and, when it can be told, its size in bytes. Asked for once the image has loaded. */
   file: (ref: string) => Promise<ImageFile | null>;
+  /** The size of the image it gives for one recorded at `size`. Left out where it gives the recorded image itself. */
+  carried?: (size: LibraryDiff["beforeSize"]) => LibraryDiff["beforeSize"];
   /** What brings a missing image back once it is in the library, as the end of a sentence. */
   retry: string;
 }

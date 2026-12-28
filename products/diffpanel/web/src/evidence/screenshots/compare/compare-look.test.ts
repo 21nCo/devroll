@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
 import { parseCss, type AST } from "svelte/compiler";
 import { afterEach, describe, expect, it } from "vitest";
 import Compare from "./Compare.svelte";
@@ -46,6 +46,16 @@ it.each(["side", "slider", "onion"] as const)("sets After apart from Before in t
   const { container } = render(Compare, { pair: pair(), mode });
   expect(tag(container, "After").classList).toContain("after");
   expect(tag(container, "Before").classList).not.toContain("after");
+});
+
+it("names the image that Toggle shows on the picture, After in its own colour", async () => {
+  const { container } = render(Compare, { pair: pair(), mode: "toggle" });
+  const tags = () => [...container.querySelectorAll(".stack .tag")].map((entry) => entry.textContent);
+  expect(tags()).toEqual(["Before"]);
+  expect(tag(container, "Before").classList).not.toContain("after");
+  await fireEvent.click(screen.getByRole("button", { name: "After" }));
+  expect(tags()).toEqual(["After"]);
+  expect(tag(container, "After").classList).toContain("after");
 });
 
 describe("Side by side", () => {

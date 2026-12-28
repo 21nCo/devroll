@@ -18,6 +18,15 @@ export const DATA_ID = "diffpanel-screenshots";
 
 export const pairKey = (before: string, after: string): string => `${before} ${after}`;
 
+/** The widest an exported image is, in pixels. A narrower one keeps its size. */
+export const MAX_WIDTH = 1600;
+
+/** The size at which a file carries an image of this size. */
+export function carriedSize({ width, height }: { width: number; height: number }): { width: number; height: number } {
+  if (width <= MAX_WIDTH) return { width, height };
+  return { width: MAX_WIDTH, height: Math.max(1, Math.round((height * MAX_WIDTH) / width)) };
+}
+
 /** The screenshot blocks a file shows: those of the decisions it holds. */
 export function screenshotBlocks({ decisions }: Pick<ExportScope, "decisions">): ScreenshotsEvidence[] {
   return decisions.flatMap((item) => (item.evidence ?? []).filter((entry) => entry.type === "screenshots"));

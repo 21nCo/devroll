@@ -2,6 +2,7 @@
   import Segments from "../../../shell/Segments.svelte";
   import CompareBar from "./CompareBar.svelte";
   import CompareStack from "./CompareStack.svelte";
+  import SideTag from "./SideTag.svelte";
   import { isChanged, type CompareSide, type ScreenshotPair, type ScreenshotsEvidence } from "./pair";
 
   let { pair, threshold, marked = $bindable(false), side = $bindable("before"), onopen }: {
@@ -21,9 +22,13 @@
 <div class="compare" data-compare="toggle">
   <CompareBar diff={pair.diff} {threshold} {marked} onmark={(next) => (marked = next)} />
   <div><Segments label="Image shown" options={sides} value={side} onpick={(next) => (side = next)} /></div>
-  <CompareStack {pair} {boxes} only={side} onopen={onopen && (() => onopen(side))} />
+  <CompareStack {pair} {boxes} only={side} onopen={onopen && (() => onopen(side))}>
+    <!-- The buttons above already say which image is shown. -->
+    <div class="corner" aria-hidden="true"><SideTag side={side === "before" ? "Before" : "After"} /></div>
+  </CompareStack>
 </div>
 
 <style>
   .compare { display: grid; gap: 8px; min-width: 0; }
+  .corner { position: absolute; top: 8px; left: 8px; pointer-events: none; }
 </style>

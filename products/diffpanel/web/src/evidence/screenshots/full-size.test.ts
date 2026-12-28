@@ -3,7 +3,9 @@ import { tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CompareMode } from "./compare/pair";
 import { fileDetails, type LibraryDiff, type ScreenshotLibrary, type Shot } from "./library";
+import fullSizeSource from "./FullSize.svelte?raw";
 import Screenshots from "./Screenshots.svelte";
+import sideSource from "./ScreenshotSide.svelte?raw";
 
 // Synthetic pictures only: the repository is public.
 const ref = (digit: string) => `sha256:${digit.repeat(64)}`;
@@ -268,6 +270,28 @@ it("stays open while a refresh keeps the shot, and opens an image again that a r
   expect(picture()).toBe("Desktop, after");
 });
 
+it("opens an image that came back in a tab, whose first source image never loads again", async () => {
+  const block = () => ({ type: "screenshots" as const, id: "one", title: "Sample", for: { items: ["item"] }, shots: [phone, desktop], mode: "side" as const });
+  const { container, rerender } = render(Screenshots, { library, switcher: "tabs", block: block() });
+  const sources = () => [...container.querySelectorAll<HTMLImageElement>('img[hidden][src="/image/b"]')];
+  await screen.findByRole("button", { name: "Full size" });
+  const [failed] = sources();
+  await fireEvent.load(container.querySelector('img[hidden][src="/image/a"]')!);
+  await fireEvent.error(failed!);
+  await rerender({ block: block() });
+  await fireEvent.load(sources().find((image) => image !== failed)!);
+  expect(failed!.isConnected).toBe(true);
+
+  await fireEvent.click(await screen.findByRole("button", { name: "Open Phone, before, at full size" }));
+  expect(picture()).toBe("Phone, before");
+  await waitFor(() => expect(file).toHaveBeenCalledWith(AFTER));
+});
+
+it("draws a picture that stands alone the way up it has at full size", () => {
+  // jsdom applies no component styles, so the rule is read.
+  for (const source of [sideSource, fullSizeSource]) expect(source).toMatch(/\n {2}img \{[^}]*image-orientation: none;/);
+});
+
 describe("the actual size", () => {
   let resized: () => void;
   beforeEach(() => {
@@ -310,6 +334,18 @@ describe("the actual size", () => {
     await fireEvent.click(actual()!);
     expect(region()).toBeNull();
     expect(within(dialog()).getByRole("img").style.width).toBe("");
+  });
+
+  it("is that of the image the library gives, where that is smaller than the recorded one", async () => {
+    const carried = ({ width, height }: { width: number; height: number }) => ({ width: width / 2, height: height / 2 });
+    render(Screenshots, { library: { ...library, carried }, block: { type: "screenshots", id: "one", title: "Sample", for: { items: ["item"] }, shots: [desktop], mode: "side" } });
+    await clickPicture("Desktop, after");
+    expect(dialog().textContent).toContain("720×480");
+    await room(700, 800);
+    await fireEvent.click(actual()!);
+    expect(within(dialog()).getByRole("img").style.width).toBe("720px");
+    await room(800, 800);
+    expect(actual()).toBeNull();
   });
 
   it("has no button for a picture that fits, and keeps the focus in the sheet when the button goes", async () => {

@@ -40,6 +40,7 @@
   .frame { position: relative; display: grid; align-content: center; justify-items: center; gap: 6px; min-height: 110px; padding: 12px; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); background: var(--dp-sunken); text-align: center; overflow: hidden; overflow-wrap: anywhere; }
   .frame:has(img) { padding: 0; }
   .frame.missing { background: var(--dp-warn-soft); color: var(--dp-warn-text); }
-  img { display: block; width: 100%; max-height: 420px; object-fit: contain; visibility: hidden; }
+  /* Drawn without the turn an EXIF orientation asks for, as in the comparison and at full size. */
+  img { display: block; width: 100%; max-height: 420px; object-fit: contain; image-orientation: none; visibility: hidden; }
   img.loaded { visibility: visible; }
 </style>

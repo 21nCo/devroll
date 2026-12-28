@@ -6,7 +6,7 @@
     src: string;
     alt: string;
     label: string;
-    /** The size the library recorded. Without it, the size the browser reports. */
+    /** The size of the image at `src`, where the library knows it. Without it, the size the browser reports. */
     size?: { width: number; height: number };
   }
 </script>

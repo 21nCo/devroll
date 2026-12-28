@@ -72,6 +72,8 @@
 
   function recovered(ref: string) {
     if (!missingImages.delete(ref)) return;
+    // With tabs, the source image that failed stays in place and never loads again. A filmstrip draws a new one.
+    if (tabs) loadedImages.add(ref);
     const views = tabs ? block.shots : shot ? [shot] : [];
     if (views.some((view) => (view.before === ref || view.after === ref)
       && view.before && view.after && !isMissing(view) && !compared.has(shotKey(view)))) {
@@ -148,10 +150,11 @@
     const ref = view[side];
     if (!ref || !holds(ref)) return [];
     const sizes = compared.get(shotKey(view));
+    const recorded = side === "before" ? sizes?.beforeSize : sizes?.afterSize;
     return [{
       ref, shot: view.id, side, src: library.image(ref), alt: `${view.label}, ${side}`,
       label: `${side === "before" ? "Before" : "After"} · ${labels[index]}`,
-      size: side === "before" ? sizes?.beforeSize : sizes?.afterSize,
+      size: recorded && (library.carried?.(recorded) ?? recorded),
     }];
   })));
   let opened = $state<Side & { stepped?: boolean }>();
