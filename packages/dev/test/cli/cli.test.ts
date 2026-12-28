@@ -782,7 +782,7 @@ describe("devfn CLI", () => {
     expect(JSON.parse(stdout).state).toBe("ready");
   });
 
-  it("reads logs from the runtime directory whatever log path a receipt records", async () => {
+  it("reads logs from the runtime directory", async () => {
     const cwd = tempDir("devfn-recorded-log-");
     const stateDir = tempDir("devfn-state-");
     const config = { version: 1 as const, project: { id: "recorded-log" }, profiles: { default: {} } };

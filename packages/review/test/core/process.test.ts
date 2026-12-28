@@ -47,7 +47,7 @@ afterEach(async () => {
 
 const options = (env: NodeJS.ProcessEnv) => ({ cwd: checkout, env, timeoutMs: 1_000, maxOutputBytes: 1_000 });
 
-it("never launches a program from the reviewed checkout for a bare name on Windows", async () => {
+it("resolves a bare program name through PATH on Windows", async () => {
   onPlatform("win32");
   const searchPath = [checkout, tools].join(path.delimiter);
   await runProcessGroup("docker", ["info"], options({ Path: searchPath }));

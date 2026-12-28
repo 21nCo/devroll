@@ -489,15 +489,14 @@ describe('checkpoint redaction', () => {
     await expectCheckpointFilesAbsent(root, store.getCheckpointPaths('run_example', 'form'));
   });
 
-  // These rely on how the HTML tokenizer reports what it reads. Check them again when parse5 changes.
   it.each<[string, string, string]>([
     ['numeric', 'test-&#115;ecret', 'test-secret'],
     ['hexadecimal', 'test-&#x73;ecret', 'test-secret'],
     ['named', 'test&amp;secret', 'test&secret'],
     ['two code point', 'test-&NotEqualTilde;-secret', 'test-\u2242\u0338-secret'],
     ['astral', 'test-&#x1F600;-secret', 'test-\u{1F600}-secret'],
-  ])('decodes a %s character reference and masks the right text after it', (_, encoded, value) => {
-    // The second case follows enough text for the tokenizer to drop input it has read.
+  ])('reads a page with a %s character reference', (_, encoded, value) => {
+    // The second page is longer than the tokenizer's input buffer.
     for (const before of ['', 'Public &amp; text '.repeat(8_000)]) {
       const { result, redact } = scanCheckpointHtml(
         `<p>${before}${encoded} Bearer ${bearer}</p><input type=password value="${encoded}"><p>Public</p>`,
@@ -507,7 +506,7 @@ describe('checkpoint redaction', () => {
     }
   });
 
-  it('remembers the value of a password field that its text element cuts off', () => {
+  it('reads a page that ends inside a tag', () => {
     const { result, redact } = scanCheckpointHtml(`<title><input type=password value="${password}`);
     expect(result.value).toBe('<title><input[REDACTED]');
     expect(redact(password).value).toBe('[REDACTED]');
