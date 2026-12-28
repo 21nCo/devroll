@@ -1,6 +1,6 @@
 {
   "name": "@iterbar/core",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Versioned feedback, page and daemon protocol contracts for Iterbar.",
   "type": "module",
   "license": "MIT",
