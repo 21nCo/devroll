@@ -21,6 +21,7 @@ import { validateDevFnConfig } from "../../src/config/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 import { consumeOAuthRelayCallback, OAuthRelayClient } from "../../src/proxy/oauth-relay/index.js";
 import { DevFnOrchestrator } from "../../src/core/index.js";
+import { toolsBeside } from "./proxy-fixture.js";
 
 const CADDY_STUB = "#!/bin/sh\ncase \"$1\" in version|validate|reload) exit 0;; esac\nexit 1\n";
 const RELAY_ORIGIN = "https://auth.dev.example.test";
@@ -33,14 +34,14 @@ const SERVER = "import { writeFileSync } from 'node:fs'; import { createServer }
 it("binds a state for a lifecycle devroll up started, from its own environment and registry evidence, and refuses it once the lifecycle is down", async () => {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "devfn-relay-owner-")));
   const stateDir = path.join(root, "state");
-  const toolsDir = path.join(root, "tools");
+  const toolsDir = toolsBeside(root);
   const originalPath = process.env.PATH;
   const config = validateDevFnConfig({ version: 1, project: { id: "fixture" }, ports: { app: {} },
     processes: { app: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["app"], health: { type: "http", port: "app", timeoutMs: 20_000 } } },
     profiles: { default: { processes: ["app"], proxy: true } }, hostnames: { app: { target: "app" } } });
   const orchestrator = new DevFnOrchestrator();
   try {
-    await Promise.all([mkdir(path.join(stateDir, "oauth-relay"), { recursive: true }), mkdir(toolsDir)]);
+    await mkdir(path.join(stateDir, "oauth-relay"), { recursive: true });
     await writeFile(path.join(root, "server.mjs"), SERVER);
     await writeFile(path.join(toolsDir, "caddy"), CADDY_STUB, { mode: 0o700 });
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;

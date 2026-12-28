@@ -20,6 +20,7 @@ import { requestedProxySettings, FilePortRegistry } from "../../src/ports/index.
 import { gatedLauncherStatus, processBirthSignature, processExists, ProcessError, ProcessSupervisor } from "../../src/processes/index.js";
 import { DevFnOrchestrator, readReceipt, recoverOrphanedProxyRoutes, resolveInstanceIdentity } from "../../src/core/index.js";
 import { writeReceipt } from "../../src/core/runtime.js";
+import { toolsBeside } from "./proxy-fixture.js";
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -45,10 +46,10 @@ const config = validateDevFnConfig({ version: 1, project: { id: "fixture" }, por
 async function withLifecycle(prefix: string, action: (fixture: { root: string; stateDir: string; toolsDir: string; registry: FilePortRegistry; instanceId: string }) => Promise<void>): Promise<void> {
   const root = await mkdtemp(path.join(tmpdir(), prefix));
   const stateDir = path.join(root, "state");
-  const toolsDir = path.join(root, "tools");
+  const toolsDir = toolsBeside(root);
   const originalPath = process.env.PATH;
   try {
-    await Promise.all([mkdir(stateDir), mkdir(toolsDir)]);
+    await mkdir(stateDir);
     await writeFile(path.join(root, "server.mjs"),
       "import { writeFileSync } from 'node:fs'; import { createServer } from 'node:http'; writeFileSync('app.pid', String(process.pid)); createServer((_request, response) => response.end('ready')).listen(Number(process.env.DEVFN_PORT_APP), '127.0.0.1');\n");
     await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\ncase \"$1\" in version|validate|reload) exit 0;; esac\nexit 1\n", { mode: 0o700 });

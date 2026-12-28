@@ -12,6 +12,7 @@ import { proxyListenerPorts, proxyOwnerStatus } from "../../src/proxy/index.js";
 import { describe, expect, it } from "vitest";
 
 import { DevFnOrchestrator, readReceipt, resolveInstanceIdentity, resolveLocalHostname, writeReceipt } from "../../src/core/index.js";
+import { toolsBeside } from "./proxy-fixture.js";
 
 const restorePath = (value: string | undefined) => { if (value === undefined) delete process.env.PATH; else process.env.PATH = value; };
 const execFileAsync = promisify(execFile);
@@ -59,7 +60,7 @@ if (process.env.SECRET_TOKEN) console.log(process.env.SECRET_TOKEN);
 it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("replaces selected proxy routes when their hostname or TLS changes", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "devfn-route-replacement-"));
   const stateDir = path.join(root, "state");
-  const toolsDir = path.join(root, "tools");
+  const toolsDir = toolsBeside(root);
   const originalPath = process.env.PATH;
   const config = validateDevFnConfig({
     version: 1, project: { id: "route-fixture" }, ports: { native: {} },
@@ -94,7 +95,6 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("replaces selected proxy routes 
     expect(restarted.routes[0].hostname).toBe(first.routes[0].hostname);
     config.hostnames!.native.hostname = "second.localhost";
     expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded", urls: {} });
-    await mkdir(toolsDir);
     // Caddy rejects the next candidate and keeps serving its configuration;
     // the reload of the committed routes that confirms this reaches the real Caddy.
     const rejected = path.join(toolsDir, "rejected");

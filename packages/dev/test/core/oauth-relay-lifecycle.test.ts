@@ -9,6 +9,7 @@ import { FilePortRegistry } from "../../src/ports/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 import { OAUTH_RELAY_OWNER_ID, OAUTH_RELAY_ROUTE_ID, OAuthRelayClient } from "../../src/proxy/oauth-relay/index.js";
 import { DevFnOrchestrator } from "../../src/core/index.js";
+import { toolsBeside } from "./proxy-fixture.js";
 
 const RELAY_ORIGIN = "https://auth.dev.example.test";
 
@@ -87,7 +88,7 @@ it("checks readiness with the same DEVFN_STATE_DIR it launched with, so status s
 it("tears down a route-less lifecycle and releases its leases without Caddy while a dead relay route remains", async () => {
   const { root, config, orchestrator } = await processFixture("devfn-relay-routeless-");
   const stateDir = path.join(root, "state");
-  const toolsDir = path.join(root, "tools");
+  const toolsDir = toolsBeside(root);
   const marker = path.join(toolsDir, "caddy-invoked");
   const originalPath = process.env.PATH;
   try {
@@ -100,7 +101,6 @@ it("tears down a route-less lifecycle and releases its leases without Caddy whil
       hostname: "auth.localhost", targetHost: "127.0.0.1", targetPort: 41001, tls: "off", updatedAt: new Date().toISOString(),
       serviceProcess: { pid: child.pid!, birthSignature: birthSignature ?? "gone" } }] }));
     // A host where DevFn's Caddy is not running and cannot start.
-    await mkdir(toolsDir);
     await writeFile(path.join(toolsDir, "caddy"), `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, { mode: 0o700 });
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
     await expect(orchestrator.down({ config, root, stateDir })).resolves.toMatchObject({ state: "stopped" });

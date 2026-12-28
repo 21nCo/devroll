@@ -1,6 +1,8 @@
+import { mkdirSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { afterEach } from "vitest";
 
 import { requestedProxySettings, type ProxySettings } from "../../src/ports/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
@@ -8,16 +10,29 @@ import { processBirthSignature } from "../../src/processes/index.js";
 export const CADDY_STUB = "#!/bin/sh\ncase \"$1\" in version|validate|reload) exit 0;; esac\nexit 1\n";
 export const SERVER = "import { createServer } from 'node:http'; createServer((_request, response) => response.end('ready')).listen(Number(process.env.DEVFN_PORT_APP), '127.0.0.1');\n";
 
+const toolFolders: string[] = [];
+afterEach(() => { for (const folder of toolFolders.splice(0)) rmSync(folder, { recursive: true, force: true }); });
+
+export const toolsPath = (root: string): string => `${root}-tools`;
+
+/** A folder for stand-in programs next to a fixture project, because Devroll takes no installed program from inside the project. */
+export function toolsBeside(root: string): string {
+  const folder = toolsPath(root);
+  mkdirSync(folder);
+  toolFolders.push(folder);
+  return folder;
+}
+
 /** Create the Caddy stand-in and its live owner record in a private fixture directory. */
 export async function createProxyStub(prefix: string, ports: ProxySettings = requestedProxySettings()) {
   const root = await mkdtemp(path.join(tmpdir(), prefix));
   const stateDir = path.join(root, "state");
-  const toolsDir = path.join(root, "tools");
+  const toolsDir = toolsBeside(root);
   const caddy = path.join(toolsDir, "caddy");
   const ownerFile = path.join(stateDir, "proxy-owner.json");
   let birthSignature: string | undefined;
   try {
-    await Promise.all([mkdir(stateDir), mkdir(toolsDir)]);
+    await mkdir(stateDir);
     await writeFile(path.join(root, "server.mjs"), SERVER);
     await writeFile(caddy, CADDY_STUB, { mode: 0o700 });
     birthSignature = await processBirthSignature(process.pid);

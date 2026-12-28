@@ -25,6 +25,7 @@ import { processBirthSignature, processGroupStatus } from "../../src/processes/i
 import { publishTunnelRoutes, readTunnelBindings, readTunnelState, recoverTunnel, registerTunnelBinding, tunnelPaths, withdrawTunnelRoutes, type TunnelBinding } from "../../src/proxy/tunnel/index.js";
 import { DevFnOrchestrator, planPublicUrls, readReceipt, registerDomain, resolveInstanceIdentity, writeReceipt, type TunnelOverrides } from "../../src/core/index.js";
 import { FakeTunnelProvider, ngrokFixtureBinding, writeConnectorScript } from "../proxy/fixtures/tunnel.js";
+import { toolsBeside } from "./proxy-fixture.js";
 
 const CADDY_STUB = "#!/bin/sh\ncase \"$1\" in version|validate|reload) exit 0;; esac\nexit 1\n";
 // The fixture server records the environment it started with.
@@ -73,8 +74,7 @@ afterEach(async () => {
 
 /** A Caddy that accepts what it is given, owned by this process, and the fixture server. */
 async function stubLifecycleHost(): Promise<void> {
-  const toolsDir = path.join(root, "tools");
-  await mkdir(toolsDir);
+  const toolsDir = toolsBeside(root);
   await writeFile(path.join(root, "server.mjs"), SERVER);
   await writeFile(path.join(toolsDir, "caddy"), CADDY_STUB, { mode: 0o700 });
   process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
@@ -298,8 +298,7 @@ it("rejects a Compose ephemeral URL reference before Docker when the manifest al
     hostnames: { web: { target: "web", path: "/app" } } });
   await writeFile(path.join(root, "compose.yaml"), "services:\n  consumer:\n    image: busybox\n    environment:\n      CALLBACK: ${DEVFN_PUBLIC_URL_WEB}/callback\n");
   // A Docker that fails would otherwise replace the clear message with its own.
-  const toolsDir = path.join(root, "tools");
-  await mkdir(toolsDir);
+  const toolsDir = toolsBeside(root);
   await writeFile(path.join(toolsDir, "docker"), "#!/bin/sh\necho 'fixture docker unavailable' >&2\nexit 1\n", { mode: 0o700 });
   process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
   await expect(new DevFnOrchestrator(overrides).up({ config, root, profile: "share", stateDir, allowPublic: true }))

@@ -13,6 +13,7 @@ import { validateDevFnConfig } from "../../src/config/index.js";
 import { requestedProxySettings, allocateEphemeralPort, bindProbe, connectionRefused, FilePortRegistry, isPortAvailable, withFileLock, withRoutingLock } from "../../src/ports/index.js";
 import { DevFnOrchestrator, domainAliases, readReceipt, resolveAllocationUrls, resolveInstanceIdentity, resolveLocalHostname } from "../../src/core/index.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
+import { toolsBeside } from "./proxy-fixture.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -296,7 +297,7 @@ it("rejects an occupied Caddy listener before stopping a ready replacement", asy
   const stateDir = path.join(root, "state");
   const orchestrator = new DevFnOrchestrator();
   const listener = net.createServer((socket) => socket.destroy());
-  const toolsDir = path.join(root, "tools");
+  const toolsDir = toolsBeside(root);
   const originalPath = process.env.PATH;
   const original = validateDevFnConfig({ version: 1, project: { id: "fixture" }, ports: { app: {} },
     processes: { app: { adapter: "command", command: [process.execPath, "server.mjs"], ports: ["app"],
@@ -304,7 +305,6 @@ it("rejects an occupied Caddy listener before stopping a ready replacement", asy
   try {
     // A command stub keeps the preflight order independent of an installed
     // Caddy, so Linux CI exercises the same physical checks.
-    await mkdir(toolsDir);
     await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\ncase \"$1\" in version|validate) exit 0;; esac\nexit 1\n", { mode: 0o700 });
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
     await writeFile(path.join(root, "server.mjs"),
@@ -344,7 +344,7 @@ it("preserves a ready replacement target when Caddy starts failing after validat
   const held = await foreignProxyListenerNote();
   if (held) skip(held);
   const { root, stateDir, orchestrator, config: original } = await processFixture("devfn-late-caddy-failure-", { proxy: false });
-  const toolsDir = path.join(root, "tools");
+  const toolsDir = toolsBeside(root);
   const originalPath = process.env.PATH;
   try {
     const first = await orchestrator.up({ config: original, root, stateDir });
@@ -352,7 +352,6 @@ it("preserves a ready replacement target when Caddy starts failing after validat
     const siblingRoutes = { version: 1, routes: [{ id: "sibling", instanceId: "sibling", hostname: "sibling.localhost",
       targetHost: "127.0.0.1", targetPort: first.allocations[0].port, tls: "off", updatedAt: new Date().toISOString() }] };
     await writeFile(path.join(stateDir, "proxy-routes.json"), JSON.stringify(siblingRoutes));
-    await mkdir(toolsDir);
     await writeFile(path.join(toolsDir, "caddy"), "#!/bin/sh\ncase \"$1\" in version|validate) exit 0;; run|reload) exit 1;; esac\nexit 1\n", { mode: 0o700 });
     process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;
     const replacement = validateDevFnConfig({ ...original, profiles: { default: { processes: ["app"], proxy: true } },

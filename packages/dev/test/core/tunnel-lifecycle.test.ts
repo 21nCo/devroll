@@ -19,6 +19,7 @@ import { livePublicUrls, publishLifecycleTunnel, withdrawLifecycleTunnel } from 
 import { writeTunnelState } from "../../src/proxy/tunnel/state.js";
 import { FakeTunnelProvider, fixtureBinding, writeConnectorScript } from "../proxy/fixtures/tunnel.js";
 import { useFixtureTunnelConnector } from "../../test-support/tunnel-connector.js";
+import { toolsBeside } from "./proxy-fixture.js";
 
 const CADDY_STUB = "#!/bin/sh\ncase \"$1\" in version|validate|reload) exit 0;; esac\nexit 1\n";
 const SERVER = "import { createServer } from 'node:http'; createServer((_request, response) => response.end('ready')).listen(Number(process.env.DEVFN_PORT_WEB), '127.0.0.1');\n";
@@ -62,8 +63,7 @@ async function registerPreview(): Promise<TunnelServiceOptions> {
 
 /** A Caddy that accepts what it is given, owned by this process, and the fixture server. */
 async function stubLifecycleHost(): Promise<void> {
-  const toolsDir = path.join(root, "tools");
-  await mkdir(toolsDir);
+  const toolsDir = toolsBeside(root);
   await writeFile(path.join(root, "server.mjs"), SERVER);
   await writeFile(path.join(toolsDir, "caddy"), CADDY_STUB, { mode: 0o700 });
   process.env.PATH = `${toolsDir}${path.delimiter}${originalPath ?? ""}`;

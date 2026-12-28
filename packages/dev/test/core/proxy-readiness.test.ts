@@ -19,7 +19,7 @@ vi.mock("../../src/proxy/index.js", async (importOriginal) => {
       constructor(stateDir: string) {
         // A timed-out test's cleanup can still change process.env.PATH. Resolve
         // only this state's stub, including when Caddy reloads or rolls back.
-        const env = { ...process.env, PATH: path.join(stateDir, "..", "tools"), XDG_DATA_HOME: stateDir };
+        const env = { ...process.env, PATH: toolsPath(path.dirname(stateDir)), XDG_DATA_HOME: stateDir };
         super(stateDir, undefined, undefined, async () => listeners.accepting, async () => listeners.accepting, { env });
       }
       // Physical owner and listener preflight is covered by the proxy suites.
@@ -33,7 +33,7 @@ import { requestedProxySettings, allocateEphemeralPort, FilePortRegistry, isPort
 import { ComposeController } from "../../src/compose/index.js";
 import { ProcessSupervisor, processBirthSignature } from "../../src/processes/index.js";
 import { CaddyProxyController } from "../../src/proxy/index.js";
-import { CADDY_STUB, SERVER, createProxyStub } from "./proxy-fixture.js";
+import { CADDY_STUB, SERVER, createProxyStub, toolsBeside, toolsPath } from "./proxy-fixture.js";
 import { DevFnOrchestrator, readReceipt, recoverOrphanedProxyRoutes, resolveInstanceIdentity } from "../../src/core/index.js";
 import { closeListener, tryListen } from "../../test-support/proxy-test-listeners.mjs";
 
@@ -172,11 +172,11 @@ const AGED = "2020-01-01T00:00:00.000Z";
 it.skipIf(process.platform !== "darwin")("keeps the routes of an instance whose live owner's birth signature cannot be read", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "devfn-proxy-unverified-owner-"));
   const stateDir = path.join(root, "state");
-  const toolsDir = path.join(root, "tools");
+  const toolsDir = toolsBeside(root);
   const originalPath = process.env.PATH;
   const live = execFile(process.execPath, ["-e", "setInterval(() => undefined, 1000)"]);
   try {
-    await Promise.all([mkdir(stateDir), mkdir(toolsDir)]);
+    await mkdir(stateDir);
     await writeFile(path.join(toolsDir, "caddy"), CADDY_STUB, { mode: 0o700 });
     const birthSignature = await processBirthSignature(process.pid);
     if (!birthSignature) throw new Error("Fixture process has no birth signature.");
@@ -237,7 +237,7 @@ for (const { kind, gated } of interruptions) {
   it.skipIf(gated)(`keeps an interrupted ${kind} start's routes while its detached owner runs, through reconcile and gc, then recovers them`, async () => {
     const root = await mkdtemp(path.join(tmpdir(), "devfn-proxy-interrupted-owner-"));
     const stateDir = path.join(root, "state");
-    const toolsDir = path.join(root, "tools");
+    const toolsDir = toolsBeside(root);
     const markActive = FilePortRegistry.prototype.markActive;
     const config = validateDevFnConfig(kind === "process"
       ? { version: 1, project: { id: "fixture" }, ports: { app: {} },
@@ -248,7 +248,7 @@ for (const { kind, gated } of interruptions) {
         profiles: { default: { services: ["api"], proxy: true } }, hostnames: { app: { target: "app" } } });
     let receipt: Awaited<ReturnType<typeof readReceipt>>;
     try {
-      await Promise.all([mkdir(stateDir), mkdir(toolsDir)]);
+      await mkdir(stateDir);
       await writeFile(path.join(root, "server.mjs"), SERVER);
       await writeFile(path.join(root, "compose.yaml"), "services:\n  api:\n    image: busybox\n    command: [httpd, -f, -p, '80']\n");
       await writeFile(path.join(toolsDir, "caddy"), CADDY_STUB, { mode: 0o700 });
