@@ -7,6 +7,7 @@
   import { isChanged, linkedPair, type CompareMode, type ScreenshotsEvidence } from "./compare/pair";
   import { rememberMode, rememberedMode, shotDetails, shotKey, tabLabels, type LibraryDiff, type ScreenshotLibrary, type Shot } from "./library";
   import ScreenshotSide from "./ScreenshotSide.svelte";
+  import StoredImage from "./StoredImage.svelte";
 
   let { block, library, switcher = "strip" }: {
     block: ScreenshotsEvidence;
@@ -80,8 +81,9 @@
   /** The images to check for a missing file. Tabs check every shot, for their dots; the filmstrip has thumbnails. */
   const sources = $derived([...new Set((tabs ? block.shots : shot ? [shot] : []).flatMap((view) => [view.before, view.after]))]);
 
-  function statusOf(view: Shot): "Missing" | "New" | "Removed" | "Changed" | "Same" | undefined {
-    if ((view.before && missingImages.has(view.before)) || (view.after && missingImages.has(view.after))) return "Missing";
+  function statusOf(view: Shot): "Missing" | "Unavailable" | "New" | "Removed" | "Changed" | "Same" | undefined {
+    const failed = [view.before, view.after].filter((ref) => ref !== null && missingImages.has(ref));
+    if (failed.length) return failed.every((ref) => library.problem?.(ref!)) ? "Unavailable" : "Missing";
     if (!view.before) return "New";
     if (!view.after) return "Removed";
     const comparedDiff = compared.get(shotKey(view));
@@ -159,7 +161,7 @@
                 {#each block.shots as view, index (view.id)}
                   {@const status = statusOf(view)}
                   <Tabs.Trigger unstyled type="button" value={String(index)}>{labels[index]}{#if status}
-                      {" "}<span class="dot" class:same={status === "Same"} class:missing={status === "Missing"} title={status} aria-hidden="true"></span><span class="sr">{status}</span>
+                      {" "}<span class="dot" class:same={status === "Same"} class:missing={status === "Missing" || status === "Unavailable"} title={status} aria-hidden="true"></span><span class="sr">{status}</span>
                     {/if}</Tabs.Trigger>
                 {/each}
               </Tabs.List>
@@ -182,12 +184,17 @@
               <span class="preview" aria-hidden="true">
                 <!-- The error can arrive after a source check has already picked the other thumbnail. -->
                 {#each thumbnail ? [thumbnail] : [] as ref (ref)}
-                  <img src={library.image(ref)} alt="" loading="lazy" onerror={() => missingImages.add(ref)} />
+                  {@const turned = library.turned?.(ref)}
+                  {#if turned}
+                    <StoredImage stored={turned} href={library.image(ref)} cover onerror={() => missingImages.add(ref)} />
+                  {:else}
+                    <img src={library.image(ref)} alt="" loading="lazy" onerror={() => missingImages.add(ref)} />
+                  {/if}
                 {/each}
               </span>
               <span class="name xs">
                 <strong>{view.label}</strong>
-                {#if status}<span class="chip" class:warn={status === "Missing"} class:ok={status === "Same"}>{status}</span>{/if}
+                {#if status}<span class="chip" class:warn={status === "Missing" || status === "Unavailable"} class:ok={status === "Same"}>{status}</span>{/if}
               </span>
               <span class="xs muted">{shotDetails(view)}</span>
             </button>

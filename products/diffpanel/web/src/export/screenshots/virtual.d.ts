@@ -3,3 +3,9 @@ declare module "virtual:screenshot-viewer" {
   const script: string;
   export default script;
 }
+
+declare module "virtual:encode-worker" {
+  /** The script of the thread that encodes an export's images. */
+  const script: string;
+  export default script;
+}

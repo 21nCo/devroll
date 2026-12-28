@@ -174,8 +174,9 @@ export async function buildExport(
       const screenshots = await inlineScreenshots(input, async () => {
         opened = true;
         const source = await openScreenshots();
+        // A string is the reason the library cannot give an image it holds.
         const rememberMissing = <T>(value: T | null): T | null => {
-          if (value === null) incomplete = true;
+          if (value === null || typeof value === "string") incomplete = true;
           return value;
         };
         return {

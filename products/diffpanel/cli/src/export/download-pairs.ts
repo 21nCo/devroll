@@ -20,12 +20,14 @@ export class DownloadPairs<T = BuiltExport> {
   readonly #building = new Map<string, Promise<T>>();
   /** The oldest first. Only these count toward the limit. */
   readonly #finished = new Map<string, FinishedPair<T>>();
+  /** How many tasks run on each pair (`use`). Such a pair is not let go. */
+  readonly #used = new Map<string, number>();
 
   /** The export this pair ID already has for this review, revision and report, or the one `build` makes. */
   get(pairId: string, { reviewId, revision, reportId }: ExportRequest & { revision: number }, now: () => Date,
     build: () => Promise<T>, keep: (result: T) => boolean = () => true, retryIncomplete = false,
   ): Promise<T> {
-    const key = JSON.stringify([pairId, reviewId, revision, reportId ?? null]);
+    const key = keyOf(pairId, { reviewId, revision, reportId });
     const running = this.#building.get(key);
     if (running) return retryIncomplete
       ? running.then((result) => keep(result) ? result : this.get(pairId, { reviewId, revision, reportId }, now, build, keep))
@@ -47,11 +49,39 @@ export class DownloadPairs<T = BuiltExport> {
     return built;
   }
 
-  /** Moves the pair to the finished ones, as the newest, and lets the oldest of them go when there are too many. */
+  /**
+   * Runs a task on the pair's export, such as rendering its page, which reads the screenshots. The pair stays until the
+   * task is done, however many other pairs finish meanwhile. One that was built for the task is then the newest.
+   */
+  async use<R>(pairId: string, request: ExportRequest & { revision: number }, now: () => Date, build: () => Promise<T>,
+    task: (result: T) => Promise<R>,
+  ): Promise<R> {
+    const key = keyOf(pairId, request);
+    const isNew = !this.#finished.has(key);
+    this.#used.set(key, (this.#used.get(key) ?? 0) + 1);
+    try {
+      return await task(await this.get(pairId, request, now, build));
+    } finally {
+      const left = this.#used.get(key)! - 1;
+      if (left > 0) this.#used.set(key, left);
+      else this.#used.delete(key);
+      const kept = this.#finished.get(key);
+      if (isNew && kept) this.#finish(key, kept.built, kept.at);
+      else this.#trim();
+    }
+  }
+
+  /** Moves the pair to the finished ones, as the newest, and lets the oldest that is not in use go when there are too many. */
   #finish(key: string, built: Promise<T>, at: number): void {
     this.#building.delete(key);
-    this.#finished.set(key, { built, at, timer: setTimeout(() => this.#drop(key), MAX_AGE_MS).unref() });
-    if (this.#finished.size > MAX_PAIRS) this.#drop(this.#finished.keys().next().value!);
+    this.#drop(key);
+    this.#finished.set(key, { built, at, timer: setTimeout(() => { if (!this.#used.has(key)) this.#drop(key); }, MAX_AGE_MS).unref() });
+    this.#trim();
+  }
+
+  #trim(): void {
+    const idle = [...this.#finished.keys()].filter((each) => !this.#used.has(each));
+    for (const oldest of idle.slice(0, Math.max(0, idle.length - MAX_PAIRS))) this.#drop(oldest);
   }
 
   #drop(key: string): void {
@@ -59,3 +89,6 @@ export class DownloadPairs<T = BuiltExport> {
     this.#finished.delete(key);
   }
 }
+
+const keyOf = (pairId: string, { reviewId, revision, reportId }: ExportRequest): string =>
+  JSON.stringify([pairId, reviewId, revision, reportId ?? null]);

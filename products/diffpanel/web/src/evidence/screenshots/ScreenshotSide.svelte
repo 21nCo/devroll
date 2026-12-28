@@ -1,23 +1,40 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import type { ScreenshotLibrary } from "./library";
+  import StoredImage from "./StoredImage.svelte";
 
-  let { library, side, label, ref, missing, onfailure }: {
+  let { library, side, label, ref, missing, onfailure, image }: {
     library: ScreenshotLibrary;
     side: "Before" | "After";
     label: string;
     ref: string | null;
     missing: boolean;
-    onfailure: () => void;
+    onfailure?: () => void;
+    /** Takes the place of the image, in a page without scripts. */
+    image?: Snippet;
   } = $props();
+  const turned = $derived(ref ? library.turned?.(ref) : undefined);
+  const problem = $derived(ref ? library.problem?.(ref) : undefined);
   let loaded = $state(false);
 </script>
 
 <figure>
   <figcaption class="xs muted">{side}</figcaption>
   <div class="frame" class:missing>
-    {#if ref && !missing}
+    {#if ref && !missing && image}
+      {@render image()}
+    {:else if ref && !missing && turned}
+      <StoredImage stored={turned} href={library.image(ref)} label="{label}, {side.toLowerCase()}" hidden={!loaded}
+        onload={() => (loaded = true)} onerror={onfailure} />
+    {:else if ref && !missing}
       <img src={library.image(ref)} alt="{label}, {side.toLowerCase()}" class:loaded onload={() => (loaded = true)}
         onerror={onfailure} />
+    {:else if ref && problem}
+      <strong class="sm">The {side.toLowerCase()} image could not be {problem === "unreadable" ? "read" : "converted"}</strong>
+      <code class="xs">{ref}</code>
+      <span class="xs muted">{problem === "unreadable"
+        ? `The library holds it, but its file may not be opened. Allow reading it, then ${library.retry}.`
+        : "The library holds it, but its image data is damaged."}</span>
     {:else if ref}
       <strong class="sm">The {side.toLowerCase()} image is missing from the library</strong>
       <code class="xs">{ref}</code>
@@ -32,7 +49,7 @@
 <style>
   figure { display: grid; grid-template-rows: auto 1fr; gap: 4px; min-width: 0; margin: 0; }
   .frame { display: grid; align-content: center; justify-items: center; gap: 6px; min-height: 110px; padding: 12px; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); background: var(--dp-sunken); text-align: center; overflow: hidden; overflow-wrap: anywhere; }
-  .frame:has(img) { padding: 0; }
+  .frame:has(:global(img, svg)) { padding: 0; }
   .frame.missing { background: var(--dp-warn-soft); color: var(--dp-warn-text); }
   img { display: block; width: 100%; max-height: 420px; object-fit: contain; visibility: hidden; }
   img.loaded { visibility: visible; }

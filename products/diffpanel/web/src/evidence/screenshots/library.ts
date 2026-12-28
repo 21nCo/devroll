@@ -7,10 +7,25 @@ export interface LibraryDiff extends PairDiff {
   afterSize: { width: number; height: number };
 }
 
+/** An image as its file stores it. */
+export interface StoredImage {
+  width: number;
+  height: number;
+  /** The turn its EXIF data asks for, from 2 to 8. Absent when it is stored upright. */
+  orientation?: number;
+}
+
+/** Why an image that the library holds cannot be shown: its data is damaged, or its file may not be read. */
+export type ImageProblem = "unconverted" | "unreadable";
+
 /** What the viewer reads images and comparisons from: the local daemon, or the data an HTML export carries. */
 export interface ScreenshotLibrary extends ScreenshotLinks {
   /** The stored comparison of a pair, or null when there is none. */
   diff: (before: string, after: string, signal: AbortSignal) => Promise<LibraryDiff | null>;
+  /** The stored form of an image that does not turn itself upright, as the images of an export do not. */
+  turned?: (ref: string) => StoredImage | undefined;
+  /** Why an image cannot be shown, when it is not missing. */
+  problem?: (ref: string) => ImageProblem | undefined;
   /** What brings a missing image back once it is in the library, as the end of a sentence. */
   retry: string;
 }

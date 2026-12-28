@@ -29,7 +29,7 @@ export function placeScreenshots(inlined = EMPTY_SCREENSHOTS, budget = IMAGE_BUD
   const form = screenshotForm(inlined, budget);
   if (form.form === "file") return { ...form, addresses: inlined, assets: {} };
 
-  const addresses: InlineScreenshots = { images: {}, diffs: {} };
+  const addresses: InlineScreenshots = { ...inlined, images: {}, diffs: {} };
   const assets: Record<string, Uint8Array> = {};
   // Counted names: a ref holds a colon and a pair's key is long, and not every system takes those in a file name.
   Object.entries(inlined.images).forEach(([ref, uri], index) => {
