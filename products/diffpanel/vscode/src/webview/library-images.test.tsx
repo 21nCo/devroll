@@ -52,7 +52,7 @@ const openReview = () => ({ chapters: [{ visuals: [block] }] }) as unknown as Ge
 const receive = (data: object) => act(async () => { window.dispatchEvent(new MessageEvent("message", { data })); });
 const asked = (type: string) => posted.filter((message) => message.type === type);
 const giveImages = (refs: string[]) => receive({ type: "images", request: asked("resolveImages").at(-1)!.request, images: Object.fromEntries(refs.map((one) => [one, new ArrayBuffer(1)])), done: true });
-const answerComparison = (before: string, after: string, answer: object | null = diff) => receive({ type: "comparison", before, after, diff: answer });
+const answerComparison = (before: string, after: string, answer: object | null = diff, request = asked("compareImages").filter((message) => message.before === before).at(-1)!.request) => receive({ type: "comparison", request, before, after, diff: answer });
 const pick = (label: string) => act(async () => [...document.querySelectorAll<HTMLElement>('[role="radio"]')].find(({ textContent }) => textContent!.includes(label))!.click());
 const text = () => document.body.textContent!;
 
@@ -89,10 +89,25 @@ it("shows an image that left the library as missing, frees it and compares again
   await giveImages([ref(1)]);
   // The pair shown before has the freed address, so it is not shown while the new comparison is on its way.
   expect(text()).toContain("Loading screenshots…");
+  // Neither is what the strip said about that pair.
+  expect(text()).not.toContain("Changed");
   expect(asked("compareImages")).toHaveLength(2);
   await answerComparison(ref(1), ref(2));
   expect(text()).toContain("5% of pixels changed");
   expect([...document.querySelectorAll("img")].every(({ src }) => live.has(src))).toBe(true);
+});
+
+it("takes no late answer from before an image was gone for the comparison asked for since", async () => {
+  await show(openReview());
+  await giveImages([1, 2, 3, 4].map(ref));
+  await receive({ type: "imagesGone", refs: [ref(1)] });
+  await show(openReview());
+  await giveImages([ref(1)]);
+  const [early, late] = asked("compareImages");
+  await answerComparison(ref(1), ref(2), null, early!.request);
+  expect(text()).toContain("Loading screenshots…");
+  await answerComparison(ref(1), ref(2), diff, late!.request);
+  expect(text()).toContain("5% of pixels changed");
 });
 
 it("keeps the last 20 comparisons used, and no answer that there is none", async () => {

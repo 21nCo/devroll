@@ -10,7 +10,7 @@ beforeEach(() => {
   document.body.innerHTML = '<div id="root"></div>';
 });
 
-it("has the images checked when it opens a chapter or the overview itself", async () => {
+it("has the images checked when it opens a chapter or the overview itself, and when it returns to them", async () => {
   await act(async () => { await import("./index.js"); });
   const chapter = (id: string, itemRefs: string[]) => ({ id, parentId: null, order: 1, title: `Chapter ${id}`, summary: id, itemRefs, keyChanges: [] });
   const item = (id: string) => ({ id, kind: "hunk", filePath: "fake.ts", oldPath: null, status: "modified", ordinal: 0, oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, patch: "", contentHash: id });
@@ -30,4 +30,8 @@ it("has the images checked when it opens a chapter or the overview itself", asyn
   expect(checks()).toBe(1);
   await press("Review overview");
   expect(checks()).toBe(2);
+  await press("All review files");
+  expect(checks()).toBe(2);
+  await press("Return to chapters");
+  expect(checks()).toBe(3);
 });

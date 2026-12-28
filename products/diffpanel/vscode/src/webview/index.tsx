@@ -45,9 +45,10 @@ function App(): React.JSX.Element {
     return () => window.removeEventListener("message", listener);
   }, []);
 
-  // The extension opens a chapter with a new selection. One opened here is news to it, and it checks the images again.
+  // The extension checks the images when it opens a chapter. One opened here is news to it.
+  const checkImages = () => vscodeApi.postMessage({ type: "checkImages" });
   const open = (next: DetailsSelection) => {
-    vscodeApi.postMessage({ type: "checkImages" });
+    checkImages();
     setSelection(next);
     setAllFiles(false);
   };
@@ -90,7 +91,7 @@ function App(): React.JSX.Element {
 
       <nav className="review-navigation" aria-label="Review views">
         <button onClick={() => open({ run })}>Review overview</button>
-        <button aria-pressed={allFiles} onClick={() => setAllFiles(!allFiles)}>{allFiles ? "Return to chapters" : "All review files"}</button>
+        <button aria-pressed={allFiles} onClick={() => { if (allFiles) checkImages(); setAllFiles(!allFiles); }}>{allFiles ? "Return to chapters" : "All review files"}</button>
       </nav>
 
       <CaptureCoverage manifest={run.manifest} />

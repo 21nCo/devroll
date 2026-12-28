@@ -54,7 +54,7 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
       if (message.type === "checkImages") this.reportGoneImages();
       if (message.type === "resolveImages") void this.sendImages(view, message.request, message.refs);
       if (message.type === "compareImages" && typeof message.before === "string" && typeof message.after === "string") {
-        void this.sendComparison(view, message.before, message.after);
+        void this.sendComparison(view, message.request, message.before, message.after);
       }
       if (message.type === "openDiagram" && typeof message.runId === "string" && message.runId === this.selection?.run.summary.runId
         && (message.chapterId === undefined || typeof message.chapterId === "string")) {
@@ -121,10 +121,10 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
   }
 
   /** Answers a pair of refs with their comparison, or with null when there is none. */
-  private async sendComparison(view: vscode.WebviewView, before: string, after: string): Promise<void> {
+  private async sendComparison(view: vscode.WebviewView, request: unknown, before: string, after: string): Promise<void> {
     const [beforePath, afterPath] = [before, after].map((ref) => this.library ? screenshotPath(this.library, ref) : null);
     const diff = beforePath && afterPath ? await this.compare({ before: beforePath, after: afterPath }) : null;
-    if (this.view === view) void view.webview.postMessage({ type: "comparison", before, after, diff });
+    if (this.view === view) void view.webview.postMessage({ type: "comparison", request, before, after, diff });
   }
 
   private pushSelection(): void {
