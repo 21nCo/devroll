@@ -337,13 +337,15 @@ function fetchedCli(config: LauncherConfig, version: string, folder: string, bas
 }
 
 /** What npm is run with to fetch the CLI into the folder it is started in, and then to build the packages that need it. */
-export function npmFetchArgs(config: LauncherConfig, folder: string): string[][] {
+export function npmFetchArgs(config: LauncherConfig, version: string, folder: string): string[][] {
   // The folder is given as npm's project, so npm neither looks for a package.json further up nor reads another .npmrc.
   // --prefer-online with --no-prefer-offline (which a prefer-offline setting would otherwise win over) makes npm check
   // the registry's metadata, so a version published after npm last cached the package's metadata is found.
+  // The CLI is named although package.json lists it: on Windows, npm 10 takes a nameless install with --prefix for a
+  // global one of the folder itself, and fails. --no-save leaves package.json as it is.
   const common = [`--prefix=${folder}`, "--global=false", "--no-audit", "--no-fund", "--no-update-notifier"];
   const commands = [["install", ...common, "--ignore-scripts", "--omit=dev", "--include=prod", "--include=optional",
-    "--no-package-lock", "--prefer-online", "--no-prefer-offline"]];
+    "--no-package-lock", "--no-save", "--prefer-online", "--no-prefer-offline", `${config.cliPackage}@${version}`]];
   if (config.buildPackages?.length) commands.push(["rebuild", ...common, "--ignore-scripts=false", ...config.buildPackages]);
   return commands;
 }
@@ -384,7 +386,7 @@ async function fetchCli(config: LauncherConfig, version: string, folder: string,
     writeFileSync(path.join(staging, "package.json"), `${JSON.stringify(manifest)}\n`);
     const env = npmEnvironment(process.env, project);
     if (process.stderr.isTTY) process.stderr.write(`${config.cliBin}: fetching ${spec} (first run of this version)\n`);
-    for (const args of npmFetchArgs(config, staging)) {
+    for (const args of npmFetchArgs(config, version, staging)) {
       // npm's report on what it added is not the command's output; its errors are shown.
       const end = await waitForNpm(spawn(process.execPath, [npmCli, ...args], { cwd: staging, stdio: ["ignore", "ignore", "inherit"], env }));
       if (end.stoppedBy) return end;
