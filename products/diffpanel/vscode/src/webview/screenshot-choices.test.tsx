@@ -266,6 +266,32 @@ it("says that a view is new or removed once the image it has is there", async ()
   expect(statuses()).toEqual(["New", "Removed"]);
 });
 
+it("waits for the current thumbnail to load before showing a new or removed badge", async () => {
+  const [wide] = block.shots;
+  const shown = { ...block, shots: [
+    { ...wide!, id: "new", label: "Added", before: null },
+    { ...wide!, id: "gone", label: "Dropped", after: null },
+  ] };
+  const badge = (name: string) => stripChoice(name).querySelector("small:not([hidden])")?.textContent;
+  const load = (name: string) => act(async () => {
+    stripChoice(name).querySelector("img")!.dispatchEvent(new Event("load"));
+  });
+  await showWith({ uris: { [before]: "fake:before", [after]: "fake:after" }, settled: true }, shown);
+  expect(badge("Added")).toBeUndefined();
+  expect(badge("Dropped")).toBeUndefined();
+  await load("Added");
+  expect(badge("Added")).toBe("New");
+  expect(badge("Dropped")).toBeUndefined();
+  await load("Dropped");
+  expect(badge("Dropped")).toBe("Removed");
+
+  await showWith({ uris: { [before]: "fake:before", [after]: "fake:replacement" }, settled: true }, shown);
+  expect(badge("Added")).toBeUndefined();
+  expect(badge("Dropped")).toBe("Removed");
+  await load("Added");
+  expect(badge("Added")).toBe("New");
+});
+
 it("keeps the divider where it is across views and modes, and starts a new block in the middle", async () => {
   const [wide] = block.shots;
   const shown: ScreenshotsBlock = { ...block, mode: "slider", shots: [wide!, { ...wide!, id: "phone", label: "Phone" }] };

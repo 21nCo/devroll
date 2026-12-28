@@ -9,7 +9,7 @@ import {
   uniqueFileCount,
 } from "@diffpanel/presentation";
 import {
-  FileList, ReviewEvidence, SaveScreenshotStateContext, ScreenshotStateContext,
+  ChapterFileViewsContext, FileList, ReviewEvidence, SaveScreenshotStateContext, ScreenshotStateContext,
   restoreScreenshotState, saveScreenshotState, type SavedScreenshotState, type ScreenshotState,
 } from "./review-evidence.js";
 import { CaptureCoverage, DiagramDirectory } from "./review-overview.js";
@@ -31,6 +31,7 @@ interface SavedView {
   selectionId: string;
   chapterId: string | null;
   allFiles: boolean;
+  chapterFiles?: string[];
   screenshots: SavedScreenshotState;
 }
 
@@ -38,7 +39,32 @@ interface PaneView {
   selection: DetailsSelection | null;
   selectionId?: string;
   allFiles: boolean;
+  chapterFiles: ReadonlySet<string>;
   screenshots: ScreenshotState;
+}
+
+function receiveSelection(
+  previous: PaneView,
+  selection: DetailsSelection | null,
+  selectionId: string | undefined,
+  saved: SavedView | undefined,
+): PaneView {
+  // Changing resource roots can replace the iframe. Restore only for the same selection from the extension.
+  if (selection && saved && saved.selectionId === selectionId) {
+    const { run } = selection;
+    const chapter = run.review?.chapters.find(({ id }) => id === saved.chapterId);
+    return {
+      selection: { run, chapter }, selectionId, allFiles: saved.allFiles,
+      chapterFiles: new Set(saved.chapterFiles), screenshots: restoreScreenshotState(saved.screenshots),
+    };
+  }
+  const sameReview = previous.selection?.run.summary.runId === selection?.run.summary.runId;
+  const sameChapter = previous.selection?.chapter?.id === selection?.chapter?.id;
+  return {
+    selection, selectionId, allFiles: false,
+    chapterFiles: sameReview && sameChapter ? previous.chapterFiles : new Set(),
+    screenshots: sameReview ? previous.screenshots : new Map(),
+  };
 }
 
 declare function acquireVsCodeApi(): VsCodeApi;
@@ -52,42 +78,58 @@ interface ItemMatch {
 
 const Navigation = createContext<{ chapters: Chapter[]; onChapter: (chapter: Chapter) => void }>({ chapters: [], onChapter: () => {} });
 
-export function App(): React.JSX.Element {
-  const [pane, setPane] = useState<PaneView>(() => ({ selection: null, allFiles: false, screenshots: new Map() }));
-  const { selection, selectionId, allFiles, screenshots } = pane;
+function usePaneView() {
+  const [pane, setPane] = useState<PaneView>(() => ({ selection: null, allFiles: false, chapterFiles: new Set(), screenshots: new Map() }));
   useEffect(() => {
     let saved = vscodeApi.getState?.();
     const listener = ({ data }: MessageEvent<{ type?: string; payload?: DetailsSelection | null; selectionId?: string }>) => {
       if (data.type !== "selection") return;
-      const incoming = data.payload ?? null;
-      // Changing resource roots can replace the iframe. Restore only for the same selection from the extension.
-      const restore = incoming && saved && saved.selectionId === data.selectionId ? saved : undefined;
+      const restore = saved;
       if (data.selectionId) saved = undefined;
-      setPane((previous) => ({
-        selection: restore && incoming
-          ? { run: incoming.run, chapter: incoming.run.review?.chapters.find(({ id }) => id === restore.chapterId) }
-          : incoming,
-        selectionId: data.selectionId,
-        allFiles: restore?.allFiles ?? false,
-        screenshots: restore ? restoreScreenshotState(restore.screenshots)
-          : previous.selection?.run.summary.runId === incoming?.run.summary.runId ? previous.screenshots : new Map(),
-      }));
+      setPane((previous) => receiveSelection(previous, data.payload ?? null, data.selectionId, restore));
     };
     window.addEventListener("message", listener);
     vscodeApi.postMessage({ type: "ready", refreshImagesInPlace: true });
     return () => window.removeEventListener("message", listener);
   }, []);
+  const { selection, selectionId, allFiles, chapterFiles, screenshots } = pane;
   const save = useCallback(() => {
     if (!selectionId || !selection) return;
-    vscodeApi.setState?.({ selectionId, chapterId: selection.chapter?.id ?? null, allFiles, screenshots: saveScreenshotState(screenshots) });
-  }, [selectionId, selection, allFiles, screenshots]);
+    vscodeApi.setState?.({
+      selectionId, chapterId: selection.chapter?.id ?? null, allFiles,
+      chapterFiles: [...chapterFiles], screenshots: saveScreenshotState(screenshots),
+    });
+  }, [selectionId, selection, allFiles, chapterFiles, screenshots]);
   useLayoutEffect(save, [save]);
+  return { pane, setPane, save };
+}
 
+export function App(): React.JSX.Element {
+  const { pane, setPane, save } = usePaneView();
+  const { selection, allFiles, chapterFiles, screenshots } = pane;
   // The extension checks the images when it opens a chapter. One opened here is news to it.
   const checkImages = () => vscodeApi.postMessage({ type: "checkImages" });
   const open = (next: DetailsSelection) => {
     checkImages();
-    setPane((current) => ({ ...current, selection: next, allFiles: false }));
+    setPane((current) => ({
+      ...current, selection: next, allFiles: false,
+      chapterFiles: !current.allFiles && current.selection?.chapter?.id === next.chapter?.id ? current.chapterFiles : new Set(),
+    }));
+  };
+  const toggleAllFiles = () => {
+    if (allFiles) checkImages();
+    setPane((current) => ({ ...current, allFiles: !current.allFiles, chapterFiles: new Set() }));
+  };
+  const toggleChapterFiles = (chapterId: string) => {
+    setPane((current) => {
+      const chapterFiles = new Set(current.chapterFiles);
+      if (chapterFiles.has(chapterId)) {
+        chapterFiles.delete(chapterId);
+      } else {
+        chapterFiles.add(chapterId);
+      }
+      return { ...current, chapterFiles };
+    });
   };
 
   const images = useLibraryImages(selection?.run.review, (message) => vscodeApi.postMessage(message));
@@ -110,6 +152,7 @@ export function App(): React.JSX.Element {
     <LibraryImagesContext.Provider value={images}>
     <ScreenshotStateContext.Provider value={screenshots}>
     <SaveScreenshotStateContext.Provider value={save}>
+    <ChapterFileViewsContext.Provider value={{ open: chapterFiles, toggle: toggleChapterFiles }}>
     <main key={`${run.summary.runId}:${chapter?.id ?? "overview"}`}>
       <header>
         <div className="eyebrow">{run.summary.repositoryName}</div>
@@ -130,7 +173,7 @@ export function App(): React.JSX.Element {
 
       <nav className="review-navigation" aria-label="Review views">
         <button onClick={() => open({ run })}>Review overview</button>
-        <button aria-pressed={allFiles} onClick={() => { if (allFiles) checkImages(); setPane((current) => ({ ...current, allFiles: !current.allFiles })); }}>{allFiles ? "Return to chapters" : "All review files"}</button>
+        <button aria-pressed={allFiles} onClick={toggleAllFiles}>{allFiles ? "Return to chapters" : "All review files"}</button>
       </nav>
 
       <CaptureCoverage manifest={run.manifest} />
@@ -196,6 +239,7 @@ export function App(): React.JSX.Element {
       ))}
       </>}
     </main>
+    </ChapterFileViewsContext.Provider>
     </SaveScreenshotStateContext.Provider>
     </ScreenshotStateContext.Provider>
     </LibraryImagesContext.Provider>

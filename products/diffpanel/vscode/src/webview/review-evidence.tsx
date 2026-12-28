@@ -21,6 +21,10 @@ type PlacedScreenshots = ReadonlyMap<string, PlacedBlock[]>;
 export type ScreenshotState = Map<string | undefined, ScreenshotGroups<KeyedView>>;
 export const ScreenshotStateContext = createContext<ScreenshotState | null>(null);
 export const SaveScreenshotStateContext = createContext<(() => void) | undefined>(undefined);
+export const ChapterFileViewsContext = createContext<{
+  open: ReadonlySet<string>;
+  toggle: (chapterId: string) => void;
+} | null>(null);
 
 export type SavedScreenshotState = [string | null, [string, { signature: string; view: ScreenshotView }[]][]][];
 
@@ -88,7 +92,7 @@ export function FileList({ matches, chapters, chapterId, screenshots = NO_SCREEN
   </div>;
 }
 
-function ScreenshotList({ blocks = [] }: { blocks?: PlacedBlock[] }): React.JSX.Element {
+function ScreenshotList({ blocks = [] }: Readonly<{ blocks?: PlacedBlock[] }>): React.JSX.Element {
   const save = useContext(SaveScreenshotStateContext);
   return <>{blocks.map((block) => <Screenshots key={block.view.key} block={block} view={block.view} onViewChange={save} />)}</>;
 }
@@ -121,10 +125,20 @@ export function ReviewEvidence(props: EvidenceProps): React.JSX.Element | null {
   const { transformations, individual: others } = partitionChanges(props.matches.filter(({ item }) => !screenshots.has(item.id)));
   const listed = new Set(others);
   const individual = props.matches.filter((match) => screenshots.has(match.item.id) || listed.has(match));
-  const [showAll, setShowAll] = useState(false);
+  const chapterFiles = useContext(ChapterFileViewsContext);
+  const [localShowAll, setLocalShowAll] = useState(false);
+  const { chapterId } = props;
+  const showAll = chapterFiles && chapterId !== undefined ? chapterFiles.open.has(chapterId) : localShowAll;
+  const toggleFiles = () => {
+    if (chapterFiles && chapterId !== undefined) {
+      chapterFiles.toggle(chapterId);
+    } else {
+      setLocalShowAll((current) => !current);
+    }
+  };
   if (props.matches.length === 0) return null;
   return <div className="review-evidence">
-    <div className="evidence-toolbar"><button aria-pressed={showAll} onClick={() => setShowAll(!showAll)}>{showAll ? "Show grouped changes" : "Browse all files"}</button>
+    <div className="evidence-toolbar"><button aria-pressed={showAll} onClick={toggleFiles}>{showAll ? "Show grouped changes" : "Browse all files"}</button>
       <span>{groupFiles(props.matches).length} files · {props.matches.length} changes</span></div>
     {transformations.length > 0 && <p className="compression-summary">{props.matches.length - individual.length} changes in {transformations.length} transformation {transformations.length === 1 ? "group" : "groups"} · {individual.length} individual changes</p>}
     {showAll ? <FileList {...list} screenshots={screenshots} /> : <>

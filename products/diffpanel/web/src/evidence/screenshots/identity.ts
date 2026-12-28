@@ -3,9 +3,15 @@ import type { ScreenshotsEvidence } from "./compare/pair.js";
 type ScreenshotKey<Key> = { key: Key; signature: string };
 export type ScreenshotGroups<Key> = Map<string, ScreenshotKey<Key>[]>;
 
+/** Signatures use the same UTF-16 order on every machine. */
+function compareCodeUnits(left: string, right: string): number {
+  if (left < right) return -1;
+  return Number(left > right);
+}
+
 function screenshotSignature(entry: ScreenshotsEvidence): string {
   return JSON.stringify([
-    entry.title, entry.caption, [...entry.for.items].sort(), entry.mode, entry.threshold,
+    entry.title, entry.caption, [...entry.for.items].sort(compareCodeUnits), entry.mode, entry.threshold,
     entry.shots.map(({ id, label, viewport, theme, state, before, after }) =>
       [id, label, viewport.width, viewport.height, theme, state, before, after]),
   ]);
@@ -27,7 +33,7 @@ export function matchScreenshots<Key>(
   });
   for (const [id, next] of nextScreenshots) {
     const prior = priorGroups.get(id) ?? [];
-    const signatures = (group: ScreenshotKey<Key>[]) => JSON.stringify(group.map(({ signature }) => signature).sort());
+    const signatures = (group: ScreenshotKey<Key>[]) => JSON.stringify(group.map(({ signature }) => signature).sort(compareCodeUnits));
     // With the same signatures the group only moved, so matching by signature keeps repeated blocks in order.
     const edited = prior.length === next.length && signatures(prior) !== signatures(next);
     const reserved = new Set<ScreenshotKey<Key>>();
