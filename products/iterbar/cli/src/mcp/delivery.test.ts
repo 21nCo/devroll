@@ -298,17 +298,20 @@ describe("acknowledgement on reply and set_status", { timeout: 30_000 }, () => {
       expect(pendingEventKeys(await stored(id))).toEqual([]);
     });
 
-  it.each(["done", "resolved"])("keeps the acknowledgement of a thread set to %s without a delivery when it is reopened", async (status) => {
+  it.each(["done", "resolved"])("makes a thread set to %s without a delivery pending again when reopened", async (status) => {
     const daemon = await agentA.startDaemon();
     const { id } = await sendComment(daemon);
     const client = await agentA.connectAgent();
     await ok(client, "list_feedback", { status: "open" });
     await ok(client, "set_status", { feedbackId: id, status });
     await plainStatus(daemon, id, "open");
-    expect(await stored(id)).toMatchObject({ status: "open", delivery: { [feedbackEventKey(id)]: { acknowledgedAt: expect.any(String) as string } } });
-    expect(pendingEventKeys(await stored(id))).toEqual([]);
+    const reopened = await stored(id);
+    const originalKey = feedbackEventKey(id);
+    expect(reopened.status).toBe("open");
+    expect(reopened.delivery?.[originalKey]?.acknowledgedAt).toBeUndefined();
+    expect(pendingEventKeys(reopened)).toEqual([originalKey]);
     const key = await followUp(daemon, id);
-    expect(pendingEventKeys(await stored(id))).toEqual([key]);
+    expect(pendingEventKeys(await stored(id))).toEqual([originalKey, key]);
   });
 
   it.each(["reply", "set_status"] as const)("keeps a user reply pending that a read returned only while the %s was under way", async (tool) => {
@@ -367,10 +370,10 @@ describe("a status change keeps the earlier delivery state", { timeout: 30_000 }
     const requests = watchRequests();
     expect(await ok(client, "set_status", { feedbackId: id, status: "working", expectedStatus: "open" })).toEqual({ feedback: expect.anything() as unknown });
     await ok(client, "set_status", { feedbackId: id, status: "done" });
-    const acknowledged = ["POST /delivery/acknowledged", { events: [{ feedbackId: id, key: feedbackEventKey(id) }] }];
+    const acknowledged = (seenStatus: string) => ["POST /delivery/acknowledged", { events: [{ feedbackId: id, key: feedbackEventKey(id), seenStatus }] }];
     expect(requests).toEqual([
-      [`POST /feedback/${id}/status`, { status: "working", expectedStatus: "open", keepDelivery: true }], acknowledged,
-      [`POST /feedback/${id}/status`, { status: "done", keepDelivery: true }], acknowledged,
+      [`POST /feedback/${id}/status`, { status: "working", expectedStatus: "open", keepDelivery: true }], acknowledged("working"),
+      [`POST /feedback/${id}/status`, { status: "done", keepDelivery: true }], acknowledged("done"),
     ]);
   });
 
@@ -383,7 +386,7 @@ describe("a status change keeps the earlier delivery state", { timeout: 30_000 }
     expect(pendingEventKeys(await stored(id))).toEqual([key]);
     await ok(await connectAgentB(), "get_feedback", { feedbackId: id });
     await plainStatus(daemon, id, "open");
-    expect(pendingEventKeys(await stored(id))).toEqual([key]);
+    expect(pendingEventKeys(await stored(id))).toEqual([feedbackEventKey(id), key]);
     await ok(client, "get_feedback", { feedbackId: id });
     await ok(client, "set_status", { feedbackId: id, status });
     expect(pendingEventKeys(await stored(id))).toEqual([]);
@@ -433,7 +436,7 @@ describe("a status change keeps the earlier delivery state", { timeout: 30_000 }
     await ok(client, "set_status", { feedbackId: id, status: "done" });
     expect(pendingEventKeys(await stored(id))).toEqual([key]);
     await plainStatus(daemon, id, "open");
-    expect(pendingEventKeys(await stored(id))).toEqual([key]);
+    expect(pendingEventKeys(await stored(id))).toEqual([feedbackEventKey(id), key]);
   });
 
   it("keeps an unread user reply pending when the acknowledgement after the change fails, and says so", async () => {

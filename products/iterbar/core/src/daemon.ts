@@ -30,9 +30,10 @@ export const DAEMON_HOST = "127.0.0.1";
  * relies on one: a daemon from before a feature ignores the field (`expectedStatus`: it would set the status anyway;
  * `keepDelivery`: the new status would decide what is pending) or lacks the route (`announcement`: `POST /announcement`
  * and `GET /announcement`; `delivery`: `POST /delivery/delivered` and `POST /delivery/acknowledged`). `delivery` covers
- * only its routes: Iterbar 0.7.0 lists it without `keepDelivery`.
+ * only its routes: Iterbar 0.7.0 lists it without `keepDelivery`. `reopenPending`: reopening a finished item makes its
+ * original event pending again, and an acknowledgement of that event can name the status the agent saw (`seenStatus`).
  */
-export const DAEMON_FEATURES = Object.freeze(["expectedStatus", "controls", "announcement", "delivery", "keepDelivery"] as const);
+export const DAEMON_FEATURES = Object.freeze(["expectedStatus", "controls", "announcement", "delivery", "keepDelivery", "reopenPending"] as const);
 
 export type DaemonFeature = (typeof DAEMON_FEATURES)[number];
 
@@ -173,8 +174,10 @@ export const statusRequestSchema = z.object({
   expectedStatus: feedbackStatusSchema.optional(),
   /**
    * On an item without a `delivery` record, stores what was pending and what was acknowledged before the change in the
-   * same write, so the new status does not decide it. A daemon that does not list the `keepDelivery` feature ignores
-   * the field, also when it lists `delivery`.
+   * same write, so the new status does not decide it. Reopening (`done`, `resolved` or `archived` to `open`) is the
+   * exception: it stores no record on such an item, so all its events are pending again, also the user replies its
+   * finished status counted as acknowledged. A daemon that does not list the `keepDelivery` feature ignores the field,
+   * also when it lists `delivery`.
    */
   keepDelivery: z.boolean().optional(),
 });
@@ -200,6 +203,17 @@ function checkEventRef(event: { feedbackId: string; key: string }, context: z.Re
 /** One event to mark: the item it belongs to and its key. */
 export const eventRefSchema = z.object(eventRefFields).superRefine(checkEventRef);
 
+/** One event to acknowledge. Part of {@link acknowledgeRequestSchema}, not a message of its own. */
+const acknowledgeEventSchema = z.object({
+  ...eventRefFields,
+  /**
+   * For an item's original event: the item's status when the agent saw it. While the event is pending and the item has
+   * another status, it stays pending and is left out of the answer, so an acknowledgement of finished work cannot undo
+   * a later reopen. A daemon that does not list the `reopenPending` feature ignores the field.
+   */
+  seenStatus: feedbackStatusSchema.optional(),
+}).superRefine(checkEventRef);
+
 const eventRefsSchema = z.array(eventRefSchema).min(1).max(MAX_DELIVERY_EVENTS);
 
 /** `POST /delivery/delivered`: marks events as received by an agent. Sending it again keeps each event's first `deliveredAt`. */
@@ -216,12 +230,12 @@ export const markDeliveredRequestSchema = z.object({
  */
 export const acknowledgeRequestSchema = z.object({
   schemaVersion: schemaVersionSchema,
-  events: eventRefsSchema,
+  events: z.array(acknowledgeEventSchema).min(1).max(MAX_DELIVERY_EVENTS),
 });
 
 /**
  * Response to a request that sets `mark`: the delivery of each requested event as now stored, without those that no
- * longer exist. Every event listed must hold the mark, so an answer that lacks it never passes as success.
+ * longer exist or that `seenStatus` left pending. Every event listed must hold the mark, so an answer that lacks it never passes as success.
  */
 function markedEventsResponse(mark: "deliveredAt" | "acknowledgedAt") {
   const markedEventSchema = z.object({ ...eventRefFields, delivery: eventDeliverySchema }).superRefine((event, context) => {
@@ -391,6 +405,7 @@ export type ReplyRequest = z.infer<typeof replyRequestSchema>;
 export type StatusRequest = z.infer<typeof statusRequestSchema>;
 export type BatchSizeRequest = z.infer<typeof batchSizeRequestSchema>;
 export type EventRef = z.infer<typeof eventRefSchema>;
+export type AcknowledgeEvent = z.infer<typeof acknowledgeEventSchema>;
 export type MarkDeliveredRequest = z.infer<typeof markDeliveredRequestSchema>;
 export type AcknowledgeRequest = z.infer<typeof acknowledgeRequestSchema>;
 export type MarkDeliveredResponse = z.infer<typeof markDeliveredResponseSchema>;

@@ -28,6 +28,7 @@ import {
   type ControlsListResponse,
   type ControlStateResponse,
   type DaemonInfo,
+  type AcknowledgeEvent,
   type EventRef,
   type Feedback,
   type FeedbackListQuery,
@@ -44,8 +45,11 @@ import { daemonUnavailable, IterbarToolError } from "./errors.js";
 /** The events a delivery or acknowledgement request marked, as now stored. */
 export type MarkedEvents = MarkDeliveredResponse["events"];
 
-/** A thread as a change left it; `deliveryNotKept` when the change may have made unread user replies count as handled. */
-export type ChangedFeedback = Feedback & { readonly deliveryNotKept?: true };
+/**
+ * A thread as a change left it; `deliveryNotKept` when the change may have made unread user replies count as handled,
+ * `statusSet` when the change set its status.
+ */
+export type ChangedFeedback = Feedback & { readonly deliveryNotKept?: true; readonly statusSet?: true };
 
 /** How long one daemon request may take before the daemon counts as unavailable. */
 export const DAEMON_REQUEST_TIMEOUT_MS = 30_000;
@@ -244,10 +248,11 @@ export class DaemonClient {
     }
   }
 
-  listFeedback(query: FeedbackListQuery = {}, signal?: AbortSignal): Promise<Feedback[]> {
+  listFeedback(query: FeedbackListQuery = {}, signal?: AbortSignal, requires?: DaemonFeature): Promise<Feedback[]> {
     return this.#json("listFeedback", {}, (json) => parseMessage(feedbackListResponseSchema, json, "feedback list").items, {
       query,
       ...(signal ? { signal } : {}),
+      ...(requires ? { requires } : {}),
     });
   }
 
@@ -289,8 +294,8 @@ export class DaemonClient {
     });
   }
 
-  getFeedback(feedbackId: string): Promise<Feedback> {
-    return this.#json("getFeedback", { feedbackId }, (json) => parseMessage(feedbackSchema, json, "feedback"));
+  getFeedback(feedbackId: string, options?: Pick<RequestOptions, "signal" | "requires">): Promise<Feedback> {
+    return this.#json("getFeedback", { feedbackId }, (json) => parseMessage(feedbackSchema, json, "feedback"), options);
   }
 
   async getAttachment(feedbackId: string, attachmentId: string): Promise<Uint8Array> {
@@ -319,7 +324,7 @@ export class DaemonClient {
       ...(expectedStatus === undefined ? {} : { requires: "expectedStatus" as const }),
       daemon,
     });
-    return keepDelivery ? feedback : { ...feedback, deliveryNotKept: true };
+    return { ...feedback, statusSet: true, ...(keepDelivery ? {} : { deliveryNotKept: true }) };
   }
 
   /**
@@ -334,17 +339,20 @@ export class DaemonClient {
     }));
   }
 
-  /** Marks `events` as acknowledged, for all agents; otherwise as {@link markDelivered}. */
-  acknowledge(events: readonly EventRef[], signal?: AbortSignal): Promise<MarkedEvents> {
+  /**
+   * Marks `events` as acknowledged, for all agents; otherwise as {@link markDelivered}. An event whose `seenStatus` is
+   * no longer the item's status stays pending and is not in the result.
+   */
+  acknowledge(events: readonly AcknowledgeEvent[], signal?: AbortSignal, requires: DaemonFeature = "delivery"): Promise<MarkedEvents> {
     return this.#markEvents(events, (batch) => this.#json("acknowledge", {}, (json) => parseMessage(acknowledgeResponseSchema, json, "acknowledge response").events, {
       json: { schemaVersion: SCHEMA_VERSION, events: batch },
-      requires: "delivery",
+      requires,
       ...(signal ? { signal } : {}),
     }));
   }
 
   /** Sends `events` in requests of at most {@link MAX_DELIVERY_EVENTS}, one after another; stops at the first failure. */
-  async #markEvents(events: readonly EventRef[], send: (batch: readonly EventRef[]) => Promise<MarkedEvents>): Promise<MarkedEvents> {
+  async #markEvents<T extends EventRef>(events: readonly T[], send: (batch: readonly T[]) => Promise<MarkedEvents>): Promise<MarkedEvents> {
     const marked: MarkedEvents = [];
     for (let start = 0; start < events.length; start += MAX_DELIVERY_EVENTS) {
       marked.push(...await send(events.slice(start, start + MAX_DELIVERY_EVENTS)));

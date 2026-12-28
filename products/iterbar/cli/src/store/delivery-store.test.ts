@@ -262,7 +262,7 @@ describe("store delivery and acknowledgement marks", () => {
     expect(await store.acknowledge([{ feedbackId: "fb_missing", key: "feedback:fb_missing" }])).toEqual([]);
   });
 
-  it("persists a legacy handled item's implied acknowledgement so reopening cannot undo it", async () => {
+  it("persists a legacy handled item's implied acknowledgement until the item is reopened", async () => {
     let store = await openStore();
     const item = await store.create(plainDraft);
     setClock("2026-11-05T10:01:00.000Z");
@@ -297,11 +297,11 @@ describe("store delivery and acknowledgement marks", () => {
     expect(ackAgain).toEqual(acked);
     expect(announced).toHaveLength(1);
 
-    // Reopening the thread keeps the confirmed acknowledgement and does not make the event pending again.
+    // Reopening makes the original feedback pending again.
     setClock("2026-11-05T10:04:00.000Z");
     const reopened = await store.setStatus(item.id, "open");
-    expect(pendingEventKeys(reopened)).toEqual([]);
-    expect(feedbackDelivery(reopened)).toEqual({ [firstKey]: { acknowledgedAt: done.updatedAt } });
+    expect(pendingEventKeys(reopened)).toEqual([firstKey]);
+    expect(feedbackDelivery(reopened)).toEqual({ [firstKey]: {} });
   });
 
   it("persists prior delivery state on user replies for both legacy handled and open items", async () => {
@@ -1120,6 +1120,53 @@ describe("status changes with keepDelivery", () => {
       const acknowledged = { acknowledgedAt: "2026-11-05T10:02:00.000Z" };
       expect((await storedRecord(id)).delivery).toEqual({ [key]: acknowledged, [replyKey]: acknowledged });
     });
+  });
+
+  it.each(["done", "resolved", "archived"] as const)("reopening: makes everything in a %s item without a delivery record pending, storing none", async (status) => {
+    const store = await openStore();
+    const { id, key, replyKey } = await legacyThread(store);
+    await store.setStatus(id, status);
+    const reopened = await store.setStatus(id, "open", undefined, { keepDelivery: true });
+    expect(pendingEventKeys(reopened)).toEqual([key, replyKey]);
+    expect(await storedRecord(id)).not.toHaveProperty("delivery");
+  });
+
+  it("reopening: keeps a reply's acknowledgement and the first delivery, with entries the reader does not know", async () => {
+    const store = await openStore();
+    const { id, key, replyKey } = await legacyThread(store);
+    const delivered = { deliveredAt: "2026-11-05T10:01:00.000Z", deliveredTo: "agent-a", seenCount: 2 };
+    const acknowledged = { acknowledgedAt: "2026-11-05T10:01:00.000Z" };
+    await rewriteRecord(id, (raw) => ({ ...raw, status: "done", delivery: { [key]: { ...delivered, ...acknowledged }, [replyKey]: acknowledged } }));
+    expect(pendingEventKeys(await store.setStatus(id, "open"))).toEqual([key]);
+    expect((await storedRecord(id)).delivery).toEqual({ [key]: delivered, [replyKey]: acknowledged });
+  });
+
+  it("acknowledge: leaves an original event pending whose item has another status than the agent saw", async () => {
+    const store = await openStore();
+    const { id, key, replyKey } = await legacyThread(store);
+    await store.setStatus(id, "done", undefined, { keepDelivery: true });
+    await store.setStatus(id, "open");
+    const events = (seenStatus: "done" | "open") => [{ feedbackId: id, key, seenStatus }, { feedbackId: id, key: replyKey }];
+    expect((await store.acknowledge(events("done"))).map((event) => event.key)).toEqual([replyKey]);
+    expect(pendingEventKeys(await store.get(id))).toEqual([key]);
+    expect((await store.acknowledge(events("open"))).map((event) => event.key)).toEqual([key, replyKey]);
+    // An event already acknowledged is confirmed whatever status is named.
+    const before = await storedRecord(id);
+    expect((await store.acknowledge(events("done"))).map((event) => event.key)).toEqual([key, replyKey]);
+    expect(await storedRecord(id)).toEqual(before);
+  });
+
+  it.each([
+    { first: "done", second: undefined, pending: true },
+    { first: "done", second: "open", pending: true },
+    { first: undefined, second: "done", pending: false },
+  ] as const)("acknowledge: uses the status of the first entry of a repeated event ($first, then $second)", async ({ first, second, pending }) => {
+    const store = await openStore();
+    const { id, key, replyKey } = await legacyThread(store);
+    const entry = (seenStatus: "done" | "open" | undefined) => ({ feedbackId: id, key, ...(seenStatus ? { seenStatus } : {}) });
+    const marked = await store.acknowledge([entry(first), entry(second)]);
+    expect(marked.map((event) => event.key)).toEqual(pending ? [] : [key]);
+    expect(pendingEventKeys(await store.get(id))).toEqual(pending ? [key, replyKey] : [replyKey]);
   });
 
   it.each([undefined, { keepDelivery: false }])("keepDelivery: stores no delivery record when it is not asked for (%j)", async (options) => {
