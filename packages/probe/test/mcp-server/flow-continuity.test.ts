@@ -8,7 +8,7 @@ import os from 'node:os';
 import { expect, it, vi } from 'vitest';
 import { createCheckpoint } from '../../src/core/index.js';
 import { BrowserRunner } from '../../src/browser-runner/index.js';
-import { ProbefnRuntime, runFlow, startSessionFromConfig, stopSession, createCheckpointFromSession } from '../../src/mcp-server/server.js';
+import { ProbefnRuntime, actOnPage, runFlow, startSessionFromConfig, stopSession, createCheckpointFromSession } from '../../src/mcp-server/server.js';
 
 const form = `<html><body><input id="name"><button id="submit" onclick="document.querySelector('#result').textContent=document.querySelector('#name').value+':'+(++window.count)">Submit</button><p id="result">Waiting</p><script>window.count=0</script></body></html>`;
 
@@ -62,6 +62,18 @@ it('keeps transient form state, hashes the finalized trace, and preserves prior 
     await runFlow(f.runtime, { sessionId: 'flow', file: 'flow.json' });
     expect((await f.json('.artifacts/runs/flow/report.json')).tracePath).not.toBe(report.tracePath);
     expect(await readFile(path.join(f.root, report.tracePath))).toEqual(trace);
+  } finally { await f.close(); }
+});
+
+it('refuses an unknown page action in a flow and in a single call', async () => {
+  const f = await fixture();
+  const message = 'Unknown action tap. Known actions: click, fill, select, hover, press.';
+  try {
+    await f.steps([{ command: 'page.open', url: f.url }, { command: 'page.act', action: 'tap', selector: '#submit' }]);
+    await expect(runFlow(f.runtime, { sessionId: 'flow', file: 'flow.json' })).rejects.toMatchObject({ code: 'E_CONFIG_INVALID', message: expect.stringContaining(message) });
+    for (const target of [{ selector: '#submit' }, { query: 'Submit' }]) {
+      await expect(actOnPage(f.runtime, { sessionId: 'flow', action: 'tap' as 'click', ...target })).rejects.toMatchObject({ code: 'E_CONFIG_INVALID', message });
+    }
   } finally { await f.close(); }
 });
 
