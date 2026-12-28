@@ -18,9 +18,9 @@ const exported = (compared: boolean, recorded = turned) => exportLibrary({
   diffs: compared ? { [pairKey("earlier", "photo")]: { diff, mask: "assets/mask.png" } } : {},
 });
 
-function show(library: ScreenshotLibrary, shots: Shot[]) {
+function show(library: ScreenshotLibrary, shots: Shot[], switcher: "strip" | "tabs" = "strip") {
   return render(Screenshots, {
-    library, block: { type: "screenshots", id: "turned", title: "Photos", for: { items: ["item"] }, shots, mode: "side" },
+    library, switcher, block: { type: "screenshots", id: "turned", title: "Photos", for: { items: ["item"] }, shots, mode: "side" },
   });
 }
 
@@ -36,6 +36,38 @@ async function loadLone(container: HTMLElement) {
 }
 
 afterEach(cleanup);
+
+it("retries a rejected tab comparison on revisit and keeps the fallback until it recovers", async () => {
+  let recover!: (value: LibraryDiff) => void;
+  const lookup = vi.fn<ScreenshotLibrary["diff"]>()
+    .mockRejectedValueOnce(new Error("Comparison request failed"))
+    .mockImplementationOnce(() => new Promise((resolve) => { recover = resolve; }));
+  show({ ...app, diff: lookup }, [pair, lone], "tabs");
+
+  expect(await screen.findByText("Comparison unavailable")).toBeTruthy();
+  expect(screen.getByAltText("Pair, before")).toBeTruthy();
+  expect(lookup).toHaveBeenCalledTimes(1);
+  await fireEvent.click(screen.getByRole("tab", { name: "Lone New" }));
+  await fireEvent.click(screen.getByRole("tab", { name: "Pair" }));
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("Comparison unavailable")).toBeTruthy();
+  expect(screen.queryByText("Loading comparison…")).toBeNull();
+
+  recover(diff);
+  expect(await screen.findByRole("button", { name: "Mark changes" })).toBeTruthy();
+  expect(screen.queryByText("Comparison unavailable")).toBeNull();
+});
+
+it("reuses a confirmed comparison miss when its tab is revisited", async () => {
+  const lookup = vi.fn<ScreenshotLibrary["diff"]>().mockResolvedValue(null);
+  show({ ...app, diff: lookup }, [pair, lone], "tabs");
+
+  expect(await screen.findByText("Comparison unavailable")).toBeTruthy();
+  await fireEvent.click(screen.getByRole("tab", { name: "Lone New" }));
+  await fireEvent.click(screen.getByRole("tab", { name: "Pair" }));
+  expect(screen.getByText("Comparison unavailable")).toBeTruthy();
+  expect(lookup).toHaveBeenCalledTimes(1);
+});
 
 it("keeps a resized export upright at full size and scrolls at its carried dimensions", async () => {
   const { container } = show(exported(false, { width: 2000, height: 1000, orientation: 6 }), [lone]);

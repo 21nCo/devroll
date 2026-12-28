@@ -93,20 +93,24 @@
     const source = library;
     const controller = new AbortController();
     const pending = new Map<string, Promise<LibraryDiff | null>>();
-    const unavailable = new SvelteSet<string>();
+    const unavailable = new SvelteMap<string, "missing" | "failed">();
 
     function load(view: Shot) {
       const current = shotKey(view);
       if (controller.signal.aborted || !view.before || !view.after
-        || untrack(() => isMissing(view) || compared.has(current) || unavailable.has(current))) return;
+        || untrack(() => isMissing(view) || compared.has(current) || unavailable.get(current) === "missing")) return;
       const existing = pending.get(current);
       if (existing) return existing;
-      const request = source.diff(view.before, view.after, controller.signal).catch(() => null).then((loaded) => {
+      const request = source.diff(view.before, view.after, controller.signal).then((loaded) => {
         if (!controller.signal.aborted) {
           if (loaded) compared.set(current, loaded);
-          else unavailable.add(current);
+          else unavailable.set(current, "missing");
         }
         return loaded;
+      }, () => {
+        // Keep the fallback visible, but let the next visit retry a failed request.
+        if (!controller.signal.aborted) unavailable.set(current, "failed");
+        return null;
       }).finally(() => pending.delete(current));
       pending.set(current, request);
       return request;
