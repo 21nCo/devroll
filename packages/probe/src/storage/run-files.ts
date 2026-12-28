@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, realpath, rename, rm } from 'node:fs/promises';
+import { open, realpath, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { CheckpointManifest } from '../contracts/index.js';
 
-import { isMissingPath, openContainedFile, readContainedDirectory } from './contained-read.js';
+import { assertContainedDirectory, isMissingPath, openContainedFile, readContainedDirectory } from './contained-read.js';
 import { safeDirectory } from './run-quota.js';
 
 export interface StoredCheckpoint {
@@ -21,7 +21,11 @@ export class RunFiles {
 
   public static async open(repoRoot: string, folder: string): Promise<RunFiles> {
     const resolved = path.resolve(repoRoot, folder);
-    return new RunFiles(repoRoot, resolved, await realpath(resolved));
+    // The path to the repository may contain links. The path from there to the folder may not.
+    const root = await realpath(repoRoot);
+    const canonical = path.resolve(root, path.relative(path.resolve(repoRoot), resolved));
+    await assertContainedDirectory(root, canonical);
+    return new RunFiles(repoRoot, resolved, canonical);
   }
 
   /** Read a file by its recorded repository-relative path. */
@@ -34,7 +38,8 @@ export class RunFiles {
 
   /** Open a folder for writing, creating it when it is absent. */
   public static async create(repoRoot: string, folder: string): Promise<RunFiles> {
-    await mkdir(path.resolve(repoRoot, folder), { recursive: true });
+    const relative = path.relative(path.resolve(repoRoot), path.resolve(repoRoot, folder)).split(path.sep).join('/');
+    await safeDirectory(await realpath(repoRoot), relative || '.');
     return await RunFiles.open(repoRoot, folder);
   }
 

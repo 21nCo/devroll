@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createJiti } from 'jiti';
 import { z } from 'zod';
 
+import { startsWithDrive } from './drive-path.js';
 import { createProbefnError, type ProbefnError } from './errors.js';
 
 const browserEngineSchema = z.enum(['chromium', 'firefox', 'webkit']);
@@ -23,7 +24,7 @@ function isRepositoryRelativePath(value: string): boolean {
   }
 
   const normalized = path.normalize(value);
-  return normalized !== '..' && !normalized.startsWith(`..${path.sep}`);
+  return !startsWithDrive(normalized) && normalized !== '..' && !normalized.startsWith(`..${path.sep}`);
 }
 
 function repositoryRelativePathSchema(fieldName: string, defaultValue: string) {

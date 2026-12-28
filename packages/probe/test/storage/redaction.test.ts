@@ -42,6 +42,18 @@ describe('redactSensitiveData', () => {
     expect(JSON.stringify(result.value)).not.toContain('synthetic-');
   });
 
+  it.each([
+    ['password="synthetic one two" ready', 'password="[REDACTED]" ready'],
+    ["token='synthetic one two' ready", "token='[REDACTED]' ready"],
+    [String.raw`password="synthetic \"one\" two" ready`, 'password="[REDACTED]" ready'],
+    ['password="synthetic one"two ready', 'password=[REDACTED] ready'],
+    ['password="" ready', 'password=[REDACTED] ready'],
+    ['password="synthetic one two', 'password=[REDACTED] one two'],
+    [String.raw`password="synthetic one\"`, 'password=[REDACTED] one\\"'],
+  ])('redacts a quoted value in event text up to its closing quote: %s', (line, expected) => {
+    expect(redactSensitiveData({ line })).toEqual({ value: { line: expected }, redactionCount: 1, redactedPaths: ['line'] });
+  });
+
   it('redacts mixed-case credentials throughout nested arrays without retaining regexp state', () => {
     const input = { events: [
       { text: 'Password=synthetic-one' },

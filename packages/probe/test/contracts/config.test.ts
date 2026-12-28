@@ -62,6 +62,11 @@ describe('loadConfig', () => {
     });
   });
 
+  it.each(['artifactRoot', 'baselineRoot'])('rejects a drive name in %s and keeps a later colon', field => {
+    expect(() => validateConfig({ projectName: 'test', [field]: 'D:folder' })).toThrow(`${field} must be a repository-relative path.`);
+    expect(validateConfig({ projectName: 'test', [field]: 'run:1' })).toMatchObject({ [field]: 'run:1' });
+  });
+
   it('rejects malformed timeout values', async () => {
     try {
       await loadConfig('test/fixtures/invalid-timeout/devroll.probe.config.ts', {

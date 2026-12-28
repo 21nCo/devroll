@@ -1,11 +1,13 @@
-import { link, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { loadCheckpointAuditBundle } from '../../src/analyzers/index.js';
 import { buildReportJson } from '../../src/session-reporter/report-json.js';
+import { assertRepositoryRelativePath } from '../../src/storage/manifest-writer.js';
 import { readEventSinkPage } from '../../src/storage/index.js';
+import { RunFiles } from '../../src/storage/run-files.js';
 import { compareBaseline, recordBaseline } from '../../src/visual-baselines/index.js';
 
 const artifactRoot = '.artifacts/runs/run';
@@ -45,6 +47,10 @@ const deterministic = {
   enabled: true, viewport, locale: 'en-US', timezone: 'UTC', colorScheme: 'light', reducedMotion: 'reduce', animationPolicy: 'freeze', networkIdleMs: 10,
 } as const;
 const record = () => recordBaseline({ ...input(), sessionId: 'session', runId: 'run', baselineKey, deterministic });
+const report = (root: string) => buildReportJson({ repoRoot: root, session: {
+  sessionId: 'session', runId: 'run', mode: 'debug', browser: 'chromium', artifactRoot, startedAt: '2026-01-01T00:00:00.000Z',
+  status: 'completed', deterministic: {}, artifacts: { manifestPath: `${artifactRoot}/session.json` },
+} });
 const refused = { code: 'E_STORAGE_WRITE_FAILED', message: 'Stored path is linked, changed, or has an unexpected file type.' };
 
 describe('files named by a stored record', () => {
@@ -98,6 +104,30 @@ describe('files named by a stored record', () => {
     expect(await readdir(target)).toEqual([]);
   });
 
+  it('refuses a baseline folder that is a link', async () => {
+    const target = path.join(parent, 'outside-folder');
+    await mkdir(target);
+    await symlink(target, path.join(repoRoot, '.artifacts/baselines'), 'junction');
+    await expect(record()).rejects.toMatchObject(refused);
+    await expect(RunFiles.create(repoRoot, '.artifacts/baselines/new')).rejects.toMatchObject({ code: 'E_STORAGE_WRITE_FAILED' });
+    expect(await readdir(target)).toEqual([]);
+  });
+
+  it('refuses a report whose run folder is a link', async () => {
+    await rename(path.join(repoRoot, artifactRoot), path.join(parent, 'outside-run'));
+    await symlink(path.join(parent, 'outside-run'), path.join(repoRoot, artifactRoot), 'junction');
+    await expect(report(repoRoot)).rejects.toMatchObject(refused);
+  });
+
+  it('reads and writes a repository that is reached through a link', async () => {
+    const alias = path.join(parent, 'alias');
+    await symlink(repoRoot, alias, 'junction');
+    await expect(lstat(path.join(repoRoot, '.artifacts/baselines'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await recordBaseline({ ...input(), repoRoot: alias, sessionId: 'session', runId: 'run', baselineKey, deterministic });
+    expect(await readdir(path.join(repoRoot, '.artifacts/baselines'))).toEqual(['entries', 'registry.json']);
+    expect(JSON.stringify(await report(alias))).toContain(`${folder}/checkpoint.json`);
+  });
+
   it('refuses a linked baseline registry and leaves the baseline as it was', async () => {
     const before = await readFile(outside, 'utf8');
     await mkdir(path.join(repoRoot, '.artifacts/baselines'), { recursive: true });
@@ -111,12 +141,9 @@ describe('files named by a stored record', () => {
     await mkdir(path.join(repoRoot, artifactRoot, 'checkpoints/linked'));
     await writeFile(outside, JSON.stringify({ checkpointId: 'linked', name: marker, url: marker, viewport, createdAt: '2026-01-01T00:00:00.000Z', artifacts: [] }));
     await symlink(outside, path.join(repoRoot, artifactRoot, 'checkpoints/linked/checkpoint.json'));
-    const report = await buildReportJson({ repoRoot, session: {
-      sessionId: 'session', runId: 'run', mode: 'debug', browser: 'chromium', artifactRoot, startedAt: '2026-01-01T00:00:00.000Z',
-      status: 'completed', deterministic: {}, artifacts: { manifestPath: `${artifactRoot}/session.json` },
-    } });
-    expect(JSON.stringify(report)).toContain(`${folder}/checkpoint.json`);
-    expect(JSON.stringify(report)).not.toContain(marker);
+    const written = JSON.stringify(await report(repoRoot));
+    expect(written).toContain(`${folder}/checkpoint.json`);
+    expect(written).not.toContain(marker);
   });
 
   it('refuses an event page whose rollover file is a link', async () => {
@@ -125,5 +152,15 @@ describe('files named by a stored record', () => {
     await writeFile(outside, `${JSON.stringify({ text: marker })}\n`);
     await symlink(outside, path.join(repoRoot, artifactRoot, 'events/console-0002.ndjson'));
     await expect(readEventSinkPage(repoRoot, sink)).rejects.toMatchObject(refused);
+  });
+});
+
+describe('repository-relative paths', () => {
+  it.each(['D:folder', 'd:/folder', './D:folder', 'folder/../D:folder', 'a:b'])('refuses %s, which can name a drive', value => {
+    expect(() => assertRepositoryRelativePath(value)).toThrow('must not start with a drive name');
+  });
+
+  it.each(['run:1.txt', 'folder/D:name', 'folder/12:30.txt'])('keeps %s', value => {
+    expect(assertRepositoryRelativePath(value)).toBe(value);
   });
 });

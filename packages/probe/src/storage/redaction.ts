@@ -90,7 +90,7 @@ export function redactSensitiveData<TValue>(
 
 function redactString(value: string): string {
   const bearer = value.replace(BEARER_PATTERN, 'Bearer [REDACTED]');
-  const assignments = applyRedactions(bearer, assignmentRanges(bearer)).value;
+  const assignments = applyRedactions(bearer, assignmentRanges(bearer, true)).value;
   return assignments.replace(SECRET_VALUE_PATTERN, REDACTED);
 }
 
