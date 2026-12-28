@@ -142,4 +142,16 @@ describe("readWorktreeFile", () => {
     await expect(readWorktreeFile(repository, "value.ts", 1_024, { beforeOpen: () => renameSync(pipe, file) }))
       .rejects.toMatchObject({ code: "ENOENT" });
   });
+
+  it("refuses a larger file that took the file's place as changed, not as too large", async () => {
+    const repository = await mkdtemp(join(tmpdir(), "diffpanel-larger-replacement-"));
+    temporaryDirectories.push(repository);
+    const file = join(repository, "value.ts");
+    const other = join(repository, "other.ts");
+    await writeFile(file, "inside\n");
+    await writeFile(other, "x".repeat(1_025));
+
+    await expect(readWorktreeFile(repository, "value.ts", 1_024, { beforeOpen: () => renameSync(other, file) }))
+      .rejects.toThrow("Review path changed during capture: value.ts");
+  });
 });

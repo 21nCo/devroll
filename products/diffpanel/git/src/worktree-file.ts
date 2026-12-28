@@ -33,8 +33,9 @@ export async function readWorktreeFile(
       // The inspected file is gone, so a capture tries again as it does for a missing file.
       throw Object.assign(new Error(`Review path is not a regular file: ${filePath}`), { code: "ENOENT" });
     }
-    if (opened.size > maxBytes) throw new WorktreeFileTooLargeError();
+    // Before the size, so that a larger file put in its place counts as changed and not as too large.
     if (!sameFile(initial, opened)) throw new Error(`Review path changed during capture: ${filePath}`);
+    if (opened.size > maxBytes) throw new WorktreeFileTooLargeError();
     await assertDescriptorStillContained(repositoryRoot, filePath, absolute, opened);
     return await readBounded(handle, maxBytes);
   } finally {
