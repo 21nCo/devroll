@@ -1,4 +1,6 @@
-interface FileIdentity { dev: number | bigint; ino: number | bigint }
+/** A device or inode number, or the text that stands for one a JavaScript number cannot hold exactly. Compare numbers of one form only. */
+type FileNumber = number | bigint | string;
+export interface FileIdentity { dev: FileNumber; ino: FileNumber }
 
 /**
  * Whether two looks name the same file. Some Node versions on Windows report device 0 for a

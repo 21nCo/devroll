@@ -1,5 +1,6 @@
 import { constants, lstatSync, type BigIntStats } from 'node:fs';
 import { lstat, open, type FileHandle } from 'node:fs/promises';
+import { sameFile as sameRecordedFile } from '@devroll/dev/config';
 import { z } from 'zod';
 
 const windows = process.platform === 'win32';
@@ -33,13 +34,11 @@ export async function lookAtOpen(file: FileHandle): Promise<FileLook> {
 }
 
 type Identity = { dev: FileNumber | bigint | null; ino: FileNumber | bigint | null };
-/**
- * Whether two looks name the same file. Some Node versions on Windows report device 0 for a
- * file looked up by its path and the real device for an open file, so there a 0 says nothing.
- */
+/** Whether two looks name the same file (see `sameFile` of Dev). An identity that was not recorded matches nothing. */
 export function sameFile(left: Identity, right: Identity, platform: NodeJS.Platform = process.platform): boolean {
-  if (left.ino === null || left.dev === null || right.dev === null || left.ino !== right.ino) return false;
-  return left.dev === right.dev || (platform === 'win32' && (Number(left.dev) === 0 || Number(right.dev) === 0));
+  const { dev, ino } = left, other = right;
+  if (dev === null || ino === null || other.dev === null || other.ino === null) return false;
+  return sameRecordedFile({ dev, ino }, { dev: other.dev, ino: other.ino }, platform);
 }
 
 /** Make a new directory entry durable. Windows cannot flush a directory. */

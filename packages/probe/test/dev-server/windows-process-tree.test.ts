@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { processIdentityStatus, startedProcessBirthSignature } from '@devroll/dev/processes';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DevServerManager } from '../../src/dev-server/dev-server-manager.js';
@@ -21,6 +22,7 @@ describe.runIf(process.platform === 'win32')('a dev server and the processes it 
   let root: string;
   let manager: DevServerManager;
   let pids: number[];
+  let started: Array<{ pid: number; birth: string | undefined }> = [];
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(os.tmpdir(), 'probe-windows-tree-'));
@@ -35,10 +37,12 @@ describe.runIf(process.platform === 'win32')('a dev server and the processes it 
       devServer: { mode: 'spawn', name: 'web', command: `"${process.execPath}" server.mjs`, cwd: '.', url: 'http://127.0.0.1:1', readyPattern: 'Local: (https?://\\S+)', timeoutMs: 30_000, envAllowlist: [] },
     });
     pids = JSON.parse(await readFile(path.join(root, 'pids.json'), 'utf8'));
+    started = await Promise.all(pids.map(async pid => ({ pid, birth: await startedProcessBirthSignature(pid) })));
     expect(pids.map(pid => gone(pid))).toEqual([false, false]);
+    expect(started.map(({ birth }) => typeof birth)).toEqual(['string', 'string']);
   });
   afterEach(async () => {
-    for (const pid of pids ?? []) if (!gone(pid)) process.kill(pid);
+    for (const { pid, birth } of started.splice(0)) if (birth && await processIdentityStatus(pid, birth) === 'running') process.kill(pid);
     await rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
   const allGone = () => vi.waitFor(() => expect(pids.map(pid => gone(pid))).toEqual([true, true]), { timeout: 5_000 });

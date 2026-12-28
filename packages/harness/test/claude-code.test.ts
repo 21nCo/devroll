@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -8,6 +8,16 @@ import { describe, expect, it, vi } from "vitest";
 import { claudeCode, createClaudeCodeAdapter } from "../src/claude-code.js";
 import { probeAgent } from "../src/index.js";
 import { fakeCli, rejection, startSession, waitFor, waitGone } from "./helpers.js";
+
+const settingsStay = vi.hoisted(() => ({ on: false }));
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  const removeFile: typeof fs.rmSync = (target, options) => {
+    if (settingsStay.on && path.basename(String(target)).startsWith("devroll-mcp-")) throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+    fs.rmSync(target, options);
+  };
+  return { ...fs, rmSync: removeFile };
+});
 
 const userMessages = (inputs: unknown[]) => inputs.filter((input) => (input as { type?: string }).type === "user");
 
@@ -163,6 +173,57 @@ describe("Claude Code adapter", () => {
       expect(() => startSession(claudeCode, cli, { ...options, cwd: "/no\0folder" })).toThrow();
       expect(readdirSync(temporary)).toEqual([]);
     } finally {
+      vi.unstubAllEnvs();
+      rmSync(temporary, { recursive: true, force: true });
+    }
+  });
+
+  it("ends the session and names the folder when the MCP server settings cannot be deleted", async () => {
+    const temporary = mkdtempSync(path.join(tmpdir(), "devroll-harness-test-"));
+    const marker = "test-server-setting";
+    const options = { mcpServers: { preview: { command: "node", env: { PREVIEW_NAME: marker } } } };
+    const unhandled: unknown[] = [];
+    const record = (error: unknown) => { unhandled.push(error); };
+    process.on("unhandledRejection", record);
+    vi.stubEnv("TMPDIR", temporary);
+    settingsStay.on = true;
+    try {
+      const folder = () => path.join(temporary, readdirSync(temporary).find((name) => name.startsWith("devroll-mcp-"))!);
+      const expectNamed = (error: string | null) => {
+        expect(error).toContain(`The session's MCP server settings are still in ${folder()}`);
+        expect(error).toContain("EBUSY");
+        expect(error).not.toContain(marker);
+        rmSync(path.join(folder(), "servers.json"));
+        rmdirSync(folder());
+      };
+
+      const closing = startSession(claudeCode, fakeCli("claude-code"), options);
+      await closing.session.send({ text: "hello" });
+      await closing.reader.until("turn.completed");
+      await closing.session.close();
+      const closed = await closing.reader.until("session.ended");
+      expect(closed.reason).toBe("closed");
+      expectNamed(closed.error);
+
+      const crashing = startSession(claudeCode, fakeCli("claude-code", { turns: [[{ crash: { code: 3 } }]] }), options);
+      await crashing.session.send({ text: "hello" });
+      const crashed = await crashing.reader.until("session.ended");
+      expect(crashed.reason).toBe("crashed");
+      expect(crashed.error).toMatch(/^Claude Code .*3/);
+      expectNamed(crashed.error);
+      await crashing.session.closed;
+
+      let failure: Error | undefined;
+      try { startSession(claudeCode, fakeCli("claude-code"), { ...options, cwd: "/no\0folder" }); }
+      catch (error) { failure = error as Error; }
+      expect(failure?.message).toContain((failure?.cause as Error).message);
+      expectNamed(failure!.message);
+
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      settingsStay.on = false;
+      process.off("unhandledRejection", record);
       vi.unstubAllEnvs();
       rmSync(temporary, { recursive: true, force: true });
     }

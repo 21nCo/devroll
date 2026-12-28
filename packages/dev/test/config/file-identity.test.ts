@@ -14,6 +14,14 @@ describe("file identity", () => {
     expect(sameFile(opened, { ...opened }, "linux")).toBe(true);
   });
 
+  it("tells neighbours apart that one JavaScript number stands for", () => {
+    const first = 2n ** 60n, second = first + 1n;
+    expect(Number(first)).toBe(Number(second));
+    expect(sameFile({ dev: 9n, ino: first }, { dev: 9n, ino: second })).toBe(false);
+    expect(sameFile({ dev: 9n, ino: first }, { dev: 9n, ino: first })).toBe(true);
+    expect(sameFile({ dev: 9, ino: "0x1000000000000000" }, { dev: 9, ino: "0x1000000000000001" })).toBe(false);
+  });
+
   it("gives one key to a look by path and a look at the open file", () => {
     expect(fileIdentityKey(byPath, "win32")).toBe(fileIdentityKey(opened, "win32"));
     expect(fileIdentityKey(byPath, "linux")).not.toBe(fileIdentityKey(opened, "linux"));

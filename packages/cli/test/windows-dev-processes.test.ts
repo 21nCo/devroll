@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { processIdentityStatus, startedProcessBirthSignature } from "@devroll/dev/processes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const cli = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
@@ -23,7 +24,7 @@ const alive = (pid: number) => {
 
 describe.runIf(process.platform === "win32")("the processes of devroll dev on Windows", () => {
   let directory: string;
-  let pids: number[] = [];
+  let started: Array<{ pid: number; birth: string | undefined }> = [];
 
   const devroll = (...args: string[]) => {
     const result = spawnSync(process.execPath, [cli, "dev", ...args, "--json", "--state-dir", path.join(directory, "state")], { cwd: path.join(directory), encoding: "utf8", timeout: 60_000 });
@@ -40,15 +41,17 @@ describe.runIf(process.platform === "win32")("the processes of devroll dev on Wi
       profiles: { default: { processes: ["app"] } },
     }));
   });
-  afterEach(() => {
-    for (const pid of pids) if (alive(pid)) process.kill(pid);
+  afterEach(async () => {
+    for (const { pid, birth } of started.splice(0)) if (birth && await processIdentityStatus(pid, birth) === "running") process.kill(pid);
     rmSync(directory, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it("keep running after the start and all end with the stop", async () => {
     const up = devroll("up", "--trust");
     expect(up, JSON.stringify(up)).toMatchObject({ ok: true });
-    pids = JSON.parse(readFileSync(path.join(directory, "pids.json"), "utf8")) as number[];
+    const pids = JSON.parse(readFileSync(path.join(directory, "pids.json"), "utf8")) as number[];
+    started = await Promise.all(pids.map(async (pid) => ({ pid, birth: await startedProcessBirthSignature(pid) })));
+    expect(started.map(({ birth }) => typeof birth)).toEqual(["string", "string"]);
     expect(pids.map(alive)).toEqual([true, true]);
     const status = devroll("status");
     expect(JSON.stringify(status)).toContain("running");

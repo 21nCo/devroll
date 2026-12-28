@@ -2,6 +2,7 @@ export { DevFnConfigError, type ConfigErrorCode } from "./errors.js";
 export { isCredentialKey, assertEnvironmentKeyCasing } from "./credentials.js";
 export { discoverProject, renderDevFnConfig } from "./discovery.js";
 export { DEVFN_CONFIG_CANDIDATES, findDevFnRoot, loadDevFnConfig, loadDevFnPolicy, loadTrustedDevFnConfig, resolveDevFnManifestPath } from "./load.js";
+export { sameFile, type FileIdentity } from "./file-identity.js";
 export { resolveContainedPath } from "./paths.js";
 export { classifyLegacyDarwinIdentity, classifyProcessIdentity, matchesProcessIdentity, processBirthSignature, processExists, processGroupStatus, processIdentityStatus, startedProcessBirthSignature, type ProcessGroupStatus, type ProcessIdentityStatus } from "./process-identity.js";
 export { CHECKOUT_STATE_ADAPTERS, exactLocalName, resourceEnvironmentKeys, resourceToken, validateDevFnConfig, validateDevFnPolicy } from "./schema.js";

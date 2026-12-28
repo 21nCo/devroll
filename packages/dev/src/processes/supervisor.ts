@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, constants, fchmodSync, fstatSync, ftruncateSync, mkdirSync, openSync, type Stats } from "node:fs";
+import { closeSync, constants, fchmodSync, fstatSync, ftruncateSync, mkdirSync, openSync, type BigIntStats } from "node:fs";
 import { lstat, mkdir, open, realpath, unlink } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,42 +37,42 @@ const MAX_LOG_DETACHES = 3;
 // the runtime and name.
 const logPreparations = new Map<string, Promise<void>>();
 
-async function presentEntry(file: string): Promise<Stats | undefined> {
-  return await lstat(file).catch((error: NodeJS.ErrnoException) => {
+async function presentEntry(file: string): Promise<BigIntStats | undefined> {
+  return await lstat(file, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined;
     throw error;
   });
 }
 
 /** Empty the opened log. Windows refuses that through a handle opened to append, so there a second handle to the same file does it. */
-function emptyLog(logPath: string, logFd: number, opened: Stats): void {
+function emptyLog(logPath: string, logFd: number, opened: BigIntStats): void {
   if (process.platform !== "win32") { ftruncateSync(logFd, 0); return; }
   const writable = openSync(logPath, constants.O_RDWR);
   try {
-    if (!sameFile(fstatSync(writable), opened)) throw new Error("The log changed while it was opened.");
+    if (!sameFile(fstatSync(writable, { bigint: true }), opened)) throw new Error("The log changed while it was opened.");
     ftruncateSync(writable, 0);
   } finally { closeSync(writable); }
 }
 
 /** The opened unshared log, or the stat of the multiply-linked inode the name led to. */
-async function openUnsharedLog(logPath: string, resetSensitiveHistory: boolean): Promise<{ logFd: number; logOffset: number } | Stats> {
+async function openUnsharedLog(logPath: string, resetSensitiveHistory: boolean): Promise<{ logFd: number; logOffset: number } | BigIntStats> {
   if ((await presentEntry(logPath))?.isSymbolicLink()) throw new ProcessError("DEVFN_PROCESS_START_FAILED", `Refusing symlinked process log ${logPath}.`);
   const logFd = openSync(logPath, LOG_FLAGS, 0o600);
   let kept = false;
   try {
-    const opened = fstatSync(logFd);
-    if (opened.nlink > 1) return opened;
+    const opened = fstatSync(logFd, { bigint: true });
+    if (opened.nlink > 1n) return opened;
     if (resetSensitiveHistory) emptyLog(logPath, logFd, opened);
     fchmodSync(logFd, 0o600);
     kept = true;
-    return { logFd, logOffset: resetSensitiveHistory ? 0 : opened.size };
+    return { logFd, logOffset: resetSensitiveHistory ? 0 : Number(opened.size) };
   } finally {
     if (!kept) closeSync(logFd);
   }
 }
 
 /** Remove the log name, only while it still names the multiply-linked inode that was opened. */
-async function detachLinkedLog(logPath: string, opened: Stats): Promise<void> {
+async function detachLinkedLog(logPath: string, opened: BigIntStats): Promise<void> {
   const current = await presentEntry(logPath);
   if (!current || !sameFile(current, opened)) return;
   await unlink(logPath).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });

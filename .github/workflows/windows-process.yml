@@ -49,11 +49,12 @@ jobs:
         run: pnpm --filter '@devroll/cli...' build
       - name: Test the programs a review starts
         run: pnpm --filter @devroll/review exec vitest run test/core/harness-executable.test.ts test/core/process.test.ts
-      - name: Test how Devroll tells files apart
-        run: |
-          pnpm --filter @devroll/dev exec vitest run test/config/file-identity.test.ts test/processes/supervisor.test.ts
-          pnpm --filter @devroll/probe exec vitest run test/storage/file-identity.test.ts test/storage/ownership-races.test.ts test/storage/durable-quota.test.ts
-          pnpm --filter @devroll/review exec vitest run test/core/safe-files.test.ts test/core/core.test.ts
+      - name: Test how Devroll dev tells files apart
+        run: pnpm --filter @devroll/dev exec vitest run test/config/file-identity.test.ts test/processes/supervisor.test.ts
+      - name: Test how Devroll probe tells files apart
+        run: pnpm --filter @devroll/probe exec vitest run test/storage/file-identity.test.ts test/storage/ownership-races.test.ts test/storage/durable-quota.test.ts
+      - name: Test how Devroll review tells files apart
+        run: pnpm --filter @devroll/review exec vitest run test/core/safe-files.test.ts test/core/core.test.ts
       - name: Test the stop of a Probe dev server
         run: pnpm --filter @devroll/probe exec vitest run test/dev-server/windows-stop.test.ts test/dev-server/windows-process-tree.test.ts test/dev-server/process-ownership.test.ts
       - name: Test the processes Devroll dev starts

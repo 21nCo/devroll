@@ -19,6 +19,7 @@ export class SessionCore {
   #ended = false;
   #announced: string | null = null;
   #closing: Promise<void> | null = null;
+  #cleanUp: () => void = () => {};
 
   constructor() {
     this.closed = new Promise((resolve) => { this.#resolveClosed = resolve; });
@@ -61,10 +62,16 @@ export class SessionCore {
     return new Promise((resolve) => { this.#turnWaiters.push(resolve); });
   }
 
+  /** Runs `cleanUp` once when the session ends, whatever ends it. What it throws does not stop the end: its message joins the error of `session.ended`. */
+  beforeEnd(cleanUp: () => void): void { this.#cleanUp = cleanUp; }
+
   end(reason: EndReason, error: string | null): void {
     if (this.#ended) return;
+    let failure = error;
+    try { this.#cleanUp(); }
+    catch (leftover) { failure = error === null ? errorMessage(leftover) : `${error} ${errorMessage(leftover)}`; }
     this.endTurn(reason === "crashed" ? "failed" : "cancelled", null, error);
-    this.emit({ type: "session.ended", reason, error });
+    this.emit({ type: "session.ended", reason, error: failure });
     this.#ended = true;
     this.events.end();
     this.#resolveClosed();

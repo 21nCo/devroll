@@ -52,5 +52,6 @@ describe('file identity', () => {
     expect(sameFile({ dev: null, ino: null }, { dev: null, ino: null }, platform)).toBe(false);
     expect(sameFile({ dev: null, ino: 7 }, { dev: 0, ino: 7 }, platform)).toBe(false);
     expect(sameFile({ dev: 0, ino: 7 }, { dev: null, ino: 7 }, platform)).toBe(false);
+    expect(sameFile({ dev: 0, ino: 7 }, { dev: 0, ino: null }, platform)).toBe(false);
   });
 });

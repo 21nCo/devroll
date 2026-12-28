@@ -90,12 +90,16 @@ function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterO
   /** The MCP servers are passed in a file that only this user can read. It is deleted when the session ends or cannot start. */
   let mcpConfig: string | null = null;
   let mcpDirectory: string | null = null;
-  const removeMcpConfig = () => { if (mcpDirectory !== null) rmSync(mcpDirectory, { recursive: true, force: true }); };
+  const removeMcpConfig = () => {
+    if (mcpDirectory === null) return;
+    try { rmSync(mcpDirectory, { recursive: true, force: true }); }
+    catch (error) { throw new Error(`The session's MCP server settings are still in ${mcpDirectory}, which could not be deleted (${errorMessage(error)}). Delete that folder yourself.`, { cause: error }); }
+  };
   const mcpConfigFile = (): string => {
     if (mcpConfig !== null) return mcpConfig;
     // The CLI runs in the session's folder, so a relative temporary folder is resolved here.
     mcpDirectory = mkdtempSync(path.resolve(tmpdir(), "devroll-mcp-"));
-    void core.closed.then(removeMcpConfig);
+    core.beforeEnd(removeMcpConfig);
     const file = path.join(mcpDirectory, "servers.json");
     writeFileSync(file, JSON.stringify({ mcpServers: options.mcpServers }), { mode: 0o600, flag: "wx" });
     return mcpConfig = file;
@@ -344,8 +348,10 @@ function startSession(options: StartOptions, config: Required<ClaudeCodeAdapterO
     try {
       spawn();
     } catch (error) {
-      removeMcpConfig();
-      throw error;
+      let failure = error;
+      try { removeMcpConfig(); }
+      catch (leftover) { failure = new Error(`${errorMessage(error)} ${errorMessage(leftover)}`, { cause: error }); }
+      throw failure;
     }
   }
 
