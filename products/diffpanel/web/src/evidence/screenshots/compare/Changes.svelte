@@ -3,7 +3,14 @@
   import CompareFrame from "./CompareFrame.svelte";
   import { isChanged, type ScreenshotPair, type ScreenshotsEvidence } from "./pair";
 
-  let { pair, threshold }: { pair: ScreenshotPair; threshold?: ScreenshotsEvidence["threshold"] } = $props();
+  let { pair, threshold, onopen, canopen }: {
+    pair: ScreenshotPair;
+    threshold?: ScreenshotsEvidence["threshold"];
+    /** Opens the after image at full size. */
+    onopen?: () => void;
+    /** The after image has loaded, so it can open. */
+    canopen?: boolean;
+  } = $props();
   const changed = $derived(isChanged(pair.diff, threshold));
 </script>
 
@@ -15,6 +22,8 @@
     diff={pair.diff}
     mask={changed ? pair.mask : undefined}
     boxes={changed}
+    {onopen}
+    {canopen}
   />
 </div>
 
