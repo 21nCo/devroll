@@ -1,14 +1,14 @@
 import { chmod, lstat, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
-import { devNull } from "node:os";
 import path from "node:path";
 
 import { resolveTrustedExecutable } from "../executable.js";
+import { gitNull } from "../git-null.js";
 import { GitOutputLimitError, runGit, type GitRunOptions } from "./git.js";
 
 /** Unset every attribute that would make checkout or hashing transform file bytes. */
 const LITERAL_ATTRIBUTES = "* -text -eol -working-tree-encoding -filter -ident -diff -merge\n";
 /** Configuration for Git commands the run trusts: no hooks, filesystem monitors, external ignores or line-ending conversion. */
-const TRUSTED_CONFIG = ["-c", `core.hooksPath=${devNull}`, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", `core.attributesFile=${devNull}`, "-c", `core.excludesFile=${devNull}`, "-c", "core.symlinks=true", "-c", "core.fileMode=true", "-c", "core.ignoreCase=false", "-c", "core.precomposeUnicode=false", "-c", "core.protectNTFS=true", "-c", "core.longpaths=true"];
+const TRUSTED_CONFIG = ["-c", `core.hooksPath=${gitNull}`, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", `core.attributesFile=${gitNull}`, "-c", `core.excludesFile=${gitNull}`, "-c", "core.symlinks=true", "-c", "core.fileMode=true", "-c", "core.ignoreCase=false", "-c", "core.precomposeUnicode=false", "-c", "core.protectNTFS=true", "-c", "core.longpaths=true"];
 const MAX_REPORTED_PATHS = 10;
 
 /** Run a Git command the run trusts, with the trusted configuration, through the resolved absolute Git executable. */

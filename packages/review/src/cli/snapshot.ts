@@ -1,10 +1,10 @@
 import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
-import { devNull } from "node:os";
 import path from "node:path";
 
 import { sha256 } from "../core/canonical.js";
 import { isCommitId, sinceRangeError } from "../core/change.js";
 import { ReviewFnError } from "../core/errors.js";
+import { gitNull } from "../core/git-null.js";
 import { reviewGit, resolveReviewCommit as resolveCommit } from "../core/review-directory.js";
 import { redactRepositoryRemote } from "../github/git.js";
 
@@ -96,11 +96,11 @@ export async function reviewStillCurrent(frozen: FrozenReview, signal?: AbortSig
 export async function createReviewSnapshot(root: string, owned: string, base: string, head: string, targetBranch?: string, environment: NodeJS.ProcessEnv = process.env, frozen?: FrozenReview): Promise<ReviewSnapshot> {
   const inputs = frozen ?? await freezeReview(root, { base, head, targetBranch }, environment);
   const snapshot = path.join(owned, "checkout");
-  await reviewGit(root, ["-c", `core.hooksPath=${devNull}`, "clone", "--template=", "--no-local", "--no-checkout", "--", root, snapshot]);
+  await reviewGit(root, ["-c", `core.hooksPath=${gitNull}`, "clone", "--template=", "--no-local", "--no-checkout", "--", root, snapshot]);
   // info/attributes outranks every committed .gitattributes, including nested files.
   await mkdir(path.join(snapshot, ".git", "info"), { recursive: true, mode: 0o700 });
   await writeFile(path.join(snapshot, ".git", "info", "attributes"), "* -text -eol -working-tree-encoding -filter -ident\n", { mode: 0o600 });
-  await reviewGit(snapshot, ["-c", `core.hooksPath=${devNull}`, "-c", `core.attributesFile=${devNull}`, "-c", "core.autocrlf=false", "checkout", "--detach", inputs.head]);
+  await reviewGit(snapshot, ["-c", `core.hooksPath=${gitNull}`, "-c", `core.attributesFile=${gitNull}`, "-c", "core.autocrlf=false", "checkout", "--detach", inputs.head]);
   await reviewGit(snapshot, ["remote", "set-url", "origin", inputs.repository]);
   return { root: snapshot, base: inputs.base, head: inputs.head, targetBranch: inputs.targetBranch };
 }

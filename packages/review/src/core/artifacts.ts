@@ -1,6 +1,6 @@
 import { hostname } from "node:os";
 import { constants } from "node:fs";
-import { lstat, open, readdir, rename, rm, stat as statPath } from "node:fs/promises";
+import { lstat, open, readdir, rename, rm, stat as statPath, type FileHandle } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
@@ -124,7 +124,7 @@ export class FileArtifactStore implements ArtifactStore {
     const file = path.join(directory, this.lockName);
     let handle;
     for (let attempt = 1; !handle; attempt++) {
-      try { handle = await open(file, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600); }
+      try { handle = await createExclusive(file); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
         const stat = await lstat(file).catch((failure: NodeJS.ErrnoException) => missing(failure) ? undefined : Promise.reject(failure));
@@ -149,7 +149,7 @@ export class FileArtifactStore implements ArtifactStore {
     const file = path.join(this.root, ".retention.lock");
     let handle;
     for (let attempt = 0; attempt < 100; attempt++) {
-      try { handle = await open(file, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600); break; }
+      try { handle = await createExclusive(file); break; }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
         if (attempt === 99) throw new Error("Artifact store is busy; retry or clean a confirmed abandoned .retention.lock.", { cause: error });
@@ -364,9 +364,17 @@ export class FileArtifactStore implements ArtifactStore {
   }
 }
 
+/** Create a file whose name must be free. Windows would create what a dangling link there points at, so look at the name first. */
+async function createExclusive(file: string): Promise<FileHandle> {
+  if (process.platform === "win32" && await lstat(file).catch((error: NodeJS.ErrnoException) => missing(error) ? undefined : Promise.reject(error))) {
+    throw Object.assign(new Error(`EEXIST: file already exists, open '${file}'`), { code: "EEXIST" });
+  }
+  return await open(file, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+}
+
 async function writeExclusiveOrVerify(file: string, bytes: Uint8Array, digest: string): Promise<void> {
   try {
-    const handle = await open(file, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0), 0o600);
+    const handle = await createExclusive(file);
     try { await handle.writeFile(bytes); } finally { await handle.close(); }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;

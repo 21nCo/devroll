@@ -1,10 +1,11 @@
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { devNull, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { compareCodePoints, sha256 } from "../canonical.js";
 import { changeHunkPaths, isCommitId } from "../change.js";
 import { ReviewFnError } from "../errors.js";
+import { gitNull } from "../git-null.js";
 import { resolveTrustedExecutable } from "../executable.js";
 import { GitOutputLimitError, runGit } from "../panel/git.js";
 import type { ContextPair, PanelPolicy } from "../panel/types.js";
@@ -375,7 +376,7 @@ export class CodeReferencesContextAdapter implements ContextAdapter {
     const root = await realpath(request.root);
     const at = (cwd: string): CodeReferencesGit => async (args, options = {}) => {
       request.signal?.throwIfAborted();
-      return runGit(executable, ["-c", `core.hooksPath=${devNull}`, "-c", "core.quotePath=false", ...args], { cwd, ...options, signal: options.signal ?? request.signal });
+      return runGit(executable, ["-c", `core.hooksPath=${gitNull}`, "-c", "core.quotePath=false", ...args], { cwd, ...options, signal: options.signal ?? request.signal });
     };
     const top = (await at(root)(["rev-parse", "--show-toplevel"])).replace(/\r?\n$/u, "");
     if (!top) throw new Error(`${request.root} is not inside a Git work tree.`);

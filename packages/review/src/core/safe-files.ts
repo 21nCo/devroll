@@ -8,7 +8,8 @@ export async function safeDirectory(directory: string): Promise<void> {
   const absolute = path.resolve(directory);
   const parent = path.dirname(absolute);
   if (parent !== absolute) await safeDirectory(parent);
-  try { await mkdir(absolute, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+  // A file system's root always exists, and Windows refuses to make it.
+  if (parent !== absolute) try { await mkdir(absolute, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   const stat = await lstat(absolute);
   // macOS installs these root-owned aliases; repository-controlled aliases remain forbidden.
   if (process.platform === "darwin" && stat.uid === 0 && ["/var", "/tmp", "/etc"].includes(absolute) && await realpath(absolute) === `/private${absolute}`) return;
@@ -19,6 +20,8 @@ export async function safeRead(file: string, maxBytes = 32 * 1024 * 1024): Promi
   file = path.resolve(file);
   await safeDirectory(path.dirname(file));
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new Error("Read budget must be a positive integer.");
+  // Windows cannot open a file without following a link, so look at the name first.
+  if (process.platform === "win32" && !(await lstat(file)).isFile()) throw new Error("Expected a regular file.");
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await handle.stat();
