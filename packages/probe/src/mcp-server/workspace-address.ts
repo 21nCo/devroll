@@ -4,6 +4,11 @@ import { createProbefnError } from '../contracts/errors.js';
 
 const openedSchemes: ReadonlySet<string> = new Set(['http:', 'https:', 'file:', 'data:', 'about:']);
 
+/** Whether a session can start from this address again. A browser's error page or a blob address is gone with its page. */
+export function canReopenAddress(value: string): boolean {
+  return openedSchemes.has(URL.parse(value)?.protocol ?? '');
+}
+
 /** The address an agent tool may open: a local file only inside the workspace, by its canonical path. */
 export async function verifyWorkspaceAddress(workspace: string, value: string): Promise<string> {
   const url = URL.parse(value);

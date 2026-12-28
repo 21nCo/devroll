@@ -326,6 +326,16 @@ describe("unified MCP over stdio", () => {
     });
   });
 
+  it("stops a session whose page ended on an address the tools do not open", async () => {
+    const { ProbefnRuntime: Runtime } = await import("@devroll/probe/mcp-server");
+    const stored = new Runtime(cwd);
+    const status = await storedSession(stored, ".artifacts", "default-run");
+    await stored.createScope(".artifacts").sessionManager.markRunning("same", { resolvedUrl: "chrome-error://chromewebdata/" });
+    await start();
+    expect(await call("devroll_probe_session_stop", { sessionId: "same" })).toMatchObject({ isError: false });
+    expect(await status()).toBe("completed");
+  });
+
   it.each(["auth-profiles", "auth-profiles/test-profile"])("keeps saved logins inside the workspace when %s is a link", async (name) => {
     const { ProbefnRuntime: Runtime } = await import("@devroll/probe/mcp-server");
     const stored = new Runtime(cwd);

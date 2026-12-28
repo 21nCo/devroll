@@ -92,7 +92,6 @@ export async function mountTools(context: ExecutorContext): Promise<MountedTools
       for (const filename of Object.values(session.artifacts).flat()) {
         if (typeof filename === "string") await this.verifyWorkspacePath({ filename, kind: "file" });
       }
-      if (session.resolvedUrl) await this.verifyNavigationUrl(session.resolvedUrl);
       return session;
     }
   }

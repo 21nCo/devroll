@@ -1,7 +1,7 @@
 import { streamPageVideo } from '../browser-runner/index.js';
 import { settleAction } from '../browser-runner/action-settlement.js';
 import { limitLocalFiles, type LocalFileCheck } from '../browser-runner/local-files.js';
-import { verifyWorkspaceAddress } from './workspace-address.js';
+import { canReopenAddress, verifyWorkspaceAddress } from './workspace-address.js';
 import { readEventSinkFamily, readEventSinkPage, type EventPageOptions, assertArtifactIdentifier, childArtifactIdentifier, MAX_ARTIFACT_IDENTIFIER_LENGTH } from '../storage/index.js';
 import { createServer, type Server as NetServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
@@ -1426,7 +1426,7 @@ export async function openPage(
   });
 
   await scope.sessionManager.markRunning(session.sessionId, {
-    resolvedUrl: playback.value,
+    resolvedUrl: canReopenAddress(playback.value) ? playback.value : targetUrl,
     artifacts: {
       ...playback.sinkPaths,
       storageStatePath: playback.storageStatePath,

@@ -7,8 +7,9 @@ import { pathToFileURL } from 'node:url';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { limitLocalFiles } from '../../src/browser-runner/local-files.js';
-import { ProbefnRuntime } from '../../src/mcp-server/server.js';
+import { openPage, ProbefnRuntime, startSessionFromConfig, stopSession } from '../../src/mcp-server/server.js';
 import { verifyWorkspaceAddress } from '../../src/mcp-server/workspace-address.js';
+import { trustConfig } from '../mcp-server/trusted-fixture.js';
 
 let browser: Browser;
 let root: string;
@@ -132,3 +133,20 @@ it.each(['link', 'frame'])('never reaches a local file from a web page through a
     });
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
+
+it('keeps a usable address when the page refreshes to a file outside the workspace', async () => {
+  const workspace = path.join(root, 'workspace');
+  await writeFile(path.join(workspace, 'config.mjs'), `export default ${JSON.stringify({
+    devServers: { app: { mode: 'attach', name: 'app', url: 'data:text/html,start' } }, deterministicDefaults: { networkIdleMs: 500 },
+  })}`);
+  const server = new ProbefnRuntime(workspace, undefined, { env: await trustConfig(workspace) });
+  await startSessionFromConfig(server, { configPath: 'config.mjs', sessionId: 'refresh', runId: 'refresh' });
+  try {
+    const refresh = new URL('refresh.html', index).href;
+    expect(await openPage(server, { sessionId: 'refresh', url: refresh })).toMatchObject({ data: { resolvedUrl: 'chrome-error://chromewebdata/' } });
+    expect((await server.resolveSessionContext('refresh')).session.resolvedUrl).toBe(refresh);
+    expect(await openPage(server, { sessionId: 'refresh', url: index })).toMatchObject({ data: { resolvedUrl: index } });
+  } finally {
+    expect(await stopSession(server, 'refresh')).toMatchObject({ ok: true });
+  }
+}, 30_000);

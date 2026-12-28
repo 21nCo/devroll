@@ -128,6 +128,8 @@ Checkpoint capture masks recognized form values and credentials before it writes
 
 Capture fails before writing any file when the snapshots cannot be masked safely, for example when literal markup in a sensitive textarea hides its end tag or when a property name looks like a credential.
 
+Screenshots, videos and traces show the page as it is. They are not masked.
+
 The manifest's `redactionCount` gives the number of replacements in each text file and in the whole checkpoint. Reports keep Probe's own session and run IDs readable.
 
 A custom capture source returns DOM markup as a string or `{ html: string }`, and accessibility snapshots as Playwright's single-line YAML rows. If the markup has sensitive controls whose values may be visible, the source must return a `CapturedCheckpointAccessibility` with those values already masked and register its layout and styles with `recordCheckpointMetadataRedactions`. Both are exported by `@devroll/probe/core`.
