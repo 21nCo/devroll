@@ -431,10 +431,12 @@ describe("dataFolder", () => {
 
 describe("npmFetchArgs", () => {
   it("installs without install scripts, and runs those of the named packages alone", () => {
-    const [install, ...others] = npmFetchArgs(config, "/data/new");
+    const [install, ...others] = npmFetchArgs(config, version, "/data/new");
     expect(install).toEqual(expect.arrayContaining(["install", "--prefix=/data/new", "--ignore-scripts", "--prefer-online", "--no-prefer-offline"]));
+    // Without a package name, npm 10 on Windows takes --prefix for a global install.
+    expect(install!.at(-1)).toBe("@sample/cli@1.2.3");
     expect(others).toEqual([]);
-    const [, rebuild] = npmFetchArgs({ ...config, buildPackages: ["native-module"] }, "/data/new");
+    const [, rebuild] = npmFetchArgs({ ...config, buildPackages: ["native-module"] }, version, "/data/new");
     expect(rebuild).toEqual(expect.arrayContaining(["rebuild", "--prefix=/data/new", "--ignore-scripts=false", "native-module"]));
   });
 });
@@ -472,7 +474,7 @@ describe("the front door's command", () => {
     }
     const calls = await npmCalls(log);
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.args).toEqual(npmFetchArgs(config, calls[0]!.cwd)[0]);
+    expect(calls[0]!.args).toEqual(npmFetchArgs(config, version, calls[0]!.cwd)[0]);
     expect(dirname(calls[0]!.cwd)).toBe(versions());
     expect(calls[0]!.project).toEqual({ private: true, dependencies: { "@sample/cli": version } });
     expect(await readdir(versions())).toEqual([version]);
@@ -594,7 +596,7 @@ describe("the front door's command", () => {
     const calls = await npmCalls(log);
     expect(calls.map(({ node }) => node)).toEqual([process.execPath, process.execPath]);
     expect(calls[1]?.project).toMatchObject({ allowScripts: { "native-module": true } });
-    expect(calls.map(({ args }) => args)).toEqual(npmFetchArgs({ ...config, buildPackages: ["native-module"] }, calls[0]!.cwd));
+    expect(calls.map(({ args }) => args)).toEqual(npmFetchArgs({ ...config, buildPackages: ["native-module"] }, version, calls[0]!.cwd));
   });
 
   it.each([
