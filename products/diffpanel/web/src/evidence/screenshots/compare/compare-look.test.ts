@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import Compare from "./Compare.svelte";
 import { COMPARE_MODES, libraryPair, type PairDiff } from "./pair";
 import sidesSource from "./Sides.svelte?raw";
+import tagSource from "./SideTag.svelte?raw";
+import sliderSource from "./Slider.svelte?raw";
 
 // Synthetic pairs only: the repository is public.
 const size = { width: 200, height: 100 };
@@ -30,10 +32,11 @@ it("gives the slider a round handle that moves with the divider", () => {
   expect(container.querySelectorAll("[data-divider] .handle svg")).toHaveLength(2);
 });
 
-it("keeps the slider's labels out of the part that is cut off at the edge of a short image", () => {
-  const { container } = render(Compare, { pair: pair(), mode: "slider" });
-  for (const side of ["Before", "After"]) expect(tag(container, side).closest(".control")).toBeNull();
-  expect(container.querySelector(".control input")).toBeTruthy();
+it("leaves room for the slider's labels over a short image, which would cut them off", () => {
+  // jsdom lays nothing out, so the room is read from the styles: the labels start 8px down and are 18px high.
+  expect(sliderSource).toContain(".ends { position: absolute; inset: 8px 8px auto;");
+  expect(tagSource).toContain("height: 18px;");
+  expect(Number(/\.stack\) \{[^}]*min-height: (\d+)px;/.exec(sliderSource)?.[1])).toBeGreaterThanOrEqual(8 + 18);
 });
 
 it("states the change in a coloured label, with a check when nothing changed", () => {
