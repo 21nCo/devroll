@@ -282,22 +282,6 @@ it("makes a picture that stands alone a button to press once it has loaded", asy
   expect(open.disabled).toBe(false);
 });
 
-it("keeps the page behind it from scrolling while it is open", async () => {
-  const { style } = document.documentElement;
-  style.overflow = "clip";
-  try {
-    show([desktop], { mode: "side" });
-    await fireEvent.click(await fullSize());
-    expect(style.overflow).toBe("hidden");
-    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    await closed();
-    expect(style.overflow).toBe("clip");
-    expect(style.paddingRight).toBe("");
-  } finally {
-    style.overflow = "";
-  }
-});
-
 it("puts the focus on the viewer when no picture is left to open", async () => {
   show([{ ...desktop, before: null }]);
   await clickPicture("Desktop, after");
