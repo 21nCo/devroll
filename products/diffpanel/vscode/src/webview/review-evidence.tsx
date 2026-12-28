@@ -79,7 +79,8 @@ export function ReviewEvidence(props: EvidenceProps): React.JSX.Element | null {
   const screenshots = screenshotsByItem(visuals, props.matches.map(({ item }) => item.id));
   // A change with screenshots is always listed by itself: inside a group of repeated edits they would be hidden.
   const { transformations, individual: others } = partitionChanges(props.matches.filter(({ item }) => !screenshots.has(item.id)));
-  const individual = props.matches.filter((match) => screenshots.has(match.item.id) || others.includes(match));
+  const listed = new Set(others);
+  const individual = props.matches.filter((match) => screenshots.has(match.item.id) || listed.has(match));
   const [showAll, setShowAll] = useState(false);
   if (props.matches.length === 0) return null;
   return <div className="review-evidence">

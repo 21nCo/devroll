@@ -27,7 +27,12 @@ export function imageRefs(review: GeneratedReview): string[] {
 type LibraryAnswer =
   /** Each image by ref: itself, or its file address on Windows. `done` with the last ones of a request. */
   | { type: "images"; request: number; images: Record<string, string | ArrayBuffer>; done: boolean }
-  | { type: "comparison"; before: string; after: string; diff: ScreenshotDiff | null };
+  /** Images given earlier that the library no longer has. */
+  | { type: "imagesGone"; refs: string[] }
+  | { type: "comparison"; request: number; before: string; after: string; diff: ScreenshotDiff | null };
+
+/** Finished comparisons kept for a view that is shown again. Each has the picture of its changed pixels. */
+const KEPT_COMPARISONS = 20;
 
 /**
  * Asks the extension for the images of a review, and each time the review is sent again for those still missing. An image
@@ -35,15 +40,28 @@ type LibraryAnswer =
  */
 export function useLibraryImages(review: GeneratedReview | null | undefined, post: (message: object) => void): LibraryImages {
   const [images, setImages] = useState<Omit<LibraryImages, "compare">>({ uris: {}, settled: false });
-  const comparisons = useRef(new Map<string, { answer: ReturnType<LibraryImages["compare"]>; settle: (diff: ScreenshotDiff | null) => void }>());
+  const comparisons = useRef(new Map<string, { request: number; answer: ReturnType<LibraryImages["compare"]>; settle: (diff: ScreenshotDiff | null) => void }>());
+  // The last ones used, oldest first. A ref names the content of its image, so an answer stays right.
+  const finished = useRef(new Map<string, ReturnType<LibraryImages["compare"]>>());
+  const keep = (key: string, answer: ReturnType<LibraryImages["compare"]>) => {
+    finished.current.delete(key);
+    finished.current.set(key, answer);
+    if (finished.current.size > KEPT_COMPARISONS) finished.current.delete(finished.current.keys().next().value!);
+  };
   const compare = useCallback((before: string, after: string) => {
     const key = `${before} ${after}`;
+    const known = finished.current.get(key);
+    if (known) {
+      keep(key, known);
+      return known;
+    }
     const asked = comparisons.current.get(key);
     if (asked) return asked.answer;
     let settle!: (diff: ScreenshotDiff | null) => void;
     const answer = new Promise<ScreenshotDiff | null>((resolve) => { settle = resolve; });
-    comparisons.current.set(key, { answer, settle });
-    post({ type: "compareImages", before, after });
+    const request = Math.random();
+    comparisons.current.set(key, { request, answer, settle });
+    post({ type: "compareImages", request, before, after });
     return answer;
     // `post` only posts a message, so any version of it will do.
   }, []);
@@ -58,8 +76,26 @@ export function useLibraryImages(review: GeneratedReview | null | undefined, pos
     const listener = ({ data }: MessageEvent<LibraryAnswer>) => {
       if (data.type === "comparison") {
         const key = `${data.before} ${data.after}`;
-        comparisons.current.get(key)?.settle(data.diff);
+        const asked = comparisons.current.get(key);
+        // The answer to a request from before an image of the pair was gone does not count for one made since.
+        if (asked?.request !== data.request) return;
         comparisons.current.delete(key);
+        asked.settle(data.diff);
+        // A pair without a comparison is asked for again: its image may have been added by then.
+        if (data.diff) keep(key, asked.answer);
+        return;
+      }
+      if (data.type === "imagesGone") {
+        const uris = { ...held.current };
+        for (const ref of data.refs) {
+          if (uris[ref]) release(uris[ref]);
+          delete uris[ref];
+          for (const pairs of [comparisons.current, finished.current]) {
+            for (const key of pairs.keys()) if (key.split(" ").includes(ref)) pairs.delete(key);
+          }
+        }
+        held.current = uris;
+        setImages(({ settled }) => ({ uris, settled }));
         return;
       }
       if (data.type !== "images" || data.request !== request.current) return;
@@ -247,6 +283,9 @@ export function Screenshots({ block }: { block: ScreenshotsBlock }): React.JSX.E
   const beforeUri = uriOf(before);
   const afterUri = uriOf(after);
   const key = shotKey(shot);
+  // An image that was gone and came back has a new address, and what was compared before still has the old one.
+  const resultKeyOf = (view: ScreenshotsBlock["shots"][number]) => `${shotKey(view)} ${uriOf(view.before)} ${uriOf(view.after)}`;
+  const resultKey = resultKeyOf(shot);
   // A closed section has no width. Its images are compared once it opens.
   const visible = width > 0;
   useEffect(() => {
@@ -254,13 +293,13 @@ export function Screenshots({ block }: { block: ScreenshotsBlock }): React.JSX.E
     let cancelled = false;
     void compare(before, after).then((diff) => diff && comparedPair(label, beforeUri, afterUri, diff)).then((pair) => {
       if (cancelled) return;
-      setResult({ key, pair });
-      if (pair) setCompared((diffs) => ({ ...diffs, [key]: pair.diff }));
-    }, () => { if (!cancelled) setResult({ key, pair: null }); });
+      setResult({ key: resultKey, pair });
+      if (pair) setCompared((diffs) => ({ ...diffs, [resultKey]: pair.diff }));
+    }, () => { if (!cancelled) setResult({ key: resultKey, pair: null }); });
     return () => { cancelled = true; };
   }, [visible, key, label, beforeUri, afterUri, compare]);
 
-  const pair = result?.key === key && beforeUri && afterUri ? result.pair : undefined;
+  const pair = result?.key === resultKey && beforeUri && afterUri ? result.pair : undefined;
   const missing = isMissing(before) || isMissing(after);
   const loading = !missing && (before && after ? pair === undefined : !beforeUri && !afterUri);
   const mode = pickedMode ?? block.mode ?? rememberedMode() ?? defaultMode(visible ? width : undefined);
@@ -281,7 +320,7 @@ export function Screenshots({ block }: { block: ScreenshotsBlock }): React.JSX.E
     {block.shots.length > 1 && <Choices className="shot-strip" label="Viewports and themes" value={shot.id} onPick={setSelectedId}
       options={block.shots.map((view) => {
         const lost = isMissing(view.before) || isMissing(view.after);
-        const diff = compared[shotKey(view)];
+        const diff = compared[resultKeyOf(view)];
         const status = lost ? "Missing" : !view.before ? "New" : !view.after ? "Removed" : diff && (isChanged(diff, block.threshold) ? "Changed" : "Same");
         const thumbnail = [view.after, view.before].find((ref) => ref && !isMissing(ref)) ?? null;
         const address = uriOf(thumbnail);
