@@ -279,6 +279,12 @@ async function executeActionOnLocator(
         }
         await locator.press(action.key);
         return;
+      default:
+        throw createProbefnError({
+          code: 'E_CONFIG_INVALID',
+          message: `Unknown action ${String(action.kind)}. Known actions: click, fill, select, hover, press.`,
+          retryable: false,
+        });
     }
   } catch (error) {
     if (isInteractableFailure(error)) {

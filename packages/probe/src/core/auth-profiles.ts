@@ -1,11 +1,13 @@
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { access, chmod, lstat, mkdir, open, readdir, readFile, readlink, rename, rm, stat, symlink, type FileHandle } from 'node:fs/promises';
+import { access, chmod, lstat, mkdir, open, readdir, readlink, realpath, rename, rm, stat, symlink, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { createProbefnError } from '../contracts/errors.js';
 import { ArtifactStore, assertArtifactIdentifier, assertRepositoryRelativePath } from '../storage/index.js';
+import { openContainedFile } from '../storage/contained-read.js';
+import { safeDirectory } from '../storage/run-quota.js';
 
 const PROFILE_PUBLISH_ATTEMPTS = 32;
 const PROFILE_IMPORT_CHUNK_BYTES = 64 * 1024;
@@ -95,9 +97,10 @@ export class AuthProfileStore {
   public async loadProfile(profileId: string): Promise<LoadedAuthProfile> {
     const storageStatePath = this.getProfileStorageStatePath(profileId);
     try {
-      const storageState = JSON.parse(
-        await readFile(path.resolve(this.repoRoot, storageStatePath), 'utf8'),
-      ) as PlaywrightStorageState;
+      const file = await this.openProfile(storageStatePath);
+      let storageState: PlaywrightStorageState;
+      try { storageState = JSON.parse(await file.readFile('utf8')) as PlaywrightStorageState; }
+      finally { await file.close(); }
       return {
         profileId,
         storageStatePath,
@@ -127,7 +130,12 @@ export class AuthProfileStore {
   ): Promise<SavedAuthProfile> {
     const storageStatePath = this.getSessionStorageStatePath(input.runId);
     const loaded = await this.loadProfile(input.profileId);
-    await this.artifactStore.importArtifactFile(storageStatePath, path.resolve(this.repoRoot, loaded.storageStatePath));
+    const file = await this.openProfile(loaded.storageStatePath);
+    try {
+      await this.artifactStore.writeArtifactStream(storageStatePath, async write => {
+        for await (const chunk of file.createReadStream({ autoClose: false })) await write(chunk as Buffer);
+      });
+    } finally { await file.close(); }
     return {
       profileId: input.profileId,
       storageStatePath,
@@ -168,16 +176,26 @@ export class AuthProfileStore {
     }
   }
 
+  /** Open a profile below the repository without following a link. */
+  private async openProfile(relativePath: string): Promise<FileHandle> {
+    const root = await realpath(path.resolve(this.repoRoot));
+    return openContainedFile(root, path.join(root, assertRepositoryRelativePath(relativePath)));
+  }
+
   private async writeProfile(
     relativePath: string,
     writeContents: (file: FileHandle) => Promise<void>,
     sourcePath?: string,
   ): Promise<void> {
-    const absolutePath = path.resolve(this.repoRoot, relativePath);
+    const repoRoot = path.resolve(this.repoRoot);
+    const absolutePath = path.join(repoRoot, relativePath);
     const profileDirectory = path.dirname(absolutePath);
     const profilesDirectory = path.dirname(profileDirectory);
+    // Refuse a linked folder before anything below it is created, changed or cleaned up.
+    const root = await realpath(repoRoot);
+    await safeDirectory(root, this.artifactStore.getArtifactRoot());
+    await safeDirectory(root, path.posix.dirname(relativePath), 0o700);
     try {
-      await mkdir(path.dirname(profilesDirectory), { recursive: true });
       await ensurePrivateDirectory(profilesDirectory, relativePath);
       await ensurePrivateDirectory(profileDirectory, relativePath);
 
@@ -385,6 +403,13 @@ function sanitizeSegment(value: string): string {
   }
 
   assertArtifactIdentifier(sanitized, 'Auth profile id');
+  if (sanitized !== value) {
+    throw createProbefnError({
+      code: 'E_CONFIG_INVALID',
+      message: `Auth profile name ${JSON.stringify(value)} is not usable as written; use ${sanitized}.`,
+      retryable: false,
+    });
+  }
   return sanitized;
 }
 
