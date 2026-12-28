@@ -29,7 +29,7 @@ const O_NOFOLLOW_ANY = 0x20000000;
  * every link while it opens, and Linux names the file a descriptor has open. Node offers neither on Windows, so nothing
  * is opened there.
  */
-function openUnlinked(path: string): number {
+export function openUnlinked(path: string): number {
   if (!provesOpenFile()) throw new Error(`This system cannot tell whether ${path} is opened inside the image library.`);
   if (process.platform === "darwin") return openSync(path, READ_FLAGS | O_NOFOLLOW_ANY);
   const descriptor = openSync(path, READ_FLAGS | constants.O_NOFOLLOW);
