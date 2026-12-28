@@ -1,10 +1,7 @@
-import { execFile } from "node:child_process";
 import { readdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { promisify } from "node:util";
+import { runHostProgram } from "@diffpanel/git";
 import { isRepositoryName, type HostSettings } from "./settings.js";
-
-const run = promisify(execFile);
 
 export const REPOSITORIES_KIND = "diffpanel.repositories/1";
 
@@ -19,6 +16,7 @@ export interface RepositoryFolder {
 export interface RepositoryReport {
   kind: typeof REPOSITORIES_KIND;
   repositories: RepositoryFolder[];
+  warning?: string;
 }
 
 const name = "([A-Za-z0-9_.-]+)";
@@ -48,16 +46,26 @@ export function cleanEnvironment(): NodeJS.ProcessEnv {
   return { ...environment, GIT_TERMINAL_PROMPT: "0" };
 }
 
+export function isGitUnavailable(error: unknown): error is Error {
+  // Lookup exhaustion has no syscall. Node's spawn errors can also use ENOENT, for instance when cwd disappears.
+  return error instanceof Error && (error as NodeJS.ErrnoException).code === "ENOENT" && !("syscall" in error);
+}
+
 async function originOf(folder: string): Promise<string | null> {
   try {
     // A work tree has `.git` as a file, a clone as a folder; git handles both.
     await stat(join(folder, ".git"));
+  } catch {
+    return null;
+  }
+  try {
     // Git fetches from the first URL when origin has several.
-    const { stdout } = await run("git", ["-C", folder, "config", "--null", "--get-all", "remote.origin.url"], {
-      timeout: 5_000, env: cleanEnvironment(),
+    const { stdout } = await runHostProgram("git", ["config", "--null", "--get-all", "remote.origin.url"], {
+      cwd: folder, timeout: 5_000, env: cleanEnvironment(),
     });
     return parseGithubRemote(stdout.split("\0")[0] ?? "");
-  } catch {
+  } catch (error) {
+    if (isGitUnavailable(error)) throw error;
     return null;
   }
 }
@@ -120,9 +128,14 @@ export async function findRepositories({ capturedRoots, roots }: FindOptions): P
  * A repository seen before (`settings.known`) with no folder now shows as not found.
  */
 export async function reportRepositories(
-  settings: HostSettings, { capturedRoots }: Pick<FindOptions, "capturedRoots">,
+  settings: HostSettings, { capturedRoots, allowMissingGit }: Pick<FindOptions, "capturedRoots"> & { allowMissingGit?: boolean },
 ): Promise<RepositoryReport> {
-  const found = await findRepositories({ capturedRoots, roots: settings.roots });
+  let warning: string | undefined;
+  const found = await findRepositories({ capturedRoots, roots: settings.roots }).catch((error: unknown) => {
+    if (!allowMissingGit || !isGitUnavailable(error)) throw error;
+    warning = error.message;
+    return new Map<string, { repository: string; folder: string }>();
+  });
   const names = new Map<string, string>();
   for (const repository of settings.known) names.set(repositoryKey(repository), repository);
   for (const [key, match] of found) names.set(key, match.repository);
@@ -135,5 +148,5 @@ export async function reportRepositories(
       ? { repository, folder: match.folder, source: "found" as const }
       : { repository, folder: null, source: null };
   });
-  return { kind: REPOSITORIES_KIND, repositories };
+  return { kind: REPOSITORIES_KIND, repositories, ...(warning !== undefined && { warning }) };
 }

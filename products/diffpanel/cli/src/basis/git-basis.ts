@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
+import { hostProgram } from "@diffpanel/git";
 import { isDecisionItem, type ReviewDecisionItem, type ReviewRequest } from "diffpanel";
-import { cleanEnvironment, repositoryKey } from "../host/repositories.js";
+import { cleanEnvironment, isGitUnavailable, repositoryKey } from "../host/repositories.js";
 
 export const FETCH_TIMEOUT_MS = 10_000;
 const GIT_TIMEOUT_MS = 10_000;
@@ -42,7 +43,7 @@ export interface ItemBasisCheck {
 /** Maps `owner/name` to its checked-out folder, or null when none is known. */
 export type FolderLookup = (repository: string) => string | null;
 
-const run = promisify(execFile);
+const exec = promisify(execFile);
 
 // A branch or tag name written as a plain path: never a refspec (`+`, `:`, `*`), option or revision expression.
 const plainRef = (ref: string) =>
@@ -50,8 +51,9 @@ const plainRef = (ref: string) =>
   !/^[-/.+]|\/\/|\.\.|[/.]$|\.lock(\/|$)|\/\./.test(ref);
 
 async function git(folder: string, args: string[], signal?: AbortSignal, timeout = GIT_TIMEOUT_MS): Promise<string> {
-  const { stdout } = await run("git", ["-C", folder, ...args], {
-    timeout, signal, env: cleanEnvironment(), maxBuffer: MAX_OUTPUT_BYTES, killSignal: "SIGKILL",
+  const { file, env } = await hostProgram("git", cleanEnvironment(), folder);
+  const { stdout } = await exec(file, ["-C", folder, ...args], {
+    timeout, signal, env, maxBuffer: MAX_OUTPUT_BYTES, killSignal: "SIGKILL",
   });
   return stdout;
 }
@@ -154,10 +156,10 @@ export async function checkGitBases(
     if (!plainRef(basis.ref) || !/^[0-9a-f]{7,64}$/i.test(basis.commit)) {
       return notChecked("The basis is not a branch or commit git can read.");
     }
-    const folder = folderOf(basis.repo);
-    if (folder === null) return notChecked("No folder is set for this repository.");
     const scope = evidenceScope(item, basis);
     try {
+      const folder = folderOf(basis.repo);
+      if (folder === null) return notChecked("No folder is set for this repository.");
       const top = await root(folder);
       const headKey = `${top}\0${basis.ref}`;
       if (!heads.has(headKey)) heads.set(headKey, fetchHead(top, basis.ref, signal));
@@ -170,6 +172,7 @@ export async function checkGitBases(
       const change = await changesOnPaths(top, basisCommit, head, scope.paths, signal);
       return scope.paths.length && change.files.length === 0 ? { ...base, status: "current" } : { ...base, status: "stale", change };
     } catch (error) {
+      if (isGitUnavailable(error)) return notChecked(failure(error));
       return notChecked(`Git failed: ${failure(error)}`);
     }
   };

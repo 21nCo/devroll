@@ -202,8 +202,9 @@ export class HostSession {
     this.#folderVersion += 1;
     try {
       let saved: RepositoryFolder[];
+      let warning: string | undefined;
       try {
-        saved = (await save(repository, folder)).repositories;
+        ({ repositories: saved, warning } = await save(repository, folder));
       } catch (error) {
         // An answer from the daemon that refuses the folder changed nothing. Anything else may have been committed.
         if (error instanceof ApiError && error.status >= 400 && error.status < 500) throw error;
@@ -215,13 +216,23 @@ export class HostSession {
         return true;
       }
       this.#folderVersion += 1;
-      this.repositories = saved;
-      this.folderError = null;
+      this.repositories = warning === undefined ? saved : this.keepFound(saved);
+      this.folderError = warning ?? null;
       this.onFolderChanged();
       return true;
     } finally {
       this.folderSaving = false;
     }
+  }
+
+  /** A save can succeed while discovery does not. Checkouts found earlier then stay in the list. */
+  private keepFound(saved: RepositoryFolder[]) {
+    const entries = new Map(saved.map((entry) => [entry.repository.toLowerCase(), entry]));
+    for (const entry of this.repositories ?? []) {
+      const key = entry.repository.toLowerCase();
+      if (entry.source === "found" && !entries.get(key)?.folder) entries.set(key, entry);
+    }
+    return [...entries.values()].sort((a, b) => a.repository.localeCompare(b.repository));
   }
 
   private async confirmFolder(repository: string, folder: string, failure: unknown) {

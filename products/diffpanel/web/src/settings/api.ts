@@ -27,7 +27,7 @@ export interface HostClient {
   setAutoArchive?(days: number | null): Promise<number | null | undefined>;
   getRepositories(): Promise<{ repositories: RepositoryFolder[] }>;
   /** Absent when the host cannot change checkouts, in which case Settings only lists them. */
-  setFolder?(repository: string, folder: string): Promise<{ repositories: RepositoryFolder[] }>;
+  setFolder?(repository: string, folder: string): Promise<{ repositories: RepositoryFolder[]; warning?: string }>;
 }
 
 export function createHostClient(fetcher: typeof fetch = (input, init) => fetch(input, init)): HostClient {
