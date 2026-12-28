@@ -377,6 +377,7 @@ button:disabled { cursor: default; opacity: 0.55; }
 }
 .tooltip-label { display: flex; align-items: center; gap: 8px; font-weight: 500; }
 .tooltip-detail { opacity: 0.85; }
+.pin-layer .tooltip-detail { overflow-wrap: anywhere; }
 .tooltip kbd {
   font: inherit;
   font-size: var(--ib-text-xs);
@@ -593,6 +594,8 @@ p { margin: 0 0 6px; }
 button.pin.draft-pin:hover:not(:disabled):not(.primary):not([aria-pressed="true"]) { background: var(--ib-hover); color: var(--ib-fg); filter: none; }
 /* The general button hover colour never applies to a pin: it keeps its accent fill and brightens. */
 button.pin:not(.draft-pin):hover:not(:disabled):not(.primary):not([aria-pressed="true"]) { background: var(--ib-accent); filter: brightness(1.1); }
+button.pin[data-progress="sent"] { background: var(--ib-bg); color: var(--ib-fg2); border-color: var(--ib-fg2); }
+button.pin[data-progress="sent"]:hover:not(:disabled):not(.primary):not([aria-pressed="true"]) { background: var(--ib-hover); filter: none; }
 .pin .glyph { width: var(--ib-icon-xs); height: var(--ib-icon-xs); }
 .pin-count {
   position: absolute;

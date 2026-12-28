@@ -1,4 +1,5 @@
 import type { Feedback } from "@iterbar/core";
+import { agentProgress } from "./agent-progress.js";
 import { h } from "./dom.js";
 import { icon } from "./icons.js";
 
@@ -27,6 +28,8 @@ export interface PinLayerOptions {
   readonly onDraftElements: () => void;
   /** The page changed, or the variants it shows: an element {@link PinLayer.findRecorded} looks for may have come or gone. */
   readonly onResolve: () => void;
+  /** A pin moved, changed or disappeared, so its open tooltip may need to follow it. */
+  readonly onPlace?: () => void;
   /** The page URL threads are filed under, as slot reports file it; `null` for a page the contract cannot name. */
   readonly pageUrl: () => string | null;
   /** Areas the bar draws (the toolbar, an open panel): a pin that would overlap one hides. */
@@ -49,6 +52,12 @@ interface Pin {
   readonly ids: string[];
   readonly button: HTMLButtonElement;
   readonly count: HTMLSpanElement;
+}
+
+interface PinGroup {
+  readonly ids: string[];
+  /** A shared pin opens the newest thread first, so its progress is the one it displays. */
+  readonly newest?: Feedback;
 }
 
 /** Whether an element with `style` is the containing block of fixed elements inside it, as a transform makes it. */
@@ -131,6 +140,7 @@ export class PinLayer {
   #threads: readonly Feedback[] = [];
   #active = new Map<string, string>();
   #enabled = true;
+  #supportsDelivery = false;
   #attached = false;
   #frame: number | null = null;
   #resolveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -245,8 +255,9 @@ export class PinLayer {
   }
 
   /** The threads the bar holds; the unfinished ones on this page get pins. */
-  update(threads: readonly Feedback[]): void {
+  update(threads: readonly Feedback[], supportsDelivery = false): void {
     this.#threads = threads;
+    this.#supportsDelivery = supportsDelivery;
     this.#rebuild();
   }
 
@@ -272,7 +283,7 @@ export class PinLayer {
    */
   #rebuild(): void {
     const page = this.#options.pageUrl();
-    const groups = new Map<Element, string[]>();
+    const groups = new Map<Element, PinGroup>();
     if (this.#enabled && this.#attached && page !== null) {
       const found = new Map<string, Element | null>();
       for (const thread of this.#threads) {
@@ -281,12 +292,12 @@ export class PinLayer {
         if (!found.has(selector)) found.set(selector, this.#find(selector));
         const element = found.get(selector);
         if (!element || !this.#onRecordedVariant(thread, element)) continue;
-        const ids = groups.get(element);
-        if (ids) ids.push(thread.id);
-        else groups.set(element, [thread.id]);
+        const group = groups.get(element);
+        if (group) group.ids.push(thread.id);
+        else groups.set(element, { ids: [thread.id], newest: thread });
       }
     }
-    const drafts = new Map<Element, string[]>();
+    const drafts = new Map<Element, PinGroup>();
     const before = this.#draftElements;
     this.#draftElements = new Map();
     // Newest first, like a thread pin's ids.
@@ -296,9 +307,9 @@ export class PinLayer {
       if (!element) continue;
       this.#draftElements.set(id, element);
       if (!this.#attached || !element.isConnected || this.#options.host.contains(element)) continue;
-      const ids = drafts.get(element);
-      if (ids) ids.push(id);
-      else drafts.set(element, [id]);
+      const group = drafts.get(element);
+      if (group) group.ids.push(id);
+      else drafts.set(element, { ids: [id] });
     }
     this.#sync(this.#pins, groups, "thread");
     this.#sync(this.#draftPins, drafts, "draft");
@@ -320,14 +331,14 @@ export class PinLayer {
   }
 
   /** Makes `pins` match `groups`: one pin per element with its ids, created, updated or removed as needed. */
-  #sync(pins: Map<Element, Pin>, groups: ReadonlyMap<Element, readonly string[]>, kind: Pin["kind"]): void {
+  #sync(pins: Map<Element, Pin>, groups: ReadonlyMap<Element, PinGroup>, kind: Pin["kind"]): void {
     for (const [element, pin] of pins) {
       if (groups.has(element)) continue;
       pin.button.remove();
       pins.delete(element);
       if (!this.#pins.has(element) && !this.#draftPins.has(element)) this.#resizes?.unobserve(element);
     }
-    for (const [element, ids] of groups) {
+    for (const [element, { ids, newest }] of groups) {
       let pin = pins.get(element);
       if (!pin) {
         const count = h("span", { class: "pin-count", hidden: true });
@@ -349,8 +360,23 @@ export class PinLayer {
       pin.count.textContent = String(ids.length);
       pin.count.hidden = ids.length < 2;
       const noun = kind === "thread" ? "comment" : "draft";
-      pin.button.setAttribute("aria-label", ids.length === 1 ? `Open ${noun}` : `Open ${ids.length} ${noun}s`);
-      pin.button.title = ids.length === 1 ? (kind === "thread" ? "Open comment" : "Open draft (not sent yet)") : `${ids.length} ${noun}s`;
+      const action = ids.length === 1 ? `Open ${noun}` : `Open ${ids.length} ${noun}s`;
+      const progress = newest ? agentProgress(newest, this.#supportsDelivery) : null;
+      pin.button.setAttribute("aria-label", progress ? `${action}: ${progress.label}` : action);
+      if (pin.button.dataset.progress !== progress?.kind) {
+        pin.button.firstChild?.replaceWith(icon(progress?.glyph ?? "comment"));
+      }
+      if (progress) {
+        pin.button.dataset.progress = progress.kind;
+        pin.button.dataset.tip = progress.label;
+        pin.button.dataset.tipDetail = progress.detail;
+        pin.button.removeAttribute("title");
+      } else {
+        delete pin.button.dataset.progress;
+        delete pin.button.dataset.tip;
+        delete pin.button.dataset.tipDetail;
+        pin.button.title = ids.length === 1 ? (kind === "thread" ? "Open comment" : "Open draft (not sent yet)") : `${ids.length} ${noun}s`;
+      }
       pin.button.dataset[kind === "thread" ? "feedbackIds" : "draftIds"] = ids.join(" ");
     }
   }
@@ -424,5 +450,6 @@ export class PinLayer {
       if (covered) continue;
       pin.button.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
     }
+    this.#options.onPlace?.();
   }
 }
