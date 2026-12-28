@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
+import { failingNpm } from "./failing-npm.mjs";
+
 const root = resolve(import.meta.dirname, "..");
 const windows = process.platform === "win32";
 const npmCli = resolve(dirname(process.execPath), windows
@@ -369,10 +371,7 @@ async function checkCli(cwd, { bare = false, browser = false, probes = false, wi
   await mkdir(project);
   checkDevChildren(cwd);
   await writeFile(join(project, "package.json"), JSON.stringify({ name: "test-packed-cli", private: true }));
-  const npmStub = join(cwd, "npm-cli.js");
-  const marker = join(cwd, "npm-called");
-  await writeFile(npmStub, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "npm called"); process.exit(97);\n`);
-  const env = { ...consumerEnv, npm_execpath: npmStub, PLAYWRIGHT_BROWSERS_PATH: join(cwd, "browsers") };
+  const env = { ...consumerEnv, PLAYWRIGHT_BROWSERS_PATH: join(cwd, "browsers") };
   function invoke(file, argv, status = 0, options = {}) {
     const result = spawnSync(process.execPath, [file, ...argv], {
       cwd: project, env, encoding: "utf8", timeout: 20_000, ...options,
@@ -408,17 +407,18 @@ async function checkCli(cwd, { bare = false, browser = false, probes = false, wi
     /\/(?:@devroll\/(?:probe|review|tools)|@mcpfn|@modelcontextprotocol|playwright(?:-core)?|ajv)\//);
 
   if (bare) {
+    const frontDoor = await failingNpm(join(cwd, "failing-npm"), env);
     for (const [command, args, output, stderr] of [
       ["devroll", ["list", "--json"], null, ""],
       ["devfn", ["status", ...statusArgs], "stopped", notice],
     ]) {
-      const front = invoke(join(installed(cwd, "devroll"), "bin", `${command}.mjs`), args);
+      const front = invoke(join(installed(cwd, "devroll"), "bin", `${command}.mjs`), args, 0, { env: frontDoor.env });
       assert.equal(front.stderr.trim(), stderr);
       const result = JSON.parse(front.stdout);
       if (output) assert.equal(result.state, output);
       else assert.deepEqual(result.tools.map(({ id }) => id), ["diffpanel", "iterbar"]);
     }
-    assert(!existsSync(marker), "Launchers must use the installed scoped CLI");
+    assert(!frontDoor.used(), "Launchers must use the installed scoped CLI");
   }
   if (windowsOnly) return;
   await checkMcp(bin, project, env);

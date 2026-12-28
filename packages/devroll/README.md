@@ -12,7 +12,7 @@ devroll --help
 devroll --version
 ```
 
-To try a command without a global install, use `npx devroll list`. To pin it for a project, use `npm install --save-dev --save-exact devroll@0.1.0`. The bare package loads the matching `@devroll/cli` on first command execution and may fetch it through npm.
+To try a command without a global install, use `npx devroll list`. In a folder you do not trust, use the global install. To pin it for a project, use `npm install --save-dev --save-exact devroll@0.1.0`. The bare package runs the `@devroll/cli` of its own version. If that is not installed next to it, the first command has npm fetch it once into `~/.local/share/devroll/cli` (`$XDG_DATA_HOME/devroll/cli` if set, `%LOCALAPPDATA%\devroll\cli` on Windows). It never uses a copy or npm settings from the folder you run it in. When `npx` or another npm command starts it, npm passes the project's settings on as lower-case `npm_config_*` variables, so those do not count. Set a registry of your own in `~/.npmrc` or, except on Windows, as `NPM_CONFIG_REGISTRY`.
 
 ## First-time setup
 

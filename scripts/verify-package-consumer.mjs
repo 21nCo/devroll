@@ -4,8 +4,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { builtinModules } from "node:module";
-import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
+import { failingNpm } from "./failing-npm.mjs";
 import { verifyDevrollConsumers } from "./verify-devroll-consumer.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -249,20 +250,9 @@ try {
   await readFile(join(diffpanelCliConsumer, "node_modules", "@diffpanel", "cli", "THIRD-PARTY-NOTICES.md"));
   assert.equal(diffpanelCliManifest.version, diffpanelManifest.version, "diffpanel and @diffpanel/cli must share one version");
   assert.equal(diffpanelCliManifest.dependencies.diffpanel, diffpanelManifest.version, "@diffpanel/cli must pin diffpanel to its version");
-  // A failing npm-cli.js in npm_execpath (which the launcher prefers) and a failing `npm` first on PATH make a launcher
-  // that misses the installed CLI fail here instead of fetching the published one.
-  const npmStubDir = join(temporaryRoot, "npm-stub");
-  await mkdir(npmStubDir, { recursive: true });
-  await writeFile(join(npmStubDir, "npm"), "#!/bin/sh\necho 'npm stub: the launcher tried to fetch @diffpanel/cli' >&2\nexit 97\n", { mode: 0o755 });
-  // The launcher prefers npm_execpath's npm-cli.js on every platform (on Windows it would otherwise find Node's npm).
-  await writeFile(join(npmStubDir, "npm-cli.js"), "process.stderr.write('npm stub: the launcher tried to fetch @diffpanel/cli\\n');\nprocess.exit(97);\n");
-  const diffpanelEnv = {
-    ...process.env,
-    PATH: `${npmStubDir}${delimiter}${process.env.PATH ?? ""}`,
-    NODE_PATH: "",
-    npm_execpath: join(npmStubDir, "npm-cli.js"),
-    DIFFPANEL_HOME: join(temporaryRoot, "diffpanel-home"),
-  };
+  // A launcher that misses the CLI installed next to it fails here instead of running a published one.
+  const frontDoors = await failingNpm(join(temporaryRoot, "failing-npm"));
+  const diffpanelEnv = { ...frontDoors.env, DIFFPANEL_HOME: join(temporaryRoot, "diffpanel-home") };
   const diffpanelCommand = (file, ...args) => execFileSync(process.execPath, [file, ...args], { cwd: diffpanelCliConsumer, encoding: "utf8", env: diffpanelEnv });
   const diffpanelCli = join(diffpanelCliConsumer, "node_modules", "@diffpanel", "cli", "dist", "index.js");
   const diffpanelFrontDoor = join(diffpanelCliConsumer, "node_modules", "diffpanel", "bin", "diffpanel.mjs");
@@ -270,6 +260,7 @@ try {
   assert.equal(diffpanelCommand(diffpanelFrontDoor, "--version").trim(), diffpanelManifest.version);
   assert.match(diffpanelCommand(diffpanelFrontDoor, "--help"), /Usage: diffpanel/);
   assert.equal(JSON.parse(diffpanelCommand(diffpanelFrontDoor, "doctor", "--json")).ok, true);
+  assert(!frontDoors.used(), "diffpanel must run the CLI installed next to it");
 
   // The Iterbar CLI installs on its own (its contracts are bundled, types included) in a project with nothing else,
   // runs, and carries its agent skill for `iterbar init`.
@@ -366,9 +357,10 @@ try {
     assert.equal(daemon.startDaemon, cliDaemon.startDaemon);
   `);
   const viaFrontDoor = execFileSync(process.execPath, [join(iterbarConsumer, "node_modules", "iterbar", "bin", "iterbar.mjs"), "--help"], {
-    encoding: "utf8", env: { ...process.env, NODE_PATH: "", npm_execpath: join(temporaryRoot, "no-npm", "npm-cli.js") },
+    encoding: "utf8", env: frontDoors.env,
   });
   assert.match(viaFrontDoor, /Usage: iterbar <command>/);
+  assert(!frontDoors.used(), "iterbar must run the CLI installed next to it");
   await typeCheck(iterbarConsumer, [
     'import { feedbackSchema } from "iterbar";',
     'import type { FeedbackStore } from "iterbar/store";',

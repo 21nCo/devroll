@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -15,14 +15,17 @@ let npm: string;
 
 beforeEach(async () => {
   temporary = await realpath(await mkdtemp(path.join(tmpdir(), "devroll-launcher-")));
-  frontDoor = path.join(temporary, "front-door");
+  frontDoor = path.join(temporary, "installation", "node_modules", "devroll");
   workspace = path.join(temporary, "workspace");
   caller = path.join(workspace, "caller folder");
-  npm = path.join(temporary, "npm-cli.js");
+  npm = path.join(temporary, "npm");
+  // As Node.js installs npm: a link to npm-cli.js, or on Windows npm.cmd with npm-cli.js in node_modules beside it.
+  const npmCli = path.join(npm, "node_modules", "npm", "bin", "npm-cli.js");
   await Promise.all([
     mkdir(path.join(frontDoor, "bin"), { recursive: true }),
     mkdir(path.join(frontDoor, "dist"), { recursive: true }),
     mkdir(caller, { recursive: true }),
+    mkdir(path.dirname(npmCli), { recursive: true }),
   ]);
   await Promise.all([
     copyFile(new URL("../dist/launcher.js", import.meta.url), path.join(frontDoor, "dist", "launcher.js")),
@@ -30,41 +33,38 @@ beforeEach(async () => {
     copyFile(new URL("../bin/devfn.mjs", import.meta.url), path.join(frontDoor, "bin", "devfn.mjs")),
     writeFile(path.join(frontDoor, "package.json"), JSON.stringify({ name: "devroll", version, type: "module" })),
     writeFile(path.join(workspace, "package.json"), "{}"),
-    writeFile(npm, 'process.stderr.write("Unexpected npm resolution.\\n"); process.exitCode = 99;'),
+    writeFile(npmCli, 'process.stderr.write("Unexpected npm start.\\n"); process.exitCode = 99;'),
+    process.platform === "win32" ? writeFile(path.join(npm, "npm.cmd"), "@exit /b 99\r\n") : symlink(npmCli, path.join(npm, "npm")),
   ]);
 });
 
 afterEach(async () => { await rm(temporary, { recursive: true, force: true }); });
 
-async function placeCli(nodeModules: string) {
-  const cli = path.join(nodeModules, "@devroll", "cli");
+async function placeCli(folder: string) {
+  const cli = path.join(folder, "node_modules", "@devroll", "cli");
   await mkdir(cli, { recursive: true });
   await writeFile(path.join(cli, "package.json"), JSON.stringify({
-    name: "@devroll/cli", version, exports: { "./package.json": "./package.json" },
-    bin: { devroll: "./devroll.mjs", devfn: "./devfn.mjs" },
+    name: "@devroll/cli", version, bin: { devroll: "./devroll.mjs", devfn: "./devfn.mjs" },
   }));
   for (const bin of ["devroll", "devfn"]) {
     await writeFile(path.join(cli, bin + ".mjs"), `
-      const cwdBeforeRestore = process.cwd();
-      const caller = process.env.DEVROLL_LAUNCHER_CWD;
-      if (caller !== undefined) process.chdir(caller);
-      process.stdout.write(JSON.stringify({
-        bin: ${JSON.stringify(bin)}, cwdBeforeRestore, cwd: process.cwd(), args: process.argv.slice(2),
-        launcherVersion: process.env.DEVROLL_LAUNCHER_VERSION ?? null,
-      }));
+      import { fileURLToPath } from "node:url";
+      process.stdout.write(JSON.stringify({ bin: ${JSON.stringify(bin)}, file: fileURLToPath(import.meta.url), cwd: process.cwd(), args: process.argv.slice(2) }));
       ${bin === "devfn" ? `process.stderr.write(${JSON.stringify(aliasNotice)});` : ""}
       process.exitCode = 3;
     `);
   }
+  return cli;
 }
 
 function invoke(bin: string) {
+  const data = path.join(temporary, "data");
   return spawnSync(process.execPath, [path.join(frontDoor, "bin", bin + ".mjs"), ...argv], {
     cwd: workspace,
     env: {
-      ...process.env, NODE_OPTIONS: undefined, NODE_PATH: undefined, DEVROLL_LAUNCHER_VERSION: undefined, DEVROLL_LAUNCHER_CWD: undefined,
+      ...process.env, PATH: [npm, process.env.PATH ?? ""].join(path.delimiter), NODE_OPTIONS: undefined, XDG_DATA_HOME: data, LOCALAPPDATA: data,
       INIT_CWD: caller, npm_command: "exec", npm_lifecycle_event: "npx", npm_lifecycle_script: bin,
-      npm_package_json: path.join(workspace, "package.json"), npm_execpath: npm,
+      npm_package_json: path.join(workspace, "package.json"),
     },
     encoding: "utf8",
     timeout: 8_000,
@@ -72,34 +72,25 @@ function invoke(bin: string) {
 }
 
 describe("Devroll front door", () => {
-  it.each(["devroll", "devfn"])("selects the installed %s and preserves the original directory and argv", async (bin) => {
-    await placeCli(path.join(workspace, "node_modules"));
+  // The CLI in the workspace the command is run in is never the one that runs.
+  it.each([
+    ["devroll", "installed next to it", ["installation"]], ["devfn", "installed next to it", ["installation"]],
+    ["devroll", "fetched before", ["data", "devroll", "cli", "@devroll", "cli", version]], ["devfn", "fetched before", ["data", "devroll", "cli", "@devroll", "cli", version]],
+  ])("runs %s from the CLI %s with the original directory and argv", async (bin, _place, folder) => {
+    await placeCli(workspace);
+    const cli = await placeCli(path.join(temporary, ...folder));
     const result = invoke(bin);
     expect(result.status, result.stderr).toBe(3);
     expect(result.stderr).toBe(bin === "devfn" ? aliasNotice : "");
-    expect(JSON.parse(result.stdout)).toEqual({ bin, cwdBeforeRestore: caller, cwd: caller, args: argv, launcherVersion: null });
+    expect(JSON.parse(result.stdout)).toEqual({ bin, file: path.join(cli, bin + ".mjs"), cwd: caller, args: argv });
   });
 
-  it.skipIf(process.platform === "win32")("resolves the exact version and passes the original invocation to the alias", async () => {
-    const resolved = path.join(temporary, "resolved folder");
-    const nodeModules = path.join(resolved, "node_modules");
-    await placeCli(nodeModules);
-    const npmPath = [path.join(nodeModules, ".bin"), path.dirname(process.execPath)].join(path.delimiter);
-    const frame = ["DEVROLL_NPM_ENV_BEGIN", npmPath, "", workspace, resolved + "\n", "DEVROLL_NPM_ENV_END"].join("\0");
-    await writeFile(npm, `
-      const args = process.argv.slice(2);
-      if (args[0] !== "exec" || !args.includes(${JSON.stringify("--package=@devroll/cli@" + version)})) {
-        process.stderr.write("Unexpected npm arguments.\\n");
-        process.exitCode = 99;
-      } else {
-        process.stdout.write(${JSON.stringify(frame)});
-      }
-    `);
-    const result = invoke("devfn");
-    expect(result.status, result.stderr).toBe(3);
-    expect(result.stderr).toBe(aliasNotice);
-    expect(JSON.parse(result.stdout)).toEqual({
-      bin: "devfn", cwdBeforeRestore: resolved, cwd: caller, args: argv, launcherVersion: version,
-    });
+  it("has npm fetch the CLI when only the workspace has one", async () => {
+    await placeCli(workspace);
+    const result = invoke("devroll");
+    expect(result.status).toBe(99);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("Unexpected npm start.");
+    expect(result.stderr).toContain(`npm install --global @devroll/cli@${version}\n`);
   });
 });
