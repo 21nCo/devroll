@@ -2,6 +2,8 @@ import { access, lstat, realpath, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
 
+import { placesOf } from "@devroll/dev/host-programs";
+
 /** A configured harness executable: an absolute path or a bare command name. */
 export function harnessExecutable(configured: string): string {
   if (!path.isAbsolute(configured) && /[\\/]/.test(configured)) throw new Error("harness.executable must be an absolute path or a bare command name, never a relative path.");
@@ -13,7 +15,8 @@ export interface ReviewLocations { repositoryRoot?: string | undefined; workspac
 
 /**
  * The harness program for a review. It is refused when its absolute path, or the program its name finds, lies in the
- * repository under review, its workspace copy or the checkout that holds the working directory.
+ * repository under review, its workspace copy or the checkout that holds the working directory, or leads through one of
+ * them by a link.
  */
 export async function reviewHarnessExecutable(configured: string, locations: ReviewLocations, searchPath?: string): Promise<string> {
   const executable = harnessExecutable(configured);
@@ -24,8 +27,7 @@ export async function reviewHarnessExecutable(configured: string, locations: Rev
 async function assertProgramOutsideReview(command: string, searchPath: string | undefined, locations: ReviewLocations, subject?: string): Promise<void> {
   // Windows bare names are resolved to a trusted path instead.
   const program = path.isAbsolute(command) ? command : process.platform === "win32" ? undefined : await findProgram(command, searchPath);
-  const canonical = program === undefined ? undefined : await realpath(program).catch(() => undefined);
-  if (canonical !== undefined) await assertOutsideReview(canonical, locations, subject);
+  if (program !== undefined && await stat(program).catch(() => undefined)) await assertOutsideReview(program, locations, subject);
 }
 
 async function findProgram(name: string, searchPath: string | undefined): Promise<string | undefined> {
@@ -36,20 +38,22 @@ async function findProgram(name: string, searchPath: string | undefined): Promis
   return undefined;
 }
 
-/** Refuse a canonical program path inside the repository under review. */
-export async function assertOutsideReview(executable: string, locations: ReviewLocations, subject = "harness.executable"): Promise<void> {
-  if (isInside(await reviewRoots(locations), executable)) {
-    throw new Error(`${subject} resolves to ${executable}, inside the repository under review, which may not supply the CLI.`);
-  }
+/** Refuse a program when it, or any link on the way to it, lies inside the repository under review. */
+export async function assertOutsideReview(program: string, locations: ReviewLocations, subject = "harness.executable"): Promise<void> {
+  const roots = await reviewRoots(locations);
+  const place = (await placesOf(program)).reverse().find(step => isInside(roots, step));
+  if (place !== undefined) throw new Error(`${subject} resolves to ${place}, inside the repository under review, which may not supply the CLI.`);
 }
 
-/** PATH without its relative entries and those inside the repository under review. */
+/** PATH without its relative entries and those inside the repository under review or reached through it. */
 export async function reviewSearchPath(searchPath: string | undefined, locations: ReviewLocations): Promise<string | undefined> {
   if (searchPath === undefined) return undefined;
   const roots = await reviewRoots(locations);
   const directories: string[] = [];
   for (const directory of searchPath.split(path.delimiter)) {
-    if (path.isAbsolute(directory) && !isInside(roots, await realpath(directory).catch(() => directory))) directories.push(directory);
+    if (!path.isAbsolute(directory)) continue;
+    const places = await placesOf(directory).catch(() => [directory]);
+    if (!places.some(place => isInside(roots, place))) directories.push(directory);
   }
   return directories.join(path.delimiter) || undefined;
 }
@@ -100,8 +104,13 @@ export async function hostLaunch(command: string, environment: NodeJS.ProcessEnv
   return { command, env };
 }
 
-/** Resolve native host tooling; reject repository paths and POSIX world-writable entries. */
-export async function resolveTrustedExecutable(name: string, searchPath = process.env.PATH ?? ""): Promise<string> {
+/** Resolve native host tooling; reject repository paths and POSIX world-writable entries, also on the way of a link. */
+export async function resolveTrustedExecutable(name: string, searchPath?: string): Promise<string> {
+  return await realpath(await findTrustedExecutable(name, searchPath));
+}
+
+/** The program as PATH names it, before its links are resolved. */
+export async function findTrustedExecutable(name: string, searchPath = process.env.PATH ?? ""): Promise<string> {
   if (!/^[a-zA-Z0-9_.-]+$/.test(name)) throw new Error("Expected an executable name.");
   const windows = process.platform === "win32";
   // Native tools use .exe on Windows. Batch wrappers require a shell and are not accepted.
@@ -110,13 +119,9 @@ export async function resolveTrustedExecutable(name: string, searchPath = proces
   for (const directory of searchPath.split(path.delimiter)) {
     if (!path.isAbsolute(directory) || path.resolve(directory) === process.cwd()) continue;
     try {
-      const canonicalDirectory = await realpath(directory);
-      if (canonicalDirectory === cwd || canonicalDirectory.startsWith(`${cwd}${path.sep}`)) continue;
-      const parent = await stat(canonicalDirectory);
-      if (!parent.isDirectory() || !windows && (parent.mode & 0o002) !== 0) continue;
-      const executable = await realpath(path.join(directory, executableName));
-      if (executable === cwd || executable.startsWith(`${cwd}${path.sep}`)) continue;
-      if (!await isTrustedLocation(canonicalDirectory) || !await isTrustedLocation(path.dirname(executable))) continue;
+      const executable = path.join(directory, executableName);
+      const places = await placesOf(executable);
+      if (places.some(place => place === cwd || place.startsWith(`${cwd}${path.sep}`)) || !await areTrustedPlaces(places)) continue;
       const file = await stat(executable);
       if (!file.isFile() || !windows && (file.mode & 0o002) !== 0) continue;
       // Windows access control is governed by ACLs, not stat.mode executable/write bits.
@@ -125,6 +130,12 @@ export async function resolveTrustedExecutable(name: string, searchPath = proces
     } catch { /* Try the next trusted directory. */ }
   }
   throw new Error(`No trusted executable found for ${name}.`);
+}
+
+/** Whether every step on the way to a program lies in a trusted location (see `isTrustedLocation`). */
+async function areTrustedPlaces(places: string[]): Promise<boolean> {
+  for (const directory of new Set(places.map(place => path.dirname(place)))) if (!await isTrustedLocation(directory)) return false;
+  return true;
 }
 
 /**

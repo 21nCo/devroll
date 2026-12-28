@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { reviewHarnessExecutable, reviewSearchPath } from "../../src/core/executable.js";
+import { hostLaunch, resolveTrustedExecutable, reviewHarnessExecutable, reviewSearchPath } from "../../src/core/executable.js";
 
 const refused = /inside the repository under review/;
 let directory: string;
@@ -77,4 +77,43 @@ it.skipIf(process.platform === "win32")("checks the program a bare name finds", 
   expect(await find(path.dirname(installed), links)).toBe("agent");
   expect(await find(path.join(directory, "missing"))).toBe("agent");
   await expect(find(links, path.dirname(installed))).rejects.toThrow(refused);
+});
+
+describe.skipIf(process.platform === "win32")("a link that leads through the repository and out of it again", () => {
+  let chained: string;
+  let folder: string;
+  beforeEach(async () => {
+    startIn(directory);
+    await symlink(installed, path.join(repository, "tools", "chained"));
+    await symlink(path.dirname(installed), path.join(repository, "tools", "out"));
+    const links = path.join(directory, "links");
+    await mkdir(links);
+    chained = path.join(links, "chained");
+    folder = path.join(links, "bin");
+    await symlink(path.join(repository, "tools", "chained"), chained);
+    await symlink(path.join(repository, "tools", "out"), folder);
+  });
+
+  it("supplies no harness program, by path or by name", async () => {
+    await expect(reviewHarnessExecutable(chained, { repositoryRoot: repository })).rejects.toThrow(refused);
+    await expect(reviewHarnessExecutable("chained", { repositoryRoot: repository }, path.dirname(chained))).rejects.toThrow(refused);
+    await expect(hostLaunch("chained", { PATH: path.dirname(chained) }, repository)).rejects.toThrow(refused);
+  });
+
+  it("supplies no PATH folder", async () => {
+    expect(await reviewSearchPath([folder, path.dirname(installed)].join(path.delimiter), { repositoryRoot: repository })).toBe(path.dirname(installed));
+  });
+
+  it("supplies no trusted tool", async () => {
+    // The rule about folders that others can write to must not decide here, and it does not apply on Windows.
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const tool = path.join(path.dirname(installed), "tool.exe");
+    await writeFile(tool, "");
+    await symlink(tool, path.join(repository, "tools", "tool.exe"));
+    await symlink(path.join(repository, "tools", "tool.exe"), path.join(path.dirname(chained), "tool.exe"));
+    startIn(path.join(directory, "elsewhere"));
+    await mkdir(path.join(directory, "elsewhere"));
+    expect(await resolveTrustedExecutable("tool", path.dirname(installed))).toBe(tool);
+    await expect(resolveTrustedExecutable("tool", path.dirname(chained))).rejects.toThrow("No trusted executable found");
+  });
 });

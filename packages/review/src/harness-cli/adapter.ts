@@ -7,13 +7,13 @@ import path from "node:path";
 import { Worker } from "node:worker_threads";
 
 import {
-  collectSecrets, harnessOutputSchema, isTrustedLocation, omitOptionalNulls, redactJson, redactText, resolveTrustedExecutable, structuredOutputValidator,
+  collectSecrets, harnessOutputSchema, isTrustedLocation, omitOptionalNulls, redactJson, redactText, structuredOutputValidator,
   unconfirmedHarnessCleanup, validateHarnessPayload, validateHarnessProfile,
   type HarnessCapabilities, type HarnessOutput, type HarnessProfile, type JsonValue, type NormalizedRunEvent,
   type PanelHarnessAdapter, type PreflightDiagnostic, type PreflightResult, type ReviewFnConfig, type SlotHarnessInput, type SlotHarnessOutput,
   type SlotObservation, type SlotRunLimitation,
 } from "../core/index.js";
-import { assertOutsideReview, harnessExecutable, hostEnvironment, reviewSearchPath } from "../core/executable.js";
+import { assertOutsideReview, findTrustedExecutable, harnessExecutable, hostEnvironment, reviewSearchPath } from "../core/executable.js";
 import { runProcessGroup, type CommandResult, type CommandRunner } from "../core/process.js";
 
 export type { CommandResult, CommandRunner } from "../core/process.js";
@@ -445,14 +445,15 @@ export class CliHarnessAdapter implements PanelHarnessAdapter {
   /**
    * The canonical executable: an absolute path as configured, or a bare name found on the adapter's PATH in a trusted
    * directory. A relative path is refused, because it would resolve inside the repository under review. Either form is
-   * resolved through every link and refused when it lands in the repository under review (see `assertOutsideReview`), in a
-   * directory with a world-writable or Git-repository ancestor (the rule bare names follow), or is a world-writable file,
-   * so no repository and no other user can supply the CLI that runs with the credentials.
+   * resolved through every link and refused when any step lies in the repository under review (see `assertOutsideReview`),
+   * when it lands in a directory with a world-writable or Git-repository ancestor (the rule bare names follow), or is a
+   * world-writable file, so no repository and no other user can supply the CLI that runs with the credentials.
    */
   private async resolveExecutable(config: ReviewFnConfig, workspace?: string): Promise<string> {
     const configured = harnessExecutable(config.harness.executable ?? this.executable ?? "");
-    const executable = await realpath(path.isAbsolute(configured) ? configured : await resolveTrustedExecutable(configured, this.environment.PATH ?? ""));
-    await assertOutsideReview(executable, { repositoryRoot: this.repositoryRoot, workspace });
+    const program = path.isAbsolute(configured) ? configured : await findTrustedExecutable(configured, this.environment.PATH ?? "");
+    const executable = await realpath(program);
+    await assertOutsideReview(program, { repositoryRoot: this.repositoryRoot, workspace });
     if (!await isTrustedLocation(path.dirname(executable))) throw new Error(`harness.executable resolves to ${executable}, in a directory with a world-writable or Git-repository ancestor, which may not supply the CLI.`);
     const file = await stat(executable);
     const windows = process.platform === "win32";

@@ -88,6 +88,7 @@
     "test:contracts": "node --experimental-loader ./test/core/fixtures/rev37-source-loader.mjs --test test/core/*.contract.test.mjs test/cli/*.contract.test.mjs"
   },
   "dependencies": {
+    "@devroll/dev": "workspace:*",
     "@devroll/harness": "workspace:*",
     "ajv": "^8.20.0"
   },

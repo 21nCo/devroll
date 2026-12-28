@@ -1177,7 +1177,11 @@ describe("CliHarnessAdapter preflight and configuration", () => {
     await chmod(inside, 0o755);
     const link = path.join(directory, "agent-link");
     await symlink(inside, link);
-    for (const executable of [inside, link]) {
+    // The workspace decides where this one leads, even while that is outside.
+    const chained = path.join(directory, "agent-chained");
+    await symlink(AGENT, path.join(workspace, "way-out"));
+    await symlink(path.join(workspace, "way-out"), chained);
+    for (const executable of [inside, link, chained]) {
       const config = configuration(profile());
       const output = await new CliHarnessAdapter({ environment: environment() }).run(input({ ...config, harness: { ...config.harness, executable } }));
       expect(output.terminal).toBe("failed");
