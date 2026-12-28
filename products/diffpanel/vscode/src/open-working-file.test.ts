@@ -238,6 +238,65 @@ describe("Open Working File", () => {
     expectNotShown(path);
   });
 
+  it.each([
+    ["older text than the file", { isDirty: false }],
+    ["unsaved edits", { isDirty: true }],
+  ])("opens a refused document with %s once its text was confirmed", async (_, state) => {
+    const path = put(join(repository, "src", "example.ts"));
+    let text = "fake outside text\n";
+    const document = { ...load({ fsPath: path }), uri: { scheme: "file", fsPath: path }, getText: () => text };
+    editor.openTextDocument.mockResolvedValue(document);
+    await openWorkingFile({ filePath: "src/example.ts" });
+    expectNotShown(path);
+
+    editor.textDocuments.push(document);
+    text = readFileSync(path, "utf8");
+    vi.clearAllMocks();
+    await openWorkingFile({ filePath: "src/example.ts" });
+    expectOpened(path);
+
+    text = "fake other text\n";
+    Object.assign(document, state);
+    vi.clearAllMocks();
+    await openWorkingFile({ filePath: "src/example.ts" });
+    expectOpened(path);
+  });
+
+  it("says that the file changed when it is saved after the editor read it", async () => {
+    const path = put(join(repository, "src", "example.ts"));
+    editor.openTextDocument.mockImplementationOnce(async (uri: Uri) => {
+      const document = load(uri);
+      put(path, "fake saved text\n");
+      return document;
+    });
+    await openWorkingFile({ filePath: "src/example.ts" });
+    expectNotShown(path, "Working file changed while it was being opened. Try again: src/example.ts");
+  });
+
+  it("does not say that the file changed when the editor read another file and the file was saved", async () => {
+    const path = put(join(repository, "src", "example.ts"));
+    put(join(root, "outside", "example.ts"), "fake outside text\n");
+    editor.openTextDocument.mockImplementationOnce(async () => {
+      const document = load({ fsPath: join(root, "outside", "example.ts") });
+      put(path, "fake saved text\n");
+      return document;
+    });
+    await openWorkingFile({ filePath: "src/example.ts" });
+    expectNotShown(path);
+  });
+
+  it("does not say that the file changed when its folder leads out of the repository afterwards", async () => {
+    const path = put(join(repository, "src", "example.ts"));
+    put(join(root, "outside", "example.ts"), "fake outside text\n");
+    editor.openTextDocument.mockImplementationOnce(async (uri: Uri) => {
+      const document = load(uri);
+      linkOutside();
+      return document;
+    });
+    await openWorkingFile({ filePath: "src/example.ts" });
+    expectNotShown(path);
+  });
+
   it("says when neither path exists", async () => {
     await openWorkingFile({ filePath: "current.ts", oldPath: "previous.ts" });
     expect(editor.showErrorMessage.mock.calls).toEqual([["Working file no longer exists: current.ts"]]);
@@ -287,9 +346,12 @@ function expectOpened(path: string): void {
   }]]);
 }
 
-function expectNotShown(path: string): void {
+function expectNotShown(
+  path: string,
+  message = "Working file could not be confirmed inside the reviewed repository: src/example.ts",
+): void {
   expect(editor.openTextDocument.mock.calls).toEqual([[{ scheme: "file", fsPath: path }]]);
-  expect(editor.showErrorMessage.mock.calls).toEqual([["Working file could not be confirmed inside the reviewed repository: src/example.ts"]]);
+  expect(editor.showErrorMessage.mock.calls).toEqual([[message]]);
   expect(editor.showTextDocument).not.toHaveBeenCalled();
 }
 

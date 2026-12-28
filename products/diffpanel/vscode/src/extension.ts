@@ -125,36 +125,51 @@ async function openWorkingFile(node: ItemNode): Promise<void> {
   const location = await resolveWorkingFile(node.run.repositoryRoot, node.file);
   if (location === null) throw new Error(`Working file no longer exists: ${node.file.filePath}`);
   const openBefore = new Set(vscode.workspace.textDocuments);
+  const before = await readAtLocation(location).catch(() => undefined);
   const document = await vscode.workspace.openTextDocument(vscode.Uri.file(location));
   const loadedNow = !openBefore.has(document) || refusedDocuments.has(document);
-  if (!await isFileAt(location, document, loadedNow)) {
+  const result = await checkDocument(location, document, loadedNow, before);
+  if (result !== "confirmed") {
     refusedDocuments.add(document);
-    throw new Error(`Working file could not be confirmed inside the reviewed repository: ${node.file.filePath}`);
+    throw new Error(result === "changed"
+      ? `Working file changed while it was being opened. Try again: ${node.file.filePath}`
+      : `Working file could not be confirmed inside the reviewed repository: ${node.file.filePath}`);
   }
+  refusedDocuments.delete(document);
   await vscode.window.showTextDocument(document, {
     preview: false,
     selection: selectionFor(node.item, node.item.newStart ? "after" : "before"),
   });
 }
 
-/** The editor keeps a refused document for a while and returns it again: it does not count as open before. */
+/**
+ * The editor keeps a refused document for a while and returns it again: it does not count as open before until its text
+ * is confirmed.
+ */
 const refusedDocuments = new WeakSet<vscode.TextDocument>();
 
 /**
  * Whether `location` still holds a file at exactly that path and, for a document loaded now, whether it has the text of
  * that file. The editor looks the path up itself and does not say which file it read, so only the text can show that it
  * is not from a folder linked there meanwhile. A document that was open before was not read now: its text can be older
- * than the file or have unsaved edits, and the editor updates it when it is shown.
+ * than the file or have unsaved edits, and the editor updates it when it is shown. The file counts as changed only when
+ * the document has the text of `before`, the bytes read at `location` just before the editor opened it.
  */
-async function isFileAt(location: string, document: vscode.TextDocument, loadedNow: boolean): Promise<boolean> {
+async function checkDocument(
+  location: string, document: vscode.TextDocument, loadedNow: boolean, before: Buffer | undefined,
+): Promise<"confirmed" | "changed" | "unproven"> {
   try {
-    const bytes = await readAtLocation(location);
-    if (!loadedNow) return true;
-    const text = await vscode.workspace.decode(bytes, { encoding: document.encoding });
-    return comparable(text) === comparable(document.getText());
+    const after = await readAtLocation(location);
+    if (!loadedNow || await hasText(document, after)) return "confirmed";
+    return before && await hasText(document, before) ? "changed" : "unproven";
   } catch {
-    return false;
+    return "unproven";
   }
+}
+
+async function hasText(document: vscode.TextDocument, bytes: Buffer): Promise<boolean> {
+  const text = await vscode.workspace.decode(bytes, { encoding: document.encoding });
+  return comparable(text) === comparable(document.getText());
 }
 
 /** The editor drops a byte order mark and gives every line of a document the same ending. */

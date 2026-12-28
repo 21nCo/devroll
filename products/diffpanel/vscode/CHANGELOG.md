@@ -4,7 +4,7 @@
 
 - Name reviews in the sidebar with `title` in generated JSON, `diffpanel prep --title`, `diffpanel publish --title`, `diffpanel title`, or Rename Review.
 - Expand selected-chapter details with nested review-guide steps.
-- Open Working File opens a file at its real location, and only when that location is inside the reviewed repository.
+- Open Working File opens a file at its real location, and only when that location is inside the reviewed repository. When the file changes while it is being opened, it says so and asks to try again.
 
 ## 0.1.0
 

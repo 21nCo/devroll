@@ -19,6 +19,8 @@ The CLI and extension must use the same local review library. Override its locat
 
 The extension refreshes automatically. You can also run **Diffpanel: Refresh Reviews** from the Command Palette.
 
+**Open Working File** opens a file only when its real location is inside the reviewed repository, and checks this before and after the editor reads the file. The editor reads by path, so a program that changes the project's folders in that same moment can still make the editor load another file; Diffpanel then shows an error and not the file.
+
 On Windows, the chapter webview shows Before and After screenshots side by side with **Comparison unavailable**. Compare modes, the change summary, **Mark changes**, and Changed/Same labels are unavailable because the extension cannot verify the opened file's location before reading its pixels.
 
 ## Settings
