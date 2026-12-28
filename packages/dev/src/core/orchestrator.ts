@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 
 import { ComposeController, composeProjectName, createComposeEnvironment, createComposeReadinessEnvironment, effectiveComposeServiceNetworks, fingerprintComposeSource, selectedComposeEndpointReferences, type ComposeServiceDnsNames } from "../compose/index.js";
 import { CHECKOUT_STATE_ADAPTERS, defaultStateDir, exactLocalName, isCredentialKey, loadDevFnPolicy, validateDevFnConfig, type DevFnConfig, type HealthCheck } from "../config/index.js";
+import { PS, windowsPowerShell } from "../config/system-programs.js";
 import { clientListenerPorts, FilePortRegistry, forwardTargetPortFor, installedForwardTarget, inspectContainerRunning, isPortAvailable, PortRegistryError, recentlyRefreshed, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation, type RegistryState, localNamesFile, readLocalNameClaims, writeLocalNameClaims, type StoredLocalNameClaim } from "../ports/index.js";
 import { checkReadinessNow, createProcessEnvironment, resolveAdapterCommand, ProcessSupervisor, processExists, readProcessLog, type ManagedProcess } from "../processes/index.js";
 import { CaddyProxyController, inspectRouteCertificate, proxySupervisionStatus, inspectRouteDns, proxyHttpsListenerState, PUBLIC_ORIGIN_PORT, proxyListenerPorts, proxyPreflight, readRegisteredDomains, resolveProxySettings, renderCaddyfile, verifyCertificate, verifyLocalDns, type ProxyRoute, type ProxyRouteSnapshot } from "../proxy/index.js";
@@ -87,10 +88,10 @@ async function isProcessTreeMember(pid: number, ownerPid: number): Promise<boole
   try {
     if (process.platform === "win32") {
       const script = `$current=${pid}; while ($current -gt 0) { if ($current -eq ${ownerPid}) { exit 0 }; $entry=Get-CimInstance Win32_Process -Filter "ProcessId = $current"; if (-not $entry) { break }; $current=$entry.ParentProcessId }; exit 1`;
-      await execFileAsync("powershell", ["-NoProfile", "-Command", script], { timeout: 5000 });
+      await execFileAsync(windowsPowerShell(), ["-NoProfile", "-Command", script], { timeout: 5000 });
       return true;
     }
-    const { stdout } = await execFileAsync("ps", ["-o", "pgid=", "-p", String(pid)], { timeout: 5000 });
+    const { stdout } = await execFileAsync(PS, ["-o", "pgid=", "-p", String(pid)], { timeout: 5000 });
     return Number(stdout.trim()) === ownerPid;
   } catch { return false; }
 }
@@ -1836,7 +1837,7 @@ export class DevFnOrchestrator {
       try {
         if (item.kind === "process") await stopVerifiedProcess(item.value, supervisor, result, receipt.runtime, noteUnverified);
         else {
-          await compose.verifyOwner(item.value, receipt.instanceId);
+          await compose.verifyOwner(item.value, receipt.instanceId, "stop");
           await compose.stop(item.value);
           result.stoppedServices.push(item.value.name);
         }
@@ -2162,7 +2163,7 @@ export class DevFnOrchestrator {
     for (const service of receipt.services.filter((item) => !options.name || item.name === options.name)) {
       const currentSpec = options.config.services?.[service.name];
       const effective = { ...service, logsDisabled: Boolean(service.logsDisabled || currentSpec?.secretEnv?.length) };
-      if (!effective.logsDisabled) await compose.verifyOwner(service, identity.instanceId);
+      if (!effective.logsDisabled) await compose.verifyOwner(service, identity.instanceId, "logs");
       output[service.name] = redact(await compose.logs(effective, options.tail), currentSpec?.secretEnv);
     }
     return output;

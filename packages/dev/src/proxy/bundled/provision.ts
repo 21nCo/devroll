@@ -5,6 +5,8 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 
+import { findHostProgram } from "../../config/host-programs.js";
+
 /** The one Caddy release DevFn downloads, and only after consent, when `PATH` has none. */
 export const CADDY_VERSION = "2.11.9";
 const RELEASES = "https://github.com/caddyserver/caddy/releases/download";
@@ -88,24 +90,15 @@ async function ownCopies(env: NodeJS.ProcessEnv, pin: CaddyPin | undefined): Pro
   return found;
 }
 
-/** Caddy in an absolute PATH directory. Relative entries such as "." are never searched, so the working directory cannot supply it. */
-export async function caddyOnPath(env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
-  const name = process.platform === "win32" ? "caddy.exe" : "caddy";
-  for (const directory of (env.PATH ?? "").split(path.delimiter)) {
-    if (path.isAbsolute(directory) && await isExecutableFile(path.join(directory, name))) return path.join(directory, name);
-  }
-  return undefined;
-}
-
 /**
- * The Caddy DevFn runs: the one on PATH, else a verified copy of its own. On Linux a copy that setup allowed to bind
+ * The Caddy DevFn runs: the one on PATH outside the project, else a verified copy of its own. On Linux a copy that setup allowed to bind
  * ports 80 and 443 comes first, because setup never gives that to the system's.
  */
 export async function findCaddy(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, pin: CaddyPin | undefined = caddyPinFor(platform)): Promise<string | undefined> {
   if (platform === "linux") {
     for (const file of await ownCopies(env, pin)) if (await recordedMayBind(file)) return file;
   }
-  return await caddyOnPath(env) ?? (await ownCopies(env, pin))[0];
+  return await findHostProgram("caddy", env) ?? (await ownCopies(env, pin))[0];
 }
 
 export type ProvisionErrorCode = "DEVFN_CADDY_PLATFORM_UNSUPPORTED" | "DEVFN_CADDY_DOWNLOAD_FAILED" | "DEVFN_CADDY_CHECKSUM_MISMATCH" | "DEVFN_CADDY_INSTALL_FAILED";

@@ -1,15 +1,12 @@
 import { createHash } from "node:crypto";
-import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 
+import { runHostProgram } from "../config/host-programs.js";
 import { DevFnError, type RoutingIdentity } from "./types.js";
 
-const execFileAsync = promisify(execFile);
-
 async function git(root: string, args: string[]): Promise<string | undefined> {
-  try { return (await execFileAsync("git", ["-C", root, ...args], { timeout: 5000 })).stdout.trim() || undefined; } catch { return undefined; }
+  try { return (await runHostProgram("git", ["-C", root, ...args], { cwd: root, timeout: 5000 })).stdout.trim() || undefined; } catch { return undefined; }
 }
 
 /** Remove leading and trailing hyphens without a backtracking pattern. */

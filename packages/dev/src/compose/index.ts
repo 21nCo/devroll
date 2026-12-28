@@ -1,10 +1,9 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 
+import { hostProgram, runHostProgram, type HostProgramRunner } from "../config/host-programs.js";
 import { assertEnvironmentKeyCasing, isCredentialKey, resolveContainedPath, type ComposeServiceSpec } from "../config/index.js";
 import { runGatedCommand, stopGatedLauncher, waitForReadiness, type GatedCommandRunner } from "../processes/index.js";
 import { createScopedPathInterpolator, readComposeEnvDefinitions, selectedInterpolationReferences, simpleInterpolation } from "./path-interpolation.js";
@@ -14,7 +13,6 @@ export { ContainerInspector, InspectionError, type ContainerBinding, type Contai
   type ContainerState, type ContainerStatistics, type InspectionErrorCode, type LocalEngineSelection, type PublishedPort, type ResolvedEngine,
   type UnverifiedContainer, type VerifiedContainer } from "./inspect.js";
 
-const execFileAsync = promisify(execFile);
 const MINIMUM_COMPOSE_VERSION = [2, 24, 4] as const;
 const COMPOSE_SOURCE_BUDGET_MS = 20_000;
 // Scans of an interrupted launch's containers before new ones count as a
@@ -1050,7 +1048,7 @@ async function probeComposeInterpolationPresence(
       present: `\${${name}+x}`, nonempty: `\${${name}:+x}`,
     }]));
     await writeFile(helper, JSON.stringify({ "x-devfn-presence": probes, services: { placeholder: { image: "busybox" } } }), { mode: 0o600 });
-    const output = (await execFileAsync("docker", ["compose", ...envFiles.flatMap((file) => ["--env-file", file]),
+    const output = (await runHostProgram("docker", ["compose", ...envFiles.flatMap((file) => ["--env-file", file]),
       "--project-directory", projectDirectory, "-f", helper, "config", "--format", "json"],
     { cwd: projectDirectory, env: environment, timeout: remainingComposeTime(deadline), maxBuffer: 10 * 1024 * 1024 })).stdout;
     const resolved = (JSON.parse(output) as { "x-devfn-presence"?: Record<string, { present?: unknown; nonempty?: unknown }> })["x-devfn-presence"];
@@ -1127,7 +1125,7 @@ type ComposeConfiguration = { services?: Record<string, Record<string, unknown>>
 async function resolvedComposeConfiguration<T>(args: string[], root: string, environment: NodeJS.ProcessEnv,
   deadline: number, service: string): Promise<T> {
   try {
-    const output = (await execFileAsync("docker", args,
+    const output = (await runHostProgram("docker", args,
       { cwd: root, env: environment, timeout: remainingComposeTime(deadline), maxBuffer: 10 * 1024 * 1024 })).stdout;
     return JSON.parse(output) as T;
   } catch {
@@ -1186,7 +1184,7 @@ async function credentialSafeComposeConfiguration(input: CredentialSafeComposeIn
       return [name, value];
     });
     const maskedEnvironment = { ...environment, ...Object.fromEntries(masked) };
-    const output = (await execFileAsync("docker", args, { cwd: root, env: maskedEnvironment,
+    const output = (await runHostProgram("docker", args, { cwd: root, env: maskedEnvironment,
       timeout: remainingComposeTime(deadline), maxBuffer: 10 * 1024 * 1024 })).stdout;
     return JSON.parse(output) as ComposeConfiguration;
   } catch {
@@ -1393,7 +1391,7 @@ export async function fingerprintComposeSource(spec: ComposeServiceSpec, root: s
 async function uninterpolatedComposeConfiguration(args: string[], root: string, environment: NodeJS.ProcessEnv, service: string,
   inventory: ComposeSourceInventory, deadline: number, effective?: Record<string, unknown>): Promise<{ services?: Record<string, Record<string, unknown>>; fallback?: true }> {
   try {
-    const output = (await execFileAsync("docker", [...args.slice(0, -3), "config", "--no-interpolate", "--format", "json"],
+    const output = (await runHostProgram("docker", [...args.slice(0, -3), "config", "--no-interpolate", "--format", "json"],
       { cwd: root, env: environment, timeout: remainingComposeTime(deadline), maxBuffer: 10 * 1024 * 1024 })).stdout;
     const parsed = JSON.parse(output) as { services?: Record<string, Record<string, unknown>> };
     const raw = parsed.services?.[service];
@@ -1607,12 +1605,25 @@ export function renderComposeOverride(spec: ComposeServiceSpec, ports: Record<st
   return ["services:", `  ${spec.service}:`, ...(mappings.length ? ["    ports: !override", ...mappings] : []), ...logging, ...labels, ...(!mappings.length && !logging.length && !labels.length ? ["    {}"] : []), ""].join("\n");
 }
 
+/** The containers a stop acts on: what ran before the start is left running, and only what the start created is removed. */
+function containersToStop(service: ManagedComposeService): { stop: string[]; remove: string[] } {
+  if (!service.preExisting) return { stop: [...new Set(service.containerIds)], remove: service.containerIds };
+  const started = service.startedContainerIds ?? (service.wasRunning ? [] : service.containerIds);
+  const remove = service.createdContainerIds ?? [];
+  return { stop: [...new Set([...started, ...remove])], remove };
+}
+
+const launchHostProgram: GatedCommandRunner = async (name, args, options) => {
+  const host = await hostProgram(name, options.env, options.cwd);
+  return await runGatedCommand(host.file, args, { ...options, env: host.env });
+};
+
 export class ComposeController {
   /**
    * launchSettleMs is how long an interrupted launch's container scan waits
    * for Docker to finish requests its killed launcher already sent.
    */
-  public constructor(private readonly run = execFileAsync, private readonly launch: GatedCommandRunner = runGatedCommand,
+  public constructor(private readonly run: HostProgramRunner = runHostProgram, private readonly launch: GatedCommandRunner = launchHostProgram,
     private readonly launchSettleMs = 1_000) {}
 
   public async available(cwd?: string, environment?: NodeJS.ProcessEnv): Promise<boolean> {
@@ -1808,9 +1819,10 @@ export class ComposeController {
     await mkdir(path.join(input.runtimeDir, "compose"), { recursive: true, mode: 0o700 });
     const overrideFile = await resolveContainedPath(input.runtimeDir, path.join("compose", `${input.name}.override.yaml`), `services.${input.name}`);
     await writeFile(overrideFile, renderComposeOverride({ ...input.spec, ports: {} }, {}, {}, {}, { instanceId: input.instanceId, lifecycleName: input.name }), { encoding: "utf8", mode: 0o600 });
+    const docker = await hostProgram("docker", environment, input.root);
     return {
-      command: ["docker", "compose", "-p", projectName, "-f", sourceFile, "-f", overrideFile, "run", "--rm", "--no-deps", "-T", "--label", `devfn.task-attempt=${input.attempt}`, input.spec.service],
-      environment,
+      command: [docker.file, "compose", "-p", projectName, "-f", sourceFile, "-f", overrideFile, "run", "--rm", "--no-deps", "-T", "--label", `devfn.task-attempt=${input.attempt}`, input.spec.service],
+      environment: docker.env,
       // A one-off container is always new, so every container of this lifecycle and service carrying the attempt's label is the run's own;
       // another attempt's one-off of the same project and service (from another scope) is never matched.
       launch: { name: input.name, projectName, composeService: input.spec.service, preExisting: false, existingContainerIds: [], runningContainerIds: [],
@@ -1843,9 +1855,9 @@ export class ComposeController {
     }
   }
 
-  /** Refuse a recorded service unless its project is this instance's and every container it names carries that project. A container that is gone passes. */
-  public async verifyOwner(service: ManagedComposeService, instanceId: string): Promise<void> {
-    const ids = [...new Set([...service.containerIds, ...service.startedContainerIds ?? [], ...service.createdContainerIds ?? []])];
+  /** Refuse a recorded service unless its project is this instance's and each container to use carries that project. A container that is gone passes. */
+  public async verifyOwner(service: ManagedComposeService, instanceId: string, use: "stop" | "logs"): Promise<void> {
+    const ids = use === "stop" ? containersToStop(service).stop : service.containerIds;
     const refuse = (reason: string) => new ComposeError("DEVFN_COMPOSE_NOT_OWNED", `The receipt of Compose service ${service.name} ${reason}, so Devroll leaves its containers alone.`);
     if (!service.projectName.endsWith(`-${composeOwnerSuffix(instanceId)}`)) throw refuse("names a Compose project of another runtime");
     if (ids.some((id) => !/^[A-Za-z0-9]/.test(id))) throw refuse("names an invalid container");
@@ -1863,9 +1875,7 @@ export class ComposeController {
   }
 
   public async stop(service: ManagedComposeService): Promise<void> {
-    const startedContainerIds = service.preExisting ? (service.startedContainerIds ?? (service.wasRunning ? [] : service.containerIds)) : service.containerIds;
-    const createdContainerIds = service.preExisting ? (service.createdContainerIds ?? []) : service.containerIds;
-    const stopIds = [...new Set([...startedContainerIds, ...createdContainerIds])];
+    const { stop: stopIds, remove: createdContainerIds } = containersToStop(service);
     try {
       const environment = directDockerEnvironment(service.dockerEnvironment);
       if (stopIds.length === 0) {

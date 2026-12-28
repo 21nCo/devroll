@@ -1,13 +1,11 @@
-import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 
+import { runHostProgram } from "../config/host-programs.js";
 import { isCredentialKey } from "../config/index.js";
 import { composeInterpolationEnvFiles, pathInterpolationNames, type ComposeSourceInventory } from "./source-files.js";
 
-const execFileAsync = promisify(execFile);
 type InterpolationScopes = ComposeSourceInventory["interpolationScopes"];
 type EnvDefinitions = Map<string, string> & { declarations: Array<[string, string]> };
 const MAX_PATH_VALUE_BYTES = 64 * 1024;
@@ -114,7 +112,7 @@ async function interpolateWithCompose(paths: string[], directory: string, enviro
   const helper = path.join(temporary, "compose.yaml");
   try {
     await writeFile(helper, JSON.stringify({ "x-devfn-paths": paths, services: { placeholder: { image: "busybox" } } }), { mode: 0o600 });
-    const output = (await execFileAsync("docker", ["compose", ...envFiles.flatMap((file) => ["--env-file", file]),
+    const output = (await runHostProgram("docker", ["compose", ...envFiles.flatMap((file) => ["--env-file", file]),
       "--project-directory", directory, "-f", helper, "config", "--format", "json"],
     { cwd: directory, env: environment, timeout: remaining, maxBuffer: 10 * 1024 * 1024 })).stdout;
     const resolved = (JSON.parse(output) as { "x-devfn-paths"?: unknown })["x-devfn-paths"];

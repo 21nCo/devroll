@@ -2,6 +2,8 @@ import { execFile } from "node:child_process";
 import net from "node:net";
 import { promisify } from "node:util";
 
+import { runHostProgram } from "../config/host-programs.js";
+import { systemProgram } from "../config/system-programs.js";
 import type { ListenerInfo, ListenerScanResult } from "./types.js";
 
 const execFileAsync = promisify(execFile);
@@ -128,12 +130,12 @@ export function parseWindowsNetstatListeners(output: string, protocol: "tcp" | "
 async function scanOsListeners(protocol: "tcp" | "udp"): Promise<{ listeners: ListenerInfo[]; inspected: boolean }> {
   if (process.platform === "win32") {
     try {
-      const output = (await execFileAsync("netstat", ["-ano", "-p", protocol])).stdout;
+      const output = (await execFileAsync(systemProgram("netstat"), ["-ano", "-p", protocol])).stdout;
       return { listeners: parseWindowsNetstatListeners(output, protocol), inspected: true };
     } catch { return { listeners: [], inspected: false }; }
   }
   const args = protocol === "tcp" ? ["-nP", "-iTCP", "-sTCP:LISTEN"] : ["-nP", "-iUDP"];
-  try { return { listeners: parseLsof((await execFileAsync("lsof", args)).stdout, protocol), inspected: true }; }
+  try { return { listeners: parseLsof((await execFileAsync(systemProgram("lsof"), args)).stdout, protocol), inspected: true }; }
   catch (error) { return { listeners: [], inspected: commandProducedNoMatches(error) }; }
 }
 
@@ -147,7 +149,7 @@ export async function scanListenerState(includeDocker = true): Promise<ListenerS
     inspection[protocol] = scanned.inspected;
   }
   if (includeDocker) {
-    try { results.push(...parseDockerListeners((await execFileAsync("docker", ["ps", "--format", String.raw`{{.ID}}\t{{.Names}}\t{{.Ports}}`], { timeout: 10_000 })).stdout)); inspection.docker = true; }
+    try { results.push(...parseDockerListeners((await runHostProgram("docker", ["ps", "--format", String.raw`{{.ID}}\t{{.Names}}\t{{.Ports}}`], { timeout: 10_000 })).stdout)); inspection.docker = true; }
     catch { /* Docker is optional */ }
   }
   results.sort((a, b) => {

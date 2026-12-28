@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
-import { constants } from "node:fs";
-import { access, mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { findHostProgram } from "../../config/host-programs.js";
 import { TunnelError, compareNames, isPublicHostname, type CloudflareTunnelBinding, type PublicOrigin, type TunnelBinding, type TunnelProvider } from "./state.js";
 
 const execFileAsync = promisify(execFile);
@@ -26,18 +26,11 @@ const owned = (binding: TunnelBinding, record: DnsRecord): boolean =>
 
 const zone = (binding: TunnelBinding): string => `/zones/${cloudflare(binding).zoneId}`;
 
-/** cloudflared from an absolute PATH directory; the working directory cannot supply it. */
+/** cloudflared from PATH; the project cannot supply it. */
 export async function cloudflaredCommand(env: NodeJS.ProcessEnv = process.env): Promise<string> {
-  const name = process.platform === "win32" ? "cloudflared.exe" : "cloudflared";
-  for (const directory of (env.PATH ?? "").split(path.delimiter)) {
-    if (!path.isAbsolute(directory)) continue;
-    const candidate = path.join(directory, name);
-    try {
-      await access(candidate, constants.X_OK);
-      if ((await stat(candidate)).isFile()) return candidate;
-    } catch { /* not in this directory */ }
-  }
-  throw new TunnelError("DEVFN_TUNNEL_UNAVAILABLE", "cloudflared was not found in an absolute PATH directory; DevFn does not install it.");
+  const file = await findHostProgram("cloudflared", env);
+  if (file === undefined) throw new TunnelError("DEVFN_TUNNEL_UNAVAILABLE", "cloudflared was not found in a PATH folder outside this project; DevFn does not install it.");
+  return file;
 }
 
 /** A YAML double-quoted scalar; JSON string syntax is valid YAML. */

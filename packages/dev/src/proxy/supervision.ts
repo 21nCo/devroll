@@ -4,6 +4,7 @@ import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
+import { PS } from "../config/system-programs.js";
 import { isProcessId, parseProxyOwner, PortRegistryError, proxyOwnerStatus, type ProxyOwner, type ProxySettings } from "../ports/index.js";
 import { processBirthSignature, processIdentityStatus } from "../processes/index.js";
 
@@ -230,7 +231,7 @@ const PS_TIMEOUT_MS = 1_000;
 async function ps(fields: string, pid: number, signal?: AbortSignal): Promise<string | undefined> {
   return await new Promise((resolve) => {
     // Aborting kills with SIGKILL by hand: execFile's own abort sends SIGTERM and calls back before the process is gone.
-    const child = execFile("ps", ["-o", fields, "-p", String(pid)], { timeout: PS_TIMEOUT_MS, killSignal: "SIGKILL", windowsHide: true }, (error, stdout) => {
+    const child = execFile(PS, ["-o", fields, "-p", String(pid)], { timeout: PS_TIMEOUT_MS, killSignal: "SIGKILL", windowsHide: true }, (error, stdout) => {
       signal?.removeEventListener("abort", kill);
       resolve(error ? undefined : stdout.trim().split("\n").at(-1)?.trim() || undefined);
     });

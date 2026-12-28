@@ -1,12 +1,12 @@
 import { execFile } from "node:child_process";
-import { constants } from "node:fs";
-import { access, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import { findHostProgram } from "../../config/host-programs.js";
 import { TunnelError, compareNames, isPublicHostname, type NgrokTunnelBinding, type PublicOrigin, type TunnelBinding, type TunnelProvider } from "./state.js";
 
 const execFileAsync = promisify(execFile);
@@ -26,18 +26,11 @@ function ngrok(binding: TunnelBinding): NgrokTunnelBinding["ngrok"] {
  */
 export const ngrokMarker = (binding: TunnelBinding): string => `devfn-tunnel:${binding.name}:${ngrok(binding).registrationId}`;
 
-/** ngrok from an absolute PATH directory; the working directory cannot supply it. */
+/** ngrok from PATH; the project cannot supply it. */
 export async function ngrokCommand(env: NodeJS.ProcessEnv = process.env): Promise<string> {
-  const name = process.platform === "win32" ? "ngrok.exe" : "ngrok";
-  for (const directory of (env.PATH ?? "").split(path.delimiter)) {
-    if (!path.isAbsolute(directory)) continue;
-    const candidate = path.join(directory, name);
-    try {
-      await access(candidate, constants.X_OK);
-      if ((await stat(candidate)).isFile()) return candidate;
-    } catch { /* not in this directory */ }
-  }
-  throw new TunnelError("DEVFN_TUNNEL_UNAVAILABLE", "ngrok was not found in an absolute PATH directory; DevFn does not install it.");
+  const file = await findHostProgram("ngrok", env);
+  if (file === undefined) throw new TunnelError("DEVFN_TUNNEL_UNAVAILABLE", "ngrok was not found in a PATH folder outside this project; DevFn does not install it.");
+  return file;
 }
 
 /**

@@ -1,10 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
-import { promisify } from "node:util";
 
+import { runHostProgram } from "../config/host-programs.js";
 import { processExists, processGroupStatus, processIdentityStatus } from "../processes/index.js";
 
 import { isFetchBlockedPort } from "./blocked.js";
@@ -16,7 +15,6 @@ import { parseProxyOwner, proxyOwnerStatus } from "./proxy-owner.js";
 import { defaultProxySettings, requestedProxySettings } from "./proxy-settings.js";
 
 const EMPTY: RegistryState = { version: 1, revision: 0, allocations: [], invocations: [] };
-const execFileAsync = promisify(execFile);
 const ABANDONED_CLAIM_MS = 300_000;
 
 function proxyListenerMigration(port: number): string {
@@ -911,7 +909,7 @@ export function isProcessAlive(pid: number): boolean {
 
 type DockerInspect = (file: string, args: string[], options: { env: NodeJS.ProcessEnv; timeout: number }) => Promise<{ stdout: string }>;
 
-export async function inspectContainerRunning(owner: NonNullable<PortAllocation["container"]>, run: DockerInspect = execFileAsync as DockerInspect): Promise<boolean | undefined> {
+export async function inspectContainerRunning(owner: NonNullable<PortAllocation["container"]>, run: DockerInspect = runHostProgram as DockerInspect): Promise<boolean | undefined> {
   const dockerKeys = ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"];
   const environment = { ...process.env };
   if (owner.dockerEnvironment !== undefined) for (const key of dockerKeys) delete environment[key];

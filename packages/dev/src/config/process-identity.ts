@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 
-import { PS, windowsSystemProgram } from "./system-programs.js";
+import { PS, windowsPowerShell } from "./system-programs.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -37,7 +37,7 @@ export async function processBirthSignature(pid: number): Promise<string | undef
       return startTime ? `darwin-utc:${startTime}` : undefined;
     }
     if (process.platform === "win32") {
-      const { stdout } = await execFileAsync(windowsSystemProgram("WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-Command", `(Get-Process -Id ${pid}).StartTime.ToUniversalTime().ToString('O')`]);
+      const { stdout } = await execFileAsync(windowsPowerShell(), ["-NoProfile", "-Command", `(Get-Process -Id ${pid}).StartTime.ToUniversalTime().ToString('O')`]);
       const startTime = stdout.trim();
       return startTime ? `win32:${startTime}` : undefined;
     }

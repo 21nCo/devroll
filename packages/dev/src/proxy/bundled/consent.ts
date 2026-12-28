@@ -1,13 +1,14 @@
 import { execFile, spawn } from "node:child_process";
 import { X509Certificate, randomUUID } from "node:crypto";
-import { constants, readFileSync } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 
 import { defaultStateDir, effectiveProxySettings, FORWARD_TARGET_PORT, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, probeForward, requestedProxySettings, withFileLock, type ProxySettings } from "../../ports/index.js";
 
+import { findHostProgram } from "../../config/host-programs.js";
 import { describeProtocolMismatch, unsupportedProxy } from "./compat.js";
 import { privilegedPlan, renderInstallScript } from "./forward-443.js";
 import { CADDY_VERSION, caddyPinFor, caddyRoot, findCaddy, hasProvisionedCaddy, provisionCaddy, provisionedCaddyPath, recordMayBind, type CaddyPin } from "./provision.js";
@@ -33,7 +34,7 @@ export interface SetupSystem {
   uid: number | undefined;
   /** Whether a person can answer a prompt here. */
   tty: boolean;
-  /** Absolute path of a system tool, from PATH or the system directories. */
+  /** Absolute path of a system tool, from PATH outside the project or the system directories. */
   find(command: string): Promise<string | undefined>;
   /** Run a command quietly. */
   capture(argv: readonly string[]): Promise<{ status: number | null; stdout: string }>;
@@ -74,13 +75,7 @@ function defaultSystem(env: NodeJS.ProcessEnv): SetupSystem {
     arch: process.arch,
     uid: process.getuid?.(),
     tty: process.stdin.isTTY === true && process.stderr.isTTY === true,
-    async find(command) {
-      for (const directory of [...(env.PATH ?? "").split(path.delimiter), "/usr/sbin", "/usr/bin", "/sbin", "/bin"]) {
-        const file = path.join(directory, command);
-        if (path.isAbsolute(directory) && await access(file, constants.X_OK).then(() => true, () => false)) return file;
-      }
-      return undefined;
-    },
+    find: async (command) => await findHostProgram(command, env, ["/usr/sbin", "/usr/bin", "/sbin", "/bin"]),
     capture: async ([command, ...args]) => await new Promise((resolve) => {
       execFile(command!, args, { env, timeout: 30_000 }, (error, stdout) => resolve({ status: error ? typeof error.code === "number" ? error.code : null : 0, stdout }));
     }),

@@ -4,6 +4,7 @@ import { request, type RequestOptions } from "node:https";
 import { connect as tlsConnect } from "node:tls";
 import { promisify } from "node:util";
 
+import { systemProgram } from "../config/system-programs.js";
 import { isPortAvailable } from "./listeners.js";
 
 const execFileAsync = promisify(execFile);
@@ -100,14 +101,14 @@ export function parseListeners443(output: string): Listener[] {
 async function listeners443(): Promise<{ listeners: Listener[]; error?: string }> {
   let listeners: Listener[];
   try {
-    const { stdout, stderr } = await execFileAsync("netstat", ["-an", "-p", "tcp"], { timeout: 10_000, maxBuffer: 16 * 1024 * 1024 });
+    const { stdout, stderr } = await execFileAsync(systemProgram("netstat"), ["-an", "-p", "tcp"], { timeout: 10_000, maxBuffer: 16 * 1024 * 1024 });
     if (stderr.trim() !== "" || !/^Proto\s/m.test(stdout)) return { listeners: [], error: `The netstat socket inventory is incomplete${stderr.trim() ? `: ${stderr.trim().split("\n")[0]}` : ""}.` };
     listeners = parseNetstat443(stdout);
   } catch (error) {
     return { listeners: [], error: `Could not list listeners with netstat: ${(error as Error).message}` };
   }
   try {
-    const named = parseListeners443((await execFileAsync("lsof", ["-nP", "-iTCP:443", "-sTCP:LISTEN"], { timeout: 10_000 })).stdout);
+    const named = parseListeners443((await execFileAsync(systemProgram("lsof"), ["-nP", "-iTCP:443", "-sTCP:LISTEN"], { timeout: 10_000 })).stdout);
     listeners = listeners.map((listener) => ({ ...listener, command: named.find((item) => item.address === listener.address)?.command ?? listener.command }));
   } catch { /* lsof exits 1 when it sees nothing; the netstat inventory already decided */ }
   return { listeners };

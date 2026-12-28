@@ -70,7 +70,7 @@ const compareText = (a: string, b: string): number => {
 /** The Caddy DevFn runs (see findCaddy). */
 async function caddyCommand(env: NodeJS.ProcessEnv): Promise<string> {
   const caddy = await findCaddy(env);
-  if (!caddy) throw Object.assign(new Error("caddy was not found in an absolute PATH directory."), { code: "ENOENT" });
+  if (!caddy) throw Object.assign(new Error("caddy was not found in a PATH folder outside this project."), { code: "ENOENT" });
   return caddy;
 }
 

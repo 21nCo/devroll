@@ -615,14 +615,17 @@ describe("ComposeController", () => {
       return { stdout: `${projects[id]}\n`, stderr: "" };
     });
     const service = { name: "api", composeService: "api", projectName, files: [], containerIds: ["own", "gone"], preExisting: false, wasRunning: false, startedAt: new Date().toISOString() };
-    await expect(controller.verifyOwner(service, "instance-one")).resolves.toBeUndefined();
+    await expect(controller.verifyOwner(service, "instance-one", "logs")).resolves.toBeUndefined();
     expect(inspected).toEqual(["own", "gone"]);
     const refused = { code: "DEVFN_COMPOSE_NOT_OWNED" };
-    for (const id of ["other", "unlabeled", "--format=x", ""]) await expect(controller.verifyOwner({ ...service, containerIds: ["own", id] }, "instance-one"), id).rejects.toMatchObject(refused);
-    await expect(controller.verifyOwner({ ...service, createdContainerIds: ["other"] }, "instance-one")).rejects.toMatchObject(refused);
-    await expect(controller.verifyOwner({ ...service, containerIds: ["unreadable"] }, "instance-one")).rejects.toThrow("Docker daemon");
+    for (const id of ["other", "unlabeled", "--format=x", ""]) await expect(controller.verifyOwner({ ...service, containerIds: ["own", id] }, "instance-one", "logs"), id).rejects.toMatchObject(refused);
+    const before = { ...service, containerIds: ["unreadable"], preExisting: true, wasRunning: true };
+    await expect(controller.verifyOwner(before, "instance-one", "stop"), "nothing to stop").resolves.toBeUndefined();
+    await expect(controller.verifyOwner({ ...before, createdContainerIds: ["other"] }, "instance-one", "stop")).rejects.toMatchObject(refused);
+    await expect(controller.verifyOwner({ ...before, startedContainerIds: ["other"] }, "instance-one", "stop")).rejects.toMatchObject(refused);
+    await expect(controller.verifyOwner({ ...service, containerIds: ["unreadable"] }, "instance-one", "logs")).rejects.toThrow("Docker daemon");
     inspected.length = 0;
-    await expect(controller.verifyOwner(service, "instance-two")).rejects.toMatchObject(refused);
+    await expect(controller.verifyOwner(service, "instance-two", "logs")).rejects.toMatchObject(refused);
     expect(inspected).toEqual([]);
   });
 
