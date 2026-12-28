@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { access, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -74,9 +75,36 @@ it.skipIf(process.platform === "win32")("checks the program a bare name finds", 
   await mkdir(links);
   await symlink(inside, path.join(links, "agent"));
   const find = async (...directories: string[]) => await reviewHarnessExecutable("agent", { repositoryRoot: repository }, directories.join(path.delimiter));
-  expect(await find(path.dirname(installed), links)).toBe("agent");
+  expect(await find(path.dirname(installed), links)).toBe(installed);
   expect(await find(path.join(directory, "missing"))).toBe("agent");
   await expect(find(links, path.dirname(installed))).rejects.toThrow(refused);
+});
+
+it.skipIf(process.platform === "win32")("checks and starts the program the system finds in a PATH folder with .. after a link", async () => {
+  startIn(directory);
+  // The system follows `hop` first, so this folder is `far/bin`. Shortened as text it would be `bin`, which holds `installed`.
+  await mkdir(path.join(directory, "far", "deep"), { recursive: true });
+  await mkdir(path.join(directory, "far", "bin"));
+  await symlink(path.join(directory, "far", "deep"), path.join(directory, "hop"));
+  const searchPath = `${directory}/hop/../bin`;
+  await symlink(inside, path.join(directory, "far", "bin", "agent"));
+  await expect(reviewHarnessExecutable("agent", { repositoryRoot: repository }, searchPath)).rejects.toThrow(refused);
+  await expect(hostLaunch("agent", { PATH: searchPath }, repository)).rejects.toThrow(refused);
+  await rm(path.join(directory, "far", "bin", "agent"));
+  await writeFile(path.join(directory, "far", "bin", "agent"), "#!/bin/sh\necho far\n", { mode: 0o755 });
+  const { command, env } = await hostLaunch("agent", { PATH: searchPath }, repository);
+  expect(command).toBe(`${searchPath}/agent`);
+  expect(execFileSync(command, { env, encoding: "utf8" })).toBe("far\n");
+});
+
+it("recognizes the repository when a link spells its folder in another letter case", async (context) => {
+  startIn(directory);
+  const cased = path.join(directory, "REPOSITORY");
+  if (process.platform === "win32" || await access(cased).then(() => false, () => true)) return context.skip("The disk tells letter case apart.");
+  await symlink(installed, path.join(repository, "tools", "chained"));
+  const link = path.join(directory, "chained");
+  await symlink(path.join(cased, "tools", "chained"), link);
+  await expect(reviewHarnessExecutable(link, { repositoryRoot: repository })).rejects.toThrow(refused);
 });
 
 describe.skipIf(process.platform === "win32")("a link that leads through the repository and out of it again", () => {

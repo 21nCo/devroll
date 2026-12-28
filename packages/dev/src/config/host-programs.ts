@@ -56,9 +56,12 @@ const searchPathKey = (env: NodeJS.ProcessEnv): string =>
   process.platform === "win32" ? Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH" : "PATH";
 
 const inside = (file: string, folders: readonly string[]): boolean => folders.some((folder) => file === folder || file.startsWith(`${folder}${path.sep}`));
-const inNodeModules = (file: string): boolean => /(^|[\\/])node_modules([\\/]|$)/.test(file);
+const inNodeModules = (file: string): boolean => /(^|[\\/])node_modules([\\/]|$)/i.test(file);
 
-/** Every place the system passes on the way to a file, link by link, and at the end the real file. Fails when there is no file. */
+/**
+ * Every place the system passes on the way to a file, link by link, and at the end the real file. Folders have the name
+ * the disk gives them, because a disk that ignores letter case accepts others too. Fails when there is no file.
+ */
 export async function placesOf(file: string): Promise<string[]> {
   const places: string[] = [];
   const steps = (place: string): string[] => place.slice(path.parse(place).root.length).split(path.sep === "\\" ? /[\\/]/ : "/");
@@ -67,9 +70,10 @@ export async function placesOf(file: string): Promise<string[]> {
   for (let links = 0; waiting.length > 0;) {
     const step = waiting.shift()!;
     const place = path.join(current, step); // `current` holds no link, so `..` leads where the system goes.
-    const target = step === ".." ? undefined : await readlink(place).catch(() => undefined);
+    const real = await realpath(place);
+    const target = real === place || step === ".." ? undefined : await readlink(place).catch(() => undefined);
+    if (target === undefined) { places.push(current = real); continue; }
     places.push(place);
-    if (target === undefined) { current = place; continue; }
     if ((links += 1) > 40) throw new Error(`${file} leads through too many links.`);
     if (path.isAbsolute(target)) current = path.parse(target).root;
     waiting.unshift(...steps(target));
@@ -79,13 +83,10 @@ export async function placesOf(file: string): Promise<string[]> {
 
 /** The PATH folders a project cannot fill: absolute ones, outside every project, and no `node_modules` folder of any package. */
 async function hostFolders(env: NodeJS.ProcessEnv, projects: readonly string[]): Promise<string[]> {
-  const folders: string[] = [];
-  for (const folder of (env[searchPathKey(env)] ?? "").split(path.delimiter)) {
-    if (!path.isAbsolute(folder)) continue;
-    const places = await placesOf(folder).catch(() => undefined); // A folder that does not exist holds no program.
-    if (places && !places.some((place) => inside(place, projects) || inNodeModules(place))) folders.push(folder);
-  }
-  return folders;
+  const folders = [...new Set((env[searchPathKey(env)] ?? "").split(path.delimiter))].filter((folder) => path.isAbsolute(folder));
+  // A folder that does not exist holds no program.
+  const places = await Promise.all(folders.map(async (folder) => await placesOf(folder).catch(() => undefined)));
+  return folders.filter((_folder, index) => places[index]?.every((place) => !inside(place, projects) && !inNodeModules(place)));
 }
 
 /**

@@ -16,23 +16,27 @@ export interface ReviewLocations { repositoryRoot?: string | undefined; workspac
 /**
  * The harness program for a review. It is refused when its absolute path, or the program its name finds, lies in the
  * repository under review, its workspace copy or the checkout that holds the working directory, or leads through one of
- * them by a link.
+ * them by a link. A name becomes the full path of the program it finds.
  */
 export async function reviewHarnessExecutable(configured: string, locations: ReviewLocations, searchPath?: string): Promise<string> {
-  const executable = harnessExecutable(configured);
-  await assertProgramOutsideReview(executable, searchPath, locations);
-  return executable;
+  return await programOutsideReview(harnessExecutable(configured), searchPath, locations);
 }
 
-async function assertProgramOutsideReview(command: string, searchPath: string | undefined, locations: ReviewLocations, subject?: string): Promise<void> {
+/** The program to start for a command: the very file that was checked, or the command itself when there is no such file. */
+async function programOutsideReview(command: string, searchPath: string | undefined, locations: ReviewLocations, subject?: string): Promise<string> {
   // Windows bare names are resolved to a trusted path instead.
   const program = path.isAbsolute(command) ? command : process.platform === "win32" ? undefined : await findProgram(command, searchPath);
-  if (program !== undefined && await stat(program).catch(() => undefined)) await assertOutsideReview(program, locations, subject);
+  if (program === undefined) return command;
+  if (await stat(program).catch(() => undefined)) await assertOutsideReview(program, locations, subject);
+  return program;
 }
+
+/** A program in a PATH folder. Not `path.join`, which would shorten `link/..` where the system follows the link first. */
+const programIn = (directory: string, name: string): string => `${directory}${path.sep}${name}`;
 
 async function findProgram(name: string, searchPath: string | undefined): Promise<string | undefined> {
   for (const directory of searchPath?.split(path.delimiter) ?? []) {
-    const candidate = path.join(directory, name);
+    const candidate = programIn(directory, name);
     if (await access(candidate, constants.X_OK).then(async () => (await stat(candidate)).isFile()).catch(() => false)) return candidate;
   }
   return undefined;
@@ -91,8 +95,8 @@ export function hostEnvironment(environment: NodeJS.ProcessEnv = process.env): N
 }
 
 /**
- * The program and environment to start a command with in a directory. PATH leaves out the directory's checkout. On
- * Windows a bare name is resolved to a trusted absolute path first.
+ * The program and environment to start a command with in a directory. PATH leaves out the directory's checkout. A bare
+ * name becomes the full path of the program that was checked. On Windows that is a trusted path.
  */
 export async function hostLaunch(command: string, environment: NodeJS.ProcessEnv, cwd: string): Promise<{ command: string; env: NodeJS.ProcessEnv }> {
   const locations = { workspace: await enclosingCheckout(await realpath(cwd).catch(() => cwd)) };
@@ -100,8 +104,7 @@ export async function hostLaunch(command: string, environment: NodeJS.ProcessEnv
   const env = host.PATH === undefined ? host : { ...host, PATH: await reviewSearchPath(host.PATH, locations) };
   if (path.isAbsolute(command)) return { command, env };
   if (process.platform === "win32") return { command: await resolveTrustedExecutable(command, env.PATH ?? ""), env };
-  await assertProgramOutsideReview(command, env.PATH, locations, command);
-  return { command, env };
+  return { command: await programOutsideReview(command, env.PATH, locations, command), env };
 }
 
 /** Resolve native host tooling; reject repository paths and POSIX world-writable entries, also on the way of a link. */
@@ -119,7 +122,7 @@ export async function findTrustedExecutable(name: string, searchPath = process.e
   for (const directory of searchPath.split(path.delimiter)) {
     if (!path.isAbsolute(directory) || path.resolve(directory) === process.cwd()) continue;
     try {
-      const executable = path.join(directory, executableName);
+      const executable = programIn(directory, executableName);
       const places = await placesOf(executable);
       if (places.some(place => place === cwd || place.startsWith(`${cwd}${path.sep}`)) || !await areTrustedPlaces(places)) continue;
       const file = await stat(executable);

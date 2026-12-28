@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -71,6 +71,22 @@ describe.skipIf(process.platform === "win32")("installed programs", () => {
     await trustProject(named, manifest, stateDir);
     await loadTrustedDevFnConfig({ configPath: manifest, stateDir });
     expect(await findHostProgram("caddy", env)).toBeUndefined();
+  });
+
+  it("are recognized as part of the project when a link spells its folder in another letter case", async (context) => {
+    const project = path.join(root, "cased", "Project");
+    const outside = path.join(root, "cased", "bin");
+    await mkdir(path.join(project, ".git"), { recursive: true });
+    await mkdir(outside);
+    if (await access(path.join(root, "CASED", "project")).then(() => false, () => true)) return context.skip("The disk tells letter case apart.");
+    await symlink("/bin/sh", path.join(project, "tool"));
+    await symlink(outside, path.join(project, "way-out"));
+    await symlink(path.join(root, "CASED", "project", "tool"), path.join(outside, "tool"));
+    await symlink(path.join(root, "CASED", "project", "way-out"), path.join(root, "cased", "way-in"));
+    const plain = await plant(outside, "plain");
+    await expect(hostProgram("tool", { PATH: outside }, project)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(hostProgram("plain", { PATH: path.join(root, "cased", "way-in") }, project)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await hostProgram("plain", { PATH: outside }, project)).file).toBe(plain);
   });
 
   it("are judged by every place a link leads through", async () => {
