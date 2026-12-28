@@ -8,7 +8,7 @@
   import Slider from "./Slider.svelte";
   import Toggle from "./Toggle.svelte";
 
-  let { pair, threshold, mode = $bindable(), marked = $bindable(false), onopen, children }: {
+  let { pair, threshold, mode = $bindable(), marked = $bindable(false), onopen, canopen, children }: {
     pair: ScreenshotPair;
     threshold?: ScreenshotsEvidence["threshold"];
     /** The mode the viewer picked or the block asks for. Without one, the width of the place decides. */
@@ -17,6 +17,8 @@
     marked?: boolean;
     /** Opens one side at full size. Slider and Onion skin, where a drag compares, leave it to a button in `children`. */
     onopen?: (side: CompareSide) => void;
+    /** The sides whose image has loaded, so it can open. All of them when left out. */
+    canopen?: (side: CompareSide) => boolean;
     /** Drawn beside the summary, for the side that the mode shows. */
     children?: Snippet<[CompareSide]>;
   } = $props();
@@ -37,15 +39,15 @@
 <div class="modes" bind:this={place}>
   <Segments label="Compare mode" options={COMPARE_MODES} value={shown} onpick={(next) => (mode = next)} />
   {#if shown === "side"}
-    <SideBySide {pair} {threshold} bind:marked {onopen} />
+    <SideBySide {pair} {threshold} bind:marked {onopen} {canopen} />
   {:else if shown === "slider"}
     <Slider {pair} {threshold} bind:marked />
   {:else if shown === "toggle"}
-    <Toggle {pair} {threshold} bind:marked bind:side={toggled} {onopen} />
+    <Toggle {pair} {threshold} bind:marked bind:side={toggled} {onopen} {canopen} />
   {:else if shown === "onion"}
     <OnionSkin {pair} {threshold} bind:marked />
   {:else}
-    <Changes {pair} {threshold} onopen={onopen && (() => onopen("after"))} />
+    <Changes {pair} {threshold} onopen={onopen && (() => onopen("after"))} canopen={canopen?.("after")} />
   {/if}
   {@render children?.(shown === "toggle" ? toggled : "after")}
 </div>

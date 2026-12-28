@@ -53,10 +53,14 @@
   // The type and size of the open shot's files, asked for once their images have loaded.
   const loadedImages = new SvelteSet<string>();
   const files = new SvelteMap<string, ImageFile>();
+  /** The files asked for and not answered yet, so no image is read twice at a time. */
+  const reading = new Set<string>();
   $effect(() => {
     for (const ref of [before, after]) {
-      if (!ref || !loadedImages.has(ref) || untrack(() => files.has(ref))) continue;
-      void library.file(ref).then((file) => { if (file) files.set(ref, file); }).catch(() => { /* The ref alone still names it. */ });
+      if (!ref || !loadedImages.has(ref) || reading.has(ref) || untrack(() => files.has(ref))) continue;
+      reading.add(ref);
+      void library.file(ref).then((file) => { if (file) files.set(ref, file); }).catch(() => { /* The ref alone still names it. */ })
+        .finally(() => reading.delete(ref));
     }
   });
 
@@ -243,7 +247,7 @@
   {#if pair && !missing}
     <div class="shown" class:capped={limited} style:--ratio={pair.diff.width / pair.diff.height}>
       <Compare {pair} threshold={block.threshold}
-        bind:mode={() => pickedMode ?? block.mode ?? (tabs ? "slider" : rememberedMode()), pickMode} bind:marked onopen={open}>
+        bind:mode={() => pickedMode ?? block.mode ?? (tabs ? "slider" : rememberedMode()), pickMode} bind:marked onopen={open} canopen={(side) => ready(shot[side])}>
         {#snippet children(side)}{@render details(side)}{/snippet}
       </Compare>
     </div>

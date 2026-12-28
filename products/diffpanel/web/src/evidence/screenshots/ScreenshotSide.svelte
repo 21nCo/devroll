@@ -23,7 +23,7 @@
     {#if ref && !missing}
       <img src={library.image(ref)} alt="{label}, {side.toLowerCase()}" class:loaded onload={() => { loaded = true; onload(); }}
         onerror={onfailure} />
-      <OpenPicture alt="{label}, {side.toLowerCase()}" {onopen} />
+      <OpenPicture alt="{label}, {side.toLowerCase()}" {onopen} disabled={!loaded} />
     {:else if ref}
       <strong class="sm">The {side.toLowerCase()} image is missing from the library</strong>
       <code class="xs">{ref}</code>

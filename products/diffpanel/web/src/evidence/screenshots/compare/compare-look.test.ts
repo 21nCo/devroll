@@ -30,6 +30,12 @@ it("gives the slider a round handle that moves with the divider", () => {
   expect(container.querySelectorAll("[data-divider] .handle svg")).toHaveLength(2);
 });
 
+it("keeps the slider's labels out of the part that is cut off at the edge of a short image", () => {
+  const { container } = render(Compare, { pair: pair(), mode: "slider" });
+  for (const side of ["Before", "After"]) expect(tag(container, side).closest(".control")).toBeNull();
+  expect(container.querySelector(".control input")).toBeTruthy();
+});
+
 it("states the change in a coloured label, with a check when nothing changed", () => {
   const { container, unmount } = render(Compare, { pair: pair() });
   expect(summary(container).classList).toContain("chip");

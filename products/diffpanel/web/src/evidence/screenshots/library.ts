@@ -80,12 +80,14 @@ export async function loadDiff(before: string, after: string, signal: AbortSigna
   return response.json();
 }
 
-/** Reads the image again for its type and size. The browser keeps what the daemon sent, so nothing new is loaded. */
+/** Reads the type and size from the headers the daemon sends with the image, and leaves the image itself unread. */
 export async function loadFile(ref: string): Promise<ImageFile | null> {
   const response = await fetch(daemonLinks.image(ref));
-  if (!response.ok) return null;
-  const { type, size } = await response.blob();
-  return { type, bytes: size };
+  void response.body?.cancel().catch(() => { /* The headers are here, whatever becomes of the rest. */ });
+  const type = response.headers.get("content-type");
+  if (!response.ok || !type) return null;
+  const length = response.headers.get("content-length");
+  return { type, bytes: length === null ? undefined : Number(length) };
 }
 
 export const daemonLibrary: ScreenshotLibrary = { ...daemonLinks, diff: loadDiff, file: loadFile, retry: "reload the review" };

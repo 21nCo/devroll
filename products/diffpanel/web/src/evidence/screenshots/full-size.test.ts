@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CompareMode } from "./compare/pair";
-import { fileDetails, type LibraryDiff, type ScreenshotLibrary, type Shot } from "./library";
+import { daemonLibrary, fileDetails, type ImageFile, type LibraryDiff, type ScreenshotLibrary, type Shot } from "./library";
 import fullSizeSource from "./FullSize.svelte?raw";
 import Screenshots from "./Screenshots.svelte";
 import sideSource from "./ScreenshotSide.svelte?raw";
@@ -218,12 +218,50 @@ it("opens nothing before the image has loaded, and keeps the focus in the viewer
   const { container } = show([desktop], { mode: "side" });
   const open = await screen.findByRole("button", { name: "Open Desktop, after, at full size" });
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Full size" }).disabled).toBe(true);
-  await enter(open);
+  expect((open as HTMLButtonElement).disabled).toBe(true);
+  await fireEvent.click(open);
   expect(screen.queryByRole("dialog")).toBeNull();
-  await fireEvent.load(container.querySelector('img[hidden][src="/image/a"]')!);
+  await fullSize();
+  open.focus();
+  expect(document.activeElement).toBe(open);
   await fireEvent.error(container.querySelector('img[hidden][src="/image/b"]')!);
   expect(open.isConnected).toBe(false);
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Full size" })));
+});
+
+it.each<[CompareMode, string]>([["side", "Desktop, before"], ["toggle", "Desktop, before"], ["diff", "Desktop, after, with the changes highlighted"]])(
+  "makes a picture a button to press once it has loaded in the mode %s", async (mode, name) => {
+    const { container } = show([desktop], { mode });
+    const open = await screen.findByRole<HTMLButtonElement>("button", { name: `Open ${name}, at full size` });
+    const [own, other] = mode === "diff" ? ["b", "a"] : ["a", "b"];
+    await fireEvent.load(container.querySelector(`img[hidden][src="/image/${other}"]`)!);
+    expect(open.disabled).toBe(true);
+    await fireEvent.load(container.querySelector(`img[hidden][src="/image/${own}"]`)!);
+    expect(open.disabled).toBe(false);
+  });
+
+it("makes a picture that stands alone a button to press once it has loaded", async () => {
+  show([{ ...desktop, before: null }]);
+  const open = await screen.findByRole<HTMLButtonElement>("button", { name: "Open Desktop, after, at full size" });
+  expect(open.disabled).toBe(true);
+  await fireEvent.load(screen.getByAltText("Desktop, after"));
+  expect(open.disabled).toBe(false);
+});
+
+it("keeps the page behind it from scrolling while it is open", async () => {
+  const { style } = document.documentElement;
+  style.overflow = "clip";
+  try {
+    show([desktop], { mode: "side" });
+    await fireEvent.click(await fullSize());
+    expect(style.overflow).toBe("hidden");
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await closed();
+    expect(style.overflow).toBe("clip");
+    expect(style.paddingRight).toBe("");
+  } finally {
+    style.overflow = "";
+  }
 });
 
 it("puts the focus on the viewer when no picture is left to open", async () => {
@@ -371,6 +409,44 @@ describe("the file", () => {
     await fireEvent.load(container.querySelector('img[hidden][src="/image/b"]')!);
     await waitFor(() => expect(line().textContent).toBe("PNG · 153 KB · sha256:bbbbbbbbbbbb"));
     expect(file.mock.calls).toEqual([[AFTER]]);
+  });
+
+  it("is read once, while another image loads and when both sides are the same image", async () => {
+    let answer = (_file: ImageFile) => {};
+    file.mockImplementation((of) => (of === BEFORE ? new Promise((resolve) => { answer = resolve; }) : Promise.resolve({ type: "image/png" })));
+    const { container, unmount } = show([desktop], { mode: "side" });
+    await screen.findByRole("button", { name: "Full size" });
+    for (const image of ["a", "b"]) {
+      await fireEvent.load(container.querySelector(`img[hidden][src="/image/${image}"]`)!);
+      await tick();
+    }
+    expect(file.mock.calls).toEqual([[BEFORE], [AFTER]]);
+    answer({ type: "image/png" });
+    unmount();
+
+    file.mockClear();
+    show([{ ...desktop, after: BEFORE }], { mode: "side" });
+    await fullSize();
+    expect(file.mock.calls).toEqual([[BEFORE]]);
+  });
+
+  it("is told by the headers of the local daemon, without reading the image", async () => {
+    const cancel = vi.fn();
+    const headers = { "content-type": "image/png", "content-length": "153400" };
+    const answers = [
+      new Response(new ReadableStream({ cancel }), { headers }),
+      new Response(new ReadableStream(), { headers: { "content-type": "image/png" } }),
+      new Response("{}", { status: 404, headers: { "content-type": "application/json" } }),
+    ];
+    vi.stubGlobal("fetch", vi.fn(async () => answers.shift()));
+    try {
+      expect(await daemonLibrary.file(BEFORE)).toEqual({ type: "image/png", bytes: 153_400 });
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(await daemonLibrary.file(BEFORE)).toEqual({ type: "image/png", bytes: undefined });
+      expect(await daemonLibrary.file(BEFORE)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("keeps the reference when the size cannot be read", async () => {
