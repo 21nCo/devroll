@@ -31,7 +31,7 @@ function workingFolder(): string[] {
  * The folders this process was started in. `npx` puts that project's programs on PATH, whatever project it then works on.
  * A host may change its directory before it loads this module; the shell's PWD and npm's INIT_CWD still name the first one.
  */
-const startFolders = [...workingFolder(), ...[process.env.PWD, process.env.INIT_CWD].filter((folder) => folder !== undefined && path.isAbsolute(folder))];
+const startFolders = [...workingFolder(), ...[process.env.PWD ?? "", process.env.INIT_CWD ?? ""].filter((folder) => path.isAbsolute(folder))];
 /** The projects this process has worked on. `devroll mcp` and `--config` reach projects outside the working directory. */
 const projectFolders = new Set<string>();
 /** The folders that count as projects only while one call runs. */
@@ -58,8 +58,8 @@ const searchPathKey = (env: NodeJS.ProcessEnv): string =>
 const inside = (file: string, folders: readonly string[]): boolean => folders.some((folder) => file === folder || file.startsWith(`${folder}${path.sep}`));
 const inNodeModules = (file: string): boolean => /(^|[\\/])node_modules([\\/]|$)/.test(file);
 
-/** Every place the system passes on the way to a file, link by link, and at the end the real file. */
-async function placesOf(file: string): Promise<string[]> {
+/** Every place the system passes on the way to a file, link by link, and at the end the real file. Fails when there is no file. */
+export async function placesOf(file: string): Promise<string[]> {
   const places: string[] = [];
   const steps = (place: string): string[] => place.slice(path.parse(place).root.length).split(path.sep === "\\" ? /[\\/]/ : "/");
   const waiting = steps(file);
