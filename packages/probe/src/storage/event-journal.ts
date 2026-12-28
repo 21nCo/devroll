@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import type { FileHandle } from 'node:fs/promises';
 import { createProbefnError } from '../contracts/errors.js';
+import { fileNumberSchema, lookAtOpen, sameFile } from './file-identity.js';
 
 export const EMPTY_EVENT_CHAIN = '0'.repeat(64);
 const conflict = () => createProbefnError({ code: 'E_STORAGE_WRITE_FAILED', message: 'Pending event append conflicts with its persisted file identity or bytes.', retryable: false });
@@ -10,7 +11,7 @@ export const extendEventChain = (chain: string, recordDigest: string): string =>
 const safeInteger = z.number().int().nonnegative().safe();
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const intentSchema = z.object({
-  path: z.string(), dev: safeInteger, ino: safeInteger, offset: safeInteger,
+  path: z.string(), dev: fileNumberSchema, ino: fileNumberSchema, offset: safeInteger,
   mtime: z.number().finite(), payload: z.string().min(1), digest, prefixChain: digest,
   count: safeInteger, sinkIndex: safeInteger.min(1), rollover: z.boolean(),
   priorFailed: z.union([z.literal(0), z.literal(1)]),
@@ -45,9 +46,9 @@ export async function inspectEventPrefix(file: FileHandle, length: number): Prom
 
 /** Append only missing bytes after proving the exact recorded prefix and suffix. */
 export async function reconcileEventAppend(file: FileHandle, intent: EventAppendIntent, verifyPrefix = true): Promise<void> {
-  const before = await file.stat();
+  const before = await lookAtOpen(file);
   const payload = Buffer.from(intent.payload);
-  if (!before.isFile() || before.nlink !== 1 || before.dev !== intent.dev || before.ino !== intent.ino ||
+  if (!before.isFile() || before.nlink !== 1 || !sameFile(before, intent) ||
       !Number.isSafeInteger(intent.offset) || intent.offset < 0 || !payload.length ||
       payload.at(-1) !== 10 || payload.subarray(0, -1).includes(10) || eventDigest(payload) !== intent.digest ||
       !/^[0-9a-f]{64}$/.test(intent.prefixChain) || before.size < intent.offset || before.size > intent.offset + payload.length) throw conflict();
@@ -63,10 +64,10 @@ export async function reconcileEventAppend(file: FileHandle, intent: EventAppend
     if (!bytesRead || !buffer.subarray(0, bytesRead).equals(payload.subarray(position, position + bytesRead))) throw conflict();
     position += bytesRead;
   }
-  const checked = await file.stat();
-  if (checked.dev !== before.dev || checked.ino !== before.ino || checked.size !== before.size || checked.mtimeMs !== before.mtimeMs) throw conflict();
+  const checked = await lookAtOpen(file);
+  if (!sameFile(checked, before) || checked.size !== before.size || checked.mtimeMs !== before.mtimeMs) throw conflict();
   if (present < payload.length) await file.writeFile(payload.subarray(present));
   await file.sync();
-  const after = await file.stat();
-  if (after.dev !== intent.dev || after.ino !== intent.ino || after.size !== intent.offset + payload.length) throw conflict();
+  const after = await lookAtOpen(file);
+  if (!sameFile(after, intent) || after.size !== intent.offset + payload.length) throw conflict();
 }

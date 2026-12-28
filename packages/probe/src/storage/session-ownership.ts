@@ -1,10 +1,10 @@
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
-import { lstatSync } from 'node:fs';
 import { realpath, readdir } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createProbefnError, isProbefnError } from '../contracts/errors.js';
+import { lookAtSync, sameFile, type FileIdentity, type FileNumber } from './file-identity.js';
 import { assertArtifactIdentifier } from './manifest-writer.js';
 import { safeDirectory, safeFile, safeSideFiles } from './run-quota.js';
 
@@ -15,7 +15,7 @@ const SLOT_BYTES = 8192;
 const ownershipFailure = (message: string, cause?: unknown) => createProbefnError({
   code: 'E_STORAGE_WRITE_FAILED', message, retryable: false, ...(cause ? { cause } : {}),
 });
-interface HeldSlot { database: DatabaseSync; filename: string; dev: number; ino: number }
+interface HeldSlot extends FileIdentity { database: DatabaseSync; filename: string }
 
 /** Native SQLite write locks have no expiry and are released by process death. */
 export class SessionOwnership {
@@ -68,7 +68,7 @@ export class SessionOwnership {
         await safeSideFiles(filename);
         const previous = registry.prepare('SELECT filename,dev,ino FROM slots WHERE identity=?').get(key);
         const before = await safeFile(filename);
-        if (previous && (!before || previous.filename !== filename || previous.dev !== before.dev || previous.ino !== before.ino)) {
+        if (previous && (!before || previous.filename !== filename || !sameFile({ dev: previous.dev as FileNumber, ino: previous.ino as FileNumber }, before))) {
           throw ownershipFailure('Registered ownership lock was removed or replaced; refusing to fork authority.');
         }
         const allocated = (await readdir(directory)).filter(name => /^[0-9a-f]{64}\.sqlite$/.test(name)).length;
@@ -82,7 +82,7 @@ export class SessionOwnership {
           database.exec('CREATE TABLE IF NOT EXISTS ownership (id INTEGER PRIMARY KEY CHECK(id=1))');
           database.exec('BEGIN IMMEDIATE');
           const info = await safeFile(filename);
-          if (!info || (before && (before.dev !== info.dev || before.ino !== info.ino))) throw ownershipFailure('Ownership lock identity changed during acquisition.');
+          if (!info || (before && !sameFile(before, info))) throw ownershipFailure('Ownership lock identity changed during acquisition.');
           slots.push({ database, filename, dev: info.dev, ino: info.ino });
           if (!previous) registry.prepare('INSERT INTO slots VALUES (?, ?, ?, ?)').run(key, filename, info.dev, info.ino);
         } catch (error) { database.close(); throw error; }
@@ -135,8 +135,8 @@ export class SessionOwnership {
     if (this.released) throw ownershipFailure('Session ownership has already been released.');
     for (const slot of this.slots) {
       let current;
-      try { current = lstatSync(slot.filename); } catch (error) { throw ownershipFailure('Owned lock disappeared.', error); }
-      if (!current.isFile() || current.isSymbolicLink() || current.nlink !== 1 || current.dev !== slot.dev || current.ino !== slot.ino) {
+      try { current = lookAtSync(slot.filename); } catch (error) { throw ownershipFailure('Owned lock disappeared.', error); }
+      if (!current.isFile() || current.isSymbolicLink() || current.nlink !== 1 || !sameFile(current, slot)) {
         throw ownershipFailure('Owned lock was replaced.');
       }
     }

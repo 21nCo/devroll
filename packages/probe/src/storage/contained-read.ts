@@ -3,6 +3,7 @@ import { lstat, open, readdir, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 
 import { createProbefnError } from '../contracts/errors.js';
+import { sameFile } from './file-identity.js';
 
 export function isMissingPath(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
@@ -48,8 +49,8 @@ export async function openContainedFile(root: string, filename: string): Promise
   try {
     const opened = await handle.stat({ bigint: true });
     const after = await inspectPath(root, filename, 'file');
-    if (!opened.isFile() || opened.nlink !== 1n || before.dev !== opened.dev || before.ino !== opened.ino
-      || after.dev !== opened.dev || after.ino !== opened.ino) throw unsafePath();
+    if (!opened.isFile() || opened.nlink !== 1n || !sameFile(before, opened)
+      || !sameFile(after, opened)) throw unsafePath();
     return handle;
   } catch (error) {
     await handle.close();

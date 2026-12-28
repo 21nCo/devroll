@@ -1,10 +1,11 @@
 import path from 'node:path';
 import { constants } from 'node:fs';
 import { randomUUID, createHash } from 'node:crypto';
-import { lstat, mkdir, open, opendir, rm, rmdir } from 'node:fs/promises';
+import { mkdir, open, opendir, rm, rmdir } from 'node:fs/promises';
 import { z } from 'zod';
 import type { FileHandle } from 'node:fs/promises';
 import { createProbefnError } from '../contracts/errors.js';
+import { fileNumberSchema, lookAt, lookAtOpen, sameFile, syncDirectory } from './file-identity.js';
 import { RunQuota, safeDirectory, safeFile } from './run-quota.js';
 import { assertArtifactIdentifier, assertRepositoryRelativePath, MAX_ARTIFACT_IDENTIFIER_LENGTH } from './manifest-writer.js';
 
@@ -13,7 +14,7 @@ const schema = z.object({
   id: z.string().uuid(), runId: z.string().min(1).max(MAX_ARTIFACT_IDENTIFIER_LENGTH),
   destination: z.string().min(1).max(2048),
   state: z.enum(['prepared', 'producing', 'sealed', 'admitting', 'admitted', 'removing', 'discarding', 'cleaned', 'quarantined']),
-  dev: integer.nullable(), ino: integer.nullable(), admissionDev: integer.nullable(), admissionIno: integer.nullable(),
+  dev: fileNumberSchema.nullable(), ino: fileNumberSchema.nullable(), admissionDev: fileNumberSchema.nullable(), admissionIno: fileNumberSchema.nullable(),
   digest: z.string().regex(/^[a-f0-9]{64}$/).nullable(), bytes: integer.nullable(),
 }).strict();
 export type CaptureScratchRecord = z.infer<typeof schema>;
@@ -23,7 +24,6 @@ const parse = (text: string): CaptureScratchRecord => {
   if (Buffer.byteLength(text) > 4096) throw failed('Capture scratch record exceeds its metadata bound.');
   try { return schema.parse(JSON.parse(text)); } catch { throw failed('Invalid capture scratch record.'); }
 };
-const syncDirectory = async (directory: string) => { const file = await open(directory, constants.O_RDONLY); try { await file.sync(); } finally { await file.close(); } };
 
 /** Durable trace scratch ownership; all methods run under the same native run authority. */
 export class CaptureScratchRegistry {
@@ -70,7 +70,7 @@ export class CaptureScratchRegistry {
     const marker = await open(path.join(absolute, 'owner.json'), 'wx', 0o600);
     try { await marker.writeFile(JSON.stringify({ id: record.id, runId })); await marker.sync(); } finally { await marker.close(); }
     await syncDirectory(absolute); await syncDirectory(path.dirname(absolute));
-    const info = await lstat(absolute);
+    const info = await lookAt(absolute);
     record.dev = info.dev; record.ino = info.ino;
     await this.save(record, 'prepared');
     return record;
@@ -79,17 +79,17 @@ export class CaptureScratchRegistry {
     const relative = this.directory(record.runId, record.id), absolute = path.resolve(this.repoRoot, relative);
     await safeDirectory(this.repoRoot, path.posix.dirname(relative));
     let info;
-    try { info = await lstat(absolute); } catch (error) { if (allowMissing && (error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
-    if (!info.isDirectory() || info.isSymbolicLink() || record.dev === null || info.dev !== record.dev || info.ino !== record.ino) throw failed('Capture scratch directory identity changed.');
+    try { info = await lookAt(absolute); } catch (error) { if (allowMissing && (error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+    if (!info.isDirectory() || info.isSymbolicLink() || !sameFile(record, info)) throw failed('Capture scratch directory identity changed.');
     const markerPath = path.join(absolute, 'owner.json');
     const marker = await safeFile(markerPath);
     if ((!marker && !['removing', 'discarding'].includes(record.state)) || (marker && marker.size > 256)) throw failed('Capture scratch ownership marker is missing or oversized.');
     if (marker) {
       const file = await open(markerPath, constants.O_RDONLY | constants.O_NOFOLLOW);
       try {
-        const opened = await file.stat(), bytes = Buffer.alloc(257);
+        const opened = await lookAtOpen(file), bytes = Buffer.alloc(257);
         const read = await file.read(bytes, 0, bytes.length, 0);
-        if (opened.ino !== marker.ino || opened.dev !== marker.dev || read.bytesRead > 256 ||
+        if (!sameFile(opened, marker) || read.bytesRead > 256 ||
           bytes.subarray(0, read.bytesRead).toString() !== JSON.stringify({ id: record.id, runId: record.runId })) throw failed('Capture scratch ownership marker changed.');
       } finally { await file.close(); }
     }
@@ -136,7 +136,7 @@ export class CaptureScratchRegistry {
         const file = await open(destination, 'wx', 0o600);
         try {
           await file.sync(); await syncDirectory(path.dirname(destination));
-          const info = await file.stat(); record.admissionDev = info.dev; record.admissionIno = info.ino;
+          const info = await lookAtOpen(file); record.admissionDev = info.dev; record.admissionIno = info.ino;
           record.state = 'admitting'; await this.save(record, 'sealed');
         } finally { await file.close(); }
       }
@@ -144,14 +144,14 @@ export class CaptureScratchRegistry {
         const current = q.scratchRecord(id);
         if (!current || JSON.stringify(parse(current)) !== JSON.stringify(record)) throw failed('Trace admission generation changed.');
         const before = await safeFile(destination);
-        if (!before || before.dev !== record.admissionDev || before.ino !== record.admissionIno || before.size > source.bytes) throw failed('Trace admission destination identity changed.');
+        if (!before || !sameFile({ dev: record.admissionDev, ino: record.admissionIno }, before) || before.size > source.bytes) throw failed('Trace admission destination identity changed.');
         q.reserve(source.bytes - before.size, record.destination);
         const input = await open(sourcePath, constants.O_RDONLY | constants.O_NOFOLLOW);
         let output: FileHandle | undefined;
         try {
           output = await open(destination, constants.O_RDWR | constants.O_NOFOLLOW);
-          const inputBefore = await input.stat(), outputBefore = await output.stat();
-          if (outputBefore.ino !== before.ino || outputBefore.dev !== before.dev || outputBefore.size !== before.size || outputBefore.mtimeMs !== before.mtimeMs) throw failed('Trace admission changed before open.');
+          const inputBefore = await lookAtOpen(input), outputBefore = await lookAtOpen(output);
+          if (!sameFile(outputBefore, before) || outputBefore.size !== before.size || outputBefore.mtimeMs !== before.mtimeMs) throw failed('Trace admission changed before open.');
           const buffer = Buffer.alloc(64 * 1024), comparison = Buffer.alloc(64 * 1024);
           let position = 0;
           while (position < before.size) {
@@ -160,7 +160,7 @@ export class CaptureScratchRegistry {
             if (left.bytesRead !== length || right.bytesRead !== length || !buffer.subarray(0, length).equals(comparison.subarray(0, length))) throw failed('Trace admission prefix contains unrelated bytes.');
             position += length;
           }
-          const checked = await output.stat();
+          const checked = await lookAtOpen(output);
           if (checked.size !== before.size || checked.mtimeMs !== before.mtimeMs) throw failed('Trace admission changed during prefix verification.');
           while (position < source.bytes) {
             const read = await input.read(buffer, 0, Math.min(buffer.length, source.bytes - position), position);
@@ -173,7 +173,7 @@ export class CaptureScratchRegistry {
             }
             position += read.bytesRead;
           }
-          const inputAfter = await input.stat();
+          const inputAfter = await lookAtOpen(input);
           if (inputAfter.ino !== inputBefore.ino || inputAfter.dev !== inputBefore.dev || inputAfter.size !== inputBefore.size || inputAfter.mtimeMs !== inputBefore.mtimeMs) throw failed('Sealed trace changed during admission.');
           await output.sync(); await syncDirectory(path.dirname(destination));
           await this.verifyReceipt(record);
@@ -265,19 +265,20 @@ export class CaptureScratchRegistry {
 async function digestFile(filename: string, makePrivate = false): Promise<{ digest: string; bytes: number }> {
   const before = await safeFile(filename);
   if (!before) throw failed('Capture artifact is missing.');
-  const file = await open(filename, constants.O_RDONLY | constants.O_NOFOLLOW);
+  // Windows flushes a file only through a handle that may write it.
+  const file = await open(filename, (process.platform === 'win32' ? constants.O_RDWR : constants.O_RDONLY) | constants.O_NOFOLLOW);
   try {
-    const opened = await file.stat();
-    if (opened.ino !== before.ino || opened.dev !== before.dev) throw failed('Capture artifact changed before reading.');
+    const opened = await lookAtOpen(file);
+    if (!sameFile(opened, before)) throw failed('Capture artifact changed before reading.');
     if (makePrivate) await file.chmod(0o600);
     const digest = createHash('sha256'), buffer = Buffer.alloc(64 * 1024);
     let bytes = 0;
     for (;;) { const read = await file.read(buffer, 0, buffer.length, null); if (!read.bytesRead) break; digest.update(buffer.subarray(0, read.bytesRead)); bytes += read.bytesRead; }
     await file.sync();
-    const after = await file.stat();
+    const after = await lookAtOpen(file);
     const named = await safeFile(filename);
-    if (!named || named.ino !== after.ino || named.dev !== after.dev || named.size !== after.size || named.mtimeMs !== after.mtimeMs) throw failed('Capture artifact path changed while reading.');
-    if (after.size !== bytes || after.ino !== before.ino || after.dev !== before.dev || after.mtimeMs !== before.mtimeMs) throw failed('Capture artifact changed while reading.');
+    if (!named || !sameFile(named, after) || named.size !== after.size || named.mtimeMs !== after.mtimeMs) throw failed('Capture artifact path changed while reading.');
+    if (after.size !== bytes || !sameFile(after, before) || after.mtimeMs !== before.mtimeMs) throw failed('Capture artifact changed while reading.');
     return { digest: digest.digest('hex'), bytes };
   } finally { await file.close(); }
 }

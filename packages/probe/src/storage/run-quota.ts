@@ -2,6 +2,7 @@ import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { SessionOwnership } from './session-ownership.js';
 import { EMPTY_EVENT_CHAIN, eventDigest, extendEventChain, inspectEventPrefix, parseEventIntent, reconcileEventAppend, type EventAppendIntent } from './event-journal.js';
+import { lookAt, lookAtOpen, sameFile, syncDirectory, type FileIdentity } from './file-identity.js';
 import { constants } from 'node:fs';
 import { chmod, lstat, mkdir, open, readdir, rm } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
@@ -227,7 +228,7 @@ export class QuotaTransaction {
   }
   private async finishEventWrite(intent: EventAppendIntent): Promise<void> {
     const info = (await safeFile(path.resolve(this.repoRoot, intent.path)))!;
-    if (!info || info.ino !== intent.ino || info.dev !== intent.dev || info.size !== intent.offset + Buffer.byteLength(intent.payload)) throw failed('Event append file changed before accounting commit.');
+    if (!info || !sameFile(info, intent) || info.size !== intent.offset + Buffer.byteLength(intent.payload)) throw failed('Event append file changed before accounting commit.');
     this.database.prepare('INSERT INTO sink_counts (path,size,mtime,count,inode,chain_digest) VALUES (?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET size=excluded.size,mtime=excluded.mtime,count=excluded.count,inode=excluded.inode,chain_digest=excluded.chain_digest').run(intent.path, info.size, info.mtimeMs, intent.count + 1, String(info.ino), extendEventChain(intent.prefixChain, intent.digest));
     this.database.prepare('DELETE FROM event_append_intents WHERE run_id=?').run(this.runId);
     this.database.prepare('UPDATE run_caps SET event_failed=? WHERE run_id=?').run(intent.priorFailed, this.runId);
@@ -280,11 +281,10 @@ export class QuotaTransaction {
     this.reserve(Buffer.byteLength(payload), relativePath);
     const file = await open(absolute, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
     try {
-      const info = await file.stat();
-      if (prefix.identity === null ? info.size !== 0 : info.dev !== prefix.identity.dev || info.ino !== prefix.identity.ino || info.size !== prefix.identity.size || info.mtimeMs !== prefix.identity.mtime) throw failed('Event prefix changed before append admission.');
+      const info = await lookAtOpen(file);
+      if (prefix.identity === null ? info.size !== 0 : !sameFile(info, prefix.identity) || info.size !== prefix.identity.size || info.mtimeMs !== prefix.identity.mtime) throw failed('Event prefix changed before append admission.');
       await file.sync();
-      const directory = await open(path.dirname(absolute), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-      try { await directory.sync(); } finally { await directory.close(); }
+      await syncDirectory(path.dirname(absolute));
       const intent: EventAppendIntent = { path: relativePath, dev: info.dev, ino: info.ino, offset: info.size, mtime: info.mtimeMs,
         payload, digest: eventDigest(payload), prefixChain: prefix.chain, count, sinkIndex: index, rollover, priorFailed: this.priorFailed };
       const serialized = JSON.stringify(intent);
@@ -296,7 +296,7 @@ export class QuotaTransaction {
     } finally { await file.close(); }
     return { relativePath, eventCount: count + 1, sinkIndex: index, ...(rollover ? { warning: `Event cap reached; rollover sink ${filename(index)} created.` } : {}) };
   }
-  private async eventPrefix(absolute: string, relative: string): Promise<{ count: number; chain: string; identity: { dev: number; ino: number; size: number; mtime: number } | null }> {
+  private async eventPrefix(absolute: string, relative: string): Promise<{ count: number; chain: string; identity: (FileIdentity & { size: number; mtime: number }) | null }> {
     const info = await safeFile(absolute);
     const identity = info ? { dev: info.dev, ino: info.ino, size: info.size, mtime: info.mtimeMs } : null;
     if (!info || info.size === 0) return { count: 0, chain: EMPTY_EVENT_CHAIN, identity };
@@ -331,9 +331,9 @@ export async function safeSideFiles(databasePath: string): Promise<void> {
 }
 async function inspectFile(filename: string, looks: number) {
   try {
-    let info = await lstat(filename);
-    for (let look = 1; look < looks && info.isFile() && info.nlink === 0; look++) info = await lstat(filename);
-    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || !Number.isSafeInteger(info.ino)) throw failed('Artifact path must be a regular file without links.');
+    let info = await lookAt(filename);
+    for (let look = 1; look < looks && info.isFile() && info.nlink === 0; look++) info = await lookAt(filename);
+    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || (typeof info.ino === 'number' && !Number.isSafeInteger(info.ino))) throw failed('Artifact path must be a regular file without links.');
     return info;
   } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
 }

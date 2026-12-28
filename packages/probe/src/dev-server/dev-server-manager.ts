@@ -337,7 +337,7 @@ export class DevServerManager {
     const env = createAllowedEnvironment(devServer.envAllowlist);
     const windows = process.platform === 'win32';
     const child = windows
-      ? spawn(devServer.command, { cwd, shell: true, detached: true, env })
+      ? spawn(process.execPath, ['-e', windowsLeader, devServer.command, process.env.ComSpec ?? 'cmd.exe'], { cwd, detached: true, windowsHide: true, env })
       : spawn(process.execPath, processGroupLeaderArgs, { cwd, env: {}, detached: true, stdio: ['pipe', 'pipe', 'pipe', 'ipc'] });
     session.child = child;
     session.closed = new Promise<void>(resolve => child.once('close', () => resolve()));
@@ -527,6 +527,15 @@ export class DevServerManager {
     await this.artifactStore.writeRunManifest(session.runId, session.manifest);
   }
 }
+
+/**
+ * On Windows, a shell that is detached itself loses the output of the programs it starts. So the
+ * detached process is this one, and it starts the shell with its own output.
+ */
+const windowsLeader = `const [command, shell] = process.argv.slice(1);
+const child = require('node:child_process').spawn(command, { shell, stdio: 'inherit', windowsHide: true });
+child.once('error', error => { console.error(error.message); process.exitCode = 1; });
+child.once('exit', code => { process.exitCode = code ?? 1; });`;
 
 function createAllowedEnvironment(envAllowlist: string[]): NodeJS.ProcessEnv {
   const nextEnv: NodeJS.ProcessEnv = {};

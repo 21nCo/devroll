@@ -14,10 +14,12 @@ const hook = vi.hoisted(() => ({
 }));
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  const real = actual.lstat as unknown as Look;
   return {
     ...actual,
-    lstat: (filename: string) => hook.look ? hook.look(filename, real) : real(filename),
+    lstat: (filename: string, options?: object) => {
+      const real = ((name: string) => actual.lstat(name, options)) as unknown as Look;
+      return hook.look ? hook.look(filename, real) : real(filename);
+    },
     readdir: (directory: string) => { hook.beforeList?.(); return actual.readdir(directory); },
   };
 });
