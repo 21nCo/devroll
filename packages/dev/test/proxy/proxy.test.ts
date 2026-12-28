@@ -84,7 +84,7 @@ describe("Caddy route rendering", () => {
       targetPort: 4101, serviceProcess: { pid: 1234, birthSignature: "linux:123" }, remotePreview: true };
     const config = renderCaddyfile([local, remote]);
     expect(config).toContain(guardedProxy("127.0.0.1:4100", "  "));
-    expect(config).toContain("reverse_proxy 127.0.0.1:4101 {\n    lb_try_duration 10s\n    stream_close_delay 30m");
+    expect(config).toContain("reverse_proxy 127.0.0.1:4101 {\n    lb_try_duration 1s\n    stream_close_delay 30m");
   });
 
   it("renders explicit routes without a catch-all", () => {

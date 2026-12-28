@@ -308,6 +308,8 @@ async function run() {
       }).finally(() => { activeProbe = false; });
     }, 2_000);
     await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+    // First of all: whoever stops this process may not wait for the cleanup.
+    await persist("degraded", "The local helper of this preview was stopped.");
   } catch (error) {
     invalidate("disconnected");
     if (!signal.aborted) {
@@ -325,7 +327,8 @@ async function run() {
     await forward?.close().catch(() => {});
     await gate.close();
     await journal;
-    if (ownsRoutes) await proxy.removeInstance(instanceId).catch(() => {});
+    // A stopped helper leaves its route, which then says so. Only devroll down removes it.
+    if (ownsRoutes && !signal.aborted) await proxy.removeInstance(instanceId).catch(() => {});
     if (registeredController) await registry.release({ invocationId: invocation }).catch(() => {});
     await sdk?.close();
   }

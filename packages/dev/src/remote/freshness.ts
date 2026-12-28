@@ -5,6 +5,8 @@ import type { Duplex } from "node:stream";
 
 const LOOPBACK = "127.0.0.1";
 export const FRESHNESS_STATUS_PATH = "/_devroll/freshness";
+/** Set by the local proxy when nothing listens for a remote preview any more. */
+export const PREVIEW_STOPPED_HEADER = "x-devroll-preview-stopped";
 const POLL_MS = 2_000;
 const HEARTBEAT_EXPIRY_MS = 6_000;
 const MAX_TIMER_MS = 2_147_483_647;
@@ -77,13 +79,19 @@ const BROWSER_CLIENT = String.raw`(() => {
   let notice;
   let leaseTimer;
 
-  function showStale() {
+  function showStale(stopped) {
     stale = true;
-    if ((notice && notice.isConnected) || !document.body) return;
+    if (!document.body) return;
+    const text = stopped === true ? "Preview stopped on this computer. Run devroll ps in its folder to see how to start it again."
+      : "Connection to the other machine lost. Trying again.";
+    if (notice && notice.isConnected) {
+      if (typeof stopped === "boolean" && notice.textContent !== text) notice.textContent = text;
+      return;
+    }
     notice = document.createElement("div");
     notice.setAttribute("role", "status");
     notice.style.cssText = "position:fixed;top:0;left:0;right:0;z-index:2147483647;padding:12px;background:white;color:black;font:16px system-ui";
-    notice.textContent = "Remote preview unavailable. Waiting for a verified connection.";
+    notice.textContent = text;
     document.body.appendChild(notice);
   }
 
@@ -107,7 +115,7 @@ const BROWSER_CLIENT = String.raw`(() => {
         cache: "no-store", credentials: "omit", redirect: "error", signal: current.controller.signal,
       });
       if (probe !== current) return;
-      if (response.status === 503) { showStale(); return; }
+      if (response.status === 503) { showStale(response.headers.has(${JSON.stringify(PREVIEW_STOPPED_HEADER)})); return; }
       if (!response.ok) return;
       const status = await response.json();
       if (probe !== current) return;

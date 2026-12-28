@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { resolveInstanceIdentity, selectRuntime } from "../core/identity.js";
 import { readReceipt, readStableRemoteReceipt, secureRuntimeDirectory, writeReceipt } from "../core/runtime.js";
 import { DevFnError, type LifecycleReceipt } from "../core/types.js";
+import type { RouteHealthReport } from "../core/route-health.js";
 import { processIdentityStatus, stopProcessGroup } from "../processes/index.js";
 import type { DevFnConfig } from "../config/index.js";
 import { readRegisteredMachine, withMachineRegistryLock, type RegisteredMachine } from "./machines.js";
@@ -159,12 +160,29 @@ async function waitForRemote(config: DevFnConfig, receipt: LifecycleReceipt, aut
     signal?.throwIfAborted();
     const current = await readReceipt(config, receipt.root, receipt.instanceId, receipt.runtime);
     if (current?.remote?.lastRefreshId === authorization && current.state === "ready") {
-      return { ok: true, ...current };
+      return { ok: true, ...current, routes: routeReports(current) };
     }
     if (current?.invocationId === authorization && current.state === "failed") return { ok: false, ...current };
     await sleep(100, undefined, { signal });
   }
   throw new DevFnError("DEVFN_REMOTE_UNAVAILABLE", "The remote preview has not confirmed readiness. Check devroll ps.");
+}
+
+/** The route lines of status, in the shape a local runtime reports. */
+function routeReports(receipt: LifecycleReceipt, state = receipt.state, reason = receipt.remote?.reason): RouteHealthReport[] {
+  return receipt.routes.map(({ id, hostname }) => ({
+    name: id.slice(receipt.instanceId.length + 1), hostname, health: state === "ready" ? "healthy" : "unhealthy",
+    message: state === "ready" ? "connected to the other machine" : reason ?? `the preview is ${state}`,
+  }));
+}
+
+/** A killed helper cannot write its end, so the next reader records it. */
+async function recordEndedController(receipt: LifecycleReceipt, reason: string) {
+  await withRemoteLock(receipt.root, receipt.instanceId, async () => {
+    const current = await readStableRemoteReceipt(receipt.root, selectRuntime(receipt.runtime));
+    if (current?.state !== "ready" || current.invocationId !== receipt.invocationId || await controllerLive(current)) return;
+    await writeReceipt({ ...current, state: "degraded", updatedAt: new Date().toISOString(), remote: { ...current.remote!, reason } });
+  }).catch(() => {}); // Another command holds the runtime and records its own result.
 }
 
 export async function remoteStatus(receipt: LifecycleReceipt) {
@@ -174,7 +192,8 @@ export async function remoteStatus(receipt: LifecycleReceipt) {
   const state = live || receipt.state === "failed" ? receipt.state : "degraded";
   const reason = expired ? `Preview expired. Run devroll up --on ${remote.machine}.`
     : !live && state !== "failed" && !remote.cleanupPending ? `Preview paused. Run devroll up --on ${remote.machine} to reconnect.` : remote.reason;
-  return { ...receipt, state, ok: state === "ready", remote: { ...remote, reason },
+  if (!live && receipt.state === "ready" && reason) await recordEndedController(receipt, reason);
+  return { ...receipt, state, ok: state === "ready", remote: { ...remote, reason }, routes: routeReports(receipt, state, reason),
     ...(remote.process && { processes: [{ name: remote.process, state: state === "ready" ? "running" : state }] }) };
 }
 

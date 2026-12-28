@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   createFreshnessGate,
-  FRESHNESS_STATUS_PATH,
+  FRESHNESS_STATUS_PATH, PREVIEW_STOPPED_HEADER,
   type FreshnessGate,
   type FreshnessGateOptions,
 } from "../../src/remote/freshness.js";
@@ -395,9 +395,13 @@ describe("freshness browser client", () => {
 
     now = 6_000;
     expiryCallback!();
-    expect(notices).toEqual([expect.objectContaining({ textContent: "Remote preview unavailable. Waiting for a verified connection." })]);
+    expect(notices).toEqual([expect.objectContaining({ textContent: "Connection to the other machine lost. Trying again." })]);
     await listeners.get("visibilitychange")!();
     expect(reload).not.toHaveBeenCalled();
+
+    fetch.mockResolvedValueOnce({ ok: false, status: 503, headers: new Headers({ [PREVIEW_STOPPED_HEADER]: "1" }), json: async () => answer } as never);
+    await listeners.get("visibilitychange")!();
+    expect(notices).toEqual([expect.objectContaining({ textContent: expect.stringContaining("Preview stopped on this computer.") })]);
 
     answer = { state: "ready", generation: 2, epoch: "test-recovered-epoch" };
     await listeners.get("visibilitychange")!();

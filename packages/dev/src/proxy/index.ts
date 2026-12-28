@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 import { bindProbe, clientHttpsPort, connectionRefused, defaultProxySettings, effectiveProxySettings, forwardTargetPortFor, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, proxySettingsConflict, requestedProxySettings, sameProxySettings, scanListenerState, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type ProxyOwner, type ProxySettings } from "../ports/index.js";
 import { matchesProcessIdentity, processGroupStatus, startedProcessBirthSignature, stopProcessGroup } from "../processes/index.js";
 import { domainContains, DomainError, ipv6LoopbackAvailable, readRegisteredDomains, verifyCertificate, verifyLocalDns } from "./domains.js";
+import { PREVIEW_STOPPED_HEADER } from "../remote/freshness.js";
 import { currentProxyBuild, describeProtocolMismatch, unsupportedProxy, type ProxyBuild } from "./bundled/compat.js";
 import { findCaddy } from "./bundled/provision.js";
 import { ensureProxySupervisor, openCaddyLog, supervisionEnabled, type ProxyRestartOutcome, type SupervisorController } from "./supervision.js";
@@ -238,7 +239,7 @@ export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = fa
     // The forward target listener serves the same TLS sites, so the port 443 forward never needs the HTTPS port itself.
     const site = tls.tls === "off" ? plainHttpSite(hostname) : forwardPort === undefined ? hostname : `${hostname}, https://${hostname}:${forwardPort}`;
     if (hostRoutes.length === 1 && (tls.path ?? "/") === "/" && (tls.match ?? "prefix") === "prefix") {
-      lines.push(`${site} {`, ...reverseProxy(tls, "  "), ...tlsLine, "}", "");
+      lines.push(`${site} {`, ...reverseProxy(tls, "  "), ...tlsLine, ...stoppedPreview(tls), "}", "");
       if (tls.tls !== "off") lines.push(...redirect(hostname));
       continue;
     }
@@ -286,8 +287,18 @@ function reverseProxy(route: ProxyRoute, indent: string): string[] {
   // Keep HMR through unrelated route reloads. The freshness gate still closes
   // its own streams immediately on disconnect, expiry or stop.
   const streamSettings = route.remotePreview ? [`${indent}  stream_close_delay 30m`] : [];
-  return [`${indent}reverse_proxy ${target} {`, `${indent}  lb_try_duration ${UPSTREAM_DIAL_RETRY}`, ...streamSettings, `${indent}  transport http {`,
+  // The gate listens before its route exists, so a refused dial means that it ended.
+  const dialRetry = route.remotePreview ? "1s" : UPSTREAM_DIAL_RETRY;
+  return [`${indent}reverse_proxy ${target} {`, `${indent}  lb_try_duration ${dialRetry}`, ...streamSettings, `${indent}  transport http {`,
     `${indent}    max_conns_per_host ${UPSTREAM_MAX_CONNECTIONS}`, `${indent}  }`, `${indent}}`];
+}
+
+/** The answer for a remote preview whose local helper ended without removing its route. */
+function stoppedPreview(route: ProxyRoute): string[] {
+  if (!route.remotePreview) return [];
+  return ["  handle_errors 502 {", "    header Cache-Control no-store", '    header Content-Type "text/html; charset=utf-8"',
+    `    header ${PREVIEW_STOPPED_HEADER} 1`,
+    '    respond `<!doctype html><meta http-equiv="refresh" content="5"><title>Preview stopped</title><p>This preview has stopped on this computer. Run <code>devroll ps</code> in its folder to see how to start it again.</p>` 503', "  }"];
 }
 
 /** Path routes of one host, exact before prefix and longer before shorter, with a 404 fallback. */
