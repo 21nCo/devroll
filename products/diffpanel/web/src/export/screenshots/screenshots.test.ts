@@ -1,6 +1,6 @@
 import { JSDOM } from "jsdom";
 import { reviewDecisionsSchema, validateReviewRequest, type ReviewDecisionItem, type ReviewRequest } from "diffpanel";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import monday from "../../../../examples/reports/monday-bundle.json";
 import mondayDecisions from "../../../../examples/reports/monday-decisions.json";
 import type { ScreenshotsEvidence } from "../../evidence/screenshots/compare/pair";
@@ -100,6 +100,9 @@ describe("the Monday example with six shots", () => {
   let page: Awaited<ReturnType<typeof open>>;
   beforeAll(async () => {
     result = await exported(withBlocks(block("checkout")));
+  });
+  // A fresh viewer for each test, so none depends on what another one picked.
+  beforeEach(async () => {
     page = await open(result.html);
   });
 
