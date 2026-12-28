@@ -71,6 +71,21 @@ it("keeps both sides of a compared export as stored, including when reached from
   }
 });
 
+it("measures the same original file upright after stepping out of a comparison", async () => {
+  const { container } = show({ ...app, diff: async () => diff }, [pair, lone]);
+  const open = await screen.findByRole("button", { name: "Full size" });
+  for (const image of container.querySelectorAll("img[hidden]")) await fireEvent.load(image);
+  await fireEvent.click(open);
+  const compared = dialog().getByRole("img", { name: "Pair, after" });
+  expect(compared.classList.contains("as-stored")).toBe(true);
+  await step();
+  const upright = dialog().getByRole("img", { name: "Lone, after" });
+  expect(compared.isConnected).toBe(false);
+  Object.defineProperties(upright, { naturalWidth: { value: 700 }, naturalHeight: { value: 1400 } });
+  await fireEvent.load(upright);
+  expect(screen.getByRole("dialog").textContent).toContain("700×1400");
+});
+
 it.each(["app", "export"])("waits for an unchecked pair before drawing either uncompared side in the %s", async (source) => {
   let settle!: (value: LibraryDiff | null) => void;
   const lookup = vi.fn(() => new Promise<LibraryDiff | null>((resolve) => { settle = resolve; }));

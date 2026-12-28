@@ -103,13 +103,15 @@
           <StoredPicture stored={turned} href={picture.src} label={picture.alt}
             onerror={(event) => { if (onShow(event)) onfailure(picture.ref); }} />
         {:else if !picture.pending}
-          <img src={picture.src} alt={picture.alt} class:as-stored={picture.asStored}
-            style:width={scrolls ? `${size!.width}px` : undefined} onerror={(event) => { if (onShow(event)) onfailure(picture.ref); }}
-            onload={(event) => {
-              if (!onShow(event)) return;
-              const { naturalWidth: width, naturalHeight: height } = event.currentTarget as HTMLImageElement;
-              measured = { src: picture.src, width, height };
-            }} />
+          {#key picture.asStored}
+            <img src={picture.src} alt={picture.alt} class:as-stored={picture.asStored}
+              style:width={scrolls ? `${size!.width}px` : undefined} onerror={(event) => { if (onShow(event)) onfailure(picture.ref); }}
+              onload={(event) => {
+                if (picture.asStored || !onShow(event)) return;
+                const { naturalWidth: width, naturalHeight: height } = event.currentTarget as HTMLImageElement;
+                measured = { src: picture.src, width, height };
+              }} />
+          {/key}
         {/if}
       {/key}
     </div>
