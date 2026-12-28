@@ -81,6 +81,7 @@ describe("remote source sync", () => {
     release.resolve();
     expect(await first).toMatchObject({ generation: 1, changedPaths: ["index.html"] });
     expect(await second).toMatchObject({ generation: 2, changedPaths: ["index.html", "package.json"] });
+    expect(fake.options.workspace.status).toHaveBeenCalledTimes(2);
     expect(fake.state?.pending).toBeUndefined();
     expect(fake.options.workspace.apply.mock.calls[0][0].digest)
       .toBe(fake.options.workspace.apply.mock.calls[1][0].baseDigest);

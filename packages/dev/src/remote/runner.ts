@@ -190,7 +190,13 @@ async function run() {
       const relevant = state?.acknowledged.entries.filter(({ path: file }) => file === install.lock || profile.restartOn.has(file)) ?? [];
       const revision = createHash("sha256").update(JSON.stringify(relevant.map(({ path: file, digest }) => [file, digest]).sort())).digest("hex");
       const applied = await json<{ revision: string; pending?: true }>(settingsFile);
-      let status = await target.service!.status();
+      const currentForward = forward;
+      const checkCurrentForward = currentForward && applied?.revision === revision && !applied.pending;
+      const [observed] = await Promise.all([
+        target.service!.status(),
+        checkCurrentForward && health(currentForward.port, profile.readinessPath, profile.readinessStatus, verified),
+      ]);
+      let status = observed;
       if (applied?.revision !== revision || applied?.pending || status.state === "idle" || status.state === "failed") {
         const installChanged = !applied || applied.revision !== revision &&
           ack.changedPaths.some((file) => file === install.lock || file === "package.json");
@@ -224,7 +230,9 @@ async function run() {
         forward = active;
       }
       const active = forward;
-      await health(active.port, profile.readinessPath, profile.readinessStatus, verified);
+      if (!checkCurrentForward || active !== currentForward) {
+        await health(active.port, profile.readinessPath, profile.readinessStatus, verified);
+      }
       verified.throwIfAborted();
       if (forward !== active) throw new Error("The private forward closed during verification.");
       gate.setTarget({ port: active.port, generation: ack.generation });

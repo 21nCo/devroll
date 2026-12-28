@@ -127,16 +127,16 @@ async function listFiles(
     signal?.throwIfAborted();
     return splitGitPaths(await git(root, ["ls-files", ...flags, "-z", "--", "."], signal));
   };
-  const cached = await command("--cached");
-  // With --cached, Git only applies exclusion rules when explicitly asked for ignored paths.
+  const visible = await command("--cached", "--others", "--exclude-standard");
+  // Git's ordinary cached listing includes ignored tracked files.
   const ignored = new Set(await command("--cached", "--ignored", "--exclude-standard"));
-  const others = await command("--others", "--exclude-standard");
-  const tracked = new Set(cached);
+  const listed = new Set(visible);
   for (const name of ignored) {
-    if (!tracked.has(name)) throw failed("has inconsistent Git ignore results");
+    if (!listed.has(name)) throw failed("has inconsistent Git ignore results");
   }
   const names = new Set<string>();
-  for (const name of [...cached.filter((name) => !ignored.has(name)), ...others]) {
+  for (const name of visible) {
+    if (ignored.has(name)) continue;
     if (excluded(name, runtimeDir)) continue;
     const relative = validateWorkspacePath(name);
     if (names.has(relative)) throw failed("has conflicting Git entries");

@@ -16,10 +16,10 @@ function gitView(view: { tracked?: string[]; untracked?: string[]; ignored?: str
       expect(args).toContain("--exclude-standard");
       return nul(view.ignored ?? []);
     }
-    if (args.includes("--cached")) return nul(view.tracked ?? []);
+    expect(args).toContain("--cached");
     expect(args).toContain("--others");
     expect(args).toContain("--exclude-standard");
-    return nul(view.untracked ?? []);
+    return nul([...(view.tracked ?? []), ...(view.untracked ?? [])]);
   };
 }
 

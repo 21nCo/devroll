@@ -22,6 +22,7 @@ export interface RemoteSourceSyncState {
     generation: number;
     digest: string;
     entries: readonly WorkspaceEntry[];
+    bootId?: string;
     /** Changed paths awaiting the runtime's verified callback. */
     unverifiedPaths?: readonly string[];
   };
@@ -180,36 +181,36 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
 
   async function replay(
     state: RemoteSourceSyncState, previous: RemoteSourceManifest, pending: RemoteSourcePending,
-    before: WorkspaceStatus, recovering: boolean,
+    before: WorkspaceStatus | undefined, recovering: boolean,
   ): Promise<{ state: RemoteSourceSyncState; acknowledgement: RemoteSourceAcknowledgement }> {
     const generation = state.acknowledged.generation + 1;
     if (!Number.isSafeInteger(generation)) throw refused("has exhausted its source generations");
     const { request, entries, changedPaths } = staged(pending, previous, signal);
-    const alreadyCommitted = before.digest === pending.digest && before.pendingOperationId === undefined;
-    const atBase = before.digest === pending.baseDigest &&
+    const alreadyCommitted = before?.digest === pending.digest && before.pendingOperationId === undefined;
+    const atBase = before?.digest === pending.baseDigest &&
       (before.pendingOperationId === undefined || before.pendingOperationId === pending.operationId);
-    if (!atBase && !(recovering && alreadyCommitted)) throw refused("disagrees with the workspace journal");
+    if (before && !atBase && !(recovering && alreadyCommitted)) throw refused("disagrees with the workspace journal");
 
     if (!recovering) await options.saveState({ acknowledged: state.acknowledged, pending });
     await options.onApplying?.({ digest: pending.digest, changedPaths: [...changedPaths], recovering });
     signal.throwIfAborted();
     if (!watcherHealthy) throw refused("watcher is unhealthy");
     const applied = checkedStatus(await options.workspace.apply(request));
-    // A completed replay can return an acknowledgement from an earlier boot. Require a
-    // fresh status from the current boot before advancing the receipt in either case.
+    // The workspace apply checks its base and reports the boot that committed a new operation.
+    // A replay may return a historical receipt, so recheck the live workspace in that case.
     if (applied.digest !== pending.digest || applied.pendingOperationId !== undefined ||
-      (applied.bootId !== before.bootId && !(alreadyCommitted && applied.bootId === pending.bootId))) {
+      (before && applied.bootId !== before.bootId && !(alreadyCommitted && applied.bootId === pending.bootId))) {
       throw refused("received a contradictory workspace acknowledgement");
     }
-    const live = checkedStatus(await options.workspace.status());
-    if (live.bootId !== before.bootId || live.digest !== pending.digest || live.pendingOperationId !== undefined) {
+    const live = before ? checkedStatus(await options.workspace.status()) : applied;
+    if ((before && live.bootId !== before.bootId) || live.digest !== pending.digest || live.pendingOperationId !== undefined) {
       throw refused("could not confirm the applied workspace");
     }
     signal.throwIfAborted();
     const acknowledgement = { generation, digest: pending.digest, bootId: live.bootId, changedPaths };
     const next = {
       acknowledged: {
-        generation, digest: pending.digest, entries,
+        generation, digest: pending.digest, entries, bootId: live.bootId,
         unverifiedPaths: sortPaths([...(state.acknowledged.unverifiedPaths ?? []), ...changedPaths]),
       },
     };
@@ -239,19 +240,20 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
 
     const next = await options.readSource(signal).catch((error: unknown) => { checkCurrent(); throw error; });
     const delta = compareRemoteSource(previous, next);
-    const status = checkedStatus(await options.workspace.status());
-    signal.throwIfAborted();
-    if (status.digest !== previous.digest || status.pendingOperationId !== undefined) {
+    const changing = delta.changedPaths.length > 0;
+    const before = changing && state.acknowledged.bootId ? undefined : checkedStatus(await options.workspace.status());
+    if (before && (before.digest !== previous.digest || before.pendingOperationId !== undefined)) {
       throw refused("disagrees with the acknowledged workspace");
     }
     checkCurrent();
 
+    const bootId = before?.bootId ?? state.acknowledged.bootId!;
     let acknowledgement: RemoteSourceAcknowledgement = {
-      generation: state.acknowledged.generation, digest: previous.digest, bootId: status.bootId, changedPaths: [],
+      generation: state.acknowledged.generation, digest: previous.digest, bootId, changedPaths: [],
     };
-    if (delta.changedPaths.length > 0) {
-      const pending = stageDelta(delta, previous.digest, next.digest, status.bootId, signal);
-      ({ state, acknowledgement } = await replay(state, previous, pending, status, false));
+    if (changing) {
+      const pending = stageDelta(delta, previous.digest, next.digest, bootId, signal);
+      ({ state, acknowledgement } = await replay(state, previous, pending, before, false));
     } else if (next.digest !== previous.digest) {
       throw refused("has a source digest that disagrees with its file set");
     }
