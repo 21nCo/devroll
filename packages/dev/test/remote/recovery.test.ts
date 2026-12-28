@@ -67,7 +67,7 @@ it("stops an ambiguous create without consulting the active machine list", async
   await recordMachineClaim(stateDir, receipt);
 
   await expect(stopRemote(receipt, stateDir)).resolves.toMatchObject({ ok: true, state: "stopped" });
-  expect(mocks.stopByOperation).toHaveBeenCalledWith(reservation);
+  expect(mocks.stopByOperation).toHaveBeenCalledWith(reservation, undefined);
   expect(await machineInUse(stateDir, machine)).toBe(false);
 });
 
