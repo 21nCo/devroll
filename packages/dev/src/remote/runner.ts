@@ -182,12 +182,12 @@ async function run() {
       const target = await ensureMachine();
       await refreshDeadline();
       const state = await json<RemoteSourceSyncState>(syncFile);
-      const relevant = state?.acknowledged.entries.filter(({ path: file }) => profile.restartOn.has(file)) ?? [];
+      const install = await frozenInstall(root);
+      const relevant = state?.acknowledged.entries.filter(({ path: file }) => file === install.lock || profile.restartOn.has(file)) ?? [];
       const revision = createHash("sha256").update(JSON.stringify(relevant.map(({ path: file, digest }) => [file, digest]).sort())).digest("hex");
       const applied = await json<{ revision: string; pending?: true }>(settingsFile);
       let status = await target.service!.status();
       if (applied?.revision !== revision || applied?.pending || status.state === "idle" || status.state === "failed") {
-        const install = await frozenInstall(root);
         const installChanged = !applied || applied.revision !== revision &&
           ack.changedPaths.some((file) => file === install.lock || file === "package.json");
         invalidate(installChanged ? "installing" : "restarting");
@@ -243,7 +243,14 @@ async function run() {
         if (changedPaths.includes(profile.manifest) && remote.sourceDigest) {
           invalidate("restarting");
           const trusted = await loadTrustedDevFnConfig({ cwd: root, configPath: manifest, stateDir, signal });
-          profile = await remoteProfile(trusted.config, root, manifest, receipt.profile, receipt.localNames ?? {}, identity);
+          const updated = await remoteProfile(trusted.config, root, manifest, receipt.profile, receipt.localNames ?? {}, identity);
+          const changedRoutes = await selectedProxyRoutes(updated.config, updated.plan, identity, root,
+            { [updated.portName]: gate.port }, suffix, stateDir);
+          if (trusted.config.project.id !== receipt.projectId || trusted.config.runtimeDir !== loaded.config.runtimeDir ||
+            updated.portName !== profile.portName || updated.processName !== profile.processName || JSON.stringify(changedRoutes) !== JSON.stringify(routes)) {
+            throw new Error("The manifest changed runtime identity or routing. Run devroll down before starting it again.");
+          }
+          profile = updated;
         }
         if (recovering) invalidate("copy-failed");
         else if (ready) gate.setState({ state: changedPaths.length > 1 ? "committing" : "pending" });
@@ -260,7 +267,9 @@ async function run() {
         } else {
           const reason = errorCode === "DEVFN_MANIFEST_UNTRUSTED" || (error instanceof Error && /manifest is not trusted/i.test(error.message))
             ? `Review the changed manifest and run devroll up --on ${remote.machine} --trust.`
-            : expired ? `Preview expired. Run devroll up --on ${remote.machine}.` : "The remote preview has not verified its latest state.";
+            : expired ? `Preview expired. Run devroll up --on ${remote.machine}.`
+            : error instanceof Error && error.message.startsWith("The manifest changed runtime identity") ? error.message
+            : "The remote preview has not verified its latest state.";
           void persist("degraded", reason).catch(() => {});
         }
       },

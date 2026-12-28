@@ -744,9 +744,9 @@ async function portsCommand(args: ParsedArgs, cwd: string, stateDir: string, loa
   return { ok: true, report, ...(reportPath ? { output: reportPath } : {}) };
 }
 
-async function urlCommand(args: ParsedArgs, orchestrator: DevFnOrchestrator, loaded: LoadedConfig | undefined, stateDir: string, env: NodeJS.ProcessEnv): Promise<unknown> {
+async function urlCommand(args: ParsedArgs, orchestrator: DevFnOrchestrator, loaded: LoadedConfig | undefined, stateDir: string, env: NodeJS.ProcessEnv, remoteUrls?: Record<string, string>): Promise<unknown> {
   const attached = await listAttachedNames(stateDir, { reclaim: false, env, ignoreUnreadable: true });
-  const status = loaded
+  const status = remoteUrls ? { urls: remoteUrls } : loaded
     ? await orchestrator.status({ config: loaded.config, root: loaded.root, stateDir, probeRoutes: false, ...(args.runtime ? { runtime: args.runtime } : {}) }) as { urls?: Record<string, string> }
     : undefined;
   const name = args.positionals[0];
@@ -1261,8 +1261,8 @@ async function runCommand(args: ParsedArgs, { cwd, env, stateDir, output }: { cw
               throw new DevFnError("DEVFN_RUNTIME_INVALID", `This runtime is on ${receipt.remote?.machine}. Run devroll up --on ${receipt.remote?.machine} to reconnect, or devroll down to stop it.`);
             }
             result = args.command === "status" ? await remote.remoteStatus(receipt)
-              : args.command === "logs" ? await remote.remoteLogs(receipt, args.tail)
-              : args.command === "url" ? { ok: true, urls: receipt.urls }
+              : args.command === "logs" ? await remote.remoteLogs(receipt, args.tail, args.positionals[0])
+              : args.command === "url" ? await urlCommand(args, new DevFnOrchestrator(), undefined, stateDir, env, receipt.urls)
               : await remote.stopRemote(receipt, receipt.stateDir ?? stateDir);
             renderResult(args, result, output, options);
             return resultExitCode(args.command, result as { ok?: boolean; state?: string });

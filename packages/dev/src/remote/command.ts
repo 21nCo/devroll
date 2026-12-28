@@ -67,7 +67,7 @@ export async function startRemote(options: StartOptions) {
   const { config, cwd, stateDir, manifest, runtime, machine, profile, signal } = options;
   const identity = await resolveInstanceIdentity(config.project.id, cwd, runtime);
   const instanceId = identity.instanceId;
-  const root = identity.worktreePath;
+  const root = await realpath(cwd);
   const stateRoot = await realpath(stateDir).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
     return path.resolve(stateDir);
@@ -106,7 +106,7 @@ export async function startRemote(options: StartOptions) {
       throw new DevFnError("DEVFN_RUNTIME_INVALID", "A live remote runtime already owns a local address. Run devroll down before renaming it.");
     }
     const { readRemoteSource } = await import("./source.js");
-    await readRemoteSource(root, { runtimeDir: config.runtimeDir });
+    await readRemoteSource(root, { runtimeDir: config.runtimeDir, signal });
     signal?.throwIfAborted();
     const authorization = randomUUID();
     if (previous?.remote && await controllerLive(previous)) {
@@ -121,13 +121,13 @@ export async function startRemote(options: StartOptions) {
         version: 1, projectId: config.project.id, instanceId, ...(identity.runtime && { runtime: identity.runtime }),
         profile: preview.plan.profile, root, runtimeDir, stateDir, startedAt: now,
         allocations: [], processes: [], services: [], routes: [], urls: {}, environmentOutputs: [],
-        remote: { machine, registration: registered.revision, manifest, operationId: randomUUID(), generation: 0 },
+        remote: { machine, registration: registered.revision, manifest, operationId: randomUUID(), generation: 0, process: preview.processName },
       }),
       invocationId: authorization,
       updatedAt: now,
       state: "starting",
       remote: previous?.remote ? { ...previous.remote, controller: undefined, reason: undefined }
-        : { machine, registration: registered.revision, manifest, operationId: randomUUID(), generation: 0 },
+        : { machine, registration: registered.revision, manifest, operationId: randomUUID(), generation: 0, process: preview.processName },
       localNames: preview.names,
     };
     await withMachineRegistryLock(stateDir, async () => {
@@ -148,7 +148,15 @@ export async function startRemote(options: StartOptions) {
       child.once("spawn", resolve);
     });
     child.unref();
-    return waitForRemote(config, receipt, authorization, signal);
+    try {
+      return await waitForRemote(config, receipt, authorization, signal);
+    } catch (error) {
+      if (signal?.aborted && !previous) {
+        const current = await readStableRemoteReceipt(root, selectRuntime(runtime));
+        if (current?.invocationId === authorization) await stopRemoteLocked(current, stateDir);
+      }
+      throw error;
+    }
   }, signal);
 }
 
@@ -170,14 +178,17 @@ export async function remoteStatus(receipt: LifecycleReceipt) {
   const remote = receipt.remote!;
   const expired = remote.expiresAt !== undefined && remote.expiresAt <= Date.now();
   const live = !expired && await controllerLive(receipt);
-  const state = live ? receipt.state : "degraded";
+  const state = live || receipt.state === "failed" ? receipt.state : "degraded";
   const reason = expired ? `Preview expired. Run devroll up --on ${remote.machine}.`
-    : !live && !remote.cleanupPending ? `Preview paused. Run devroll up --on ${remote.machine} to reconnect.` : remote.reason;
-  return { ...receipt, state, ok: state === "ready", remote: { ...remote, reason } };
+    : !live && state !== "failed" && !remote.cleanupPending ? `Preview paused. Run devroll up --on ${remote.machine} to reconnect.` : remote.reason;
+  return { ...receipt, state, ok: state === "ready", remote: { ...remote, reason },
+    ...(remote.process && { processes: [{ name: remote.process, state: state === "ready" ? "running" : state }] }) };
 }
 
-export async function remoteLogs(receipt: LifecycleReceipt, tail = 100) {
+export async function remoteLogs(receipt: LifecycleReceipt, tail = 100, name?: string) {
   const remote = receipt.remote!;
+  const selected = remote.process ?? remote.machine;
+  if (name && name !== selected) return { ok: true, runtime: receipt.runtime ?? null, logs: {} };
   const registered = await readRegisteredMachine(receipt.stateDir!, remote.machine);
   if (!registered || registered.revision !== remote.registration || !remote.ref) {
     throw new DevFnError("DEVFN_REMOTE_UNAVAILABLE", "Cannot read the remote logs from this receipt.");
@@ -186,8 +197,10 @@ export async function remoteLogs(receipt: LifecycleReceipt, tail = 100) {
   try {
     const machine = await run.machines.attach(remote.ref);
     const lines = [];
-    for await (const line of machine.service?.logs() ?? []) lines.push(line.text);
-    return { ok: true, runtime: receipt.runtime ?? null, logs: { [remote.machine]: tail ? lines.slice(-tail).join("") : "" } };
+    if (tail) {
+      for await (const line of machine.service?.logs({ signal: AbortSignal.timeout(20_000) }) ?? []) lines.push(line.text);
+    }
+    return { ok: true, runtime: receipt.runtime ?? null, logs: { [selected]: tail ? lines.slice(-tail).join("") : "" } };
   } finally { await close(); }
 }
 

@@ -9,6 +9,7 @@ import { withInstanceLifecycleLock } from "../core/outputs.js";
 export interface RemoteRuntimeRecord {
   machine: string;
   registration: string;
+  process?: string;
   manifest: string;
   operationId: string;
   ref?: MachineRef;

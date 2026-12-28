@@ -153,6 +153,10 @@ function stageDelta(
   };
 }
 
+class SourceEdited extends Error {
+  constructor() { super("The source changed during verification."); }
+}
+
 const timer: RemoteSourceSchedule = (callback, ms) => {
   const handle = setTimeout(callback, ms);
   return () => clearTimeout(handle);
@@ -166,6 +170,7 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
   let started = false;
   let watcherHealthy = true;
   let invalidations = 0;
+  let edits = 0;
   let stopWatch: (() => void) | undefined;
   let cancelPeriodic: (() => void) | undefined;
   let cancelScan: (() => void) | undefined;
@@ -216,6 +221,12 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
     signal.throwIfAborted();
     if (!watcherHealthy) throw refused("watcher is unhealthy");
     const observedInvalidations = invalidations;
+    const observedEdits = edits;
+    function checkCurrent() {
+      signal.throwIfAborted();
+      if (!watcherHealthy || observedInvalidations !== invalidations) throw refused("was invalidated during verification");
+      if (observedEdits !== edits) throw new SourceEdited();
+    }
     let state: RemoteSourceSyncState = await options.loadState() ??
       { acknowledged: { generation: 0, digest: manifestDigest([]), entries: [] } };
     let previous = sourceManifest(state);
@@ -226,14 +237,14 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
       previous = sourceManifest(state);
     }
 
-    const next = await options.readSource(signal);
+    const next = await options.readSource(signal).catch((error: unknown) => { checkCurrent(); throw error; });
     const delta = compareRemoteSource(previous, next);
     const status = checkedStatus(await options.workspace.status());
     signal.throwIfAborted();
     if (status.digest !== previous.digest || status.pendingOperationId !== undefined) {
       throw refused("disagrees with the acknowledged workspace");
     }
-    if (!watcherHealthy || observedInvalidations !== invalidations) throw refused("was invalidated during the scan");
+    checkCurrent();
 
     let acknowledgement: RemoteSourceAcknowledgement = {
       generation: state.acknowledged.generation, digest: previous.digest, bootId: status.bootId, changedPaths: [],
@@ -245,8 +256,7 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
       throw refused("has a source digest that disagrees with its file set");
     }
 
-    signal.throwIfAborted();
-    if (!watcherHealthy || observedInvalidations !== invalidations) throw refused("was invalidated during the copy");
+    checkCurrent();
     const verified = { ...acknowledgement, changedPaths: [...(state.acknowledged.unverifiedPaths ?? [])] };
     if (options.onVerified) {
       const verification = new AbortController();
@@ -263,14 +273,13 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
       const { unverifiedPaths: _delivered, ...acknowledged } = state.acknowledged;
       await options.saveState({ acknowledged });
     }
-    signal.throwIfAborted();
-    if (!watcherHealthy || observedInvalidations !== invalidations) throw refused("was invalidated during verification");
+    checkCurrent();
     return verified;
   }
 
   function sync(): Promise<RemoteSourceAcknowledgement> {
     const result = tail.then(reconcile).catch((error: unknown) => {
-      if (!signal.aborted) options.onError?.(error);
+      if (!signal.aborted && !(error instanceof SourceEdited)) options.onError?.(error);
       throw error;
     });
     tail = result.catch(() => undefined);
@@ -304,7 +313,11 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
     if (signal.aborted) return;
     if (event === "unhealthy") watcherHealthy = false;
     if (event === "healthy") watcherHealthy = true;
-    if (event === "change" || event === "overflow" || event === "wake" || event === "unhealthy") {
+    if (event === "change") {
+      edits += 1;
+      verifying?.abort(new SourceEdited());
+      options.onInvalidated?.(event);
+    } else if (event === "overflow" || event === "wake" || event === "unhealthy") {
       invalidations += 1;
       verifying?.abort();
       options.onInvalidated?.(event);
