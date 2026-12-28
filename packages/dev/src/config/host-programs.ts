@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, type ExecFileOptions } from "node:child_process";
 import { constants } from "node:fs";
-import { access, lstat, realpath, stat } from "node:fs/promises";
+import { access, lstat, readlink, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -27,8 +27,11 @@ function workingFolder(): string[] {
   try { return [process.cwd()]; } catch { return []; }
 }
 
-/** The folder this process was started in. `npx` puts that project's programs on PATH, whatever project it then works on. */
-const startFolder = workingFolder();
+/**
+ * The folders this process was started in. `npx` puts that project's programs on PATH, whatever project it then works on.
+ * A host may change its directory before it loads this module; the shell's PWD and npm's INIT_CWD still name the first one.
+ */
+const startFolders = [...workingFolder(), ...[process.env.PWD, process.env.INIT_CWD].filter((folder) => folder !== undefined && path.isAbsolute(folder))];
 /** The projects this process has worked on. `devroll mcp` and `--config` reach projects outside the working directory. */
 const projectFolders = new Set<string>();
 /** The folders that count as projects only while one call runs. */
@@ -44,7 +47,7 @@ export async function withProjectFolders<T>(folders: readonly string[], call: ()
 
 /** Every project that must not supply a program now, by its real path. */
 export async function hostProjects(cwd?: string): Promise<string[]> {
-  const folders = new Set([...startFolder, ...workingFolder(), ...projectFolders, ...callFolders.getStore() ?? [], ...(cwd === undefined ? [] : [cwd])]);
+  const folders = new Set([...startFolders, ...workingFolder(), ...projectFolders, ...callFolders.getStore() ?? [], ...(cwd === undefined ? [] : [cwd])]);
   return (await Promise.all([...folders].map(enclosingProject))).filter((project) => project !== undefined);
 }
 
@@ -55,25 +58,44 @@ const searchPathKey = (env: NodeJS.ProcessEnv): string =>
 const inside = (file: string, folders: readonly string[]): boolean => folders.some((folder) => file === folder || file.startsWith(`${folder}${path.sep}`));
 const inNodeModules = (file: string): boolean => /(^|[\\/])node_modules([\\/]|$)/.test(file);
 
+/** Every place the system passes on the way to a file, link by link, and at the end the real file. */
+async function placesOf(file: string): Promise<string[]> {
+  const places: string[] = [];
+  const steps = (place: string): string[] => place.slice(path.parse(place).root.length).split(path.sep === "\\" ? /[\\/]/ : "/");
+  const waiting = steps(file);
+  let current = path.parse(file).root;
+  for (let links = 0; waiting.length > 0;) {
+    const step = waiting.shift()!;
+    const place = path.join(current, step); // `current` holds no link, so `..` leads where the system goes.
+    const target = step === ".." ? undefined : await readlink(place).catch(() => undefined);
+    places.push(place);
+    if (target === undefined) { current = place; continue; }
+    if ((links += 1) > 40) throw new Error(`${file} leads through too many links.`);
+    if (path.isAbsolute(target)) current = path.parse(target).root;
+    waiting.unshift(...steps(target));
+  }
+  return [...places, await realpath(file)];
+}
+
 /** The PATH folders a project cannot fill: absolute ones, outside every project, and no `node_modules` folder of any package. */
 async function hostFolders(env: NodeJS.ProcessEnv, projects: readonly string[]): Promise<string[]> {
   const folders: string[] = [];
   for (const folder of (env[searchPathKey(env)] ?? "").split(path.delimiter)) {
     if (!path.isAbsolute(folder)) continue;
-    const places = [path.resolve(folder), await realpath(folder).catch(() => folder)];
-    if (!places.some((place) => inside(place, projects) || inNodeModules(place))) folders.push(folder);
+    const places = await placesOf(folder).catch(() => undefined); // A folder that does not exist holds no program.
+    if (places && !places.some((place) => inside(place, projects) || inNodeModules(place))) folders.push(folder);
   }
   return folders;
 }
 
 /**
- * Whether a program found in `folder` really lies outside every project. A link is judged by the file it leads to. Of
- * programs in a `node_modules` folder only those of `npm install --global` count, which npm links from `bin` beside `lib`.
+ * Whether a program found in `folder` really lies outside every project. No link on the way to it may lead through one,
+ * because the project could change where that link goes. Of programs in a `node_modules` folder only those of
+ * `npm install --global` count, which npm links from `bin` beside `lib`.
  */
 async function isInstalled(file: string, folder: string, projects: readonly string[]): Promise<boolean> {
-  const real = await realpath(file);
-  if (inside(real, projects)) return false;
-  return !inNodeModules(real) || inside(real, [path.join(path.dirname(await realpath(folder)), "lib", "node_modules")]);
+  const global = [path.join(path.dirname(await realpath(folder)), "lib", "node_modules")];
+  return (await placesOf(file)).every((place) => !inside(place, projects) && (!inNodeModules(place) || inside(place, global)));
 }
 
 async function findIn(folders: readonly string[], name: string, projects: readonly string[]): Promise<string | undefined> {

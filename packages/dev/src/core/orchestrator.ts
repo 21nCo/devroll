@@ -2056,7 +2056,14 @@ export class DevFnOrchestrator {
     if (plan.nodes.some((node) => node.kind === "service") && !await new ComposeController().available()) diagnostics.push({ code: "DEVFN_DOCKER_UNAVAILABLE", severity: "error", message: "Docker Compose 2.24.4 or newer is required by this profile." });
     if (plan.proxy && !await new CaddyProxyController(stateDir).available()) diagnostics.push({ code: "DEVFN_CADDY_UNAVAILABLE", severity: "error", message: "Caddy is required by this profile but unavailable." });
     if (plan.proxy) diagnostics.push(...await proxyPreflight(stateDir, { forwardTarget: Object.values(options.config.hostnames ?? {}).some((spec) => spec.domain !== undefined || (spec.tls ?? "off") !== "off") }));
-    const identity = await resolveInstanceIdentity(options.config.project.id, options.root, options.runtime);
+    let identity: RoutingIdentity;
+    try { identity = await resolveInstanceIdentity(options.config.project.id, options.root, options.runtime); }
+    catch (error) {
+      // Without git the checks below cannot tell this checkout's lifecycle; what was found so far is still reported.
+      if (!(error instanceof DevFnError) || error.code !== "DEVFN_PREREQUISITE_MISSING") throw error;
+      diagnostics.push({ code: error.code, severity: "error", message: error.message });
+      return { ok: false, diagnostics };
+    }
     // What up refuses for this runtime before any mutation, doctor reports.
     try {
       assertRuntimeIsolation(options.config, plan, identity);

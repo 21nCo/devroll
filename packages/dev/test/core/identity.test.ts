@@ -7,7 +7,8 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { verifyCertificate } from "../../src/proxy/index.js";
 
-import { domainAliases, resolveInstanceIdentity } from "../../src/core/index.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
+import { DevFnOrchestrator, domainAliases, resolveInstanceIdentity } from "../../src/core/index.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -31,6 +32,12 @@ describe("instance identity", () => {
       await mkdir(path.join(root, ".git"));
       await expect(resolveInstanceIdentity("fixture", path.join(root, "app"))).rejects.toMatchObject({ code: "DEVFN_PREREQUISITE_MISSING", message: expect.stringContaining("git could not run") });
       expect(plain.instanceId).toMatch(/^[0-9a-f]{12}$/);
+      // doctor names the missing git beside what it found before.
+      const config = validateDevFnConfig({ version: 1, project: { id: "fixture" }, prerequisites: [{ command: "devfn-fixture-missing" }], profiles: { default: {} } });
+      const report = await new DevFnOrchestrator().doctor({ config, root: path.join(root, "app"), stateDir: path.join(root, "state") });
+      expect(report.ok).toBe(false);
+      expect(report.diagnostics.map((item) => item.code)).toEqual(["DEVFN_NODE_VERSION", "DEVFN_PREREQUISITE_MISSING", "DEVFN_PREREQUISITE_MISSING"]);
+      expect(report.diagnostics.at(-1)!.message).toContain("git could not run");
     } finally {
       if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
       await rm(root, { recursive: true, force: true });

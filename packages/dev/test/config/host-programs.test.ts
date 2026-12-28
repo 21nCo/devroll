@@ -73,7 +73,7 @@ describe.skipIf(process.platform === "win32")("installed programs", () => {
     expect(await findHostProgram("caddy", env)).toBeUndefined();
   });
 
-  it("are judged by the file a link leads to", async () => {
+  it("are judged by every place a link leads through", async () => {
     const project = path.join(root, "linked-project"), outside = path.join(root, "links"), prefix = path.join(root, "prefix");
     const programs = {
       own: await plant(path.join(project, "tool"), "own"),
@@ -85,8 +85,20 @@ describe.skipIf(process.platform === "win32")("installed programs", () => {
     await symlink(programs.own, path.join(outside, "own"));
     await symlink(programs.dependency, path.join(outside, "dependency"));
     await symlink(programs.global, path.join(prefix, "bin", "global"));
+    // A link of the project that leads outside again: the project still decides what runs.
+    await symlink("/bin/sh", path.join(project, "tool", "chained"));
+    await symlink(path.join(project, "tool", "chained"), path.join(outside, "chained"));
+    await symlink(outside, path.join(project, "way-out"));
+    await symlink(path.join(project, "way-out"), path.join(root, "way-in"));
+    await plant(outside, "plain");
+    // Here the system enters the project before it goes up again.
+    await symlink(path.join(project, "tool"), path.join(root, "hop"));
+    await symlink("hop/../way-out", path.join(root, "dotted"));
+    for (const folder of ["way-in", "dotted"])
+      await expect(hostProgram("plain", { PATH: path.join(root, folder) }, project), folder).rejects.toMatchObject({ code: "ENOENT" });
     const env = { PATH: [outside, path.join(prefix, "bin")].join(path.delimiter) };
-    for (const name of ["own", "dependency"]) await expect(hostProgram(name, env, project), name).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await hostProgram("plain", env, project)).file).toBe(path.join(outside, "plain"));
+    for (const name of ["own", "dependency", "chained"]) await expect(hostProgram(name, env, project), name).rejects.toMatchObject({ code: "ENOENT" });
     // npm install --global links its programs like this.
     expect((await hostProgram("global", env, project)).file).toBe(path.join(prefix, "bin", "global"));
     const installed = await plant(path.join(root, "own-installed"), "own");
@@ -100,12 +112,17 @@ describe.skipIf(process.platform === "win32")("installed programs", () => {
     for (const folder of refused) await plant(folder);
     const installed = await plant(path.join(root, "installed-for-both"));
     const script = path.join(first, "tool.mjs");
-    await writeFile(script, `import { hostProgram } from ${JSON.stringify(new URL("../../src/config/host-programs.ts", import.meta.url).href)};
-process.chdir(${JSON.stringify(second)});
+    const load = `const { hostProgram } = await import(${JSON.stringify(new URL("../../src/config/host-programs.ts", import.meta.url).href)});`;
+    const leave = `process.chdir(${JSON.stringify(second)});`;
+    // A host may load the lookup only after it has left the first project; then the variables of the shell or npm name it.
+    const { PWD: _pwd, INIT_CWD: _initCwd, ...inherited } = process.env;
+    for (const [order, variables] of [[[load, leave], {}], [[leave, load], { PWD: first }], [[leave, load], { INIT_CWD: first }]] as const) {
+      await writeFile(script, `${order.join("\n")}
 console.log(JSON.stringify(await hostProgram("tool", process.env, process.cwd()).then(({ file, env }) => [file, env.PATH])));`);
-    const { stdout } = await promisify(execFile)(process.execPath, ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm")).href, script],
-      { cwd: first, env: { ...process.env, PATH: [...refused, path.dirname(installed)].join(path.delimiter) } });
-    expect(JSON.parse(stdout)).toEqual([installed, path.dirname(installed)]);
+      const { stdout } = await promisify(execFile)(process.execPath, ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm")).href, script],
+        { cwd: first, env: { ...inherited, ...variables, PATH: [...refused, path.dirname(installed)].join(path.delimiter) } });
+      expect(JSON.parse(stdout), order.join(" ")).toEqual([installed, path.dirname(installed)]);
+    }
   });
 
   it("are never taken from the checkout that holds the working directory", async () => {
