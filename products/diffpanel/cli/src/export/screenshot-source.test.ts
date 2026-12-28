@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, truncate } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -124,6 +124,22 @@ it("says that a damaged image could not be converted", async () => {
   const { html, incomplete } = await page([damaged!, whole!]);
   expect(html).toContain("The before image could not be converted");
   expect(html).not.toContain("missing from the library</strong>");
+  expect(incomplete).toBe(true);
+});
+
+it("exports the other screenshots when a stored WebP no longer has a complete header", async () => {
+  // A 1 x 1 lossless WebP, valid when added to the library.
+  const webp = Buffer.from("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", "base64");
+  const [damaged, whole] = await add(webp, TINY_PNGS[1]!);
+  const library = await AssetStore.open(home);
+  try {
+    await truncate(library.pathOf(damaged!), 7);
+  } finally {
+    library.close();
+  }
+  const { html, incomplete } = await page([damaged!, whole!]);
+  expect(html).toContain("The before image could not be converted");
+  expect(Object.keys(turns(html))).toEqual(["View 0, after"]);
   expect(incomplete).toBe(true);
 });
 

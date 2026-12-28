@@ -259,6 +259,7 @@ function webpBitstreamSize(view: Buffer, name: string, data: number, length: num
 }
 
 function readWebp(view: Buffer): { width: number; height: number; profile?: Buffer } {
+  if (view.length < 12) throw corrupt("WebP", "the RIFF header is incomplete");
   const limit = view.readUInt32LE(4) + 8;
   if (limit > view.length) throw corrupt("WebP", "the file is shorter than its header says");
   let canvas: { width: number; height: number } | null = null;
