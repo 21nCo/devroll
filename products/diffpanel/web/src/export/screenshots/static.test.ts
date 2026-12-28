@@ -6,6 +6,7 @@ import mondayDecisions from "../../../../examples/reports/monday-decisions.json"
 import type { ScreenshotsEvidence } from "../../evidence/screenshots/compare/pair";
 import { renderExport } from "../render";
 import { webpUri } from "./encode";
+import { EncodeThread } from "./encode-thread";
 import { inlineScreenshots, type ScreenshotSource, type SourceImage } from "./inline";
 
 // What an exported page shows without scripts, and how it shows an image that is turned, damaged or not readable.
@@ -164,6 +165,20 @@ it("keeps the pixels of a larger buffer that it encodes a part of", async () => 
   const { screenshots } = await exported([shot("new", null, ref(1))], { image: async () => image({ data: whole.subarray(4) }) });
   expect(screenshots.images[ref(1)]).toBe(await webpUri(image({ data: new Uint8Array(4800).fill(120) })));
   expect(whole).toHaveLength(4804);
+});
+
+it("closes the encoder when releasing the screenshot source throws", async () => {
+  const encode = vi.spyOn(EncodeThread.prototype, "webpUri").mockResolvedValue("data:image/webp;base64,");
+  const closeEncoder = vi.spyOn(EncodeThread.prototype, "close");
+  const error = new Error("test source close failed");
+  try {
+    await expect(exported([shot("new", null, ref(1))], { close: () => { throw error; } })).rejects.toBe(error);
+    expect(encode).toHaveBeenCalledOnce();
+    expect(closeEncoder).toHaveBeenCalledOnce();
+  } finally {
+    closeEncoder.mockRestore();
+    encode.mockRestore();
+  }
 });
 
 it.each([["opaque", 255], ["see-through", 90]])("carries the colour profile of an image (%s) in a valid WebP file", async (_, alpha) => {

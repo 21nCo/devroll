@@ -53,8 +53,11 @@ export async function inlineScreenshots(
       if (compared) inlined.diffs[key] = { diff: compared.diff, mask: dataUri("image/png", compared.mask) };
     }
   } finally {
-    source.close();
-    await encoder.close();
+    try {
+      source.close();
+    } finally {
+      await encoder.close();
+    }
   }
   return inlined;
 }
