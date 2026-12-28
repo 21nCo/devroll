@@ -20,12 +20,23 @@
     /** Draws a screenshots block in the viewer's place, as in an HTML export, which has no local daemon to ask. */
     screenshots?: Snippet<[ScreenshotsEvidence]>;
   } = $props();
+
+  const entries = $derived.by(() => {
+    const occurrences = new Map<string, number>();
+    return evidence.map((entry, index) => {
+      if (entry.type !== "screenshots") return { entry, key: index };
+      // Older reviews can contain more than one screenshot block with the same ID.
+      const occurrence = occurrences.get(entry.id) ?? 0;
+      occurrences.set(entry.id, occurrence + 1);
+      return { entry, key: JSON.stringify([entry.id, occurrence]) };
+    });
+  });
 </script>
 
 {#if evidence.length}
   <section class="evidence" aria-label={label ?? undefined}>
     {#if label}<div class="eyebrow">{label}</div>{/if}
-    {#each evidence as entry, index (index)}
+    {#each entries as { entry, key } (key)}
       {#if entry.type === "code"}
         <CodeBlock code={entry} {repository} />
       {:else if entry.type === "diff"}
@@ -35,7 +46,7 @@
       {:else if entry.type === "issues"}
         <IssueList issues={entry} />
       {:else if entry.type === "screenshots"}
-        {#if screenshots}{@render screenshots(entry)}{:else}{#key entry.id}<Screenshots block={entry} library={daemonLibrary} {switcher} />{/key}{/if}
+        {#if screenshots}{@render screenshots(entry)}{:else}<Screenshots block={entry} library={daemonLibrary} {switcher} />{/if}
       {:else if entry.type === "link"}
         {@const href = safeHref(entry.url)}
         <div class="link sm" data-evidence="link">

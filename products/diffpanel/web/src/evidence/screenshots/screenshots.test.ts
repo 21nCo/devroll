@@ -40,6 +40,7 @@ function stubLibrary(storedDiff = false) {
 }
 
 const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("button", { name });
+const pressed = (name: string | RegExp) => button(name).getAttribute("aria-pressed");
 
 afterEach(() => {
   cleanup();
@@ -170,4 +171,70 @@ it("accepts AltGr and macOS Option brackets while preserving command shortcuts",
   } finally {
     platform.mockRestore();
   }
+});
+
+it("keeps viewer choices when a link is inserted before a screenshot block", async () => {
+  stubLibrary();
+  const shots = [desktop, { ...phone, after: AFTER }];
+  const options = { mode: "slider" } as const;
+  const { rerender } = show(shots, options);
+  await fireEvent.click(button(/Phone.*390×844/));
+  await fireEvent.click(await screen.findByRole("button", { name: "Onion skin" }));
+  await fireEvent.click(button("Mark changes"));
+
+  await rerender({ evidence: [
+    { type: "link", label: "New source", url: "https://example.test/new" },
+    ...structuredClone(props(shots, options).evidence),
+  ] });
+  expect(screen.getByRole("link", { name: "New source" })).toBeTruthy();
+  expect(pressed(/Phone.*390×844/)).toBe("true");
+  expect(pressed("Onion skin")).toBe("true");
+  expect(pressed("Mark changes")).toBe("true");
+});
+
+it("keeps the initial shot by ID and adopts a new first shot if it disappears", async () => {
+  stubLibrary();
+  const tablet = { ...phone, id: "tablet", label: "Tablet" };
+  const { rerender } = show([desktop, phone, tablet]);
+  await rerender(structuredClone(props([phone, desktop, tablet])));
+  expect(pressed(/Desktop.*1440×900/)).toBe("true");
+  await rerender(structuredClone(props([tablet, phone])));
+  expect(pressed(/Tablet.*390×844/)).toBe("true");
+  await rerender(structuredClone(props([desktop, phone, tablet])));
+  expect(pressed(/Tablet.*390×844/)).toBe("true");
+});
+
+it("restores a newly available source without changing the selected view or mode", async () => {
+  const fetch = stubLibrary(true);
+  const shots = [desktop, { ...phone, before: MISSING, after: AFTER }];
+  const { container, rerender } = show(shots, { mode: "slider" });
+  await fireEvent.click(button(/Phone.*390×844/));
+  await fireEvent.click(await screen.findByRole("button", { name: "Onion skin" }));
+  const source = () => container.querySelector<HTMLImageElement>(`img[hidden][src="/api/assets/${encodeURIComponent(MISSING)}"]`);
+  await fireEvent.error(source()!);
+  expect(screen.getByText("The before image is missing from the library")).toBeTruthy();
+
+  await rerender(structuredClone(props(shots, { mode: "slider" })));
+  const retry = source();
+  expect(retry).toBeTruthy();
+  await fireEvent.load(retry!);
+  expect(screen.queryByText("The before image is missing from the library")).toBeNull();
+  expect(screen.getByAltText("Phone, before")).toBeTruthy();
+  expect(pressed(/Phone.*390×844/)).toBe("true");
+  expect(pressed("Onion skin")).toBe("true");
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("shows a previously loaded comparison immediately on a return visit", async () => {
+  const fetch = stubLibrary();
+  show([desktop, { ...phone, after: AFTER }]);
+  await screen.findByAltText("Desktop, before");
+  const strip = screen.getByRole("group", { name: "Viewports and themes" });
+  await fireEvent.click(button(/Phone.*390×844/));
+  await screen.findByAltText("Phone, before");
+  await fireEvent.click(button(/Desktop.*1440×900/));
+  expect(screen.getByAltText("Desktop, before")).toBeTruthy();
+  expect(screen.queryByText("Loading comparison…")).toBeNull();
+  expect(screen.getByRole("group", { name: "Viewports and themes" })).toBe(strip);
+  expect(fetch).toHaveBeenCalledTimes(2);
 });

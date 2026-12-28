@@ -21,12 +21,15 @@
   onMount(() => { interactive = true; });
 
   const sides = ["Before", "After"] as const;
-  let selectedId = $state<string>();
+  let selectedId = $state(untrack(() => block.shots[0]?.id));
   let pickedMode = $state<CompareMode>();
   let marked = $state(false);
   let strip: HTMLElement | undefined = $state();
   const at = $derived(Math.max(0, block.shots.findIndex(({ id }) => id === selectedId)));
   const shot = $derived(block.shots[at]);
+  $effect(() => {
+    selectedId = shot?.id;
+  });
   const key = $derived(shot && shotKey(shot));
   const before = $derived(shot?.before);
   const after = $derived(shot?.after);
@@ -39,8 +42,23 @@
     : null);
   const missingImages = new SvelteSet<string>();
   const missing = $derived((!!before && missingImages.has(before)) || (!!after && missingImages.has(after)));
+  let retryComparison = $state(0);
+
+  // Only a fresh block retries failed sources. Keep each placeholder visible until that image loads.
+  const retrySources = $derived.by(() => {
+    const refs = new Set(block.shots.flatMap(({ before, after }) => [before, after]));
+    return untrack(() => [...refs].filter((ref): ref is string => ref !== null && missingImages.has(ref)));
+  });
+
+  function recovered(ref: string) {
+    missingImages.delete(ref);
+    if (key && (ref === before || ref === after) && !missing && !compared.has(key)) {
+      retryComparison += 1;
+    }
+  }
 
   $effect(() => {
+    retryComparison;
     if (!key || !before || !after || untrack(() => compared.has(key))) return;
     const current = key;
     const controller = new AbortController();
@@ -144,6 +162,13 @@
   <!-- The shortcut is scoped to focus within this viewer, including the controls of the selected comparison. -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <section class="block" data-evidence="screenshots" aria-label="Screenshots: {block.title}" onkeydown={step}>
+    {#key block}
+      {#each retrySources as ref (ref)}
+        {#if missingImages.has(ref)}
+          <img src={library.image(ref)} alt="" hidden onload={() => recovered(ref)} />
+        {/if}
+      {/each}
+    {/key}
     <header class="head">
       <strong class="path sm">{block.title}</strong>
       <span class="xs">{plural(block.shots.length, "view")}</span>
