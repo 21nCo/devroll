@@ -1,4 +1,4 @@
-import React, { useId, useState } from "react";
+import React, { useId, useRef, useState } from "react";
 import type { Chapter } from "diffpanel";
 import { groupFiles, itemLocationLabel, moveDescription, otherFileChapters, partitionChanges, type ItemMatch } from "@diffpanel/presentation";
 import { Screenshots, screenshotsByItem, type ScreenshotsBlock } from "./screenshots.js";
@@ -51,7 +51,7 @@ export function FileList({ matches, chapters, chapterId, screenshots = NO_SCREEN
         {items.length === 1 && items[0]!.kind === "file" && items[0]!.status !== "snapshot" && items[0]!.patch && <details>
           <summary>File metadata</summary><pre className="patch">{items[0]!.patch}</pre>
         </details>}
-        {items.length === 1 && screenshots.get(items[0]!.id)?.map((block) => <Screenshots key={block.id} block={block} />)}
+        {items.length === 1 && <ScreenshotList blocks={screenshots.get(items[0]!.id)} />}
         {spansChapters && others.length > 0 && <details className="other-chapters">
           <summary>{chapterId ? "Also in" : "Chapters:"} {others.length} {others.length === 1 ? "chapter" : "chapters"}</summary>
           {others.map((chapter) => <button key={chapter.id} onClick={() => onChapter(chapter)}>{chapter.title}</button>)}
@@ -62,13 +62,43 @@ export function FileList({ matches, chapters, chapterId, screenshots = NO_SCREEN
   </div>;
 }
 
+interface PlacedBlock { id: string; content: string; key: number }
+
+/**
+ * The blocks under one change. A review may use a block ID twice, so each block is known by its content, and the viewer
+ * of one stays with it when another goes. A block whose content was edited is the only one of its ID left without a match.
+ */
+function ScreenshotList({ blocks = [] }: { blocks?: ScreenshotsBlock[] }): React.JSX.Element {
+  const placed = useRef<PlacedBlock[]>([]);
+  const lastKey = useRef(0);
+  const before = placed.current;
+  const taken = new Set<PlacedBlock>();
+  const next = blocks.map((block) => ({ id: block.id, content: JSON.stringify(block), key: 0 }));
+  const take = (block: PlacedBlock, known: PlacedBlock | undefined) => {
+    if (!known) return;
+    block.key = known.key;
+    taken.add(known);
+  };
+  // One in its old place comes first, so an edit that makes another block equal to it does not take its viewer.
+  next.forEach((block, index) => { if (before[index]?.content === block.content) take(block, before[index]); });
+  const unmatched = (list: PlacedBlock[], id: string) => list.filter((block) => block.id === id && (list === next ? !block.key : !taken.has(block)));
+  for (const block of next) if (!block.key) take(block, unmatched(before, block.id).find(({ content }) => content === block.content));
+  for (const block of next) {
+    const known = unmatched(before, block.id);
+    if (!block.key && known.length === 1 && unmatched(next, block.id).length === 1) take(block, known[0]);
+  }
+  for (const block of next) block.key ||= ++lastKey.current;
+  placed.current = next;
+  return <>{blocks.map((block, index) => <Screenshots key={next[index]!.key} block={block} />)}</>;
+}
+
 function HunkList({ matches, screenshots, onOpen }: Pick<EvidenceProps, "matches" | "onOpen"> & { screenshots: PlacedScreenshots }): React.JSX.Element {
   const [limit, setLimit] = useState(PAGE_SIZE);
   return <div className="hunk-list">
     {matches.slice(0, limit).map(({ item }) => <div key={item.id}>
       <button onClick={() => onOpen(item.id)}>{itemLocationLabel(item)}</button>
       {item.kind === "file" && item.status !== "snapshot" && item.patch && <pre className="patch">{item.patch}</pre>}
-      {screenshots.get(item.id)?.map((block) => <Screenshots key={block.id} block={block} />)}
+      <ScreenshotList blocks={screenshots.get(item.id)} />
     </div>)}
     {limit < matches.length && <button onClick={() => setLimit((value) => value + PAGE_SIZE)}>Show more changes ({matches.length - limit} remaining)</button>}
   </div>;

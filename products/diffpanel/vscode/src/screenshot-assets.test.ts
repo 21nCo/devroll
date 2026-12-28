@@ -235,6 +235,68 @@ describe("details panel", () => {
     expect(messages).toEqual([{ type: "selection", payload: fakeSelection }]);
   });
 
+  it("starts no comparison on Windows, and says there is none", async () => {
+    onSystem("win32");
+    const other = "cd".repeat(32);
+    put(imagePath(HEX));
+    put(imagePath(other));
+    const { provider, messages, receive } = openPanel();
+    const compared = holdComparisons(provider);
+    messages.length = 0;
+    receive({ type: "compareImages", request: 1, before: REF, after: `sha256:${other}` });
+    await vi.waitFor(() => expect(messages).toEqual([{ type: "comparison", request: 1, before: REF, after: `sha256:${other}`, diff: null }]));
+    expect(compared).toHaveLength(0);
+  });
+
+  it.runIf(provesOpenFile())("does not answer a comparison asked of an earlier library, also when that library is back", async () => {
+    const other = "cd".repeat(32);
+    const otherHome = join(root, "other-home");
+    for (const hex of [HEX, other]) {
+      put(imagePath(hex));
+      put(join(otherHome, "assets", "sha256", hex.slice(0, 2), `${hex}.png`));
+    }
+    const { provider, messages, receive } = openPanel();
+    const compared = holdComparisons(provider);
+    const ask = (request: number) => receive({ type: "compareImages", request, before: REF, after: `sha256:${other}` });
+    ask(1);
+    changeHome(otherHome);
+    ask(2);
+    changeHome(home);
+    ask(3);
+    messages.length = 0;
+    expect(compared).toHaveLength(3);
+    for (const answer of compared) answer(null);
+    await vi.waitFor(() => expect(messages).toHaveLength(1));
+    // Let any further answer arrive.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(messages).toEqual([{ type: "comparison", request: 3, before: REF, after: `sha256:${other}`, diff: null }]);
+  });
+
+  it("gives an open page on Windows the new addresses when the home setting changes, without being asked to refresh", () => {
+    onSystem("win32");
+    put(imagePath(HEX));
+    const { provider, view, messages, receive } = openPanel();
+    provider.show(fakeSelection);
+    // The page: each time it is loaded it says it is ready, and asks for the images of the selection it is sent.
+    let loaded = "";
+    const runPage = () => {
+      if (view.webview.html === loaded) return;
+      loaded = view.webview.html;
+      messages.length = 0;
+      receive({ type: "ready" });
+      expect(messages).toEqual([{ type: "selection", payload: fakeSelection }]);
+      receive({ type: "resolveImages", request: 1, refs: [REF] });
+    };
+    runPage();
+    expect(messages.at(-1)).toMatchObject({ images: { [REF]: `file:///webview${imagePath(HEX)}` } });
+
+    const otherHome = join(root, "other-home");
+    const moved = put(join(otherHome, "assets", "sha256", HEX.slice(0, 2), `${HEX}.png`));
+    changeHome(otherHome);
+    runPage();
+    expect(messages.at(-1)).toEqual({ type: "images", request: 1, images: { [REF]: `file:///webview${moved}` }, done: true });
+  });
+
   it("leaves a disposed view alone", () => {
     const { provider, messages, dispose, optionsSet } = openPanel();
     dispose();
@@ -252,6 +314,13 @@ const fakeSelection = { run: { summary: { runId: "fake-run" }, review: null } as
 function changeHome(home: string): void {
   settings.home = home;
   for (const listener of settings.listeners) listener({ affectsConfiguration: (section) => section === "diffpanel.home" });
+}
+
+/** Puts comparisons in the test's hands instead of the worker's: one function for each that was started, to answer it. */
+function holdComparisons(provider: DetailsProvider): ((diff: null) => void)[] {
+  const started: ((diff: null) => void)[] = [];
+  Object.assign(provider, { compare: () => new Promise<null>((resolve) => { started.push(resolve); }) });
+  return started;
 }
 
 function openPanel() {

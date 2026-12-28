@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GeneratedReview } from "diffpanel";
 import type { ScreenshotDiff } from "../screenshot-diff.js";
+import { ReviewEvidence } from "./review-evidence.js";
 import { LibraryImagesContext, Screenshots, useLibraryImages, type ScreenshotsBlock } from "./screenshots.js";
 
 const [before, after] = ["a", "b"].map((digit) => `sha256:${digit.repeat(64)}`) as [string, string];
@@ -128,4 +129,154 @@ it("gives each image one address, asks again only for missing ones, and frees th
   expect([...live]).toEqual(["blob:fake-1"]);
   await act(async () => root.render(null));
   expect([...live]).toEqual([]);
+});
+
+const text = () => document.body.textContent!;
+const moveDivider = (value: string) => act(async () => {
+  const divider = document.querySelector<HTMLInputElement>('input[type="range"]')!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(divider, value);
+  divider.dispatchEvent(new Event("input", { bubbles: true }));
+});
+const dividers = () => [...document.querySelectorAll<HTMLInputElement>('input[type="range"]')].map(({ value }) => value);
+const stripChoice = (name: string) => [...document.querySelectorAll<HTMLElement>(".shot-strip [role=radio]")].find(({ textContent }) => textContent!.includes(name))!;
+
+/** Shows blocks with the images and answers given, as the page's context would. */
+const showWith = (images: { uris: Record<string, string>; settled: boolean }, shown: ScreenshotsBlock) => act(async () => root.render(
+  <LibraryImagesContext.Provider value={{ ...images, compare: async () => diff }}><Screenshots block={shown} /></LibraryImagesContext.Provider>,
+));
+
+it("keeps waiting for its own comparison when an answer from the library before arrives first", async () => {
+  const asked: { type: string; request: number }[] = [];
+  const review = { chapters: [{ visuals: [block] }] } as unknown as GeneratedReview;
+  function Page(): React.JSX.Element {
+    return <LibraryImagesContext.Provider value={useLibraryImages(review, (message) => asked.push(message as typeof asked[number]))}><Screenshots block={block} /></LibraryImagesContext.Provider>;
+  }
+  const receive = (data: object) => act(async () => { window.dispatchEvent(new MessageEvent("message", { data })); });
+  const last = (type: string) => asked.filter((message) => message.type === type).at(-1)!.request;
+  const open = async () => {
+    await act(async () => root.render(<Page />));
+    await receive({ type: "images", request: last("resolveImages"), images: { [before]: "fake:before", [after]: "fake:after" }, done: true });
+    return last("compareImages");
+  };
+  const old = await open();
+  // The home setting changes: the page is loaded again and asks for the same pair.
+  await act(async () => root.unmount());
+  root = createRoot(document.getElementById("root")!);
+  const current = await open();
+
+  await receive({ type: "comparison", request: old, before, after, diff: null });
+  expect(text()).toContain("Loading screenshots…");
+  expect(text()).not.toContain("Comparison unavailable");
+  await receive({ type: "comparison", request: current, before, after, diff });
+  expect(text()).toContain("5% of pixels changed");
+});
+
+it.each([{ list: "a file with one change", changes: 1 }, { list: "a file with several changes", changes: 2 }])("keeps blocks that share an ID apart in $list", async ({ changes }) => {
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  const items = Array.from({ length: changes }, (_, ordinal) => ({
+    id: ordinal === 0 ? "fake-item" : `other-${ordinal}`, kind: "hunk" as const, filePath: "fake.ts", oldPath: null, status: "modified" as const, ordinal,
+    oldStart: ordinal * 10 + 1, oldLines: 1, newStart: ordinal * 10 + 1, newLines: 1, patch: `@@ -1 +1 @@\n-old${ordinal}\n+new${ordinal}`, contentHash: `fake-${ordinal}`,
+  }));
+  const file = { id: "fake-file", filePath: "fake.ts", oldPath: null, status: "modified" as const, beforeBlob: "x", afterBlob: "y", additions: 1, deletions: 1, language: "typescript", size: 1, items };
+  const one: ScreenshotsBlock = { ...block, mode: "slider", caption: "First fake caption" };
+  const two: ScreenshotsBlock = { ...one, caption: "Second fake caption" };
+  const list = (visuals: ScreenshotsBlock[]) => act(async () => root.render(
+    <LibraryImagesContext.Provider value={{ uris: { [before]: "fake:before", [after]: "fake:after" }, settled: true, compare: async () => diff }}>
+      <ReviewEvidence matches={items.map((item) => ({ file, item }))} chapters={[]} visuals={visuals} onOpen={() => {}} onChapter={() => {}} />
+    </LibraryImagesContext.Provider>,
+  ));
+  const captions = () => [...document.querySelectorAll(".shot-heading + p")].map(({ textContent }) => textContent);
+
+  await list([one, two]);
+  expect(captions()).toEqual(["First fake caption", "Second fake caption"]);
+  expect(errors.mock.calls.filter(([message]) => String(message).includes("same key"))).toEqual([]);
+  await moveDivider("23");
+  expect(dividers()).toEqual(["23", "50"]);
+
+  // An edit keeps the viewer of the block edited, and a removal that of the block left.
+  await list([{ ...one, caption: "Edited fake caption" }, two]);
+  expect(captions()).toEqual(["Edited fake caption", "Second fake caption"]);
+  expect(dividers()).toEqual(["23", "50"]);
+  await list([two]);
+  expect(captions()).toEqual(["Second fake caption"]);
+  expect(dividers()).toEqual(["50"]);
+  await list([two, one]);
+  expect(dividers()).toEqual(["50", "50"]);
+  expect(errors.mock.calls.filter(([message]) => String(message).includes("same key"))).toEqual([]);
+  errors.mockRestore();
+});
+
+it("does not call a side new or removed while its image is on the way", async () => {
+  await showWith({ uris: { [before]: "fake:before" }, settled: false }, { ...block, shots: [{ ...block.shots[0]!, after }, { ...block.shots[0]!, id: "gone", label: "Old screen", before, after: null }] });
+  // The image of the removed screen fails to load, which leaves the other view with one side missing and one pending.
+  await act(async () => stripChoice("Old screen").click());
+  await act(async () => { document.querySelector(".shot-side img")!.dispatchEvent(new Event("error")); });
+  await act(async () => stripChoice("Desktop").click());
+  expect(text()).toContain("The before image is missing from the library");
+  expect(text()).toContain("Loading screenshots…");
+  expect(text()).not.toContain("Screen removed");
+  expect(text()).not.toContain("New screen");
+});
+
+it("says that a view is new or removed once the image it has is there", async () => {
+  const [wide] = block.shots;
+  const shown = { ...block, shots: [{ ...wide!, id: "new", label: "Added", before: null }, { ...wide!, id: "gone", label: "Dropped", after: null }] };
+  const statuses = () => ["Added", "Dropped"].map((name) => stripChoice(name).querySelector("small")?.textContent);
+  await showWith({ uris: {}, settled: false }, shown);
+  expect(statuses()).toEqual([undefined, undefined]);
+  await showWith({ uris: { [after]: "fake:after" }, settled: false }, shown);
+  expect(statuses()).toEqual(["New", undefined]);
+  await showWith({ uris: { [after]: "fake:after" }, settled: true }, shown);
+  expect(statuses()).toEqual(["New", "Missing"]);
+  await showWith({ uris: { [before]: "fake:before", [after]: "fake:after" }, settled: true }, shown);
+  expect(statuses()).toEqual(["New", "Removed"]);
+});
+
+it("keeps the divider where it is across views and modes, and starts a new block in the middle", async () => {
+  const [wide] = block.shots;
+  const shown: ScreenshotsBlock = { ...block, mode: "slider", shots: [wide!, { ...wide!, id: "phone", label: "Phone" }] };
+  await show(async () => diff, shown);
+  expect(dividers()).toEqual(["50"]);
+  await moveDivider("23");
+  expect(dividers()).toEqual(["23"]);
+  await act(async () => stripChoice("Phone").click());
+  expect(dividers()).toEqual(["23"]);
+  expect(document.querySelector('input[type="range"]')!.getAttribute("aria-valuetext")).toBe("23% before");
+  await act(async () => stripChoice("Desktop").click());
+  expect(dividers()).toEqual(["23"]);
+  await act(async () => choice("Toggle").click());
+  await act(async () => choice("Slider").click());
+  expect(dividers()).toEqual(["23"]);
+
+  await act(async () => root.unmount());
+  root = createRoot(document.getElementById("root")!);
+  await show(async () => diff, shown);
+  expect(dividers()).toEqual(["50"]);
+});
+
+it("shows a review that was just opened as loading from its first render", async () => {
+  const asked: { request: number }[] = [];
+  const commits: string[] = [];
+  const reviewOf = (shot: { before: string; after: string }) => {
+    const shown = { ...block, shots: [{ ...block.shots[0]!, ...shot }] };
+    return { shown, review: { chapters: [{ visuals: [shown] }] } as unknown as GeneratedReview };
+  };
+  function Page({ review, shown }: ReturnType<typeof reviewOf>): React.JSX.Element {
+    const images = useLibraryImages(review, (message) => asked.push(message as typeof asked[number]));
+    useLayoutEffect(() => { commits.push(text()); });
+    return <LibraryImagesContext.Provider value={images}><Screenshots block={shown} /></LibraryImagesContext.Provider>;
+  }
+  const settle = () => act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { type: "images", request: asked.at(-1)!.request, images: {}, done: true } })); });
+  await act(async () => root.render(<Page {...reviewOf({ before, after })} />));
+  await settle();
+  expect(text()).toContain("The before image is missing from the library");
+
+  commits.length = 0;
+  const [otherBefore, otherAfter] = ["c", "d"].map((digit) => `sha256:${digit.repeat(64)}`) as [string, string];
+  await act(async () => root.render(<Page {...reviewOf({ before: otherBefore, after: otherAfter })} />));
+  expect(commits[0]).toContain("Loading screenshots…");
+  expect(commits[0]).not.toContain("missing from the library");
+  await settle();
+  expect(text()).toContain("The before image is missing from the library");
+  expect(text()).toContain(otherBefore);
 });

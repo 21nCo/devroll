@@ -17,6 +17,8 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
   private view: vscode.WebviewView | undefined;
   private selection: DetailsSelection | undefined;
   private library: string | null | undefined;
+  /** Counts the libraries the page was given. What was asked of an earlier one is not answered. */
+  private generation = 0;
   /** The page's last request for images. An earlier one is not answered any further. */
   private imageRequest: unknown;
   /** The refs of the images the page was given since it was loaded. */
@@ -82,11 +84,11 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
    * file addresses instead. The last answer is `done`, and what it still lacks is missing.
    */
   private async sendImages(view: vscode.WebviewView, request: unknown, refs: unknown): Promise<void> {
-    const library = this.library;
+    const { library, generation } = this;
     this.imageRequest = request;
     const send = (images: Record<string, string | ArrayBuffer>, done: boolean) => view.webview.postMessage({ type: "images", request, images, done });
     if (library && provesOpenFile()) {
-      const isCurrent = () => this.view === view && this.imageRequest === request && this.library === library;
+      const isCurrent = () => this.view === view && this.imageRequest === request && this.generation === generation;
       for (const ref of Array.isArray(refs) ? refs : []) {
         const path = typeof ref === "string" ? screenshotPath(library, ref) : null;
         const image = path === null ? null : await this.readImage({ path });
@@ -120,11 +122,16 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
     void this.view.webview.postMessage({ type: "imagesGone", refs });
   }
 
-  /** Answers a pair of refs with their comparison, or with null when there is none. */
+  /**
+   * Answers a pair of refs with their comparison, or with null when there is none. Where the system cannot say which file
+   * is open, no comparison is possible, so none is started.
+   */
   private async sendComparison(view: vscode.WebviewView, request: unknown, before: string, after: string): Promise<void> {
-    const [beforePath, afterPath] = [before, after].map((ref) => this.library ? screenshotPath(this.library, ref) : null);
+    const { generation } = this;
+    const library = provesOpenFile() ? this.library : null;
+    const [beforePath, afterPath] = [before, after].map((ref) => library ? screenshotPath(library, ref) : null);
     const diff = beforePath && afterPath ? await this.compare({ before: beforePath, after: afterPath }) : null;
-    if (this.view === view) void view.webview.postMessage({ type: "comparison", request, before, after, diff });
+    if (this.view === view && this.generation === generation) void view.webview.postMessage({ type: "comparison", request, before, after, diff });
   }
 
   private pushSelection(): void {
@@ -146,11 +153,12 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
     if (library === this.library) return;
     const moved = this.library !== undefined;
     this.library = library;
+    this.generation += 1;
     const localResourceRoots = [vscode.Uri.joinPath(this.extensionUri, "dist")];
     if (library !== null && !provesOpenFile()) localResourceRoots.push(vscode.Uri.file(library));
     webview.options = { enableScripts: true, localResourceRoots };
-    // The same options again do not reload the page. A page with a new nonce does.
-    if (moved && provesOpenFile()) webview.html = this.html(webview);
+    // The same options again do not reload the page. A page with a new nonce does, and holds nothing of the library before.
+    if (moved) webview.html = this.html(webview);
   }
 
   private html(webview: vscode.Webview): string {

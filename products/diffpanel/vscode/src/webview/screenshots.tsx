@@ -39,7 +39,7 @@ const KEPT_COMPARISONS = 20;
  * that arrives gets a `blob:` address, released once the review shown no longer has it or the view goes.
  */
 export function useLibraryImages(review: GeneratedReview | null | undefined, post: (message: object) => void): LibraryImages {
-  const [images, setImages] = useState<Omit<LibraryImages, "compare">>({ uris: {}, settled: false });
+  const [images, setImages] = useState<Omit<LibraryImages, "compare"> & { review: typeof review }>({ uris: {}, settled: false, review: undefined });
   const comparisons = useRef(new Map<string, { request: number; answer: ReturnType<LibraryImages["compare"]>; settle: (diff: ScreenshotDiff | null) => void }>());
   // The last ones used, oldest first. A ref names the content of its image, so an answer stays right.
   const finished = useRef(new Map<string, ReturnType<LibraryImages["compare"]>>());
@@ -67,10 +67,10 @@ export function useLibraryImages(review: GeneratedReview | null | undefined, pos
   }, []);
   const held = useRef<Readonly<Record<string, string>>>({});
   // Only the answers to the last request are for the review shown.
-  const request = useRef(0);
+  const request = useRef<{ id: number; review: typeof review }>({ id: 0, review: undefined });
   const hold = (uris: Record<string, string>, settled: boolean) => {
     held.current = uris;
-    setImages({ uris, settled });
+    setImages({ uris, settled, review: request.current.review });
   };
   useEffect(() => {
     const listener = ({ data }: MessageEvent<LibraryAnswer>) => {
@@ -95,10 +95,10 @@ export function useLibraryImages(review: GeneratedReview | null | undefined, pos
           }
         }
         held.current = uris;
-        setImages(({ settled }) => ({ uris, settled }));
+        setImages((current) => ({ ...current, uris }));
         return;
       }
-      if (data.type !== "images" || data.request !== request.current) return;
+      if (data.type !== "images" || data.request !== request.current.id) return;
       const added = Object.entries(data.images).map(([ref, image]) => [ref, typeof image === "string" ? image : URL.createObjectURL(new Blob([image]))]);
       hold({ ...held.current, ...Object.fromEntries(added) }, data.done);
     };
@@ -117,12 +117,13 @@ export function useLibraryImages(review: GeneratedReview | null | undefined, pos
     }
     const wanted = refs.filter((ref) => !uris[ref]);
     // Random, so that an answer to this page's predecessor is not taken for one to this page.
-    request.current = Math.random();
+    request.current = { id: Math.random(), review };
     hold(uris, wanted.length === 0);
-    if (wanted.length > 0) post({ type: "resolveImages", request: request.current, refs: wanted });
+    if (wanted.length > 0) post({ type: "resolveImages", request: request.current.id, refs: wanted });
     // `post` only posts a message; a new function for it is no reason to ask again.
   }, [review]);
-  return { ...images, compare };
+  // A review that was just opened has no answer yet, whatever was known about the one before it.
+  return { uris: images.uris, settled: images.settled && images.review === review, compare };
 }
 
 /** Frees an image's bytes. A file address has none. */
@@ -188,11 +189,15 @@ function Frame({ image, alt, diff, mask, boxes = false }: { image: PairImage; al
 /** Room for the frame and the outlines of the changes around an image, which the slider must not cut off. */
 const OUTLINE_ROOM = "calc(-1 * var(--uifn-border-width-strong))";
 
+/** Where the slider's divider starts, in percent. */
+const MIDDLE = 50;
+
 /** One before/after pair in one compare mode, under its summary line. */
-export function Comparison({ pair, mode, threshold, marked, onMark }: {
+export function Comparison({ pair, mode, threshold, marked, onMark, position = MIDDLE, onPosition }: {
   pair: ComparedPair; mode: CompareMode; threshold?: number; marked: boolean; onMark: (marked: boolean) => void;
+  /** Where the slider's divider is, in percent. The block keeps it, so it stays when another view is picked. */
+  position?: number; onPosition?: (position: number) => void;
 }): React.JSX.Element {
-  const [position, setPosition] = useState(50);
   const [strength, setStrength] = useState(50);
   const [side, setSide] = useState<"before" | "after">("before");
   const { label, before, after, diff } = pair;
@@ -216,7 +221,7 @@ export function Comparison({ pair, mode, threshold, marked, onMark }: {
         <div style={{ clipPath: `inset(${OUTLINE_ROOM} ${OUTLINE_ROOM} ${OUTLINE_ROOM} ${position}%)` }}>{afterFrame}</div>
         <div className="shot-divider">
           <span style={{ left: `${position}%` }} />
-          <input type="range" min="0" max="100" step="0.5" value={position} onChange={(event) => setPosition(Number(event.target.value))} aria-label="Divider between before and after" aria-valuetext={`${Math.round(position)}% before`} />
+          <input type="range" min="0" max="100" step="0.5" value={position} onChange={(event) => onPosition?.(Number(event.target.value))} aria-label="Divider between before and after" aria-valuetext={`${Math.round(position)}% before`} />
         </div>
       </div>
     </>}
@@ -239,7 +244,7 @@ export function Comparison({ pair, mode, threshold, marked, onMark }: {
   </div>;
 }
 
-/** One side by itself: an image with nothing to compare it to, a missing one, or a screen that is new or gone. */
+/** One side by itself: an image with nothing to compare it to, one still on its way, a missing one, or a screen that is new or gone. */
 function SingleSide({ side, label, imageRef, uri, missing, onFailure }: {
   side: "Before" | "After"; label: string; imageRef: string | null; uri?: string; missing: boolean; onFailure: () => void;
 }): React.JSX.Element {
@@ -250,7 +255,7 @@ function SingleSide({ side, label, imageRef, uri, missing, onFailure }: {
         <strong>The {side.toLowerCase()} image is missing from the library</strong>
         <code>{imageRef}</code>
         <span>Add the image with <code>diffpanel assets add &lt;file&gt;</code>, then open the review again.</span>
-      </> : uri ? <img src={uri} alt={`${label}, ${side.toLowerCase()}`} onError={onFailure} /> : <>
+      </> : uri ? <img src={uri} alt={`${label}, ${side.toLowerCase()}`} onError={onFailure} /> : imageRef ? <span role="status">Loading screenshots…</span> : <>
         <strong>{side === "Before" ? "New screen" : "Screen removed"}</strong>
         <span>{side === "Before" ? "This screen didn't exist before the change." : "This screen is gone after the change."}</span>
       </>}
@@ -266,6 +271,7 @@ export function Screenshots({ block }: { block: ScreenshotsBlock }): React.JSX.E
   const [selectedId, setSelectedId] = useState(block.shots[0]!.id);
   const [pickedMode, setPickedMode] = useState<CompareMode>();
   const [marked, setMarked] = useState(false);
+  const [position, setPosition] = useState(MIDDLE);
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
   const [result, setResult] = useState<{ key: string; pair: ComparedPair | null }>();
   const [compared, setCompared] = useState<Readonly<Record<string, PairDiff>>>({});
@@ -309,7 +315,7 @@ export function Screenshots({ block }: { block: ScreenshotsBlock }): React.JSX.E
     <p><strong>{label}</strong> · {shotDetails(shot)}</p>
     {loading ? <p role="status">Loading screenshots…</p> : pair ? <>
       <Choices label="Compare mode" options={COMPARE_MODES} value={mode} onPick={(next) => { setPickedMode(next); rememberMode(next); }} />
-      <Comparison key={key} pair={pair} mode={mode} threshold={block.threshold} marked={marked} onMark={setMarked} />
+      <Comparison key={key} pair={pair} mode={mode} threshold={block.threshold} marked={marked} onMark={setMarked} position={position} onPosition={setPosition} />
     </> : <>
       {!missing && before && after && <p>Comparison unavailable</p>}
       <div className="shot-sides" key={key}>
@@ -321,7 +327,9 @@ export function Screenshots({ block }: { block: ScreenshotsBlock }): React.JSX.E
       options={block.shots.map((view) => {
         const lost = isMissing(view.before) || isMissing(view.after);
         const diff = compared[resultKeyOf(view)];
-        const status = lost ? "Missing" : !view.before ? "New" : !view.after ? "Removed" : diff && (isChanged(diff, block.threshold) ? "Changed" : "Same");
+        const onlySide = !view.before ? { ref: view.after, status: "New" } : !view.after ? { ref: view.before, status: "Removed" } : undefined;
+        // A screen counts as new or removed once the image it does have is there.
+        const status = lost ? "Missing" : onlySide ? uriOf(onlySide.ref) && onlySide.status : diff && (isChanged(diff, block.threshold) ? "Changed" : "Same");
         const thumbnail = [view.after, view.before].find((ref) => ref && !isMissing(ref)) ?? null;
         const address = uriOf(thumbnail);
         return { id: view.id, label: view.label, content: <>
