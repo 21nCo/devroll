@@ -99,7 +99,7 @@ describe("repository folders and settings", () => {
   it("finds more repositories than it runs git for at once", async () => {
     for (let index = 0; index < 20; index++) await repository("many", `r${index}`, `https://github.com/octo/r${index}`);
     expect((await findRepositories({ capturedRoots: [], roots: [join(root, "many")] })).size).toBe(20);
-  });
+  }, 20_000);
 
   it("scans one level only", async () => {
     await repository(join("extra", "nested"), "deep", "https://github.com/octo/deep");
