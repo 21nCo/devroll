@@ -12,6 +12,7 @@ const editor = vi.hoisted(() => ({
   openTextDocument: vi.fn(),
   showTextDocument: vi.fn(async () => {}),
   showErrorMessage: vi.fn(),
+  textDocuments: [] as unknown[],
 }));
 
 vi.mock("vscode", () => {
@@ -37,6 +38,7 @@ vi.mock("vscode", () => {
     workspace: {
       decode: async (bytes: Uint8Array, { encoding }: { encoding: string }) => new TextDecoder(encoding, { ignoreBOM: true }).decode(bytes),
       openTextDocument: editor.openTextDocument,
+      get textDocuments() { return [...editor.textDocuments]; },
       registerTextDocumentContentProvider: () => disposable,
     },
   };
@@ -61,6 +63,7 @@ beforeEach(async () => {
   repository = join(root, "repository");
   mkdirSync(repository);
   vi.clearAllMocks();
+  editor.textDocuments.length = 0;
   editor.openTextDocument.mockImplementation(async (uri: Uri) => load(uri));
   await activate({ extensionPath: "/fake-extension", extensionUri: {}, subscriptions: [] } as unknown as vscode.ExtensionContext);
 });
@@ -193,11 +196,46 @@ describe("Open Working File", () => {
     expectOpened(path);
   });
 
-  it("opens a file that has unsaved edits in the editor", async () => {
+  it.each([
+    ["older text than the file", { isDirty: false }],
+    ["unsaved edits", { isDirty: true }],
+  ])("opens a file that is already open in the editor with %s", async (_, state) => {
     const path = put(join(repository, "example.ts"));
-    editor.openTextDocument.mockImplementationOnce(async (uri: Uri) => ({ ...load(uri), isDirty: true, getText: () => "fake unsaved edit" }));
+    const document = { ...load({ fsPath: path }), ...state, uri: { scheme: "file", fsPath: path }, getText: () => "fake other text\n" };
+    editor.textDocuments.push(document);
+    editor.openTextDocument.mockResolvedValueOnce(document);
     await openWorkingFile({ filePath: "example.ts" });
     expectOpened(path);
+  });
+
+  it("shows nothing when the folder of an open document becomes a link out of the repository", async () => {
+    const path = put(join(repository, "src", "example.ts"));
+    put(join(root, "outside", "example.ts"));
+    const document = load({ fsPath: path });
+    editor.textDocuments.push(document);
+    editor.openTextDocument.mockImplementationOnce(async () => {
+      linkOutside();
+      return document;
+    });
+    await openWorkingFile({ filePath: "src/example.ts" });
+    expectNotShown(path);
+  });
+
+  it("refuses a refused document again while the editor still holds it", async () => {
+    const path = put(join(repository, "src", "example.ts"));
+    const document = { ...load({ fsPath: path }), getText: () => "fake outside text\n" };
+    editor.openTextDocument.mockImplementation(async () => {
+      editor.textDocuments.push(document);
+      return document;
+    });
+    await openWorkingFile({ filePath: "src/example.ts" });
+    expectNotShown(path);
+
+    editor.openTextDocument.mockClear();
+    editor.showErrorMessage.mockClear();
+    expect(editor.textDocuments).toEqual([document]);
+    await openWorkingFile({ filePath: "src/example.ts" });
+    expectNotShown(path);
   });
 
   it("says when neither path exists", async () => {

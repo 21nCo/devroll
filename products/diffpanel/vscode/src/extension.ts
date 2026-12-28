@@ -124,8 +124,11 @@ export function deactivate(): void {}
 async function openWorkingFile(node: ItemNode): Promise<void> {
   const location = await resolveWorkingFile(node.run.repositoryRoot, node.file);
   if (location === null) throw new Error(`Working file no longer exists: ${node.file.filePath}`);
+  const openBefore = new Set(vscode.workspace.textDocuments);
   const document = await vscode.workspace.openTextDocument(vscode.Uri.file(location));
-  if (!await holdsFileAt(location, document)) {
+  const loadedNow = !openBefore.has(document) || refusedDocuments.has(document);
+  if (!await isFileAt(location, document, loadedNow)) {
+    refusedDocuments.add(document);
     throw new Error(`Working file could not be confirmed inside the reviewed repository: ${node.file.filePath}`);
   }
   await vscode.window.showTextDocument(document, {
@@ -134,15 +137,19 @@ async function openWorkingFile(node: ItemNode): Promise<void> {
   });
 }
 
+/** The editor keeps a refused document for a while and returns it again: it does not count as open before. */
+const refusedDocuments = new WeakSet<vscode.TextDocument>();
+
 /**
- * Whether a loaded document, not shown yet, has the text of the file at `location`. The editor looks the path up itself
- * and does not say which file it read, so only the text can show that it is not from a folder linked there meanwhile.
- * Unsaved edits differ from any file: they are in a document that was open before.
+ * Whether `location` still holds a file at exactly that path and, for a document loaded now, whether it has the text of
+ * that file. The editor looks the path up itself and does not say which file it read, so only the text can show that it
+ * is not from a folder linked there meanwhile. A document that was open before was not read now: its text can be older
+ * than the file or have unsaved edits, and the editor updates it when it is shown.
  */
-async function holdsFileAt(location: string, document: vscode.TextDocument): Promise<boolean> {
+async function isFileAt(location: string, document: vscode.TextDocument, loadedNow: boolean): Promise<boolean> {
   try {
     const bytes = await readAtLocation(location);
-    if (document.isDirty) return true;
+    if (!loadedNow) return true;
     const text = await vscode.workspace.decode(bytes, { encoding: document.encoding });
     return comparable(text) === comparable(document.getText());
   } catch {
