@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { provesOpenFile, readLibraryFile } from "./library-file.js";
 
 /** `open` runs once, just before a file is opened. The counts are of files opened and of reads from them. */
@@ -114,4 +114,42 @@ it.runIf(process.platform === "linux")("rejects a non-UTF-8 descriptor pathname 
   expect(() => readLibraryFile(expected)).toThrow("no longer the image file");
   expect(during.opens).toBe(1);
   expect(during.reads).toBe(0);
+});
+
+/** Lets `deliver` say how many bytes each read may return, by the position it starts at. The test ends with the real calls back. */
+function limitReads(deliver: (position: number) => number) {
+  const { readSync } = fs;
+  const read = vi.spyOn(fs, "readSync").mockImplementation(((
+    descriptor: number, buffer: Buffer, offset: number, length: number, position: number,
+  ) => {
+    const limit = Math.min(length, deliver(position));
+    return limit === 0 ? 0 : readSync(descriptor, buffer, offset, limit, position);
+  }) as typeof fs.readSync);
+  const open = vi.spyOn(fs, "openSync");
+  const close = vi.spyOn(fs, "closeSync");
+  onTestFinished(() => {
+    for (const spy of [read, open, close]) spy.mockRestore();
+  });
+  return { read, open, close };
+}
+
+it.runIf(provesPath)("refuses an image whose reads end early, also when zeros in place of the rest match its name", () => {
+  const prefix = Buffer.from("fake image that ends in zeros");
+  const complete = Buffer.concat([prefix, Buffer.alloc(16)]);
+  const zeroEnded = join(root, `${createHash("sha256").update(complete).digest("hex")}.png`);
+  fs.writeFileSync(zeroEnded, complete);
+  expect(readLibraryFile(zeroEnded).equals(complete)).toBe(true);
+
+  const { read, open, close } = limitReads((position) => Math.max(0, prefix.length - position));
+  expect(() => readLibraryFile(zeroEnded)).toThrow("no longer the image file");
+  expect(read.mock.results.map(({ value }) => value)).toEqual([prefix.length, 0]);
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(close.mock.calls).toEqual([[open.mock.results[0]?.value]]);
+});
+
+it.runIf(provesPath)("reads an image that arrives in several parts", () => {
+  const { read, open, close } = limitReads(() => 7);
+  expect(readLibraryFile(path).equals(image)).toBe(true);
+  expect(read.mock.results.map(({ value }) => value)).toEqual([7, 7, 7, 4]);
+  expect(close.mock.calls).toEqual([[open.mock.results[0]?.value]]);
 });
