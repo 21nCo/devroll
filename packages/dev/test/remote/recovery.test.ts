@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/index.js";
+import { resolveInstanceIdentity } from "../../src/core/identity.js";
 import { writeReceipt } from "../../src/core/runtime.js";
 import type { LifecycleReceipt } from "../../src/core/types.js";
 import { recoverRemote, stopRemote } from "../../src/remote/command.js";
@@ -56,6 +57,9 @@ beforeEach(async () => {
 afterEach(() => rm(directory, { recursive: true, force: true }));
 
 it("stops an ambiguous create without consulting the active machine list", async () => {
+  await mkdir(receipt.root);
+  receipt.instanceId = (await resolveInstanceIdentity(receipt.projectId, receipt.root)).instanceId;
+  receipt.runtimeDir = path.join(receipt.root, ".devfn", "instances", receipt.instanceId);
   await mkdir(receipt.runtimeDir, { recursive: true });
   await writeReceipt(receipt);
   await recordMachineClaim(stateDir, receipt);

@@ -1,9 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { manifestDigest } from "@runfn/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { compareRemoteSource, readRemoteSource, type RemoteSourceGit } from "../../src/remote/source.js";
+import { compareRemoteSource, readRemoteSource, remoteWatchFilter, type RemoteSourceGit } from "../../src/remote/source.js";
 
 function nul(paths: readonly string[]): Buffer {
   return Buffer.from(paths.length ? `${paths.join("\0")}\0` : "");
@@ -32,6 +33,22 @@ async function put(relative: string, text: string | Buffer): Promise<void> {
   await mkdir(path.dirname(dest), { recursive: true });
   await writeFile(dest, text);
 }
+
+it("ignores output, nested runtime state and Git exclusions without hiding sibling source edits", async () => {
+  execFileSync("git", ["init", "--quiet", root]);
+  await put(".gitignore", "*.log\n");
+  const change = await remoteWatchFilter(root, "./src/runtime/");
+  for (const file of ["src/runtime/receipt.json", "src/node_modules/pkg", "app/dist/file.js",
+    "app/.next/index.js", "app/coverage/site.html", "app/events.log"]) {
+    expect(change(file)).toBe(false);
+  }
+  expect(change("src/main.ts")).toBe(true);
+  expect(change("app/.gitignore")).toBe(true);
+  expect(change(".git/index")).toBe(true);
+  await put(".gitignore", "");
+  expect(change(".gitignore")).toBe(true);
+  expect(change("app/events.log")).toBe(true);
+});
 
 describe("readRemoteSource", () => {
   it("combines working-tree bytes, untracked files and ignores, and excludes tracked state", async () => {

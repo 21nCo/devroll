@@ -293,8 +293,9 @@ describe("remote source sync", () => {
     expect(await waitForBackground(0)).toMatchObject({ generation: 2, changedPaths: [] });
     notify("unhealthy");
     await expect(sync.sync()).rejects.toThrow("watcher is unhealthy");
+    fake.setSource({ "main.txt": "edited while unobserved" });
     notify("healthy");
-    expect(await waitForBackground(0)).toMatchObject({ generation: 2 });
+    expect(await waitForBackground(0)).toMatchObject({ generation: 3, changedPaths: ["main.txt"] });
 
     await sync.close();
     expect(stop).toHaveBeenCalledOnce();

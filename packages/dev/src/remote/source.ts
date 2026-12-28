@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
@@ -87,6 +87,12 @@ export function excludedRemoteSourcePath(relative: string, runtimeDir?: string):
   return privateSourcePath(relative, runtimeDir) || outputPath(relative);
 }
 
+function configuredRuntimePath(configured?: string) {
+  if (configured === undefined) return undefined;
+  if (path.isAbsolute(configured)) throw failed("runtime directory is outside the checkout");
+  return validateWorkspacePath(configured.split("/").filter((part) => part !== "" && part !== ".").join("/")).toLowerCase();
+}
+
 /** Also validate a recovered payload before it can leave the checkout. */
 export function assertRemoteSourceUpload(file: WorkspaceFile): void {
   const relative = validateWorkspacePath(file.path);
@@ -102,12 +108,16 @@ export function assertRemoteSourceUpload(file: WorkspaceFile): void {
   }
 }
 
-async function checkoutGit(root: string): Promise<RemoteSourceGit> {
+async function sourceGitProgram(root: string) {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
   for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"]) {
     delete env[name];
   }
-  const git = await hostProgram("git", env, root).catch(() => { throw failed("could not be enumerated by Git"); });
+  return hostProgram("git", env, root).catch(() => { throw failed("could not be enumerated by Git"); });
+}
+
+async function checkoutGit(root: string): Promise<RemoteSourceGit> {
+  const git = await sourceGitProgram(root);
   return (cwd, args, signal) => new Promise((resolve, reject) => {
     const child = execFile(git.file, ["-c", "core.fsmonitor=false", ...args], {
       cwd, env: git.env, encoding: "buffer", maxBuffer: 16 * 1024 * 1024, timeout: 15_000, signal,
@@ -118,6 +128,35 @@ async function checkoutGit(root: string): Promise<RemoteSourceGit> {
     child.stdin?.on("error", () => { /* The exit callback reports process failures. */ });
     child.stdin?.end();
   });
+}
+
+/** Classify events before allowing a pending source generation to publish. */
+export async function remoteWatchFilter(root: string, configured?: string) {
+  const runtimeDir = configuredRuntimePath(configured);
+  const git = await sourceGitProgram(root);
+  const cache = new Map<string, { ignored: boolean; until: number }>();
+  return (filename: string) => {
+    const file = filename.split(path.sep).join("/");
+    if (file === ".git" || file === ".git/index" || file === ".git/info/exclude" || file === ".git/config" ||
+        (path.posix.basename(file) === ".gitignore" && !privateSourcePath(file, runtimeDir))) {
+      cache.clear();
+      return true;
+    }
+    if (excludedRemoteSourcePath(file, runtimeDir)) return false;
+    const now = Date.now();
+    const known = cache.get(file);
+    if (known && known.until > now) return !known.ignored;
+    // Git's cached listing excludes ignored tracked paths too. Use the same
+    // ignore rules without letting an asynchronous check delay invalidation.
+    const result = spawnSync(git.file, ["check-ignore", "-q", "--no-index", "--", `./${file}`],
+      { cwd: root, env: git.env, stdio: "ignore", timeout: 750 });
+    const ignored = result.status === 0;
+    if (result.status === 0 || result.status === 1) {
+      if (cache.size >= 4096) cache.clear();
+      cache.set(file, { ignored, until: now + 5_000 });
+    }
+    return !ignored;
+  };
 }
 
 function splitGitPaths(stdout: Uint8Array): string[] {
@@ -236,10 +275,7 @@ export async function readRemoteSource(root: string, options: RemoteSourceOption
   const checkout = await realpath(root).catch(() => { throw failed("checkout could not be resolved"); });
   const rootStamp = await lstat(checkout, { bigint: true }).catch(() => { throw failed("checkout could not be inspected"); });
   if (!rootStamp.isDirectory() || !sameNode(supplied, rootStamp)) throw failed("checkout changed during the scan");
-  const configured = options.runtimeDir;
-  if (configured !== undefined && path.isAbsolute(configured)) throw failed("runtime directory is outside the checkout");
-  const runtimeDir = configured === undefined ? undefined :
-    validateWorkspacePath(configured.split("/").filter((part) => part !== "" && part !== ".").join("/")).toLowerCase();
+  const runtimeDir = configuredRuntimePath(options.runtimeDir);
   const git = options.git ?? await checkoutGit(checkout);
   const names = await listFiles(checkout, git, runtimeDir, signal);
   const files = new Map<string, RemoteSourceFile>();

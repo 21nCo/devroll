@@ -1,4 +1,3 @@
-import { watch } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -19,22 +18,12 @@ import { createFreshnessGate, type FreshnessFailure } from "./freshness.js";
 import { readRegisteredMachine } from "./machines.js";
 import { frozenInstall, remoteProfile, REMOTE_HEARTBEAT_TIMEOUT_MS } from "./profile.js";
 import { releaseMachineClaim, writeRemoteInput } from "./receipt.js";
-import { readRemoteSource } from "./source.js";
-import { createRemoteSourceSync, type RemoteSourceAcknowledgement, type RemoteSourceSyncState, type RemoteSourceWatch } from "./sync.js";
+import { readRemoteSource, remoteWatchFilter } from "./source.js";
+import { RemoteStartupError, remoteSyncFailureState } from "./startup-error.js";
+import { createRemoteSourceSync, type RemoteSourceAcknowledgement, type RemoteSourceSyncState } from "./sync.js";
+import { watchRemoteSource } from "./watch.js";
 
 const [root, manifest, stateDir, instanceId, runtime, invocation] = process.argv.slice(2);
-
-function watcher(root: string, excluded: string): RemoteSourceWatch {
-  return (notify) => {
-    const active = watch(root, { recursive: true }, (_kind, item) => {
-      if (!item) return notify("overflow");
-      const first = item.split(path.sep)[0];
-      if (first !== ".git" && first !== ".devfn" && first !== excluded && first !== "node_modules") notify("change");
-    });
-    active.on("error", () => notify("unhealthy"));
-    return () => active.close();
-  };
-}
 
 async function json<T>(file: string): Promise<T | undefined> {
   try { return JSON.parse(await readFile(file, "utf8")) as T; }
@@ -49,7 +38,7 @@ async function waitService(machine: Machine, generation: number, signal: AbortSi
     guard.throwIfAborted();
     const status = await machine.service!.status();
     if (status.generation === generation && status.state === "running") return status;
-    if (status.generation === generation && status.state === "failed") throw new DevFnError("DEVFN_REMOTE_UNAVAILABLE", "The remote app failed to start.");
+    if (status.generation === generation && status.state === "failed") throw new RemoteStartupError("service");
     await sleep(100, undefined, { signal: guard });
   }
 }
@@ -106,6 +95,7 @@ async function run() {
   let registeredController = false;
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
   let ready = false;
+  let published = false;
   let refreshDone = remote.lastRefreshId === invocation;
   let sourceSync: ReturnType<typeof createRemoteSourceSync> | undefined;
   const syncFile = path.join(receipt.runtimeDir, "remote-source.json");
@@ -206,7 +196,7 @@ async function run() {
         await persist("starting", installChanged ? "Installing dependencies." : "Restarting the remote preview.");
         if (installChanged) {
           const result = await target.exec(install.argv, { timeoutMs: 120_000, signal });
-          if (result.exitCode !== 0) throw new DevFnError("DEVFN_REMOTE_UNAVAILABLE", "The frozen dependency install failed.");
+          if (result.exitCode !== 0) throw new RemoteStartupError("install");
         }
         await writeRemoteInput(settingsFile, { revision, pending: true });
         const generation = Math.max(remote.generation, status.generation ?? 0) + 1;
@@ -242,6 +232,7 @@ async function run() {
         throw new Error("The verified remote lease expired before readiness could be published.");
       }
       ready = true;
+      published = true;
       remote.bootId = ack.bootId;
       remote.notFound = undefined;
       remote.sourceDigest = ack.digest;
@@ -250,6 +241,7 @@ async function run() {
     }
     let validatedProfile = profile;
     let profileDigest: string | undefined;
+    const affectsSource = await remoteWatchFilter(root, loaded.config.runtimeDir);
     sourceSync = createRemoteSourceSync({
       workspace: {
         async apply(request) { return (await ensureMachine()).workspace!.apply(request); },
@@ -297,14 +289,14 @@ async function run() {
             : expired ? `Preview expired. Run devroll up --on ${remote.machine}.`
             : error instanceof DevFnError || (error instanceof Error && error.message.startsWith("The manifest changed runtime identity")) ? error.message
             : "The remote preview has not verified its latest state.";
-          void persist("degraded", reason).catch(() => {});
+          void persist(remoteSyncFailureState(error, published), reason).catch(() => {});
         }
       },
       onInvalidated(event) {
         if (event === "change") gate.setState({ state: "pending" });
         else invalidate("disconnected");
       },
-      watch: watcher(root, (loaded.config.runtimeDir ?? ".devfn").split(path.sep)[0]!),
+      watch: watchRemoteSource(root, affectsSource),
     });
     sourceSync.start();
     heartbeat = setInterval(() => {

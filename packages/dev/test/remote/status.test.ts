@@ -8,6 +8,7 @@ import { resolveInstanceIdentity } from "../../src/core/identity.js";
 import { findRemoteRuntime, writeReceipt } from "../../src/core/runtime.js";
 import type { LifecycleReceipt } from "../../src/core/types.js";
 import { tailRemoteLogs } from "../../src/remote/command.js";
+import { RemoteStartupError, remoteSyncFailureState } from "../../src/remote/startup-error.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 
 let root: string;
@@ -66,4 +67,15 @@ it.each([
   [["three\n"], 0, ""],
 ] as const)("tails complete lines across log chunks", (chunks, tail, expected) => {
   expect(tailRemoteLogs(chunks, tail)).toBe(expected);
+});
+
+it.each([
+  ["install", "The frozen dependency install failed."],
+  ["service", "The remote app failed to start."],
+] as const)("reports a failed first start when the %s phase fails", (phase, message) => {
+  const failure = new RemoteStartupError(phase);
+  expect(failure.message).toBe(message);
+  expect(remoteSyncFailureState(failure, false)).toBe("failed");
+  expect(remoteSyncFailureState(failure, true)).toBe("degraded");
+  expect(remoteSyncFailureState(new Error("opaque provider error"), false)).toBe("degraded");
 });
