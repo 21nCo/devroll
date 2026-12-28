@@ -64,6 +64,9 @@ export interface ScreenshotLinks {
   mask: (before: string, after: string) => string;
 }
 
+/** Names a comparison by its two images, so shots that show the same two share it. */
+export const pairKey = (before: string, after: string): string => `${before} ${after}`;
+
 /** Two library images and their stored diff, with their addresses from `links`. */
 export function linkedPair(links: ScreenshotLinks, label: string, before: LibraryImage, after: LibraryImage, diff: PairDiff): ScreenshotPair {
   const image = ({ ref, width, height }: LibraryImage): PairImage => ({ src: links.image(ref), width, height });

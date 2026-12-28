@@ -1,7 +1,8 @@
+import { pairKey } from "../../evidence/screenshots/compare/pair";
 import type { LibraryDiff } from "../../evidence/screenshots/library";
 import { exportScope, type ExportInput } from "../model";
 import { dataUri, webpUri, type Pixels } from "./encode";
-import { pairKey, screenshotBlocks, type InlineScreenshots } from "./model";
+import { screenshotBlocks, type InlineScreenshots } from "./model";
 
 /** Where an export reads its screenshots. Each answer is null when the library cannot give it. */
 export interface ScreenshotSource {

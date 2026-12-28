@@ -3,6 +3,7 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { build, type Plugin } from "vite";
 
 const ID = "virtual:screenshot-viewer";
+const TABS = "@uifn/components-svelte/tabs";
 
 /** Gives the export renderer the viewer script (viewer.ts) as text: a browser build of the app's own components. */
 export function screenshotViewer(): Plugin {
@@ -17,12 +18,20 @@ export function screenshotViewer(): Plugin {
   };
 }
 
+/** An export moves between its views with the filmstrip only, so its viewer leaves the app's tabs package out. */
+const withoutTabs: Plugin = {
+  name: "diffpanel:without-tabs",
+  enforce: "pre",
+  resolveId: (id) => id === TABS ? `\0${TABS}` : undefined,
+  load: (id) => id === `\0${TABS}` ? "export const Tabs = {};" : undefined,
+};
+
 async function bundle(): Promise<string> {
   const result = await build({
     configFile: false,
     logLevel: "warn",
     define: { "process.env.NODE_ENV": '"production"' },
-    plugins: [svelte({ configFile: false, compilerOptions: { css: "injected", dev: false } })],
+    plugins: [withoutTabs, svelte({ configFile: false, compilerOptions: { css: "injected", dev: false } })],
     build: {
       write: false,
       copyPublicDir: false,

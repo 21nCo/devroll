@@ -1,6 +1,8 @@
 import { dirname, join, relative } from "node:path";
-import { AssetError, AssetStore, type AssetDiff, type AssetRecord } from "@diffpanel/storage";
+import { AssetError, AssetStore, type AssetDiff, type AssetRecord, type DiffArea } from "@diffpanel/storage";
 import { asset, staysInLibrary } from "../serve/web.js";
+
+type Comparison = Awaited<ReturnType<LibraryImages["compare"]>>;
 
 /** Reads the images of the local library and the stored diff of a pair, and never a file outside the library. */
 export class LibraryImages {
@@ -46,8 +48,13 @@ export class LibraryImages {
     return { before: first, after: second, diff, mask: await this.read(diff.maskPath) };
   }
 
+  /** The boxes around a comparison's changed areas, found without holding up the daemon's other requests. */
+  areas({ mask }: Comparison): Promise<DiffArea[]> {
+    return this.store.findChangedAreas(mask);
+  }
+
   /** What the compare viewer reads of a comparison, with the boxes around its changed areas. */
-  summary({ before, after, diff, mask }: Awaited<ReturnType<LibraryImages["compare"]>>) {
+  summary({ before, after, diff, mask }: Comparison, areas = this.store.changedAreas(mask)) {
     const { beforeRef, afterRef, width, height, changedPixels, totalPixels, score } = diff;
     return {
       beforeRef,
@@ -59,7 +66,7 @@ export class LibraryImages {
       changedPixels,
       totalPixels,
       score,
-      areas: this.store.changedAreas(mask),
+      areas,
     };
   }
 }

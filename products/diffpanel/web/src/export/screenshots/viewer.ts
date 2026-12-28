@@ -1,7 +1,8 @@
 import { flushSync, mount } from "svelte";
+import { pairKey } from "../../evidence/screenshots/compare/pair";
 import type { ScreenshotLibrary } from "../../evidence/screenshots/library";
 import Screenshots from "../../evidence/screenshots/Screenshots.svelte";
-import { DATA_ID, pairKey, type InlineScreenshots } from "./model";
+import { DATA_ID, type InlineScreenshots } from "./model";
 
 // Runs in an exported page: puts the app's own screenshot viewer in each block's place, on the images the file carries.
 // Built into one script by bundle.ts.

@@ -7,13 +7,15 @@
   import Slider from "./Slider.svelte";
   import Toggle from "./Toggle.svelte";
 
-  let { pair, threshold, mode = $bindable(), marked = $bindable(false) }: {
+  let { pair, threshold, mode = $bindable(), marked = $bindable(false), divider = $bindable(50) }: {
     pair: ScreenshotPair;
     threshold?: ScreenshotsEvidence["threshold"];
     /** The mode the viewer picked or the block asks for. Without one, the width of the place decides. */
     mode?: CompareMode;
     /** Mark changes, kept while the mode changes. */
     marked?: boolean;
+    /** Where Slider's divider stands, in percent of the width. */
+    divider?: number;
   } = $props();
 
   let place: HTMLElement | undefined = $state();
@@ -33,7 +35,7 @@
   {#if shown === "side"}
     <SideBySide {pair} {threshold} bind:marked />
   {:else if shown === "slider"}
-    <Slider {pair} {threshold} bind:marked />
+    <Slider {pair} {threshold} bind:marked bind:position={divider} />
   {:else if shown === "toggle"}
     <Toggle {pair} {threshold} bind:marked />
   {:else if shown === "onion"}

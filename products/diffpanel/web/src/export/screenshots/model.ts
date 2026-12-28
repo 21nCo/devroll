@@ -8,13 +8,11 @@ import type { ExportScope } from "../model";
 export interface InlineScreenshots {
   /** By ref. A ref the library could not give is left out. */
   images: Record<string, string>;
-  /** By `pairKey`. A pair that has no comparison is left out. */
+  /** By `pairKey` (evidence/screenshots/compare/pair.ts). A pair that has no comparison is left out. */
   diffs: Record<string, { diff: LibraryDiff; mask: string }>;
 }
 
 export const DATA_ID = "diffpanel-screenshots";
-
-export const pairKey = (before: string, after: string): string => `${before} ${after}`;
 
 /** The screenshot blocks a file shows: those of the decisions it holds. */
 export function screenshotBlocks({ decisions }: Pick<ExportScope, "decisions">): ScreenshotsEvidence[] {
