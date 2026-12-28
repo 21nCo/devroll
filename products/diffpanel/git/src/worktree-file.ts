@@ -1,4 +1,4 @@
-import { constants, type Stats } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, readlink, type FileHandle } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -19,7 +19,7 @@ export async function readWorktreeFile(
   hooks: WorktreeReadHooks = {},
 ): Promise<Buffer> {
   const absolute = containedPath(repositoryRoot, filePath);
-  const initial = await lstat(absolute);
+  const initial = await lstat(absolute, { bigint: true });
   if (initial.isSymbolicLink()) return await readStableSymlink(repositoryRoot, filePath, absolute, initial, maxBytes);
   if (!initial.isFile()) throw new Error(`Review path is not a regular file: ${filePath}`);
   if (initial.size > maxBytes) throw new WorktreeFileTooLargeError();
@@ -28,8 +28,11 @@ export async function readWorktreeFile(
   const handle = await open(absolute, READ_FLAGS);
   try {
     await hooks.afterOpen?.();
-    const opened = await handle.stat();
-    if (!opened.isFile()) throw new Error(`Review path is not a regular file: ${filePath}`);
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile()) {
+      // The inspected file is gone, so a capture tries again as it does for a missing file.
+      throw Object.assign(new Error(`Review path is not a regular file: ${filePath}`), { code: "ENOENT" });
+    }
     if (opened.size > maxBytes) throw new WorktreeFileTooLargeError();
     if (!sameFile(initial, opened)) throw new Error(`Review path changed during capture: ${filePath}`);
     await assertDescriptorStillContained(repositoryRoot, filePath, absolute, opened);
@@ -43,13 +46,13 @@ async function readStableSymlink(
   repositoryRoot: string,
   filePath: string,
   absolute: string,
-  initial: Stats,
+  initial: BigIntStats,
   maxBytes: number,
 ): Promise<Buffer> {
   const target = await readlink(absolute);
   if (Buffer.byteLength(target, "utf8") > maxBytes) throw new WorktreeFileTooLargeError();
   await assertNoIntermediateSymlinks(repositoryRoot, filePath);
-  const current = await lstat(absolute);
+  const current = await lstat(absolute, { bigint: true });
   if (!current.isSymbolicLink() || !sameFile(initial, current) || await readlink(absolute) !== target) {
     throw new Error(`Review path changed during capture: ${filePath}`);
   }
@@ -60,10 +63,10 @@ async function assertDescriptorStillContained(
   repositoryRoot: string,
   filePath: string,
   absolute: string,
-  opened: Stats,
+  opened: BigIntStats,
 ): Promise<void> {
   await assertNoIntermediateSymlinks(repositoryRoot, filePath);
-  const current = await lstat(absolute);
+  const current = await lstat(absolute, { bigint: true });
   if (!current.isFile() || !sameFile(opened, current)) {
     throw new Error(`Review path changed during capture: ${filePath}`);
   }
@@ -103,6 +106,7 @@ function containedPath(repositoryRoot: string, filePath: string): string {
   return absolute;
 }
 
-function sameFile(left: Stats, right: Stats): boolean {
+// Compared as bigints, because large inode numbers that differ can become the same JavaScript number.
+function sameFile(left: BigIntStats, right: BigIntStats): boolean {
   return left.dev === right.dev && left.ino === right.ino;
 }
