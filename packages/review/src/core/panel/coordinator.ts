@@ -5,7 +5,7 @@ import path from "node:path";
 import { createAttemptId, digestJson, stableStringify } from "../canonical.js";
 import {
   assembleReviewReport, componentDiagnostics, fallbackDiagnostics, harnessAuthDiagnostics, harnessSecrets, normalizeHarnessOutput, normalizeReviewOutput,
-  preflightContexts, preflightExecution, preflightSince, prepareReview, testCleanupConfirmed, unconfirmedHarnessCleanup, verifyConfiguredTests, type PreparedReview, type ReviewEvidence, type SharedRunDependencies,
+  preflightContexts, preflightExecution, preflightSince, prepareReview, runSecrets, testCleanupConfirmed, unconfirmedHarnessCleanup, verifyConfiguredTests, type PreparedReview, type ReviewEvidence, type SharedRunDependencies,
 } from "../coordinator.js";
 import { ReviewFnError } from "../errors.js";
 import { createSlotIdDigest, isHarnessTerminal, redactHarnessOutput, redactStructuredValues, redactText, type SlotIdDigest } from "../redaction.js";
@@ -364,7 +364,9 @@ export class PanelCoordinator {
     const errors = diagnostics.filter(diagnostic => diagnostic.level === "error");
     if (errors.length) throw new ReviewFnError("REVIEWFN_PREFLIGHT_FAILED", "Panel preflight failed.", { diagnostics: errors });
     const policy = request.panelPolicy;
-    const prepared = await prepareReview(this.dependencies, request);
+    const environment = this.dependencies.environment ?? process.env;
+    const credentialEnvs = [request.config.inference.credentialEnv, ...policy.slots.map(slot => slot.inference.credentialEnv)];
+    const prepared = await prepareReview(this.dependencies, request, runSecrets(credentialEnvs, environment));
     const configuredTestsVerified = this.dependencies.gate === true
       && await verifyConfiguredTests(request.config.execution.tests, prepared.tests, prepared.change.headCommit, this.dependencies.artifacts);
     const executionCleanupUnconfirmed = !testCleanupConfirmed(this.dependencies.execution, prepared.tests);
@@ -380,8 +382,7 @@ export class PanelCoordinator {
       Object.fromEntries(Object.entries(receipt).filter(([key]) => key !== "startedAt" && key !== "finishedAt" && key !== "runtimeMs"))
     );
     const runId = digestJson({ kind: "reviewfn-panel", change: identityChange, contextDigest: prepared.context.digest, policy: request.policy, config: request.config, panelPolicyDigest: policyDigest, slots: slotInputs, tests, promptVersion: PANEL_PROMPT_VERSION, ...(request.since === undefined ? {} : { since: request.since }) });
-    const environment = this.dependencies.environment ?? process.env;
-    const secrets = harnessSecrets([request.config.inference.credentialEnv, ...policy.slots.map(slot => slot.inference.credentialEnv)], environment);
+    const secrets = harnessSecrets(credentialEnvs, environment);
     const slotIdDigest = createSlotIdDigest();
     const runController = new AbortController();
     const forwardAbort = () => runController.abort();

@@ -5,11 +5,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { ProcessCleanupError } from "@devroll/harness/kit";
-import { afterEach, describe, expect, it } from "vitest";
-import { sha256, DEFAULT_POLICY, FileArtifactStore, type Evidence } from "../../src/core/index.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { sha256, DEFAULT_CONFIG, DEFAULT_POLICY, FileArtifactStore, PanelCoordinator, ReviewCoordinator, type Evidence } from "../../src/core/index.js";
 import { reproductionVerified } from "../../src/core/validator.js";
 import { initializeConfiguration, loadConfig } from "../../src/cli/config.js";
 import { LocalIsolatedExecutionAdapter, runProcess } from "../../src/cli/execution.js";
+import { FakeHarnessAdapter, FakePanelHarness, FakeSourceControlAdapter, slotOutput } from "../../src/testing/index.js";
 import { isolatedFixture, overlappingCredentialOutput, stdoutEnd } from "./fixtures/rev37-isolated.mjs";
 const exec = promisify(execFile);
 const roots: string[] = [];
@@ -30,6 +31,47 @@ it("initializes defaults without overwriting", async () => {
   expect((await loadConfig(path.join(root, ".devroll/review/config.json"))).version).toBe(1);
   await expect(initializeConfiguration(root)).rejects.toThrow(/overwrite/);
 });
+
+it.each(["single review", "single review with its own environment", "panel"] as const)("%s masks named run credentials in both stored test streams", async kind => {
+  const { root, head } = await fixture();
+  const harness = { adapter: "fake", version: "1" };
+  const environment = { FIXTURE_RUN_CREDENTIAL: "test-run-credential", FIXTURE_SLOT_CREDENTIAL: "test-slot-credential" };
+  const inference = { provider: "fake", model: "fixture", auth: "none", credentialEnv: "FIXTURE_RUN_CREDENTIAL" };
+  const argv = ["fixture-check"];
+  const values = kind === "panel" ? Object.values(environment) : [environment.FIXTURE_RUN_CREDENTIAL];
+  const diagnostic = `Failure before ${values.join(", ")} after\n`;
+  const { host, store, retained } = isolatedFixture({
+    setup: { start: { stdout: diagnostic, stderr: "reviewfn:archive:ready\n" + diagnostic } },
+  });
+  const execution = new LocalIsolatedExecutionAdapter(store, host);
+  const dependencies = { sourceControl: new FakeSourceControlAdapter({ baseCommit: head, headCommit: head, changedPaths: [] }), contexts: [], execution, artifacts: store };
+  const config = { ...DEFAULT_CONFIG, harness, inference, context: [], execution: { ...DEFAULT_CONFIG.execution, tests: [argv] } };
+  const request = { root, base: head, head, config, policy: DEFAULT_POLICY };
+  if (kind === "panel") {
+    await new PanelCoordinator({ ...dependencies, harnesses: [new FakePanelHarness()], environment }).run({
+      ...request,
+      panelPolicy: {
+        version: 1, quorum: { stage1: 1, stage2: 0 }, requirementsSlot: null, incremental: "full",
+        slots: [{ id: "fixture", stage: 1, harness, inference: { ...inference, credentialEnv: "FIXTURE_SLOT_CREDENTIAL" }, lens: "general", budget: { timeoutMs: 5_000, maxOutputBytes: 10_000 } }],
+      },
+    });
+  } else if (kind === "single review with its own environment") {
+    await new ReviewCoordinator({ ...dependencies, harness: new FakeHarnessAdapter(slotOutput()), environment }).run(request);
+  } else {
+    vi.stubEnv("FIXTURE_RUN_CREDENTIAL", environment.FIXTURE_RUN_CREDENTIAL);
+    try {
+      await new ReviewCoordinator({ ...dependencies, harness: new FakeHarnessAdapter(slotOutput()) }).run(request);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }
+  const expected = `Failure before ${values.map(() => "[REDACTED]").join(", ")} after\n`;
+  for (const stream of ["stdout", "stderr"]) {
+    const logs = [...retained].filter(([id]) => id.startsWith(`test-${stream}-`));
+    expect(logs.map(([, bytes]) => bytes.toString())).toEqual([expected]);
+  }
+});
+
 it("retains gate evidence through the CLI execution adapter and file artifact store", async () => {
   const { root, head, store } = await fixture();
   const { request, host } = isolatedFixture({
