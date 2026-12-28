@@ -1122,6 +1122,40 @@ describe("status changes with keepDelivery", () => {
     });
   });
 
+  it.each(["done", "resolved", "archived"] as const)("reopening: makes everything in a %s item without a delivery record pending, storing none", async (status) => {
+    const store = await openStore();
+    const { id, key, replyKey } = await legacyThread(store);
+    await store.setStatus(id, status);
+    const reopened = await store.setStatus(id, "open", undefined, { keepDelivery: true });
+    expect(pendingEventKeys(reopened)).toEqual([key, replyKey]);
+    expect(await storedRecord(id)).not.toHaveProperty("delivery");
+  });
+
+  it("reopening: keeps a reply's acknowledgement and the first delivery, with entries the reader does not know", async () => {
+    const store = await openStore();
+    const { id, key, replyKey } = await legacyThread(store);
+    const delivered = { deliveredAt: "2026-11-05T10:01:00.000Z", deliveredTo: "agent-a", seenCount: 2 };
+    const acknowledged = { acknowledgedAt: "2026-11-05T10:01:00.000Z" };
+    await rewriteRecord(id, (raw) => ({ ...raw, status: "done", delivery: { [key]: { ...delivered, ...acknowledged }, [replyKey]: acknowledged } }));
+    expect(pendingEventKeys(await store.setStatus(id, "open"))).toEqual([key]);
+    expect((await storedRecord(id)).delivery).toEqual({ [key]: delivered, [replyKey]: acknowledged });
+  });
+
+  it("acknowledge: leaves an original event pending whose item has another status than the agent saw", async () => {
+    const store = await openStore();
+    const { id, key, replyKey } = await legacyThread(store);
+    await store.setStatus(id, "done", undefined, { keepDelivery: true });
+    await store.setStatus(id, "open");
+    const events = (seenStatus: "done" | "open") => [{ feedbackId: id, key, seenStatus }, { feedbackId: id, key: replyKey }];
+    expect((await store.acknowledge(events("done"))).map((event) => event.key)).toEqual([replyKey]);
+    expect(pendingEventKeys(await store.get(id))).toEqual([key]);
+    expect((await store.acknowledge(events("open"))).map((event) => event.key)).toEqual([key, replyKey]);
+    // An event already acknowledged is confirmed whatever status is named.
+    const before = await storedRecord(id);
+    expect((await store.acknowledge(events("done"))).map((event) => event.key)).toEqual([key, replyKey]);
+    expect(await storedRecord(id)).toEqual(before);
+  });
+
   it.each([undefined, { keepDelivery: false }])("keepDelivery: stores no delivery record when it is not asked for (%j)", async (options) => {
     const store = await openStore();
     const { id } = await legacyThread(store);

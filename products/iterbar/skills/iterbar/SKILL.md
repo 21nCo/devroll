@@ -193,7 +193,8 @@ must return an empty `items` list. Check it when an unfiltered listing or a wait
 threads, including on timeout. Read and handle the
 pending events it lists, even if your cursor is past them. If you have handled a thread and it needs no reply or
 status change, use `acknowledge_feedback` with its `feedbackId`. It acknowledges the original feedback and the user
-replies this connection already showed you. Repeat the check, then tell the user you are stopping.
+replies this connection already showed you. If it fails with `status_changed`, the original feedback stays pending
+because the thread's status is no longer the one you saw: read it again and handle it from what it says now. Repeat the check, then tell the user you are stopping.
 
 If either tool fails with `daemon_outdated`, ask the user to update Iterbar in the project and restart the dev
 server. A missing tool or a failed check cannot confirm the backlog is clear.
@@ -271,9 +272,9 @@ line. Claiming it `working` needs no line first: an open or working comment is l
 A pick counts as applied only once your `Applied` line follows its `done` with no unread user reply before it: a pick
 the user marks Done in the bar without one is closed, not applied, and archiving an applied pick only puts it away.
 When a session starts, run step 3 for every slot with a pick whose newest such line is `Rendering` or `Applied`,
-whatever its status, so an interrupted edit or clean-up is finished. A `working` pick remains eligible, and a
-`needs-info` pick waits for the user. An `open` pick is eligible while it has a pending event. Leave an acknowledged
-open pick alone unless a new user reply makes it pending again.
+whatever its status, so an interrupted edit or clean-up is finished. `needs-info` means waiting for the user; `open` or
+`working`, eligible. An acknowledgement neither decides a pick nor counts as reading a reply: a pick ends when it is
+applied, declined or closed.
 
 A slot is the `Variants` element that renders on the item's `pageUrl` under the name `choice.slot`; slot names are
 unique only within a page. Pass `get_slot_picks` the item's `pageUrl`, and also any other URL that you find renders

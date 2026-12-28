@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { DAEMON_FEATURES, feedbackEventKey, replyEventKey, type Feedback } from "@iterbar/core";
 import { iterbarPaths } from "@iterbar/core/node";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RunningDaemon } from "../daemon/index.js";
 import { chooseVariantDraft, commentDraft } from "../store/test-support/helpers.js";
 import { DaemonClient } from "./daemon-client.js";
@@ -13,6 +13,8 @@ import { ok, plainStatus, sendFeedback, userReply } from "./test-support/calls.j
 
 const project = useMcpProject({ name: "test-agent", version: "1.0.0" });
 const comment = (daemon: RunningDaemon) => sendFeedback(daemon, { ...commentDraft, evidenceWindow: null });
+
+afterEach(() => { vi.restoreAllMocks(); });
 
 type UnacknowledgedList = { items: (Feedback & { pendingKeys: string[] })[] };
 
@@ -112,29 +114,61 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
     expect(await ok(nextAgent, "list_feedback")).toMatchObject({ unacknowledged: 1 });
   });
 
-  it("makes an archived winner pick eligible again when the user reopens it", async () => {
+  it.each(["set_status", "acknowledge_feedback", "reply"] as const)("leaves a thread pending that the user reopens before the %s acknowledgement is stored", async (tool) => {
+    const daemon = await project.startDaemon();
+    const { id } = await comment(daemon);
+    const agent = await project.connectAgent();
+    await ok(agent, "list_feedback");
+    if (tool !== "set_status") await ok(agent, "set_status", { feedbackId: id, status: "done" });
+    const acknowledge = DaemonClient.prototype.acknowledge;
+    vi.spyOn(DaemonClient.prototype, "acknowledge").mockImplementationOnce(async function (this: DaemonClient, ...args) {
+      await plainStatus(daemon, id, "open");
+      return acknowledge.apply(this, args);
+    });
+    if (tool === "acknowledge_feedback") {
+      expect(await agent.callTool({ name: tool, arguments: { feedbackId: id } }))
+        .toMatchObject({ isError: true, structuredContent: { error: { code: "status_changed" } } });
+    } else {
+      await ok(agent, tool, { feedbackId: id, ...(tool === "reply" ? { text: "Applied." } : { status: "done" }) });
+    }
+    const { items } = await ok<UnacknowledgedList>(agent, "list_unacknowledged_feedback");
+    expect(items).toMatchObject([{ id, status: "open", pendingKeys: [feedbackEventKey(id)] }]);
+
+    // The agent has now seen it open, so its next acknowledgement counts.
+    await ok(agent, "acknowledge_feedback", { feedbackId: id });
+    expect(await ok(agent, "list_unacknowledged_feedback")).toEqual({ items: [] });
+  });
+
+  it("refuses to acknowledge a thread this connection has not read, or one that is gone", async () => {
+    const daemon = await project.startDaemon();
+    const { id } = await comment(daemon);
+    const agent = await project.connectAgent();
+    const refused = async (feedbackId: string, code: string) => expect(await agent.callTool({ name: "acknowledge_feedback", arguments: { feedbackId } }))
+      .toMatchObject({ isError: true, structuredContent: { error: { code } } });
+    await refused(id, "invalid_request");
+    await refused("feedback-gone", "not_found");
+    expect(await ok(agent, "list_unacknowledged_feedback")).toMatchObject({ items: [{ id }] });
+  });
+
+  it("keeps an acknowledged winner pick for get_slot_picks to decide", async () => {
     const daemon = await project.startDaemon();
     const draft = chooseVariantDraft;
     if (draft.kind !== "choose_variant") throw new Error("Expected a winner-pick draft");
     const pick = await sendFeedback(daemon, draft);
+    await userReply(daemon, pick.id, "Please use this one on mobile too.");
     const agent = await project.connectAgent();
-    const input = { slot: draft.choice.slot, pageUrls: [pick.pageUrl] };
-    await plainStatus(daemon, pick.id, "archived");
+    const picks = () => ok(agent, "get_slot_picks", { slot: draft.choice.slot, pageUrls: [pick.pageUrl] });
+    const before = await picks();
+    expect(before).toMatchObject({ action: "review", next: { feedbackId: pick.id, state: "eligible", userReplyPending: true } });
+    await ok(agent, "list_unacknowledged_feedback");
+    await ok(agent, "acknowledge_feedback", { feedbackId: pick.id });
     expect(await ok(agent, "list_unacknowledged_feedback")).toEqual({ items: [] });
-    expect(await ok(agent, "get_slot_picks", input)).toMatchObject({ action: "none", next: null });
-
-    await plainStatus(daemon, pick.id, "open");
-    expect(await ok(agent, "list_unacknowledged_feedback")).toMatchObject({
-      items: [{ id: pick.id, pendingKeys: [feedbackEventKey(pick.id)] }],
-    });
-    expect(await ok(agent, "get_slot_picks", input)).toMatchObject({
-      action: "apply", next: { feedbackId: pick.id, state: "eligible" },
-    });
+    expect(await picks()).toEqual(before);
   });
 
   it.each([
-    { version: "without delivery", features: DAEMON_FEATURES.filter((feature) => feature !== "delivery") },
-    // The published @iterbar/cli 0.7.0 daemon advertises delivery but does not preserve it on status changes.
+    // Built from main before this feature: it stores acknowledgements, but reopening keeps them.
+    { version: "pre-release", features: DAEMON_FEATURES.filter((feature) => feature !== "reopenPending") },
     { version: "0.7.0", features: ["expectedStatus", "controls", "announcement", "delivery"] },
   ])("refuses both tools on a $version daemon and leaves the thread as it was", async ({ features }) => {
     const daemon = await project.startDaemon();
@@ -185,58 +219,6 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
     } finally {
       read.mockRestore();
     }
-  });
-
-  it("skips acknowledged open winner picks and keeps the older pending choice", async () => {
-    const daemon = await project.startDaemon();
-    const draft = chooseVariantDraft;
-    if (draft.kind !== "choose_variant") throw new Error("Expected a winner-pick draft");
-    const older = await sendFeedback(daemon, draft);
-    const newer = await sendFeedback(daemon, {
-      ...draft, choice: { ...draft.choice, variant: "v3" },
-    });
-    const alreadyRead = await comment(daemon);
-    const agent = await project.connectAgent();
-    await ok(agent, "acknowledge_feedback", { feedbackId: newer.id });
-    await ok(agent, "acknowledge_feedback", { feedbackId: alreadyRead.id });
-
-    const nextAgent = await project.connectAgent({ name: "other-test-agent", version: "1.0.0" });
-    const input = { slot: draft.choice.slot, pageUrls: [older.pageUrl, alreadyRead.pageUrl] };
-    expect(await ok(nextAgent, "get_slot_picks", input)).toMatchObject({
-      action: "apply", next: { feedbackId: older.id }, fallback: [], unread: [],
-      events: [{ feedbackId: older.id, state: "eligible" }, { feedbackId: newer.id, state: "acknowledged" }],
-    });
-
-    await userReply(daemon, newer.id, "Please use this variant after all");
-    expect(await ok(nextAgent, "get_slot_picks", input)).toMatchObject({
-      action: "review", next: { feedbackId: newer.id }, fallback: [older.id],
-    });
-  });
-
-  it.each(["needs-info", "working"] as const)("does not reprocess an acknowledged reply on a %s pick", async (status) => {
-    const daemon = await project.startDaemon();
-    const draft = chooseVariantDraft;
-    if (draft.kind !== "choose_variant") throw new Error("Expected a winner-pick draft");
-    const pick = await sendFeedback(daemon, draft);
-    const agent = await project.connectAgent();
-    await ok(agent, "set_status", { feedbackId: pick.id, status });
-    await userReply(daemon, pick.id, "For context, the same preference applies on mobile.");
-
-    const other = await project.connectAgent({ name: "other-test-agent", version: "1.0.0" });
-    const input = { slot: draft.choice.slot, pageUrls: [pick.pageUrl] };
-    expect(await ok(other, "get_slot_picks", input)).toMatchObject({
-      action: "review", next: { feedbackId: pick.id, userReplyPending: true },
-    });
-    await ok(agent, "list_unacknowledged_feedback");
-    await ok(agent, "acknowledge_feedback", { feedbackId: pick.id });
-    expect(await ok(other, "get_slot_picks", input)).toMatchObject({
-      action: status === "needs-info" ? "clarify" : "apply",
-      next: { feedbackId: pick.id, userReplyPending: false },
-    });
-    await userReply(daemon, pick.id, "Actually, please use the other variant.");
-    expect(await ok(other, "get_slot_picks", input)).toMatchObject({
-      action: "review", next: { feedbackId: pick.id, userReplyPending: true },
-    });
   });
 
   it.each(["feedback", "timeout"] as const)("counts the entire project after a filtered %s wait", async (outcome) => {

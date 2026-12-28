@@ -1,10 +1,13 @@
 import {
   feedbackDelivery,
   feedbackEvents,
+  feedbackEventKey,
+  type AcknowledgeEvent,
   type EventRef,
   type Feedback,
+  type FeedbackStatus,
 } from "@iterbar/core";
-import { DAEMON_REQUEST_TIMEOUT_MS, DELIVERY_STATE_FEATURES, type ChangedFeedback, type DaemonClient, type MarkedEvents } from "./daemon-client.js";
+import { DAEMON_REQUEST_TIMEOUT_MS, type ChangedFeedback, type DaemonClient, type MarkedEvents } from "./daemon-client.js";
 import { daemonUnavailable, IterbarToolError } from "./errors.js";
 
 /**
@@ -34,9 +37,13 @@ const toRef = ({ feedbackId, key }: EventRef): EventRef => ({ feedbackId, key })
 /** Names an event across threads: a user reply's key alone only does within its own. */
 const eventId = ({ feedbackId, key }: EventRef): string => `${feedbackId} ${key}`;
 
-/** A thread's creation and the replies the agent was shown before it acted. */
-function addressedEvents(feedback: Feedback, shown: ReadonlySet<string>): EventRef[] {
-  return feedbackEvents(feedback).filter((event) => event.kind === "created" || shown.has(eventId(event))).map(toRef);
+/**
+ * A thread's creation and the replies the agent was shown before it acted. The creation names the status the agent saw,
+ * so that it stays pending when the user has reopened the thread since. An agent that never read the thread saw none.
+ */
+function addressedEvents(feedback: Feedback, shown: ReadonlySet<string>, seenStatus: FeedbackStatus | undefined): AcknowledgeEvent[] {
+  return feedbackEvents(feedback).filter((event) => event.kind === "created" || shown.has(eventId(event)))
+    .map((event) => ({ ...toRef(event), ...(event.kind === "created" && seenStatus !== undefined ? { seenStatus } : {}) }));
 }
 
 /**
@@ -52,15 +59,18 @@ export class DeliveryMarks {
   readonly #agent: () => string | null;
   /** {@link eventId} of the events this connection returned to the agent. */
   readonly #shown = new Set<string>();
+  /** The status of each thread this connection read: the one last read, or the one it set after reading the thread. */
+  readonly #seenStatus = new Map<string, FeedbackStatus>();
 
   constructor(client: DaemonClient, agent: () => string | null) {
     this.#client = client;
     this.#agent = agent;
   }
 
-  /** Remembers that the agent was shown every event of `items`, without recording a delivery. */
+  /** Remembers that the agent was shown every event of `items`, and their status, without recording a delivery. */
   show(items: readonly Feedback[]): void {
     for (const event of items.flatMap((item) => feedbackEvents(item))) this.#shown.add(eventId(event));
+    for (const { id, status } of items) this.#seenStatus.set(id, status);
   }
 
   /**
@@ -94,16 +104,26 @@ export class DeliveryMarks {
     return {};
   }
 
-  /** Acknowledges a thread without replying or setting its status. An unseen user reply stays pending. */
+  /**
+   * Acknowledges a thread the agent read, without replying or setting its status. An unseen user reply stays pending.
+   * When the thread no longer has the status the agent saw, its original feedback stays pending too and the call fails.
+   */
   async acknowledgeFeedback(feedbackId: string, signal: AbortSignal): Promise<MarkedEvents> {
     const shown = new Set(this.#shown);
+    const seenStatus = this.#seenStatus.get(feedbackId);
     const deadline = AbortSignal.timeout(DAEMON_REQUEST_TIMEOUT_MS);
     const requests = AbortSignal.any([signal, deadline]);
     try {
-      const feedback = await this.#client.getFeedback(feedbackId, { signal: requests, requires: DELIVERY_STATE_FEATURES });
-      const acknowledged = await this.#client.acknowledge(addressedEvents(feedback, shown), requests, DELIVERY_STATE_FEATURES);
-      if (!acknowledged.length) throw new IterbarToolError("not_found", `Feedback ${feedbackId} no longer exists`);
-      return acknowledged;
+      const read = () => this.#client.getFeedback(feedbackId, { signal: requests, requires: "reopenPending" });
+      const feedback = await read();
+      if (seenStatus === undefined) {
+        throw new IterbarToolError("invalid_request", `Read feedback ${feedbackId} with get_feedback before you acknowledge it; nothing was acknowledged`);
+      }
+      const acknowledged = await this.#client.acknowledge(addressedEvents(feedback, shown, seenStatus), requests, "reopenPending");
+      if (acknowledged.some(({ key }) => key === feedbackEventKey(feedbackId))) return acknowledged;
+      // Left out because the thread is gone, which this read reports, or because its status changed.
+      const { status } = await read();
+      throw new IterbarToolError("status_changed", `Feedback ${feedbackId} was ${seenStatus} when you read it and is now ${status}, so its original feedback stays pending. Read it again and handle it from what it says now`);
     } catch (error) {
       if (!signal.aborted && deadline.aborted && !(error instanceof IterbarToolError)) {
         throw daemonUnavailable("The Iterbar daemon did not confirm the acknowledgement in time.", { cause: error });
@@ -122,6 +142,9 @@ export class DeliveryMarks {
    * have received it without acting on it, or the read that stored the mark was cancelled, and acknowledging it would
    * hide it from everyone.
    *
+   * The thread's own feedback is acknowledged only while the thread has the status the agent saw, or the one this action
+   * set: one that the user reopened since stays pending.
+   *
    * The acknowledgement is always stored: a status such as `done` only implies one while the item has no marks, and
    * reopening the thread would undo it. The exception is a status change whose daemon did not keep the thread's earlier
    * delivery state (`deliveryNotKept`): on a thread without marks, the first one stores what the new status implies for
@@ -134,9 +157,15 @@ export class DeliveryMarks {
     change: () => Promise<ChangedFeedback>,
   ): Promise<{ feedback: Feedback; acknowledgementNotRecorded?: MarkFailure; unreadRepliesNotKept?: MarkFailure }> {
     const shown = new Set(this.#shown);
-    const { deliveryNotKept, ...feedback } = await change();
+    const seenBefore = new Map(this.#seenStatus);
+    const { deliveryNotKept, statusSet, ...feedback } = await change();
+    let seenStatus = seenBefore.get(feedback.id);
+    if (statusSet && seenStatus !== undefined) {
+      seenStatus = feedback.status;
+      this.#seenStatus.set(feedback.id, seenStatus);
+    }
     if (deliveryNotKept) return { feedback, unreadRepliesNotKept: UNREAD_REPLIES_NOT_KEPT };
-    const addressed = addressedEvents(feedback, shown);
+    const addressed = addressedEvents(feedback, shown, seenStatus);
     const delivery = feedbackDelivery(feedback);
     try {
       // One limit for all its requests, so that a slow daemon cannot hold back the answer to a change that was stored.

@@ -16,7 +16,7 @@ second line of the text block); continue with that cursor.
 | `daemon_outdated` | The running daemon is older than this server and lacks what the call needs (`expectedStatus` on `set_status`, or `announce_update`). Nothing was sent. This also applies when the daemon lacks support for `list_unacknowledged_feedback` or `acknowledge_feedback`. | Ask the user to update Iterbar in the project and restart the dev server, then retry. Never retry without `expectedStatus`. For `announce_update`, go on without announcing. |
 | `not_found` | No feedback item (or attachment) has that id. | List again; the id came from somewhere else. |
 | `invalid_request` | The input was refused, for example a `cursor` that no tool returned. | Fix the input. |
-| `status_changed` | `set_status` was given `expectedStatus`, and the item's status is no longer that one: the user or another agent changed it since you read it. | Read it again with `get_feedback` and handle it from what it says now; change no code for the change that failed. |
+| `status_changed` | `set_status` was given `expectedStatus`, and the item's status is no longer that one: the user or another agent changed it since you read it. `acknowledge_feedback` fails with it too, when the thread's status is no longer the one you saw. | Read it again with `get_feedback` and handle it from what it says now; change no code for the change that failed. |
 | `unsupported_schema_version` | The daemon speaks a newer protocol than this server. | Ask the user to update Iterbar. |
 | `internal` | Anything unexpected. | Report the message to the user. |
 
@@ -103,8 +103,12 @@ on retry. Status, replies and delivery marks stay as they were.
 
 Result: `{ events }`, each with `feedbackId`, `key` and `delivery` including `acknowledgedAt`.
 
-Both acknowledgement tools require a daemon that supports delivery and preserves pending keys during status changes.
-If it lacks either ability, the tools fail with `daemon_outdated` before making a request. If the tools are missing
+When the user reopens a finished thread, its original feedback is pending again. So the acknowledgement holds only
+while the thread has the status you last saw: otherwise the call fails with `status_changed`, and the original feedback
+stays pending. A thread you have not read on this connection fails with `invalid_request`.
+
+Both acknowledgement tools require a daemon that supports reopening this way (`reopenPending` in its features). On any
+other daemon the tools fail with `daemon_outdated` before making a request. If the tools are missing
 from the MCP server, update Iterbar and restart the MCP server to make them available.
 
 ## `get_feedback`
@@ -236,9 +240,7 @@ Result:
 - `events`: every pick, oldest first (by when it was made, then id), each with `feedbackId`, `source`
   (`choose_variant` or `comment`), `variant`, `pageUrl`, `status`, `createdAt`, `state`, `marker` (the agent's newest
   record: `rendering`, `applied`, `not-applying`, `asking`, `put-back`, `cleaned-up` or `null`) and
-  `userReplyPending` (a user reply with neither a stored acknowledgement nor a covering `Read up to reply` line).
-  `state` is `eligible` (working or open with
-  a pending event), `acknowledged` (open with no pending events), `waiting` (needs-info), `applied` (done, resolved or
+  `userReplyPending` (a user reply no `Read up to reply` line covers). `state` is `eligible` (open or working), `waiting` (needs-info), `applied` (done, resolved or
   archived, with a counted `Applied` line as the agent's newest decision), `closed` (done or resolved without being applied:
   declined, decided by a later pick, or marked done by the user), `withdrawn` (archived before it was applied) or
   `replaced` (an earlier copy in the same batch place, with `replacedBy`).
@@ -252,8 +254,8 @@ Result:
 - `unrecorded`: picks, newest first, whose newest `Rendering` line has no counted `Applied` line and no `Put back`
   line after it, whatever their status.
 - `unread`: comments on the pages to read first: open or working ones in neither `commentPicks` nor `readComments`,
-  and comments whose newest reply is the user's. This excludes picks, comments recorded for another slot, and open
-  comments with no pending events.
+  and ones of any status (not picks, and not recorded for another slot) whose newest reply is the user's, read before
+  or not.
 - `action`: `read` (read the `unread` comments first), `apply`, `review` (read `next`'s user reply first), `clarify`
   (change no code), `close` (only `superseded` is left) or `none`.
 

@@ -1,4 +1,4 @@
-import { pendingEventKeys, replyEventKey, type Feedback, type FeedbackStatus } from "@iterbar/core";
+import type { Feedback, FeedbackStatus } from "@iterbar/core";
 
 /**
  * Where a pick stands in its slot's history:
@@ -8,9 +8,8 @@ import { pendingEventKeys, replyEventKey, type Feedback, type FeedbackStatus } f
  * - `closed`: done or resolved without that record: declined, decided by a later pick, or marked done by the user;
  * - `withdrawn`: archived by the user before it was recorded applied;
  * - `replaced`: an earlier copy of a pick the user sent again in the same batch place.
- * - `acknowledged`: an open pick with no pending feedback events.
  */
-export type PickState = "eligible" | "waiting" | "applied" | "closed" | "withdrawn" | "replaced" | "acknowledged";
+export type PickState = "eligible" | "waiting" | "applied" | "closed" | "withdrawn" | "replaced";
 
 /** What the agent does next for a slot. */
 export type SlotAction =
@@ -59,7 +58,8 @@ export interface PickEvent {
   /** The agent's newest record on the pick, or null. */
   readonly marker: MarkerKind | null;
   /**
-   * The thread has a user reply without a stored acknowledgement or a covering "Read up to reply" line.
+   * The thread has a user reply that no agent reply has read: one named in a "Read up to reply" line, or one before
+   * it. Who wrote last does not count, so the agent's own reply never hides a user's decline.
    */
   readonly userReplyPending: boolean;
   /** For a `replaced` pick, the copy that replaced it. */
@@ -217,13 +217,11 @@ function compareIds(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function stateOf(item: Feedback, markers: readonly Marker[]): PickState {
-  const { status } = item;
+function stateOf(status: FeedbackStatus, markers: readonly Marker[]): PickState {
   const decision = findLast(markers, (marker) => marker.kind === "applied" || marker.kind === "not-applying");
   if (decision?.kind === "applied" && !LIVE_STATUSES.has(status)) return "applied";
   switch (status) {
     case "open":
-      return pendingEventKeys(item).length > 0 ? "eligible" : "acknowledged";
     case "working":
       return "eligible";
     case "needs-info":
@@ -277,7 +275,6 @@ export function reconcileSlot(
     const variant = item.kind === "choose_variant" ? (item.choice.slot === slot ? item.choice.variant : undefined)
       : commentPick?.variant ?? recorded?.variant;
     if (variant === undefined) {
-      if (item.status === "open" && pendingEventKeys(item).length === 0) continue;
       const lastIsUser = item.replies.at(-1)?.author.kind === "user";
       // A comment read before is read again once a user reply in it is unanswered, whatever its status: the reply may
       // make it a pick. A comment the agent recorded as a pick of another slot is that slot's to read.
@@ -286,7 +283,7 @@ export function reconcileSlot(
       continue;
     }
     const markers = countedMarkers(item, thread, variant);
-    const state = stateOf(item, markers);
+    const state = stateOf(item.status, markers);
     if (isUnrecorded(markers)) unrecordedIds.add(item.id);
     const progress = findLast(markers, (marker) => marker.kind === "applied" || marker.kind === "cleanup-asked" ||
       marker.kind === "cleaned-up");
@@ -300,7 +297,7 @@ export function reconcileSlot(
     }
     const place = placeOf(item);
     const newest = place === undefined ? undefined : newestOfPlace.get(place);
-    const replaced = newest !== undefined && newest !== item.id && state !== "applied" && state !== "acknowledged";
+    const replaced = newest !== undefined && newest !== item.id && state !== "applied";
     const madeById = item.kind === "comment" ? commentPick?.replyId ?? recorded?.replyId : undefined;
     const madeBy = madeById === undefined ? undefined : item.replies.find((reply) => reply.id === madeById);
     events.push({
@@ -312,8 +309,7 @@ export function reconcileSlot(
       createdAt: madeBy?.createdAt ?? item.createdAt,
       state: replaced ? "replaced" : state,
       marker: markers.at(-1)?.kind ?? null,
-      userReplyPending: thread.unreadReplies.some((at) =>
-        item.delivery?.[replyEventKey(item.replies[at]!.id)]?.acknowledgedAt === undefined),
+      userReplyPending: thread.unreadReplies.length > 0,
       ...(replaced ? { replacedBy: newest } : {}),
     });
   }

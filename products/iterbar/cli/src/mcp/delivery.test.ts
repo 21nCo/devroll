@@ -487,9 +487,9 @@ describe("a status change keeps the earlier delivery state", { timeout: 30_000 }
       expect(feedback).toEqual(await stored(id));
       expect(feedback).toMatchObject({ status: "done" });
       expect(feedback.delivery).toEqual(delivery);
-      // Reopening makes the original feedback pending. Only a recorded pending reply is carried over.
+      // With no mark stored, reopening the thread still brings the reply back.
       await plainStatus(daemon, id, "open");
-      expect(pendingEventKeys(await stored(id))).toEqual(recorded ? [feedbackEventKey(id), key] : [feedbackEventKey(id)]);
+      expect(pendingEventKeys(await stored(id))).toContain(key);
     });
 });
 

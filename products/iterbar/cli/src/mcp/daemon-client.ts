@@ -28,6 +28,7 @@ import {
   type ControlsListResponse,
   type ControlStateResponse,
   type DaemonInfo,
+  type AcknowledgeEvent,
   type EventRef,
   type Feedback,
   type FeedbackListQuery,
@@ -44,17 +45,14 @@ import { daemonUnavailable, IterbarToolError } from "./errors.js";
 /** The events a delivery or acknowledgement request marked, as now stored. */
 export type MarkedEvents = MarkDeliveredResponse["events"];
 
-/** A thread as a change left it; `deliveryNotKept` when the change may have made unread user replies count as handled. */
-export type ChangedFeedback = Feedback & { readonly deliveryNotKept?: true };
+/**
+ * A thread as a change left it; `deliveryNotKept` when the change may have made unread user replies count as handled,
+ * `statusSet` when the change set its status.
+ */
+export type ChangedFeedback = Feedback & { readonly deliveryNotKept?: true; readonly statusSet?: true };
 
 /** How long one daemon request may take before the daemon counts as unavailable. */
 export const DAEMON_REQUEST_TIMEOUT_MS = 30_000;
-
-/**
- * Gate the explicit tools on daemon capabilities. Published 0.7.0 has the delivery routes but lacks keepDelivery;
- * builds that advertise both can safely store acknowledgements even if their own MCP server lacks these tools.
- */
-export const DELIVERY_STATE_FEATURES = ["delivery", "keepDelivery"] as const;
 
 /** Connection failures that mean nothing (or nothing that answers) listens at the address in `daemon.json`. */
 const UNREACHABLE_CODES: ReadonlySet<string> = new Set([
@@ -73,8 +71,8 @@ interface RequestOptions {
   readonly query?: Readonly<Record<string, string | undefined>>;
   readonly json?: unknown;
   readonly signal?: AbortSignal;
-  /** Features the request relies on: a daemon whose `daemon.json` omits one gets no request. */
-  readonly requires?: DaemonFeature | readonly DaemonFeature[];
+  /** A feature the request relies on: a daemon whose `daemon.json` does not list it gets no request. */
+  readonly requires?: DaemonFeature;
   /** The daemon the request was made for, when its features decided what to send; read from `daemon.json` otherwise. */
   readonly daemon?: DaemonInfo;
 }
@@ -153,10 +151,8 @@ export class DaemonClient {
     options: RequestOptions = {},
   ): Promise<T> {
     const info = options.daemon ?? await this.info();
-    const required = typeof options.requires === "string" ? [options.requires] : options.requires;
-    const missing = required?.find((feature) => !info.features?.includes(feature));
-    if (missing !== undefined) {
-      throw new IterbarToolError("daemon_outdated", `The running Iterbar daemon (pid ${info.pid}) is older than this MCP server and does not support ${missing}; nothing was sent. Ask the user to update Iterbar in the project and restart the dev server.`);
+    if (options.requires !== undefined && !info.features?.includes(options.requires)) {
+      throw new IterbarToolError("daemon_outdated", `The running Iterbar daemon (pid ${info.pid}) is older than this MCP server and does not support ${options.requires}; nothing was sent. Ask the user to update Iterbar in the project and restart the dev server.`);
     }
     const { method } = daemonEndpoints[endpoint];
     let path: string;
@@ -252,7 +248,7 @@ export class DaemonClient {
     }
   }
 
-  listFeedback(query: FeedbackListQuery = {}, signal?: AbortSignal, requires?: readonly DaemonFeature[]): Promise<Feedback[]> {
+  listFeedback(query: FeedbackListQuery = {}, signal?: AbortSignal, requires?: DaemonFeature): Promise<Feedback[]> {
     return this.#json("listFeedback", {}, (json) => parseMessage(feedbackListResponseSchema, json, "feedback list").items, {
       query,
       ...(signal ? { signal } : {}),
@@ -328,7 +324,7 @@ export class DaemonClient {
       ...(expectedStatus === undefined ? {} : { requires: "expectedStatus" as const }),
       daemon,
     });
-    return keepDelivery ? feedback : { ...feedback, deliveryNotKept: true };
+    return { ...feedback, statusSet: true, ...(keepDelivery ? {} : { deliveryNotKept: true }) };
   }
 
   /**
@@ -343,8 +339,11 @@ export class DaemonClient {
     }));
   }
 
-  /** Marks `events` as acknowledged, for all agents; otherwise as {@link markDelivered}. */
-  acknowledge(events: readonly EventRef[], signal?: AbortSignal, requires: DaemonFeature | readonly DaemonFeature[] = "delivery"): Promise<MarkedEvents> {
+  /**
+   * Marks `events` as acknowledged, for all agents; otherwise as {@link markDelivered}. An event whose `seenStatus` is
+   * no longer the item's status stays pending and is not in the result.
+   */
+  acknowledge(events: readonly AcknowledgeEvent[], signal?: AbortSignal, requires: DaemonFeature = "delivery"): Promise<MarkedEvents> {
     return this.#markEvents(events, (batch) => this.#json("acknowledge", {}, (json) => parseMessage(acknowledgeResponseSchema, json, "acknowledge response").events, {
       json: { schemaVersion: SCHEMA_VERSION, events: batch },
       requires,
@@ -353,7 +352,7 @@ export class DaemonClient {
   }
 
   /** Sends `events` in requests of at most {@link MAX_DELIVERY_EVENTS}, one after another; stops at the first failure. */
-  async #markEvents(events: readonly EventRef[], send: (batch: readonly EventRef[]) => Promise<MarkedEvents>): Promise<MarkedEvents> {
+  async #markEvents<T extends EventRef>(events: readonly T[], send: (batch: readonly T[]) => Promise<MarkedEvents>): Promise<MarkedEvents> {
     const marked: MarkedEvents = [];
     for (let start = 0; start < events.length; start += MAX_DELIVERY_EVENTS) {
       marked.push(...await send(events.slice(start, start + MAX_DELIVERY_EVENTS)));

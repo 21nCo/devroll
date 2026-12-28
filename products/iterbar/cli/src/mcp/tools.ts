@@ -21,7 +21,7 @@ import {
 import { attachmentPath } from "@iterbar/core/node";
 import { z } from "zod";
 import { cursorProvenBy, decodeCursor, encodeCursor, observe, type FeedbackEvent } from "./cursor.js";
-import { DAEMON_REQUEST_TIMEOUT_MS, DELIVERY_STATE_FEATURES, type DaemonClient } from "./daemon-client.js";
+import { DAEMON_REQUEST_TIMEOUT_MS, type DaemonClient } from "./daemon-client.js";
 import { DeliveryMarks } from "./delivery.js";
 import { IterbarToolError } from "./errors.js";
 import { countUnacknowledged, DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS, MIN_WAIT_REQUEST_MS, waitForFeedback } from "./wait.js";
@@ -268,7 +268,7 @@ export function registerTools(context: ToolContext): void {
   }, ({ signal }) => {
     const ended = AbortSignal.any([signal, context.closing]);
     return run(context, async () => {
-      const listed = await client.listFeedback({}, ended, DELIVERY_STATE_FEATURES);
+      const listed = await client.listFeedback({}, ended, "reopenPending");
       const items = listed.map((item) => ({ ...item, pendingKeys: pendingEventKeys(item) }))
         .filter((item) => item.pendingKeys.length > 0);
       ended.throwIfAborted();
@@ -282,7 +282,8 @@ export function registerTools(context: ToolContext): void {
     description:
       "Acknowledge a thread you have handled without posting a reply or changing its status. Acknowledges the " +
       "original feedback and the user replies this connection already showed you, for all agents. Read the thread " +
-      "first. Unseen replies remain pending. Returns the acknowledged events and their delivery marks. " +
+      "first. Unseen replies remain pending. Returns the acknowledged events and their delivery marks. Fails with " +
+      "status_changed, leaving the original feedback pending, when the thread's status is no longer the one you saw. " +
       "An older daemon returns daemon_outdated and changes nothing.",
     inputSchema: { feedbackId },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -426,8 +427,7 @@ export function registerTools(context: ToolContext): void {
       "the line \"Read up to reply `<replyId>`.\": a user reply no such line covers is unread whoever wrote last, sends " +
       "the pick to review, and makes a later Applied line not count. A pick is applied once a counted Applied line " +
       "follows its done; otherwise done or resolved means closed without being applied, archived means withdrawn, " +
-      "needs-info means waiting for the user, working means eligible, and open means eligible while it has a pending " +
-      "event. An acknowledged open pick stays in the history. next is the newest eligible or " +
+      "needs-info means waiting for the user, and open or working means eligible. next is the newest eligible or " +
       "waiting pick after the newest applied one; applied is the variant the newest applied pick (appliedBy) set, and " +
       "cleanup says where its clean-up stands: ask, await the user's answer, answered (delete only on an explicit " +
       "yes, and only while cleanupReply, the newest user reply after the question, is still that yes, appliedBy is unchanged and the action is still none or close), or null. unrecorded lists picks whose render edit was never " +
