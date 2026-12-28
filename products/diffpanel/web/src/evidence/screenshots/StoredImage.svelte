@@ -15,7 +15,7 @@
     cover?: boolean;
     hidden?: boolean;
     onload?: () => void;
-    onerror?: () => void;
+    onerror?: (event: Event) => void;
   } = $props();
   const { width, height, orientation = 1 } = $derived(stored);
   const sideways = $derived(orientation >= 5);

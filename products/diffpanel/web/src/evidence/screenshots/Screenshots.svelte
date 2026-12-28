@@ -41,9 +41,8 @@
   const before = $derived(shot?.before);
   const after = $derived(shot?.after);
   const label = $derived(shot?.label ?? "");
-  let unavailable = $state<string>();
   const compared = new SvelteMap<string, LibraryDiff>();
-  const diff = $derived(key ? compared.get(key) ?? (unavailable === key ? null : undefined) : undefined);
+  const diff = $derived(key ? comparisonFor(key) : undefined);
   const pair = $derived(diff && before && after
     ? linkedPair(library, label, { ref: before, ...diff.beforeSize }, { ref: after, ...diff.afterSize }, diff)
     : null);
@@ -94,22 +93,30 @@
     const source = library;
     const controller = new AbortController();
     const pending = new Map<string, Promise<LibraryDiff | null>>();
+    const unavailable = new SvelteSet<string>();
 
     function load(view: Shot) {
       const current = shotKey(view);
       if (controller.signal.aborted || !view.before || !view.after
-        || untrack(() => isMissing(view) || compared.has(current))) return;
+        || untrack(() => isMissing(view) || compared.has(current) || unavailable.has(current))) return;
       const existing = pending.get(current);
       if (existing) return existing;
       const request = source.diff(view.before, view.after, controller.signal).catch(() => null).then((loaded) => {
-        if (loaded && !controller.signal.aborted) compared.set(current, loaded);
+        if (!controller.signal.aborted) {
+          if (loaded) compared.set(current, loaded);
+          else unavailable.add(current);
+        }
         return loaded;
       }).finally(() => pending.delete(current));
       pending.set(current, request);
       return request;
     }
-    return { views, load, abort: () => controller.abort() };
+    return { views, load, unavailable, abort: () => controller.abort() };
   });
+
+  function comparisonFor(current: string) {
+    return compared.get(current) ?? (requests.unavailable.has(current) ? null : undefined);
+  }
 
   $effect(() => {
     const { views, load, abort } = requests;
@@ -122,14 +129,8 @@
   });
 
   $effect(() => {
-    const open = shot;
-    if (!open) return;
-    let current = true;
     // Start the selected comparison immediately, or join it if tab status already requested the pair.
-    void requests.load(open)?.then((loaded) => {
-      if (current && !loaded) unavailable = shotKey(open);
-    });
-    return () => { current = false; };
+    if (shot) void requests.load(shot);
   });
 
   const labels = $derived(tabLabels(block.shots));
@@ -155,18 +156,27 @@
   const pictures = $derived(block.shots.flatMap((view, index) => (["before", "after"] as const).flatMap((side): (FullSizePicture & Side)[] => {
     const ref = view[side];
     if (!ref || !holds(ref)) return [];
-    const sizes = compared.get(shotKey(view));
+    const pair = view.before && view.after && !isMissing(view);
+    const sizes = pair ? comparisonFor(shotKey(view)) : null;
     const recorded = side === "before" ? sizes?.beforeSize : sizes?.afterSize;
     return [{
       ref, shot: view.id, side, src: library.image(ref), alt: `${view.label}, ${side}`,
       label: `${side === "before" ? "Before" : "After"} · ${labels[index]}`,
       size: recorded && (library.carried?.(recorded) ?? recorded),
+      asStored: !!sizes,
+      pending: sizes === undefined,
+      turned: sizes === null ? library.turned?.(ref) : undefined,
     }];
   })));
   let opened = $state<Side & { stepped?: boolean }>();
   let opener: HTMLElement | undefined;
   let viewer: HTMLElement | undefined = $state();
   const openedAt = $derived(opened ? pictures.findIndex(({ shot, side }) => shot === opened?.shot && side === opened.side) : -1);
+  const openedShot = $derived(opened && block.shots.find(({ id }) => id === opened?.shot));
+  $effect(() => {
+    // Full-size navigation can reach a shot whose comparison the filmstrip has not requested yet.
+    if (openedShot && openedShot !== shot) void requests.load(openedShot);
+  });
   /** A picture opens once it has loaded: until then its file can still turn out to be missing. */
   const ready = (ref: string | null | undefined) => holds(ref) && loadedImages.has(ref!);
 

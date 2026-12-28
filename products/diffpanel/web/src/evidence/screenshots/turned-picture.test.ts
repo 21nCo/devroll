@@ -1,0 +1,93 @@
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
+import { tick } from "svelte";
+import { afterEach, expect, it, vi } from "vitest";
+import { exportLibrary, pairKey } from "../../export/screenshots/model";
+import { daemonLibrary, type LibraryDiff, type ScreenshotLibrary, type Shot } from "./library";
+import Screenshots from "./Screenshots.svelte";
+
+const turned = { width: 1400, height: 700, orientation: 6 };
+const diff: LibraryDiff = {
+  width: 1400, height: 700, beforeSize: turned, afterSize: turned,
+  changedPixels: 0, totalPixels: 980_000, areas: [],
+};
+const lone: Shot = { id: "lone", label: "Lone", viewport: turned, before: null, after: "photo" };
+const pair: Shot = { id: "pair", label: "Pair", viewport: turned, before: "earlier", after: "photo" };
+const exported = (compared: boolean) => exportLibrary({
+  images: { earlier: "assets/earlier.webp", photo: "assets/photo.webp" },
+  stored: { earlier: turned, photo: turned },
+  diffs: compared ? { [pairKey("earlier", "photo")]: { diff, mask: "assets/mask.png" } } : {},
+});
+
+function show(library: ScreenshotLibrary, shots: Shot[]) {
+  return render(Screenshots, {
+    library, block: { type: "screenshots", id: "turned", title: "Photos", for: { items: ["item"] }, shots, mode: "side" },
+  });
+}
+
+const dialog = () => within(screen.getByRole("dialog"));
+const step = () => fireEvent.click(dialog().getByRole("button", { name: "Next picture" }));
+const app = { ...daemonLibrary, file: async () => null };
+
+async function loadLone(container: HTMLElement) {
+  await tick();
+  const image = container.querySelector('svg[aria-label="Lone, after"], img[alt="Lone, after"]')!;
+  await fireEvent.load(image.querySelector("image") ?? image);
+  return image;
+}
+
+afterEach(cleanup);
+
+it("keeps a lone exported picture upright at full size and scrolls at its upright dimensions", async () => {
+  const { container } = show(exported(false), [lone]);
+  const inline = await loadLone(container);
+  expect(inline.getAttribute("viewBox")).toBe("0 0 700 1400");
+  await fireEvent.click(screen.getByRole("button", { name: "Full size" }));
+  const full = dialog().getByRole("img", { name: "Lone, after" });
+  expect(full.getAttribute("viewBox")).toBe(inline.getAttribute("viewBox"));
+  expect(full.querySelector("g")!.getAttribute("transform")).toBe("matrix(0 1 -1 0 700 0)");
+  expect(full.querySelector("image")!.getAttribute("href")).toBe(inline.querySelector("image")!.getAttribute("href"));
+  await fireEvent.click(dialog().getByRole("button", { name: "Actual size" }));
+  const stage = dialog().getByRole("region", { name: "Picture at its actual size" });
+  expect(stage.style.getPropertyValue("--picture-width")).toBe("700px");
+  expect(stage.style.getPropertyValue("--picture-height")).toBe("1400px");
+});
+
+it("keeps both sides of a compared export as stored, including when reached from a lone photo", async () => {
+  const { container } = show(exported(true), [lone, pair]);
+  await loadLone(container);
+  await fireEvent.click(screen.getByRole("button", { name: "Full size" }));
+  for (const side of ["before", "after"]) {
+    await step();
+    const full = await dialog().findByRole("img", { name: `Pair, ${side}` });
+    expect(full.tagName).toBe("IMG");
+    expect(full.classList.contains("as-stored")).toBe(true);
+  }
+  await fireEvent.click(dialog().getByRole("button", { name: "Close" }));
+  await fireEvent.click(screen.getByRole("button", { name: /^Pair/ }));
+  for (const side of ["before", "after"]) {
+    const picture = await screen.findByRole("img", { name: `Pair, ${side}` });
+    expect(picture.tagName).toBe("IMG");
+    expect(picture.classList.contains("shot")).toBe(true);
+  }
+});
+
+it.each(["app", "export"])("waits for an unchecked pair before drawing either uncompared side in the %s", async (source) => {
+  let settle!: (value: LibraryDiff | null) => void;
+  const lookup = vi.fn(() => new Promise<LibraryDiff | null>((resolve) => { settle = resolve; }));
+  const { container } = show({ ...(source === "app" ? app : exported(false)), diff: lookup }, [lone, pair]);
+  await loadLone(container);
+  await fireEvent.click(screen.getByRole("button", { name: "Full size" }));
+  await step();
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(dialog().queryByRole("img")).toBeNull();
+  await step();
+  expect(lookup).toHaveBeenCalledTimes(1);
+  settle(null);
+  for (const side of ["after", "before"]) {
+    const full = await dialog().findByRole("img", { name: `Pair, ${side}` });
+    if (source === "export") expect(full.getAttribute("viewBox")).toBe("0 0 700 1400");
+    else expect(full.classList.contains("as-stored")).toBe(false);
+    if (side === "after") await fireEvent.click(dialog().getByRole("button", { name: "Previous picture" }));
+  }
+  expect(lookup).toHaveBeenCalledTimes(1);
+});
