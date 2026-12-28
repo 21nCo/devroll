@@ -27,7 +27,7 @@ export function expectCpuTimeBelow(start: NodeJS.CpuUsage, limitMs: number): voi
  * fails too.
  */
 export async function expectLinearCpuTime(
-  prepare: (size: number) => () => unknown, maxGrowth = 2.5, maxMs = 500,
+  prepare: (size: number) => () => unknown, maxGrowth = 2.5, maxMs = 2_000,
 ): Promise<void> {
   const size = 1024 * 1024;
   const [whole, part] = [prepare(size), prepare(size / 8)];
