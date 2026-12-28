@@ -16,10 +16,10 @@ function gitView(view: { tracked?: string[]; untracked?: string[]; ignored?: str
       expect(args).toContain("--exclude-standard");
       return nul(view.ignored ?? []);
     }
-    expect(args).toContain("--cached");
+    if (args.includes("--cached")) return nul(view.tracked ?? []);
     expect(args).toContain("--others");
     expect(args).toContain("--exclude-standard");
-    return nul([...(view.tracked ?? []), ...(view.untracked ?? [])]);
+    return nul(view.untracked ?? []);
   };
 }
 
@@ -38,7 +38,7 @@ describe("readRemoteSource", () => {
     const denied = [
       ".git", "site/.env.example", ".dev.vars.local", "site/.npmrc", "tls/server.pem",
       "site/id_ed25519", "site/github-token.json", "site/node_modules/dep/index.js",
-      "site/.iterbar/feedback.json", "site/.svelte-kit/generated.js", "dist/chunk.js",
+      "site/.iterbar/feedback.json",
       ".devfn/receipt.json", "local/run/receipt.json",
     ];
     await Promise.all(denied.map((name) => put(name, "test-private-data")));
@@ -50,13 +50,30 @@ describe("readRemoteSource", () => {
       runtimeDir: "./local/run/",
       git: gitView({
         tracked: ["missing.txt", "tracked.txt", "ignored-tracked.txt", ...denied],
-        untracked: ["untracked.txt", "local/run-notes.md"],
+        untracked: ["untracked.txt", "local/run-notes.md", "site/.svelte-kit/generated.js", "dist/chunk.js"],
         ignored: ["ignored-tracked.txt"],
       }),
     });
     expect([...source.files.keys()]).toEqual(["local/run-notes.md", "tracked.txt", "untracked.txt"]);
     expect(Buffer.from(source.files.get("tracked.txt")!.bytes).toString()).toBe("dirty contents");
     expect(source.digest).toBe(manifestDigest([...source.files.values()].reverse()));
+  });
+
+  it("rejects tracked output-like paths with a capped list and keeps credential and runtime paths private", async () => {
+    const outputFiles = Array.from({ length: 11 }, (_, index) => `src/build/entry-${String(index).padStart(2, "0")}.ts`);
+    const git = gitView({
+      tracked: [...outputFiles, "src/build/credentials.json", "dist/runtime/receipt.json"],
+      untracked: ["out/untracked.js"],
+    });
+    const failure = await readRemoteSource(root, { git, runtimeDir: "dist/runtime" }).catch((error: Error) => error);
+    expect(failure).toBeInstanceOf(Error);
+    const { message } = failure as Error;
+    expect(message).toContain("excludes 11 tracked file(s)");
+    expect(message).toContain("src/build/entry-09.ts");
+    expect(message).toContain("Move required source");
+    for (const hidden of ["entry-10.ts", "credentials.json", "receipt.json", "untracked.js"]) {
+      expect(message).not.toContain(hidden);
+    }
   });
 
   it("reports add, change, rename, deletion, and executable mode changes", async () => {

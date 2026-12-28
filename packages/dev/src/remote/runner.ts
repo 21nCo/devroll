@@ -13,11 +13,11 @@ import { DevFnError, type LifecycleReceipt } from "../core/types.js";
 import { FilePortRegistry, readLocalNameClaims, withRoutingLock } from "../ports/index.js";
 import { processBirthSignature } from "../processes/index.js";
 import { resolveHttpReadinessUrl } from "../processes/readiness.js";
-import { CaddyProxyController, resolveProxySettings } from "../proxy/index.js";
+import { CaddyProxyController, ProxyError, resolveProxySettings } from "../proxy/index.js";
 import { remoteProvider } from "./command.js";
 import { createFreshnessGate, type FreshnessFailure } from "./freshness.js";
 import { readRegisteredMachine } from "./machines.js";
-import { frozenInstall, remoteProfile } from "./profile.js";
+import { frozenInstall, remoteProfile, REMOTE_HEARTBEAT_TIMEOUT_MS } from "./profile.js";
 import { releaseMachineClaim, writeRemoteInput } from "./receipt.js";
 import { readRemoteSource } from "./source.js";
 import { createRemoteSourceSync, type RemoteSourceAcknowledgement, type RemoteSourceSyncState, type RemoteSourceWatch } from "./sync.js";
@@ -49,14 +49,14 @@ async function waitService(machine: Machine, generation: number, signal: AbortSi
     guard.throwIfAborted();
     const status = await machine.service!.status();
     if (status.generation === generation && status.state === "running") return status;
-    if (status.generation === generation && status.state === "failed") throw new Error("The remote app failed to start.");
+    if (status.generation === generation && status.state === "failed") throw new DevFnError("DEVFN_REMOTE_UNAVAILABLE", "The remote app failed to start.");
     await sleep(100, undefined, { signal: guard });
   }
 }
 
-async function health(port: number, pathname: string, expected: number | undefined, signal: AbortSignal) {
+async function health(port: number, pathname: string, expected: number | undefined, signal: AbortSignal, timeoutMs = REMOTE_HEARTBEAT_TIMEOUT_MS) {
   const url = resolveHttpReadinessUrl({ type: "http", port: "forward", path: pathname }, { forward: port });
-  const response = await fetch(url, { redirect: "manual", signal: AbortSignal.any([AbortSignal.timeout(1600), signal]) });
+  const response = await fetch(url, { redirect: "manual", signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) });
   await response.body?.cancel();
   if (expected === undefined ? response.status >= 500 : response.status !== expected) throw new Error("Remote preview is not ready.");
 }
@@ -148,7 +148,7 @@ async function run() {
       for (const claim of claims) {
         if (claim.instanceId === instanceId || !routes.some((item) => item.hostname === claim.hostname) ||
           !await registry.instanceMayRun(claim.instanceId)) continue;
-        throw new Error(`${claim.hostname} is held by ${claim.holder}. Run devroll down there or choose another --name.`);
+        throw new DevFnError("DEVFN_RUNTIME_INVALID", `${claim.hostname} is held by ${claim.holder}. Run devroll down there or choose another --name.`);
       }
       await proxy.assertRouteOwnershipAvailable(routes, instanceId);
       await registry.reserve({
@@ -206,7 +206,7 @@ async function run() {
         await persist("starting", installChanged ? "Installing dependencies." : "Restarting the remote preview.");
         if (installChanged) {
           const result = await target.exec(install.argv, { timeoutMs: 120_000, signal });
-          if (result.exitCode !== 0) throw new Error("The frozen dependency install failed.");
+          if (result.exitCode !== 0) throw new DevFnError("DEVFN_REMOTE_UNAVAILABLE", "The frozen dependency install failed.");
         }
         await writeRemoteInput(settingsFile, { revision, pending: true });
         const generation = Math.max(remote.generation, status.generation ?? 0) + 1;
@@ -233,7 +233,7 @@ async function run() {
       }
       const active = forward;
       if (!checkCurrentForward || active !== currentForward) {
-        await health(active.port, profile.readinessPath, profile.readinessStatus, verified);
+        await health(active.port, profile.readinessPath, profile.readinessStatus, verified, profile.startupReadinessTimeoutMs);
       }
       verified.throwIfAborted();
       if (forward !== active) throw new Error("The private forward closed during verification.");
@@ -295,7 +295,7 @@ async function run() {
           const reason = errorCode === "DEVFN_MANIFEST_UNTRUSTED" || (error instanceof Error && /manifest is not trusted/i.test(error.message))
             ? `Review the changed manifest and run devroll up --on ${remote.machine} --trust.`
             : expired ? `Preview expired. Run devroll up --on ${remote.machine}.`
-            : error instanceof Error && error.message.startsWith("The manifest changed runtime identity") ? error.message
+            : error instanceof DevFnError || (error instanceof Error && error.message.startsWith("The manifest changed runtime identity")) ? error.message
             : "The remote preview has not verified its latest state.";
           void persist("degraded", reason).catch(() => {});
         }
@@ -331,6 +331,7 @@ async function run() {
         if (!remote.cleanupPending) await releaseMachineClaim(stateDir, receipt).catch(() => {});
       }
       await persist("failed", error instanceof DevFnError ? error.message :
+        error instanceof ProxyError && error.code === "DEVFN_PROXY_OWNERSHIP_CONFLICT" ? `${error.message} Choose another --name or stop its owner.` :
         "The remote preview could not start. Check the machine registration and view the runtime status.");
     }
   } finally {

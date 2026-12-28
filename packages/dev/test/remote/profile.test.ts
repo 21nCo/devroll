@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { validateDevFnConfig, type DevFnConfig } from "../../src/config/index.js";
 import { resolveInstanceIdentity } from "../../src/core/identity.js";
 import { findRemoteRuntime } from "../../src/core/runtime.js";
-import { remoteProfile } from "../../src/remote/profile.js";
+import { remoteProfile, REMOTE_HEARTBEAT_TIMEOUT_MS } from "../../src/remote/profile.js";
 
 describe("remote profile preflight", () => {
   let root: string;
@@ -48,6 +48,13 @@ describe("remote profile preflight", () => {
     expect(plan.readinessStatus).toBe(200);
     expect(plan.restartOn).toEqual(new Set(["devroll.config.json", "package-lock.json", "package.json", "settings.json"]));
     expect(plan.build(50123)).toMatchObject({ argv: ["node", "preview.mjs"], cwd: ".", env: { PORT: "50123" }, port: 50123 });
+  });
+
+  it("uses a configured readiness timeout for startup without altering the heartbeat timeout", async () => {
+    const web = config.processes!.web!;
+    web.health = { type: "http", port: "app", path: "/health", timeoutMs: 9_000 };
+    expect((await preflight()).startupReadinessTimeoutMs).toBe(9_000);
+    expect(REMOTE_HEARTBEAT_TIMEOUT_MS).toBe(1_600);
   });
 
   it.each([

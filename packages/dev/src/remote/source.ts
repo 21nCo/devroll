@@ -42,6 +42,8 @@ const EXCLUDED = new Set([
   ".git", "node_modules", ".iterbar", ".devfn", ".ssh", ".aws", ".gnupg", ".kube", ".docker",
   ".npmrc", ".netrc", "_netrc", ".pypirc", ".yarnrc", ".yarnrc.yml", ".git-credentials",
   ".gitconfig", ".gitmodules", ".htpasswd", ".htaccess", ".envrc", "runtime.env",
+]);
+const OUTPUT_DIRECTORIES = new Set([
   "dist", "build", "out", "target", "coverage", ".next", ".nuxt", ".output", ".svelte-kit",
   ".turbo", ".cache", ".vite", ".vercel", ".wrangler", ".artifacts", "test-results", "playwright-report",
 ]);
@@ -62,7 +64,7 @@ function failed(reason: string): Error {
   return new Error(`Remote source ${reason}. Run devroll up to start locally.`);
 }
 
-function excluded(relative: string, runtimeDir?: string): boolean {
+function privateSourcePath(relative: string, runtimeDir?: string): boolean {
   const folded = relative.toLowerCase();
   if (runtimeDir !== undefined && (folded === runtimeDir || folded.startsWith(`${runtimeDir}/`))) return true;
   if (/(?:^|\/)(?:\.config\/gh\/hosts\.yml|\.devroll\/review\/(?:artifacts|output))(?:\/|$)/.test(folded)) return true;
@@ -77,10 +79,18 @@ function excluded(relative: string, runtimeDir?: string): boolean {
   });
 }
 
+function outputPath(relative: string): boolean {
+  return relative.toLowerCase().split("/").slice(0, -1).some((segment) => OUTPUT_DIRECTORIES.has(segment));
+}
+
+export function excludedRemoteSourcePath(relative: string, runtimeDir?: string): boolean {
+  return privateSourcePath(relative, runtimeDir) || outputPath(relative);
+}
+
 /** Also validate a recovered payload before it can leave the checkout. */
 export function assertRemoteSourceUpload(file: WorkspaceFile): void {
   const relative = validateWorkspacePath(file.path);
-  if (excluded(relative) || SECRET_FORMS.some((form) => form.test(relative))) {
+  if (excludedRemoteSourcePath(relative) || SECRET_FORMS.some((form) => form.test(relative))) {
     throw failed("contains a credential path");
   }
   const bytes = Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength);
@@ -129,17 +139,25 @@ async function listFiles(
     signal?.throwIfAborted();
     return splitGitPaths(await git(root, ["ls-files", ...flags, "-z", "--", "."], signal));
   };
-  const visible = await command("--cached", "--others", "--exclude-standard");
+  const tracked = await command("--cached");
+  const untracked = await command("--others", "--exclude-standard");
+  const visible = [...tracked, ...untracked];
   // Git's ordinary cached listing includes ignored tracked files.
   const ignored = new Set(await command("--cached", "--ignored", "--exclude-standard"));
   const listed = new Set(visible);
   for (const name of ignored) {
     if (!listed.has(name)) throw failed("has inconsistent Git ignore results");
   }
+  const omitted = [...new Set(tracked)].filter((name) =>
+    !ignored.has(name) && !privateSourcePath(name, runtimeDir) && outputPath(name)).sort(comparePaths);
+  if (omitted.length) {
+    const examples = omitted.slice(0, 10).map((file) => JSON.stringify(file)).join(", ");
+    throw failed(`excludes ${omitted.length} tracked file(s) in output directories: ${examples}. Move required source out of those directories or ignore generated files in Git`);
+  }
   const names = new Set<string>();
   for (const name of visible) {
     if (ignored.has(name)) continue;
-    if (excluded(name, runtimeDir)) continue;
+    if (excludedRemoteSourcePath(name, runtimeDir)) continue;
     const relative = validateWorkspacePath(name);
     if (names.has(relative)) throw failed("has conflicting Git entries");
     names.add(relative);

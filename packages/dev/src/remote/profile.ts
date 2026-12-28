@@ -12,6 +12,7 @@ const supportedInstalls = [
   { lock: "npm-shrinkwrap.json", argv: ["npm", "ci", "--no-audit", "--no-fund"] },
   { lock: "pnpm-lock.yaml", argv: ["corepack", "pnpm", "install", "--frozen-lockfile"] },
 ] as const;
+export const REMOTE_HEARTBEAT_TIMEOUT_MS = 1_600;
 const unsupportedLocks = ["yarn.lock", "bun.lock", "bun.lockb"];
 
 function unsupported(reason: string): never {
@@ -111,6 +112,7 @@ export async function remoteProfile(
     restartOn: new Set([effectiveManifest, install.lock, "package.json", ...refresh]),
     readinessPath: readiness?.path ?? "/",
     readinessStatus: readiness ? readiness.expectedStatus ?? 200 : undefined,
+    startupReadinessTimeoutMs: readiness?.timeoutMs ?? REMOTE_HEARTBEAT_TIMEOUT_MS,
     portName: port,
     processName: process,
     build,
