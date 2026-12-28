@@ -55,9 +55,9 @@ Windows is not supported yet.
 Apps started from their own command (without a development manifest or `devroll up`) can claim a single-label `<name>.localhost` route for a loopback port while the process runs, via the CLI or the `@devroll/dev/proxy/attach` Node API:
 
 ```bash
-npx @devroll/dev/cli attach diffpanel --port 7377                  # holds the name until Ctrl-C
-npx @devroll/dev/cli attach diffpanel --port 7377 -- node app.js   # holds while app.js runs, exits with its status
-npx @devroll/dev/cli attach diffpanel --port 7377 --tls none       # plain http://diffpanel.localhost:<httpPort>
+npx devroll dev attach diffpanel --port 7377                  # holds the name until Ctrl-C
+npx devroll dev attach diffpanel --port 7377 -- node app.js   # holds while app.js runs, exits with its status
+npx devroll dev attach diffpanel --port 7377 --tls none       # plain http://diffpanel.localhost:<httpPort>
 ```
 
 ```ts

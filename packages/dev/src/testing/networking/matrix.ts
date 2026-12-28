@@ -183,7 +183,7 @@ export const ownerLabel = (owner: string): string => `o-${createHash("sha256").u
 /** The opaque-owner endpoint interface DEV-3 consumes, as this harness qualifies it; the contract tests bind it to @devroll/dev/core. */
 export const ENDPOINT_INTERFACE = {
   version: 1,
-  resolver: "@devfn/core resolveEndpointTemplates",
+  resolver: "@devroll/dev/core resolveEndpointTemplates",
   owner: "opaque string supplied by the caller; hostnames carry only o-<20 hex sha256 digest>",
   outputs: ["generated", "environment", "directUrls", "composeUrls", "nodes"],
 } as const;
