@@ -1,7 +1,7 @@
 import { stopChild } from "../../test-support/child-processes.mjs";
 import { execFile, spawn } from "node:child_process";
 import dgram from "node:dgram";
-import { mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import net from "node:net";
@@ -9,7 +9,12 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const ps = vi.hoisted(() => ({ path: "/bin/ps" }));
-vi.mock("../../src/config/system-programs.js", async (importOriginal) => ({ ...await importOriginal<object>(), get PS() { return ps.path; } }));
+/** While set, system programs such as lsof are looked for in this folder. */
+const tools = vi.hoisted(() => ({ folder: undefined as string | undefined }));
+vi.mock("../../src/config/system-programs.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/config/system-programs.js")>();
+  return { ...actual, get PS() { return ps.path; }, systemProgram: ((name) => tools.folder === undefined ? actual.systemProgram(name) : path.join(tools.folder, name)) as typeof actual.systemProgram };
+});
 import { processBirthSignature } from "../../src/processes/index.js";
 import { requestedProxySettings, allocateEphemeralPort, FilePortRegistry, isFetchBlockedPort, isPortAvailable, renderPolicyInventory, resolvePolicy, withFileLock } from "../../src/ports/index.js";
 import { inspectContainerRunning } from "../../src/ports/registry.js";
@@ -66,8 +71,7 @@ describe("FilePortRegistry", () => {
       await writeFile(path.join(dir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature, ports: requestedProxySettings() }));
       const toolsDir = path.join(dir, "tools");
       await mkdir(toolsDir);
-      await symlink("/bin/ps", path.join(toolsDir, "ps"));
-      process.env.PATH = toolsDir;
+      tools.folder = process.env.PATH = toolsDir;
       for (const host of ["::1", "::"]) {
         listener = net.createServer();
         await new Promise<void>((resolve, reject) => listener.once("error", reject).listen({ port, host, ipv6Only: true }, resolve));
@@ -83,6 +87,7 @@ describe("FilePortRegistry", () => {
       expect((await registry.reserve({ projectId: "app", instanceId: "sibling", invocationId: "sibling-free", profile: "default",
         requests: [{ name: "api", spec: { preferred: port, exact: true, protocol: "udp" } }] }))[0].port).toBe(port);
     } finally {
+      tools.folder = undefined;
       process.env.PATH = previousPath;
       if (listener.listening) await new Promise<void>((resolve) => listener.close(() => resolve()));
       await rm(dir, { recursive: true, force: true });

@@ -59,6 +59,13 @@ vi.mock("../../src/config/index.js", async (importOriginal) => {
   return { ...actual, resolveContainedPath };
 });
 
+/** While set, system programs such as lsof are looked for in this folder. */
+const tools = vi.hoisted(() => ({ folder: undefined as string | undefined }));
+vi.mock("../../src/config/system-programs.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/config/system-programs.js")>();
+  return { ...actual, systemProgram: ((name) => tools.folder === undefined ? actual.systemProgram(name) : path.join(tools.folder, name)) as typeof actual.systemProgram };
+});
+
 afterEach(() => {
   Object.assign(fsHook, { run: undefined, noFollow: true, readOnlyMount: undefined });
 });
@@ -117,14 +124,15 @@ async function initLinkFixture(kind: "existing" | "unopenable" | "dangling" = "e
   };
 }
 
-async function withListenerTools<T>(action: () => Promise<T>): Promise<T> {
+/** Runs an action on a computer that has neither lsof nor docker. */
+async function withoutListenerTools<T>(action: () => Promise<T>): Promise<T> {
   const toolsDir = await mkdtemp(path.join(tmpdir(), "devfn-tools-"));
-  if (process.platform !== "win32") await symlink("/bin/ps", path.join(toolsDir, "ps"));
   const originalPath = process.env.PATH;
   try {
-    process.env.PATH = toolsDir;
+    tools.folder = process.env.PATH = toolsDir;
     return await action();
   } finally {
+    tools.folder = undefined;
     if (originalPath === undefined) delete process.env.PATH;
     else process.env.PATH = originalPath;
     await rm(toolsDir, { recursive: true, force: true });
@@ -1089,7 +1097,7 @@ describe("devfn CLI", () => {
       expect(doctor.code, JSON.stringify(doctor.value)).toBe(0);
       expect(doctor.value.diagnostics?.some((item) => item.code === "DEVFN_EXACT_PORT_OCCUPIED")).toBe(false);
       if (process.platform !== "win32") {
-        await withListenerTools(async () => {
+        await withoutListenerTools(async () => {
           const unavailable = await invoke(["doctor"]);
           expect(unavailable.code, JSON.stringify(unavailable.value)).toBe(0);
           expect(unavailable.value.diagnostics?.some((item) => item.code === "DEVFN_LISTENER_INSPECTION_UNAVAILABLE")).toBe(true);
@@ -1109,7 +1117,7 @@ describe("devfn CLI", () => {
       profiles: { default: { processes: ["app"] } },
     }), "utf8");
     let stdout = "";
-    await withListenerTools(async () => {
+    await withoutListenerTools(async () => {
       expect(await runCli(["doctor", "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined })).toBe(1);
       expect(JSON.parse(stdout).diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: "DEVFN_LISTENER_INSPECTION_UNAVAILABLE", severity: "error" })]));
       stdout = "";
@@ -1128,7 +1136,7 @@ describe("devfn CLI", () => {
       profiles: { default: { processes: ["app"] } },
     }), "utf8");
     let stdout = "";
-    await withListenerTools(async () => {
+    await withoutListenerTools(async () => {
       expect(await runCli(["doctor", "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined })).toBe(1);
       const diagnostics = JSON.parse(stdout).diagnostics.filter((item: { code: string }) => item.code === "DEVFN_LISTENER_INSPECTION_UNAVAILABLE");
       expect(diagnostics).toHaveLength(2);
@@ -1243,7 +1251,7 @@ describe("devfn CLI", () => {
         requests: [{ name: "api", spec: { preferred: address.port, exact: true } }] });
       await registry.markActive("fixture-invocation", { api: { container: { id: "fixture-container" } } });
       await new Promise<void>((resolve, reject) => { occupied.once("error", reject); occupied.listen(address.port, "127.0.0.1", resolve); });
-      await withListenerTools(async () => {
+      await withoutListenerTools(async () => {
         let stdout = "";
         await runCli(["doctor", "--trust", "--json", "--state-dir", stateDir], { cwd, stdout: (text) => { stdout += text; }, stderr: () => undefined });
         const result = JSON.parse(stdout) as { diagnostics: Array<{ code: string; severity: string; message: string }> };
