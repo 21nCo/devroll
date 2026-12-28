@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import {
-    exportUrl, type BackupStatus as ReviewBackupStatus, type ExportClient, type ExportWritten, type LastExport, type StoredReview,
+    exportUrl, type BackupStatus as ReviewBackupStatus, type ExportClient, type ExportFormPreview, type ExportWritten, type LastExport, type StoredReview,
   } from "../../lib/api";
   import Icon from "../../shell/Icon.svelte";
   import { plural } from "../../submit/model";
   import { portal } from "../../submit/portal";
   import BackupStatus from "../backup/BackupStatus.svelte";
-  import { exportPlan, type ExportChoice } from "./model";
+  import { bundleFiles } from "../model";
+  import { exportPlan, formReason, type ExportChoice } from "./model";
 
   let { review, client, reportId, initial = "review", backup, lastExport, exports: reviewExports, onclose }: {
     review: StoredReview;
@@ -40,7 +41,7 @@
   // Both files downloaded from one open sheet come from one export. `randomUUID` is missing on a page that is not secure.
   const pair = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const place = $derived(review.request.items.findIndex((item) => item.id === plan.reportId));
-  function downloadUrl(format: "html" | "json", pairId?: string): string {
+  function downloadUrl(format: "html" | "json" | "form", pairId?: string): string {
     return exportUrl(reviewId, revision, format, plan.reportId, { item: place < 0 ? undefined : place, pair: pairId });
   }
   /**
@@ -50,6 +51,9 @@
   function download({ currentTarget: link }: { currentTarget: HTMLAnchorElement }, format: "html" | "json") {
     link.href = downloadUrl(format, pair);
     setTimeout(() => link.setAttribute("href", downloadUrl(format)));
+    if (format === "html" && formUrl) {
+      checkForm(formUrl, `${formUrl}&download=1`);
+    }
   }
   /** The middle button follows a link too, but sends `auxclick` in place of `click`. The right button sends it as well. */
   function auxDownload(event: MouseEvent & { currentTarget: HTMLAnchorElement }, format: "html" | "json") {
@@ -69,6 +73,11 @@
   const target = $derived(`${revision}/${plan.reportId ?? ""}`);
   let outcome = $state<{ target: string; written?: ExportWritten; error?: string; backupAtSave?: ReviewBackupStatus | null } | null>(null);
   const written = $derived(outcome?.target === target ? outcome.written : undefined);
+  const writtenReason = $derived(
+    written?.form !== undefined && written.screenshots !== undefined && written.imageBytes !== undefined
+      ? formReason({ form: written.form, screenshots: written.screenshots, imageBytes: written.imageBytes })
+      : undefined,
+  );
   const error = $derived(outcome?.target === target ? outcome.error : undefined);
   const scopeExport = $derived(
     currentExports.find((entry) =>
@@ -110,6 +119,34 @@
     if (anyPersistedExport) return null;
     return candidate;
   });
+
+  // Only the daemon knows how large the images become, so it says which form the export has. It keeps the images it read
+  // for this pair, and the download uses them again.
+  const formUrl = $derived(plan.screenshots && client.exportForm ? downloadUrl("form", pair) : undefined);
+  let checked = $state.raw<{ url: string; form?: ExportFormPreview }>();
+  let formRequest: AbortController | undefined;
+  function checkForm(url: string, endpoint = url) {
+    formRequest?.abort();
+    const stop = new AbortController();
+    formRequest = stop;
+    void client.exportForm!(endpoint, stop.signal).then(
+      (form) => { if (!stop.signal.aborted) checked = { url, form }; },
+      () => { if (!stop.signal.aborted) checked = { url }; },
+    );
+  }
+  $effect(() => {
+    const url = formUrl;
+    if (!url) return;
+    untrack(() => checkForm(url));
+    return () => formRequest?.abort();
+  });
+  const form = $derived(checked?.url === formUrl ? checked?.form : undefined);
+  const checking = $derived(formUrl !== undefined && checked?.url !== formUrl);
+  const incomplete = $derived(form?.incomplete);
+  const unknown = $derived(plan.screenshots && (!form || incomplete));
+  const bundled = $derived(form?.form === "bundle");
+  const files = $derived(bundled ? bundleFiles(plan.files) : plan.files);
+
   const exported = $derived(Boolean(written) || Boolean(scopeExport));
 
   $effect(() => {
@@ -185,10 +222,19 @@
     <div class="eyebrow">Files</div>
     <div class="file">
       <div class="grow">
-        <div class="sm mono" data-testid="html-name">{plan.files.html}</div>
-        <div class="xs muted">Opens in any browser without Diffpanel: styles and fonts are inside the file{choice === "review" ? ", and links between reports stay in the page" : ""}.</div>
+        <div class="sm mono" data-testid="html-name">{unknown ? "Review export" : files.html}</div>
+        {#if unknown}
+          <div class="xs muted">Open the HTML file in a browser. If you get a ZIP file, unzip it first and open <code>review.html</code>.</div>
+        {:else if bundled}
+          <div class="xs muted">Unzip it and open <code>review.html</code> in any browser, without Diffpanel. Its images are in the <code>assets</code> folder beside it.</div>
+        {:else}
+          <div class="xs muted">Opens in any browser without Diffpanel: styles and fonts are inside the file{choice === "review" ? ", and links between reports stay in the page" : ""}.</div>
+        {/if}
+        <div class="xs form" role="status" data-testid="export-form">
+          {plan.screenshots ? formReason(incomplete ? undefined : form, checking) : "One HTML file because this export has no screenshots."}
+        </div>
       </div>
-      <a class="btn sm" href={downloadUrl("html")} onclick={(event) => download(event, "html")} onauxclick={(event) => auxDownload(event, "html")} download={plan.files.html}>Download HTML</a>
+      <a class="btn sm" href={downloadUrl("html")} onclick={(event) => download(event, "html")} onauxclick={(event) => auxDownload(event, "html")} download={unknown ? "" : files.html}>Download {unknown ? "export" : bundled ? "ZIP" : "HTML"}</a>
     </div>
     <div class="file">
       <div class="grow">
@@ -211,6 +257,7 @@
           <li>{written.files.html}</li>
           <li>{written.files.json}</li>
         </ul>
+        {#if writtenReason}<div class="xs">{writtenReason}</div>{/if}
       </div>
     {/if}
     {#if error}<p class="warn xs" role="alert"><Icon name="warning" size={12} /> {error}</p>{/if}
@@ -241,6 +288,7 @@
   .card { display: grid; gap: 9px; padding: 12px 14px; border: 1px solid var(--dp-border); border-radius: 10px; background: var(--dp-surface); }
   .file { display: flex; gap: 10px; align-items: center; }
   .file .btn { flex: none; }
+  .form { margin-top: var(--uifn-space-1, 0.25rem); }
   .mono { font-family: var(--dp-mono); color: var(--dp-strong); overflow-wrap: anywhere; }
   .written { display: grid; gap: 4px; padding: 8px 10px; border-radius: 7px; background: var(--dp-ok-soft); color: var(--dp-ok-text); }
   .written p { display: flex; gap: 6px; align-items: center; }

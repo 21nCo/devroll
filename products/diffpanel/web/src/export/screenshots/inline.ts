@@ -6,8 +6,8 @@ import { pairKey, screenshotBlocks, type InlineScreenshots } from "./model";
 /** Where an export reads its screenshots. Each answer is null when the library cannot give it. */
 export interface ScreenshotSource {
   image(ref: string): Promise<Pixels | null>;
-  /** The stored comparison, and its mask as a PNG. */
-  diff(before: string, after: string): Promise<{ diff: LibraryDiff; mask: Uint8Array } | null>;
+  /** The stored comparison and its PNG mask, absent when unavailable or above the size limit. */
+  diff(before: string, after: string): Promise<{ diff: LibraryDiff; mask: Uint8Array } | null | undefined>;
   close(): void;
 }
 

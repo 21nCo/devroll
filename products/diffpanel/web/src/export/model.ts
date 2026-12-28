@@ -51,7 +51,21 @@ export function linkedElsewhere(item: ReviewReportItem, scope: ExportScope): str
   return [...ids];
 }
 
+/** The most bytes of images that stay inside the page: 25 MB. An export with more is a bundle. */
+export const IMAGE_BUDGET = 25_000_000;
+
+/** The form an export has, and what decided it. */
+export interface ExportForm {
+  /** One HTML file, or a ZIP file with `review.html` and `assets/`. */
+  form: "file" | "bundle";
+  /** How many screenshots the export holds. One that several views show counts once; a missing one does not count. */
+  screenshots: number;
+  /** The size of its images: the screenshots and the marks of what changed, as exported. */
+  imageBytes: number;
+}
+
 export interface ExportFiles {
+  /** The page or, for a bundle, the ZIP file that holds it. */
   html: string;
   json: string;
 }
@@ -69,19 +83,28 @@ function namePart(text: string, max: number, fallback: string, review = false): 
   return `${clean || fallback}~${hash.toString(16).padStart(8, "0")}`;
 }
 
+/** The exact prefix shared by every revisioned export of a review. */
+export function exportReviewPrefix(reviewId: string): string {
+  return `${namePart(reviewId, 48, "review", true) || "review"}-r`;
+}
+
 /**
  * `<review>.html` and `<review>.json`, or `<review>-<report>` for one report; characters a file name should not hold
  * become "-". Revisioned names are `<review>-r<revision>` and `<review>-r<revision>-<report>`.
  */
 export function exportFiles({ request, reportId, revisioned }: Pick<ExportInput, "request" | "reportId" | "revisioned">): ExportFiles {
   if (revisioned) {
-    const stem = `${namePart(request.reviewId, 48, "review", true) || "review"}-r${request.revision}${reportId === undefined ? "" : `-${namePart(reportId, 40, "report")}`}`;
+    const report = reportId === undefined ? "" : "-" + namePart(reportId, 40, "report");
+    const stem = `${exportReviewPrefix(request.reviewId)}${request.revision}${report}`;
     return { html: `${stem}.html`, json: `${stem}.json` };
   }
   const clean = (text: string) => text.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+|-+$/g, "").slice(0, 80);
   const stem = clean(reportId === undefined ? request.reviewId : `${request.reviewId}-${reportId}`) || "review";
   return { html: `${stem}.html`, json: `${stem}.json` };
 }
+
+/** The names of a bundle: the ZIP file takes the place of the page. */
+export const bundleFiles = ({ html, json }: ExportFiles): ExportFiles => ({ html: html.replace(/\.html$/, ".zip"), json });
 
 function* shownDecisions(blocks: readonly ReportBlock[]): Generator<string> {
   for (const block of blocks) {
