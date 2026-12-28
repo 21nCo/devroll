@@ -133,6 +133,10 @@ it("initializes only the current directory and refuses existing files under eith
   const another = await temporary();
   await put(another, legacy, "policy.json", DEFAULT_POLICY);
   await expect(initializeConfiguration(another)).rejects.toThrow(/overwrite .reviewfn\/policy.json/);
+  const panelOnly = await temporary();
+  await put(panelOnly, legacy, "panel.json", PANEL_POLICY_TEMPLATE);
+  await expect(initializeConfiguration(panelOnly)).rejects.toThrow("Refusing to write .devroll/review/config.json and .devroll/review/policy.json beside an existing .reviewfn/panel.json. Move .reviewfn to .devroll/review, or add .reviewfn/config.json and .reviewfn/policy.json by hand.");
+  await expect(resolveReviewDirectory(panelOnly)).resolves.toBe(legacy);
 });
 
 it("finds a retained report in the fallback folder and emits one legacy notice", async () => {

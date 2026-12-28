@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, open, readFile, rm, stat, symlink, truncate, writeFile 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { ProcessCleanupError } from "@devroll/harness/kit";
 import { afterEach, describe, expect, it } from "vitest";
 import { sha256, DEFAULT_POLICY, FileArtifactStore, type Evidence } from "../../src/core/index.js";
 import { reproductionVerified } from "../../src/core/validator.js";
@@ -134,6 +135,29 @@ it.each(["create", "open", "start", "close", "synchronous close"] as const)("kee
   // Each created container is removed, including the one whose step rejected.
   expect(calls.filter(call => call.step === "rm")).toHaveLength(2);
   expect(descriptors.every(descriptor => descriptor.closed)).toBe(true);
+});
+it.each(["create", "inspect", "logs", "rm"] as const)("keeps cleanup unconfirmed when a Docker %s client may still run, even after the container is removed", async step => {
+  const { request, host, store, retained, calls } = isolatedFixture();
+  let seen = 0;
+  const runWithUnconfirmedClient: typeof runProcess = (...parameters) => {
+    if (parameters[1][0] === step && seen++ === 0) return Promise.reject(new ProcessCleanupError("fixture client still runs"));
+    return host.runProcess(...parameters);
+  };
+  const receipt = await new LocalIsolatedExecutionAdapter(store, { ...host, runProcess: runWithUnconfirmedClient }).runGate(request);
+  expect(calls.filter(call => call.step === "rm")).toHaveLength(1);
+  expect(receipt.terminal.status).not.toBe("completed");
+  if (step === "rm") expect(receipt.terminal).toEqual({ status: "crashed", reason: "cleanup", exitCode: 0 });
+  expect(receipt.cleanup).toEqual({ container: "unconfirmed" });
+  expect(retained.size).toBe(0);
+});
+it("keeps a reproduction's cleanup unconfirmed when a Docker client may still run", async () => {
+  const { request, host, store } = isolatedFixture();
+  let seen = 0;
+  const adapter = new LocalIsolatedExecutionAdapter(store, { ...host, runProcess: (...parameters: Parameters<typeof runProcess>) =>
+    parameters[1][0] === "rm" && seen++ === 0 ? Promise.reject(new ProcessCleanupError("fixture client still runs")) : host.runProcess(...parameters) });
+  const [receipt] = await adapter.run(request.root, request.commit, [["true"]], request.policy);
+  expect(receipt.limitations).toContain("Isolated test container cleanup could not be confirmed.");
+  expect(adapter.cleanupConfirmed).toBe(false);
 });
 it("reports a gate archive descriptor close rejection as cleanup without proof", async () => {
   const { request, host, store, retained } = isolatedFixture({ execution: { exitCode: 7 } });

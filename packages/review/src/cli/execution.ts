@@ -3,7 +3,7 @@ import { mkdtemp, rm, mkdir, writeFile, stat, open, type FileHandle } from "node
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { runCapturedProcessGroup } from "@devroll/harness/kit";
+import { ProcessCleanupError, runCapturedProcessGroup } from "@devroll/harness/kit";
 import { isolatedGitEnvironment, launchableCommand, sha256, redactRetainedLog, redactText, type ArtifactStore, type ExecutionAdapter, type LiveGateReceipt, type PreflightResult, type ReviewPolicy, type TestReceipt } from "../core/index.js";
 
 // This image is resolved to a digest before executing any repository command.
@@ -104,6 +104,8 @@ interface ProcessResult {
 }
 
 const executionHost: { runProcess: typeof runProcess; mkdtemp: typeof mkdtemp; mkdir: typeof mkdir; writeFile: typeof writeFile; stat: typeof stat; rm: typeof rm; open: (file: string, flags: "r") => Promise<Pick<FileHandle, "fd" | "close">> } = { runProcess, mkdtemp, mkdir, writeFile, stat, rm, open };
+
+type DockerCall = (args: string[], timeout: number, budget: number, signal?: AbortSignal, capture?: Parameters<typeof runProcess>[6]) => Promise<ProcessResult>;
 
 interface GateExecutionRequest {
   root: string;
@@ -280,11 +282,20 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     let runtimeMs = 0;
     let creationConfirmed = false;
     let input: Pick<FileHandle, "fd" | "close"> | undefined;
+    const docker: DockerCall = async (args, ...limits) => {
+      try {
+        return await this.host.runProcess("docker", args, root, ...limits);
+      } catch (error) {
+        // A Docker client that may still run keeps the cleanup unconfirmed, whatever a later call reports.
+        if (error instanceof ProcessCleanupError) cleanup.container = "unconfirmed";
+        throw error;
+      }
+    };
     try {
       // Keep Docker creation warnings ahead of attach, where they cannot obscure the first protocol record.
       const createOptions = kind === "gate" ? ["--log-driver=local", "--log-opt=mode=blocking"] : ["--rm"];
       const createTimeout = kind === "gate" ? 30_000 : timeout;
-      const created = await this.host.runProcess("docker", ["create", ...createOptions, ...options], root, createTimeout, 64_000, signal);
+      const created = await docker(["create", ...createOptions, ...options], createTimeout, 64_000, signal);
       runtimeMs = created.runtimeMs;
       creationConfirmed = created.exitCode === 0 && !interruption(created, signal);
       if (kind === "test" && (created.exitCode !== 0 || interruption(created, signal))) return { ...created, stdout: "", stderr: "" };
@@ -294,7 +305,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       const attachTimeout = kind === "gate" ? timeout : Math.max(1, timeout - created.runtimeMs);
       // Docker reads the bounded archive directly from this descriptor, without a host-side pipe or buffer.
       input = signal?.aborted ? undefined : await this.host.open(archive.file, "r");
-      const result = await this.host.runProcess("docker", ["start", "--attach", "--interactive", name], root, attachTimeout, captureBudget, signal, { stderrPrefixBytes: prefixBytes, stdin: input?.fd });
+      const result = await docker(["start", "--attach", "--interactive", name], attachTimeout, captureBudget, signal, { stderrPrefixBytes: prefixBytes, stdin: input?.fd });
       // A failed descriptor close is a cleanup failure. It must not replace the capture that already resolved.
       const closing = input;
       input = undefined;
@@ -302,7 +313,7 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
       if (kind === "test") return { ...result, runtimeMs: created.runtimeMs + result.runtimeMs };
       const exitCode = result.exitCode;
       if (!interruption(result, signal, true) && exitCode !== null && Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255) {
-        result.daemonEvidence = await this.confirmGateEvidence(root, name, result, captureBudget, signal);
+        result.daemonEvidence = await this.confirmGateEvidence(docker, name, result, captureBudget, signal);
       }
       return result;
     } catch (error) {
@@ -312,18 +323,18 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     } finally {
       if (input) await closeArchive(input, cleanup);
       // Container teardown kills all descendants even after their parent exits or detaches.
-      const removed = await this.removeContainer(root, name, kind, creationConfirmed);
+      const removed = await this.removeContainer(docker, name, kind, creationConfirmed);
       if (!removed) cleanup.container = "unconfirmed";
       if (kind === "test" && (cleanup.container || cleanup.archive)) this.unconfirmedCleanup = true;
     }
   }
 
-  private async removeContainer(root: string, name: string, kind: "gate" | "test", creationConfirmed: boolean): Promise<boolean> {
+  private async removeContainer(docker: DockerCall, name: string, kind: "gate" | "test", creationConfirmed: boolean): Promise<boolean> {
     const missing = `Error response from daemon: No such container: ${name}`;
     for (let attempt = 0; attempt < 3; attempt++) {
       let removed: ProcessResult | undefined;
       try {
-        removed = await this.host.runProcess("docker", ["rm", "--force", name], root, 10_000, 64_000);
+        removed = await docker(["rm", "--force", name], 10_000, 64_000);
       } catch {
         // A synchronous throw or rejection counts as a failed removal attempt.
       }
@@ -334,19 +345,19 @@ export class LocalIsolatedExecutionAdapter implements ExecutionAdapter {
     return false;
   }
 
-  private async confirmGateEvidence(root: string, name: string, attached: ProcessResult, budget: number, signal?: AbortSignal): Promise<GateDaemonEvidence | undefined> {
+  private async confirmGateEvidence(docker: DockerCall, name: string, attached: ProcessResult, budget: number, signal?: AbortSignal): Promise<GateDaemonEvidence | undefined> {
     const launched = attached.stderr.startsWith(STARTED);
     // A zero exit from the wrapper requires a command exit, even if attach captured no records.
     if (!launched && attached.exitCode === 0) return;
     try {
-      const inspected = await this.host.runProcess("docker", ["inspect", "--type=container", "--format", "{{json .State}}", name], root, 10_000, 64_000, signal);
+      const inspected = await docker(["inspect", "--type=container", "--format", "{{json .State}}", name], 10_000, 64_000, signal);
       requireSetup(inspected, "Unable to inspect isolated gate container.", signal);
       if (inspected.invalidStdout) return;
       const state = JSON.parse(inspected.stdout);
       const attachShowsNoLaunch = attached.stdoutBytes === 0 && !hasLaunchTrace(attached.stderr);
       if (state?.Status === "created" && attachShowsNoLaunch) return "no-launch";
       if (state?.Status !== "exited" || state.ExitCode !== attached.exitCode || state.OOMKilled !== false || state.Error !== "") return;
-      const logs = await this.host.runProcess("docker", ["logs", name], root, 10_000, budget, signal);
+      const logs = await docker(["logs", name], 10_000, budget, signal);
       requireSetup(logs, "Unable to read isolated gate logs.", signal);
       if (logs.invalidStdout || logs.invalidStderr || logs.outputBytes > budget) return;
       // Attach can truncate output even when its exit code matches the daemon.

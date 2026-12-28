@@ -5,7 +5,7 @@ import { safeDirectory, DEFAULT_CONFIG, DEFAULT_POLICY, parsePanelPolicy, valida
 
 import { isCommitId } from "../core/change.js";
 import { readReviewConfiguration, type ReviewConfigurationFile } from "../core/panel/policy.js";
-import { LEGACY_REVIEW_DIRECTORY, REVIEW_DIRECTORY, readReviewTreeFile, resolveReviewCommit, resolveReviewDirectory, reviewPathExists } from "../core/review-directory.js";
+import { LEGACY_REVIEW_DIRECTORY, REVIEW_DIRECTORY, REVIEW_FILES, readReviewTreeFile, resolveReviewCommit, resolveReviewDirectory, reviewPathExists } from "../core/review-directory.js";
 
 export async function loadConfig(file: string): Promise<ReviewFnConfig> {
   return validateConfig(JSON.parse(await readFile(file, "utf8")));
@@ -47,10 +47,18 @@ async function refuseExisting(root: string, names: string[]): Promise<void> {
   }
 }
 
+/** One folder is read at a time, so a file in the current folder would hide the settings in the earlier one. */
+async function refuseLegacyDirectory(root: string, names: string[]): Promise<void> {
+  if (await resolveReviewDirectory(root) !== LEGACY_REVIEW_DIRECTORY) return;
+  const list = (directory: string, files: readonly string[], word: string) => files.map(name => `${directory}/${name}`).join(` ${word} `);
+  throw new Error(`Refusing to write ${list(REVIEW_DIRECTORY, names, "and")} beside an existing ${list(LEGACY_REVIEW_DIRECTORY, REVIEW_FILES.filter(name => !names.includes(name)), "or")}. Move ${LEGACY_REVIEW_DIRECTORY} to ${REVIEW_DIRECTORY}, or add ${list(LEGACY_REVIEW_DIRECTORY, names, "and")} by hand.`);
+}
+
 export async function initializeConfiguration(root: string): Promise<string[]> {
   const directory = path.join(root, REVIEW_DIRECTORY);
   const names = ["config.json", "policy.json"];
   await refuseExisting(root, names);
+  await refuseLegacyDirectory(root, names);
   await safeDirectory(directory);
   const files = names.map(name => path.join(directory, name));
   await writeFile(files[0], `${JSON.stringify(DEFAULT_CONFIG, null, 2)}\n`, { flag: "wx", mode: 0o600 });
@@ -78,9 +86,7 @@ export const PANEL_POLICY_TEMPLATE: PanelPolicy = parsePanelPolicy({
 /** Write the panel policy template without replacing an existing file. */
 export async function initializePanelPolicy(root: string): Promise<string> {
   await refuseExisting(root, ["panel.json"]);
-  if (await resolveReviewDirectory(root) === LEGACY_REVIEW_DIRECTORY) {
-    throw new Error(`Refusing to write ${REVIEW_DIRECTORY}/panel.json beside an existing ${LEGACY_REVIEW_DIRECTORY}/config.json or ${LEGACY_REVIEW_DIRECTORY}/policy.json. Move ${LEGACY_REVIEW_DIRECTORY} to ${REVIEW_DIRECTORY}, or add ${LEGACY_REVIEW_DIRECTORY}/panel.json by hand.`);
-  }
+  await refuseLegacyDirectory(root, ["panel.json"]);
   const directory = path.join(root, REVIEW_DIRECTORY);
   await safeDirectory(directory);
   const file = path.join(directory, "panel.json");
