@@ -2,7 +2,7 @@ import React, { createContext, useContext, useId, useLayoutEffect, useRef, useSt
 import type { Chapter } from "diffpanel";
 import { groupFiles, itemLocationLabel, moveDescription, otherFileChapters, partitionChanges, type ItemMatch } from "@diffpanel/presentation";
 import { matchScreenshots, type ScreenshotGroups } from "../../../web/src/evidence/screenshots/identity.js";
-import { Screenshots, screenshotsByItem, type ScreenshotsBlock } from "./screenshots.js";
+import { Screenshots, screenshotsByItem, type ScreenshotsBlock, type ScreenshotView } from "./screenshots.js";
 
 export interface EvidenceProps {
   matches: ItemMatch[];
@@ -15,11 +15,31 @@ export interface EvidenceProps {
 }
 
 /** The screenshots under each change, worked out once for the whole chapter so every list shows a block in the same place. */
-type ScreenshotView = { key: string; position?: number };
-type PlacedBlock = ScreenshotsBlock & { view: ScreenshotView };
+type KeyedView = ScreenshotView & { key: string };
+type PlacedBlock = ScreenshotsBlock & { view: KeyedView };
 type PlacedScreenshots = ReadonlyMap<string, PlacedBlock[]>;
-export type ScreenshotState = Map<string | undefined, ScreenshotGroups<ScreenshotView>>;
+export type ScreenshotState = Map<string | undefined, ScreenshotGroups<KeyedView>>;
 export const ScreenshotStateContext = createContext<ScreenshotState | null>(null);
+export const SaveScreenshotStateContext = createContext<(() => void) | undefined>(undefined);
+
+export type SavedScreenshotState = [string | null, [string, { signature: string; view: ScreenshotView }[]][]][];
+
+export function saveScreenshotState(state: ScreenshotState): SavedScreenshotState {
+  return Array.from(state, ([chapter, groups]): SavedScreenshotState[number] => [
+    chapter ?? null,
+    [...groups]
+      .filter(([, entries]) => entries.some(({ key }) => key.position !== undefined || key.viewport !== undefined))
+      .map(([id, entries]) => [id, entries.map(({ signature, key: { position, viewport } }) => ({ signature, view: { position, viewport } }))]),
+  ]).filter(([, groups]) => groups.length > 0);
+}
+
+export function restoreScreenshotState(saved: SavedScreenshotState): ScreenshotState {
+  let key = 0;
+  return new Map(saved.map(([chapter, groups]) => [
+    chapter ?? undefined,
+    new Map(groups.map(([id, entries]) => [id, entries.map(({ signature, view }) => ({ signature, key: { ...view, key: `saved-${++key}` } }))])),
+  ]));
+}
 
 const PAGE_SIZE = 30;
 const NO_SCREENSHOTS: PlacedScreenshots = new Map();
@@ -69,7 +89,8 @@ export function FileList({ matches, chapters, chapterId, screenshots = NO_SCREEN
 }
 
 function ScreenshotList({ blocks = [] }: { blocks?: PlacedBlock[] }): React.JSX.Element {
-  return <>{blocks.map((block) => <Screenshots key={block.view.key} block={block} divider={block.view} />)}</>;
+  const save = useContext(SaveScreenshotStateContext);
+  return <>{blocks.map((block) => <Screenshots key={block.view.key} block={block} view={block.view} onViewChange={save} />)}</>;
 }
 
 function HunkList({ matches, screenshots, onOpen }: Pick<EvidenceProps, "matches" | "onOpen"> & { screenshots: PlacedScreenshots }): React.JSX.Element {

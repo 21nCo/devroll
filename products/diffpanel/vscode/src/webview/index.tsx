@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { Chapter, GeneratedReview, ReviewFile, ReviewItem } from "diffpanel";
 import type { StoredRun } from "@diffpanel/storage";
@@ -8,7 +8,10 @@ import {
   childChapters,
   uniqueFileCount,
 } from "@diffpanel/presentation";
-import { FileList, ReviewEvidence, ScreenshotStateContext, type ScreenshotState } from "./review-evidence.js";
+import {
+  FileList, ReviewEvidence, SaveScreenshotStateContext, ScreenshotStateContext,
+  restoreScreenshotState, saveScreenshotState, type SavedScreenshotState, type ScreenshotState,
+} from "./review-evidence.js";
 import { CaptureCoverage, DiagramDirectory } from "./review-overview.js";
 import { LibraryImagesContext, useLibraryImages } from "./screenshots.js";
 import "./styles.css";
@@ -20,6 +23,22 @@ interface DetailsSelection {
 
 interface VsCodeApi {
   postMessage(message: unknown): void;
+  getState?(): SavedView | undefined;
+  setState?(state: SavedView): void;
+}
+
+interface SavedView {
+  selectionId: string;
+  chapterId: string | null;
+  allFiles: boolean;
+  screenshots: SavedScreenshotState;
+}
+
+interface PaneView {
+  selection: DetailsSelection | null;
+  selectionId?: string;
+  allFiles: boolean;
+  screenshots: ScreenshotState;
 }
 
 declare function acquireVsCodeApi(): VsCodeApi;
@@ -33,26 +52,42 @@ interface ItemMatch {
 
 const Navigation = createContext<{ chapters: Chapter[]; onChapter: (chapter: Chapter) => void }>({ chapters: [], onChapter: () => {} });
 
-function App(): React.JSX.Element {
-  const [selection, setSelection] = useState<DetailsSelection | null>(null);
-  const [allFiles, setAllFiles] = useState(false);
-  const runId = selection?.run.summary.runId;
-  const screenshotState = useMemo<ScreenshotState>(() => new Map(), [runId]);
+export function App(): React.JSX.Element {
+  const [pane, setPane] = useState<PaneView>(() => ({ selection: null, allFiles: false, screenshots: new Map() }));
+  const { selection, selectionId, allFiles, screenshots } = pane;
   useEffect(() => {
-    const listener = (event: MessageEvent<{ type?: string; payload?: DetailsSelection | null }>) => {
-      if (event.data.type === "selection") { setSelection(event.data.payload ?? null); setAllFiles(false); }
+    let saved = vscodeApi.getState?.();
+    const listener = ({ data }: MessageEvent<{ type?: string; payload?: DetailsSelection | null; selectionId?: string }>) => {
+      if (data.type !== "selection") return;
+      const incoming = data.payload ?? null;
+      // Changing resource roots can replace the iframe. Restore only for the same selection from the extension.
+      const restore = incoming && saved && saved.selectionId === data.selectionId ? saved : undefined;
+      if (data.selectionId) saved = undefined;
+      setPane((previous) => ({
+        selection: restore && incoming
+          ? { run: incoming.run, chapter: incoming.run.review?.chapters.find(({ id }) => id === restore.chapterId) }
+          : incoming,
+        selectionId: data.selectionId,
+        allFiles: restore?.allFiles ?? false,
+        screenshots: restore ? restoreScreenshotState(restore.screenshots)
+          : previous.selection?.run.summary.runId === incoming?.run.summary.runId ? previous.screenshots : new Map(),
+      }));
     };
     window.addEventListener("message", listener);
     vscodeApi.postMessage({ type: "ready", refreshImagesInPlace: true });
     return () => window.removeEventListener("message", listener);
   }, []);
+  const save = useCallback(() => {
+    if (!selectionId || !selection) return;
+    vscodeApi.setState?.({ selectionId, chapterId: selection.chapter?.id ?? null, allFiles, screenshots: saveScreenshotState(screenshots) });
+  }, [selectionId, selection, allFiles, screenshots]);
+  useLayoutEffect(save, [save]);
 
   // The extension checks the images when it opens a chapter. One opened here is news to it.
   const checkImages = () => vscodeApi.postMessage({ type: "checkImages" });
   const open = (next: DetailsSelection) => {
     checkImages();
-    setSelection(next);
-    setAllFiles(false);
+    setPane((current) => ({ ...current, selection: next, allFiles: false }));
   };
 
   const images = useLibraryImages(selection?.run.review, (message) => vscodeApi.postMessage(message));
@@ -73,7 +108,8 @@ function App(): React.JSX.Element {
   return (
     <Navigation.Provider value={{ chapters: review?.chapters ?? [], onChapter: (next) => open({ run, chapter: next }) }}>
     <LibraryImagesContext.Provider value={images}>
-    <ScreenshotStateContext.Provider value={screenshotState}>
+    <ScreenshotStateContext.Provider value={screenshots}>
+    <SaveScreenshotStateContext.Provider value={save}>
     <main key={`${run.summary.runId}:${chapter?.id ?? "overview"}`}>
       <header>
         <div className="eyebrow">{run.summary.repositoryName}</div>
@@ -94,7 +130,7 @@ function App(): React.JSX.Element {
 
       <nav className="review-navigation" aria-label="Review views">
         <button onClick={() => open({ run })}>Review overview</button>
-        <button aria-pressed={allFiles} onClick={() => { if (allFiles) checkImages(); setAllFiles(!allFiles); }}>{allFiles ? "Return to chapters" : "All review files"}</button>
+        <button aria-pressed={allFiles} onClick={() => { if (allFiles) checkImages(); setPane((current) => ({ ...current, allFiles: !current.allFiles })); }}>{allFiles ? "Return to chapters" : "All review files"}</button>
       </nav>
 
       <CaptureCoverage manifest={run.manifest} />
@@ -160,6 +196,7 @@ function App(): React.JSX.Element {
       ))}
       </>}
     </main>
+    </SaveScreenshotStateContext.Provider>
     </ScreenshotStateContext.Provider>
     </LibraryImagesContext.Provider>
     </Navigation.Provider>
@@ -238,4 +275,5 @@ function ItemList({
   return <ReviewEvidence visuals={navigation.chapters.find(({ id }) => id === chapterId)?.visuals} key={`${runId}:${chapterId ?? "all"}:${itemRefs.join(",")}`} matches={itemRefs.flatMap((ref) => { const match = items.get(ref); return match ? [match] : []; })} chapters={navigation.chapters} chapterId={chapterId} onChapter={navigation.onChapter} onOpen={(itemId) => vscodeApi.postMessage({ type: "openItem", runId, itemId })} />;
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+const container = document.getElementById("root");
+if (container) createRoot(container).render(<App />);

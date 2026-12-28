@@ -325,6 +325,40 @@ describe("details panel", () => {
     receive({ type: "resolveImages", request: 2, refs: [REF] });
     expect(messages.at(-1)).toEqual({ type: "images", request: 2, images: { [REF]: `file:///webview${moved}` }, done: true });
   });
+
+  it("resends the same selection identity when Windows resource roots replace the page", () => {
+    onSystem("win32");
+    put(imagePath(HEX));
+    const { provider, view, messages, receive } = openPanel();
+    provider.show(fakeSelection);
+    const ready = () => receive({ type: "ready", refreshImagesInPlace: true });
+    ready();
+    const selection = messages.at(-1) as { selectionId: string };
+    expect(selection).toMatchObject({ type: "selection", payload: fakeSelection, selectionId: expect.any(String) });
+
+    let options = view.webview.options;
+    let replaced = false;
+    Object.defineProperty(view.webview, "options", {
+      get: () => options,
+      set: (next: vscode.WebviewOptions) => {
+        replaced = next.localResourceRoots?.at(-1)?.fsPath !== options.localResourceRoots?.at(-1)?.fsPath;
+        options = next;
+      },
+    });
+    const otherHome = join(root, "replacement-home");
+    const moved = put(join(otherHome, "assets", "sha256", HEX.slice(0, 2), `${HEX}.png`));
+    changeHome(otherHome);
+    expect(replaced).toBe(true);
+    messages.length = 0; // The replacement page did not receive the old page's messages.
+    ready();
+    expect(messages).toEqual([selection]);
+    receive({ type: "resolveImages", request: 3, refs: [REF] });
+    expect(messages.at(-1)).toEqual({ type: "images", request: 3, images: { [REF]: `file:///webview${moved}` }, done: true });
+
+    provider.show(fakeSelection);
+    expect(messages.at(-1)).toMatchObject({ type: "selection", payload: fakeSelection, selectionId: expect.any(String) });
+    expect(messages.at(-1)).not.toEqual(selection);
+  });
 });
 
 const fakeSelection = { run: { summary: { runId: "fake-run" }, review: null } as unknown as StoredRun };

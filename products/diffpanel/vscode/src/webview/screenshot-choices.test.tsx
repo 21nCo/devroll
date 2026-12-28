@@ -350,3 +350,71 @@ it("keeps each repeated block's divider across reordering and leaving and return
   await showChapter([other, first, first], "fresh-review", new Map());
   expect(dividers()).toEqual(["50", "50", "50"]);
 });
+
+it("restores the open pane and screenshot viewports when the editor replaces the Windows page", async () => {
+  const wide = block.shots[0]!;
+  const visuals = [
+    { ...block, shots: [wide, { ...wide, id: "phone", label: "Phone" }] },
+    { ...block, title: "Another screen", shots: [wide, { ...wide, id: "phone", label: "Phone" }] },
+  ];
+  const chapter = { id: "first", title: "First chapter", order: 1, summary: "", parentId: null, itemRefs: ["fake-item"], keyChanges: [], visuals };
+  const item = { id: "fake-item", kind: "hunk", status: "modified", filePath: "fake.ts", ordinal: 0, oldStart: 1, newStart: 1, newLines: 1, patch: "@@ -1 +1 @@\n-old\n+new" };
+  const run = {
+    summary: { runId: "fake-run", reviewTitle: "Fake review", repositoryName: "fake", fileCount: 1, itemCount: 1, chapterCount: 1, status: "ready" },
+    manifest: { files: [{ id: "fake-file", filePath: "fake.ts", status: "modified", additions: 1, deletions: 1, items: [item] }], omittedFiles: [] },
+    review: { prologue: { focusAreas: [], complexity: { level: "low", reasoning: "" } }, chapters: [chapter] },
+  };
+  let saved: string | undefined;
+  const asked: { type: string; request: number; before: string; after: string }[] = [];
+  vi.stubGlobal("acquireVsCodeApi", () => ({
+    postMessage: (request: typeof asked[number]) => asked.push(request),
+    getState: () => saved && JSON.parse(saved),
+    setState: (value: unknown) => { saved = JSON.stringify(value); },
+  }));
+  const container = document.getElementById("root")!;
+  container.id = "test-root";
+  const { App } = await import("./index.js");
+  const receive = (data: object) => act(async () => { window.dispatchEvent(new MessageEvent("message", { data })); });
+  const select = (selectionId: string) => receive({ type: "selection", selectionId, payload: { run, chapter } });
+  const latest = (type: string) => asked.filter((request) => request.type === type).at(-1)!;
+  const answer = async (library: string) => {
+    const images = latest("resolveImages");
+    await receive({ type: "images", request: images.request, images: { [before]: `fake:${library}/before`, [after]: `fake:${library}/after` }, done: true });
+    const comparison = latest("compareImages");
+    await receive({ ...comparison, type: "comparison", diff: null });
+  };
+  const click = (label: string) => act(async () => [...document.querySelectorAll("button")].find(({ textContent }) => textContent === label)!.click());
+  const viewport = (name: string, index: number) => [...document.querySelectorAll<HTMLElement>(".shot-strip [role=radio]")].filter((radio) => radio.textContent?.includes(name))[index]!;
+  const reload = async () => {
+    await act(async () => root.unmount());
+    asked.length = 0;
+    root = createRoot(container);
+    await act(async () => root.render(<App />));
+    expect(asked.some(({ type }) => type === "ready")).toBe(true);
+  };
+
+  await act(async () => root.render(<App />));
+  await select("original-selection");
+  await click("Review overview");
+  await answer("first");
+  await act(async () => viewport("Phone", 0).click());
+  expect(viewport("Phone", 0).getAttribute("aria-checked")).toBe("true");
+  await reload();
+  await select("original-selection");
+  expect(document.querySelector("h1")?.textContent).toBe("Fake review");
+  expect(viewport("Phone", 0).getAttribute("aria-checked")).toBe("true");
+  expect(viewport("Desktop", 1).getAttribute("aria-checked")).toBe("true");
+  expect(document.querySelector("img")).toBeNull();
+  await answer("replacement");
+  expect(document.querySelector(".shot-sides img")?.getAttribute("src")).toBe("fake:replacement/before");
+  expect(text()).toContain("Comparison unavailable");
+
+  await click("All review files");
+  await reload();
+  await select("original-selection");
+  expect(document.querySelector("h1")?.textContent).toBe("All review files");
+  await reload();
+  await select("new-selection");
+  expect(document.querySelector("h1")?.textContent).toBe("First chapter");
+  expect(viewport("Desktop", 0).getAttribute("aria-checked")).toBe("true");
+});

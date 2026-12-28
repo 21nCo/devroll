@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import * as vscode from "vscode";
 import type { Chapter } from "diffpanel";
@@ -16,6 +17,7 @@ export interface DetailsSelection {
 export class DetailsProvider implements vscode.WebviewViewProvider {
   private view: vscode.WebviewView | undefined;
   private selection: DetailsSelection | undefined;
+  private selectionId: string | undefined;
   private library: string | null | undefined;
   private refreshImagesInPlace = false;
   /** Counts the libraries the page was given. What was asked of an earlier one is not answered. */
@@ -79,6 +81,7 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
 
   show(selection: DetailsSelection): void {
     this.selection = selection;
+    this.selectionId = randomUUID();
     this.pushSelection();
   }
 
@@ -141,7 +144,12 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
   private pushSelection(): void {
     if (!this.view) return;
     this.allowLibrary(this.view.webview);
-    void this.view.webview.postMessage({ type: "selection", payload: this.selection ?? null });
+    const selectionId = this.refreshImagesInPlace ? this.selectionId : undefined;
+    void this.view.webview.postMessage({
+      type: "selection",
+      payload: this.selection ?? null,
+      ...(selectionId && { selectionId }),
+    });
     this.reportGoneImages();
   }
 

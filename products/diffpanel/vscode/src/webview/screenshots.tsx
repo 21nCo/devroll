@@ -276,15 +276,22 @@ function SingleSide({ side, label, imageRef, uri, missing, onFailure }: {
   </figure>;
 }
 
+export interface ScreenshotView {
+  viewport?: string;
+  position?: number;
+}
+
 /** The before/after screenshots of a change, one viewport or theme at a time. */
-export function Screenshots({ block, divider }: { block: ScreenshotsBlock; divider?: { position?: number } }): React.JSX.Element {
+export function Screenshots({ block, view, onViewChange }: {
+  block: ScreenshotsBlock; view?: ScreenshotView; onViewChange?: () => void;
+}): React.JSX.Element {
   const { uris, settled, compare, generation } = useContext(LibraryImagesContext);
   const place = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(0);
-  const [selectedId, setSelectedId] = useState(block.shots[0]!.id);
+  const [selectedId, setSelectedId] = useState(view?.viewport ?? block.shots[0]!.id);
   const [pickedMode, setPickedMode] = useState<CompareMode>();
   const [marked, setMarked] = useState(false);
-  const [position, setPosition] = useState(divider?.position ?? MIDDLE);
+  const [position, setPosition] = useState(view?.position ?? MIDDLE);
   const [failures, setFailures] = useState<{ generation: typeof generation; refs: ReadonlySet<string> }>();
   const [result, setResult] = useState<{ key: string; pair: ComparedPair | null }>();
   const [compared, setCompared] = useState<Readonly<Record<string, PairDiff>>>({});
@@ -303,8 +310,14 @@ export function Screenshots({ block, divider }: { block: ScreenshotsBlock; divid
     if (ref) setFailures((current) => ({ generation, refs: new Set(current?.generation === generation ? current?.refs : undefined).add(ref) }));
   };
   const moveDivider = (value: number) => {
-    if (divider) divider.position = value;
+    if (view) view.position = value;
     setPosition(value);
+    onViewChange?.();
+  };
+  const pickViewport = (id: string) => {
+    if (view) view.viewport = id;
+    setSelectedId(id);
+    onViewChange?.();
   };
   const beforeUri = uriOf(before);
   const afterUri = uriOf(after);
@@ -343,7 +356,7 @@ export function Screenshots({ block, divider }: { block: ScreenshotsBlock; divid
         <SingleSide side="After" label={label} imageRef={after} uri={afterUri} missing={isMissing(after)} onFailure={() => fail(after)} />
       </div>
     </>}
-    {block.shots.length > 1 && <Choices className="shot-strip" label="Viewports and themes" value={shot.id} onPick={setSelectedId}
+    {block.shots.length > 1 && <Choices className="shot-strip" label="Viewports and themes" value={shot.id} onPick={pickViewport}
       options={block.shots.map((view) => {
         const lost = isMissing(view.before) || isMissing(view.after);
         const diff = compared[resultKeyOf(view)];
