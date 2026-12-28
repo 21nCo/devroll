@@ -251,6 +251,23 @@ it.each([
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+it("stays open while a refresh keeps the shot, and opens an image again that a refresh brought back", async () => {
+  const block = (caption: string) => ({ type: "screenshots" as const, id: "one", title: "Sample", caption, for: { items: ["item"] }, shots: [{ ...desktop, before: null }] });
+  const view = show(block("").shots);
+  await clickPicture("Desktop, after");
+  await view.rerender({ block: block("Second") });
+  expect(picture()).toBe("Desktop, after");
+  await fireEvent.error(within(dialog()).getByRole("img"));
+  await closed();
+  expect(screen.queryByRole("button", { name: "Full size" })).toBeNull();
+
+  await view.rerender({ block: block("Third") });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await fireEvent.load(view.container.querySelector('img[hidden][src="/image/b"]')!);
+  await fireEvent.click(await screen.findByRole("button", { name: "Full size" }));
+  expect(picture()).toBe("Desktop, after");
+});
+
 describe("the actual size", () => {
   let resized: () => void;
   beforeEach(() => {
