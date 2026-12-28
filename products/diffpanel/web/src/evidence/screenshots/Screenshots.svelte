@@ -72,7 +72,6 @@
 
   function recovered(ref: string) {
     if (!missingImages.delete(ref)) return;
-    loadedImages.add(ref);
     const views = tabs ? block.shots : shot ? [shot] : [];
     if (views.some((view) => (view.before === ref || view.after === ref)
       && view.before && view.after && !isMissing(view) && !compared.has(shotKey(view)))) {

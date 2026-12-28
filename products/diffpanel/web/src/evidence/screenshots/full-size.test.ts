@@ -264,7 +264,7 @@ it("stays open while a refresh keeps the shot, and opens an image again that a r
   await view.rerender({ block: block("Third") });
   expect(screen.queryByRole("dialog")).toBeNull();
   await fireEvent.load(view.container.querySelector('img[hidden][src="/image/b"]')!);
-  await fireEvent.click(await screen.findByRole("button", { name: "Full size" }));
+  await clickPicture("Desktop, after");
   expect(picture()).toBe("Desktop, after");
 });
 
