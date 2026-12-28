@@ -370,10 +370,10 @@ describe("a status change keeps the earlier delivery state", { timeout: 30_000 }
     const requests = watchRequests();
     expect(await ok(client, "set_status", { feedbackId: id, status: "working", expectedStatus: "open" })).toEqual({ feedback: expect.anything() as unknown });
     await ok(client, "set_status", { feedbackId: id, status: "done" });
-    const acknowledged = ["POST /delivery/acknowledged", { events: [{ feedbackId: id, key: feedbackEventKey(id) }] }];
+    const acknowledged = (seenStatus: string) => ["POST /delivery/acknowledged", { events: [{ feedbackId: id, key: feedbackEventKey(id), seenStatus }] }];
     expect(requests).toEqual([
-      [`POST /feedback/${id}/status`, { status: "working", expectedStatus: "open", keepDelivery: true }], acknowledged,
-      [`POST /feedback/${id}/status`, { status: "done", keepDelivery: true }], acknowledged,
+      [`POST /feedback/${id}/status`, { status: "working", expectedStatus: "open", keepDelivery: true }], acknowledged("working"),
+      [`POST /feedback/${id}/status`, { status: "done", keepDelivery: true }], acknowledged("done"),
     ]);
   });
 

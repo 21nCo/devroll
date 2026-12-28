@@ -16,7 +16,7 @@ second line of the text block); continue with that cursor.
 | `daemon_outdated` | The running daemon is older than this server and lacks what the call needs (`expectedStatus` on `set_status`, or `announce_update`). Nothing was sent. This also applies when the daemon lacks support for `list_unacknowledged_feedback` or `acknowledge_feedback`. | Ask the user to update Iterbar in the project and restart the dev server, then retry. Never retry without `expectedStatus`. For `announce_update`, go on without announcing. |
 | `not_found` | No feedback item (or attachment) has that id. | List again; the id came from somewhere else. |
 | `invalid_request` | The input was refused, for example a `cursor` that no tool returned. | Fix the input. |
-| `status_changed` | `set_status` was given `expectedStatus`, and the item's status is no longer that one: the user or another agent changed it since you read it. `acknowledge_feedback` fails with it too, when the thread's status is no longer the one you saw. | Read it again with `get_feedback` and handle it from what it says now; change no code for the change that failed. |
+| `status_changed` | `set_status` was given `expectedStatus`, and the item's status is no longer that one: the user or another agent changed it since you read it. `acknowledge_feedback` fails with it too, when the original feedback is still pending and the thread's status is no longer the one you saw. | Read it again with `get_feedback` and handle it from what it says now; change no code for the change that failed. |
 | `unsupported_schema_version` | The daemon speaks a newer protocol than this server. | Ask the user to update Iterbar. |
 | `internal` | Anything unexpected. | Report the message to the user. |
 
@@ -72,6 +72,8 @@ open. Use `list_feedback` to resume unfinished `working` items left by an interr
 is still working on them. Claiming acknowledges the original feedback, so these items may be absent from the pending
 list. A pending original comment on a thread marked archived, done or resolved needs no code or status change. Clear
 its key with `acknowledge_feedback` after handling any pending user replies you read. Handle other pending new feedback.
+An open thread whose original-feedback key is pending again was reopened by the user and needs handling, also when you
+handled that event before.
 Among pending replies, answer any user reply that no later agent reply answers, judged by what the replies say, not
 by who wrote last (a user can reply after you read a thread and before you reply, so their reply comes first and is still
 unanswered; a user reply leaves the status as it was, so a resolved thread can hold one). Such a reply on a resolved or
@@ -103,9 +105,10 @@ on retry. Status, replies and delivery marks stay as they were.
 
 Result: `{ events }`, each with `feedbackId`, `key` and `delivery` including `acknowledgedAt`.
 
-When the user reopens a finished thread, its original feedback is pending again. So the acknowledgement holds only
-while the thread has the status you last saw: otherwise the call fails with `status_changed`, and the original feedback
-stays pending. A thread you have not read on this connection fails with `invalid_request`.
+When the user reopens a finished thread, its original feedback is pending again. So pending original feedback is
+acknowledged only while the thread has the status you last saw: otherwise the call fails with `status_changed`, and the
+original feedback stays pending. Original feedback that is already acknowledged is confirmed again, whatever the status.
+A thread you have not read on this connection fails with `invalid_request`.
 
 Both acknowledgement tools require a daemon that supports reopening this way (`reopenPending` in its features). On any
 other daemon the tools fail with `daemon_outdated` before making a request. If the tools are missing
@@ -292,8 +295,9 @@ leave too much (feedback committed faster than the daemon lists it), or a wait's
 keeps its position but forgets which recent events it returned, so some of them can be handed over again; none is
 skipped. A `created` event is identified by its `feedbackId` and a `user_reply` event by its `replyId`: remember the
 ones you have handled (a user reply you read and answered counts) and skip an event you already handled or that the
-stored backlog shows is acknowledged. Look for pending events, including a user reply that arrived while you were
-working, even when your own reply now comes after it.
+stored backlog shows is acknowledged. The exception is a thread the user reopened: an open thread whose
+original-feedback key is pending again needs handling, also when you handled its `created` event before. Look for
+pending events, including a user reply that arrived while you were working, even when your own reply now comes after it.
 
 The event wait ends at its timeout however much else changes meanwhile: every event request it makes, including both
 baseline listings and the extra listings after a burst, is cut short at the timeout. The returned cursor stays at the

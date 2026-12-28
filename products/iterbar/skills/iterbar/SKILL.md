@@ -89,6 +89,8 @@ step 1 and step 7 say.
    Claiming acknowledges the original feedback, so these items may be absent from the pending list. A pending original
    comment on a thread marked archived, done or resolved needs no code or status change. Clear its key with
    `acknowledge_feedback` after handling any pending user replies you read. Handle other pending new feedback.
+   An open thread whose original-feedback key is pending again was reopened by the user and needs handling, also when
+   you handled that event before.
    Among pending replies, answer any user reply that no later agent reply answers, judged by what the replies say,
    not by who wrote last. A user may have replied after an
    earlier session read the thread and before it replied; that reply comes before the agent's, yet nobody has
@@ -207,7 +209,9 @@ the maximum 1,800; if your client gives up on long tool calls, use a shorter `ti
 Events are delivered at least once: after a very large burst, or when a wait's timeout cuts its cursor upkeep short,
 an event you already got can come back, from either tool. A `created` event is identified by its `feedbackId` and a
 `user_reply` event by its `replyId`: remember the ones you have handled (a user reply you read and answered counts)
-and skip an event you already handled or that the stored backlog shows is acknowledged. Look for pending events,
+and skip an event you already handled or that the stored backlog shows is acknowledged. The exception is a thread the
+user reopened: an open thread whose original-feedback key is pending again needs handling, also when you handled its
+`created` event before. Look for pending events,
 including a user reply that arrived while you were working, even when your own reply now comes after it: read the
 thread with `get_feedback` and handle it. The same
 check covers an item you acted on after a filtered lookup showed it.

@@ -103,7 +103,9 @@ export const HANDLED_EVENT_RULE =
   "Events are delivered at least once: after a very large burst, or when a wait's timeout cuts its cursor upkeep " +
   "short, an event you already got can come back. A created event is identified by its feedbackId and a user_reply " +
   "event by its replyId: remember the ones you have handled (a user reply you read and answered counts) and skip an " +
-  "event you already handled or that the stored backlog shows is acknowledged. Look for pending events, " +
+  "event you already handled or that the stored backlog shows is acknowledged. The exception is a thread the user " +
+  "reopened: an open thread whose original-feedback key is pending again needs handling, also when you handled its " +
+  "created event before. Look for pending events, " +
   "including a user reply that arrived while you were working, " +
   "even when your own reply now comes after it.";
 
@@ -124,6 +126,8 @@ export const SESSION_RULE =
   "is still working on them. Claiming acknowledges the original feedback, so these items may be absent from the pending list. " +
   "On an archived, done or resolved thread, a pending original-feedback key needs no code or status change. " +
   "Clear it with acknowledge_feedback after handling any pending user replies you read. Handle other pending new feedback. " +
+  "An open thread whose original-feedback key is pending again was reopened by the user and needs handling, also " +
+  "when you handled that event before. " +
   "Among pending replies, answer any user reply that no later agent reply answers, judged by what the replies say, " +
   "not by who wrote last. " +
   "Such a reply on a resolved or done thread reopens it: set_status working and " +
@@ -283,7 +287,8 @@ export function registerTools(context: ToolContext): void {
       "Acknowledge a thread you have handled without posting a reply or changing its status. Acknowledges the " +
       "original feedback and the user replies this connection already showed you, for all agents. Read the thread " +
       "first. Unseen replies remain pending. Returns the acknowledged events and their delivery marks. Fails with " +
-      "status_changed, leaving the original feedback pending, when the thread's status is no longer the one you saw. " +
+      "status_changed when the original feedback is still pending and the thread's status is no longer the one you saw: " +
+      "it then stays pending. Original feedback that is already acknowledged is confirmed again, whatever the status. " +
       "An older daemon returns daemon_outdated and changes nothing.",
     inputSchema: { feedbackId },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },

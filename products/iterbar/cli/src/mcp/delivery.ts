@@ -39,7 +39,8 @@ const eventId = ({ feedbackId, key }: EventRef): string => `${feedbackId} ${key}
 
 /**
  * A thread's creation and the replies the agent was shown before it acted. The creation names the status the agent saw,
- * so that it stays pending when the user has reopened the thread since. An agent that never read the thread saw none.
+ * so that it stays pending when the user has reopened the thread since. An agent that neither read the thread nor set its
+ * status saw none.
  */
 function addressedEvents(feedback: Feedback, shown: ReadonlySet<string>, seenStatus: FeedbackStatus | undefined): AcknowledgeEvent[] {
   return feedbackEvents(feedback).filter((event) => event.kind === "created" || shown.has(eventId(event)))
@@ -59,7 +60,7 @@ export class DeliveryMarks {
   readonly #agent: () => string | null;
   /** {@link eventId} of the events this connection returned to the agent. */
   readonly #shown = new Set<string>();
-  /** The status of each thread this connection read: the one last read, or the one it set after reading the thread. */
+  /** The status of each thread as this connection last read or set it. */
   readonly #seenStatus = new Map<string, FeedbackStatus>();
 
   constructor(client: DaemonClient, agent: () => string | null) {
@@ -116,7 +117,8 @@ export class DeliveryMarks {
     try {
       const read = () => this.#client.getFeedback(feedbackId, { signal: requests, requires: "reopenPending" });
       const feedback = await read();
-      if (seenStatus === undefined) {
+      // A status this connection set without reading the thread does not count as having read it.
+      if (seenStatus === undefined || !shown.has(eventId({ feedbackId, key: feedbackEventKey(feedbackId) }))) {
         throw new IterbarToolError("invalid_request", `Read feedback ${feedbackId} with get_feedback before you acknowledge it; nothing was acknowledged`);
       }
       const acknowledged = await this.#client.acknowledge(addressedEvents(feedback, shown, seenStatus), requests, "reopenPending");
@@ -159,11 +161,8 @@ export class DeliveryMarks {
     const shown = new Set(this.#shown);
     const seenBefore = new Map(this.#seenStatus);
     const { deliveryNotKept, statusSet, ...feedback } = await change();
-    let seenStatus = seenBefore.get(feedback.id);
-    if (statusSet && seenStatus !== undefined) {
-      seenStatus = feedback.status;
-      this.#seenStatus.set(feedback.id, seenStatus);
-    }
+    if (statusSet) this.#seenStatus.set(feedback.id, feedback.status);
+    const seenStatus = statusSet ? feedback.status : seenBefore.get(feedback.id);
     if (deliveryNotKept) return { feedback, unreadRepliesNotKept: UNREAD_REPLIES_NOT_KEPT };
     const addressed = addressedEvents(feedback, shown, seenStatus);
     const delivery = feedbackDelivery(feedback);

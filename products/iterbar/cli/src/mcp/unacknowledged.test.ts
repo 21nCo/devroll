@@ -10,6 +10,7 @@ import { DaemonClient } from "./daemon-client.js";
 import { createIterbarMcpServer } from "./server.js";
 import { useMcpProject } from "./test-support/agent.js";
 import { ok, plainStatus, sendFeedback, userReply } from "./test-support/calls.js";
+import { HANDLED_EVENT_RULE, SESSION_RULE } from "./tools.js";
 
 const project = useMcpProject({ name: "test-agent", version: "1.0.0" });
 const comment = (daemon: RunningDaemon) => sendFeedback(daemon, { ...commentDraft, evidenceWindow: null });
@@ -137,6 +138,39 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
     // The agent has now seen it open, so its next acknowledgement counts.
     await ok(agent, "acknowledge_feedback", { feedbackId: id });
     expect(await ok(agent, "list_unacknowledged_feedback")).toEqual({ items: [] });
+  });
+
+  it.each(["set_status", "reply"] as const)("leaves a thread this connection never read pending when the user reopens it before the %s acknowledgement is stored", async (tool) => {
+    const daemon = await project.startDaemon();
+    const { id } = await comment(daemon);
+    const agent = await project.connectAgent();
+    if (tool === "reply") await ok(agent, "set_status", { feedbackId: id, status: "done" });
+    const acknowledge = DaemonClient.prototype.acknowledge;
+    const spy = vi.spyOn(DaemonClient.prototype, "acknowledge").mockImplementationOnce(async function (this: DaemonClient, ...args) {
+      await plainStatus(daemon, id, "open");
+      return acknowledge.apply(this, args);
+    });
+    await ok(agent, tool, { feedbackId: id, ...(tool === "reply" ? { text: "Applied." } : { status: "done" }) });
+    expect(spy).toHaveBeenCalledOnce();
+
+    // Setting its status is not reading it: the connection still may not acknowledge it explicitly.
+    expect(await agent.callTool({ name: "acknowledge_feedback", arguments: { feedbackId: id } }))
+      .toMatchObject({ isError: true, structuredContent: { error: { code: "invalid_request" } } });
+    const { items } = await ok<UnacknowledgedList>(agent, "list_unacknowledged_feedback");
+    expect(items).toMatchObject([{ id, status: "open", pendingKeys: [feedbackEventKey(id)] }]);
+  });
+
+  it("tells agents that a pending original key on an open thread they handled means the user reopened it", async () => {
+    const plain = (text: string) => text.replaceAll("`", "").replace(/\s+/g, " ");
+    const guides = ["SKILL.md", "references/tools.md"].map((path) => readFile(new URL(`../../../skills/iterbar/${path}`, import.meta.url), "utf8"));
+    const reopened = "An open thread whose original-feedback key is pending again was reopened by the user and needs handling, also when you handled that event before.";
+    const exception = "The exception is a thread the user reopened: an open thread whose original-feedback key is pending again needs handling, also when you handled its created event before.";
+    expect(SESSION_RULE).toContain(reopened);
+    expect(HANDLED_EVENT_RULE).toContain(exception);
+    for (const guide of await Promise.all(guides)) {
+      expect(plain(guide)).toContain(reopened);
+      expect(plain(guide)).toContain(exception);
+    }
   });
 
   it("refuses to acknowledge a thread this connection has not read, or one that is gone", async () => {
