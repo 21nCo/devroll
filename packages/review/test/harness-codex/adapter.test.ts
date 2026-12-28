@@ -41,8 +41,8 @@ describe("CodexHarnessAdapter", () => {
       paths.push(options.env?.PATH);
       return { code: 1, signal: null, stdout: "", stderr: "test failure", timedOut: false, canceled: false };
     };
-    const absolute = path.resolve("test-bin");
-    const adapter = new CodexHarnessAdapter({ runner, environment: { PATH: ["tools", "", absolute, "."].join(path.delimiter) } });
+    const outside = path.join(tmpdir(), "test-bin");
+    const adapter = new CodexHarnessAdapter({ runner, environment: { PATH: ["tools", "", path.resolve("test-bin"), outside, "."].join(path.delimiter) } });
     const relative = { ...baseInput.configuration, harness: { ...baseInput.configuration.harness, executable: "./tools/agent" } };
     const result = await adapter.preflight(relative);
     expect(result.ok).toBe(false);
@@ -53,7 +53,7 @@ describe("CodexHarnessAdapter", () => {
     await adapter.preflight(baseInput.configuration);
     await adapter.run(baseInput);
     expect(paths.length).toBeGreaterThan(1);
-    expect(new Set(paths)).toEqual(new Set([absolute]));
+    expect(new Set(paths)).toEqual(new Set([outside]));
   });
   it("fails before inference when PR changes auto-loaded instructions", async () => {
     let invoked = false;

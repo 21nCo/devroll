@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { lstat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -444,8 +445,8 @@ describe("ClaudeCodeHarnessAdapter trust and preflight", () => {
       paths.push(options.env?.PATH);
       return { code: 1, signal: null, stdout: "", stderr: "test failure", timedOut: false, canceled: false };
     };
-    const absolute = path.resolve("test-bin");
-    const adapter = new ClaudeCodeHarnessAdapter({ runner, environment: { ...environment, PATH: ["tools", "", absolute, "."].join(path.delimiter) } });
+    const outside = path.join(tmpdir(), "test-bin");
+    const adapter = new ClaudeCodeHarnessAdapter({ runner, environment: { ...environment, PATH: ["tools", "", path.resolve("test-bin"), outside, "."].join(path.delimiter) } });
     const relative = { ...configuration, harness: { ...configuration.harness, executable: "./tools/agent" } };
     const result = await adapter.preflight(relative);
     expect(result.ok).toBe(false);
@@ -456,7 +457,7 @@ describe("ClaudeCodeHarnessAdapter trust and preflight", () => {
     await adapter.preflight(configuration);
     await adapter.run(baseInput);
     expect(paths.length).toBeGreaterThan(1);
-    expect(new Set(paths)).toEqual(new Set([absolute]));
+    expect(new Set(paths)).toEqual(new Set([outside]));
   });
 
   it("reports an unavailable executable", async () => {
