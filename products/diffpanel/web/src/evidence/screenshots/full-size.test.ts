@@ -161,6 +161,40 @@ it("steps through every picture of the block, and skips one that turns out to be
   expect(picture()).toBe("Phone, after");
 });
 
+describe("an image that was stepped away from while it loaded", () => {
+  /** Steps from a picture that still loads to the next one, and returns the image element that is gone. */
+  async function stepAway() {
+    show([{ ...desktop, before: null }, { ...phone, before: GONE, after: null }, { ...phone, id: "wide", label: "Wide", before: null }]);
+    await clickPicture("Desktop, after");
+    await fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    expect(picture()).toBe("Phone, before");
+    const left = within(dialog()).getByRole("img");
+    await fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    expect(picture()).toBe("Wide, after");
+    expect(left.isConnected).toBe(false);
+    return left;
+  }
+  const measured = (image: HTMLElement, width: number, height: number) => {
+    Object.defineProperties(image, { naturalWidth: { value: width }, naturalHeight: { value: height } });
+    return fireEvent.load(image);
+  };
+
+  it("leaves the picture on show alone when it fails", async () => {
+    await fireEvent.error(await stepAway());
+    expect(picture()).toBe("Wide, after");
+    expect(dialog().textContent).toContain("3 of 3");
+  });
+
+  it("leaves the size of the picture on show alone when it loads", async () => {
+    const left = await stepAway();
+    await measured(left, 300, 200);
+    expect(dialog().textContent).not.toContain("300×200");
+    await measured(within(dialog()).getByRole("img"), 500, 400);
+    await measured(left, 300, 200);
+    expect(dialog().textContent).toContain("500×400");
+  });
+});
+
 it("closes when the opened picture does not load, and puts the focus on the button that is left", async () => {
   show([desktop], { mode: "side" });
   await clickPicture("Desktop, before");

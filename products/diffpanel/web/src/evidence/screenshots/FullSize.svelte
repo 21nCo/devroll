@@ -52,6 +52,9 @@
     if (sheet && !sheet.contains(document.activeElement)) close?.focus();
   });
 
+  /** An image that was stepped away from still finishes loading. It says nothing about the picture on show now. */
+  const onShow = ({ currentTarget }: Event) => (currentTarget as HTMLImageElement).isConnected;
+
   const step = (by: number) => onstep((at + by + pictures.length) % pictures.length);
 
   /** The arrow keys step, except in a picture that they scroll. The page behind hears neither them nor Escape. */
@@ -84,9 +87,10 @@
     <div class="stage" class:scrolls role={scrolls ? "region" : undefined} aria-label={scrolls ? "Picture at its actual size" : undefined}
       tabindex={scrolls ? 0 : undefined} bind:this={stage}>
       {#key picture.src}
-        <img src={picture.src} alt={picture.alt} style:width={scrolls ? `${size!.width}px` : undefined} onerror={() => onfailure(picture.ref)}
-          onload={({ currentTarget }) => {
-            const { naturalWidth: width, naturalHeight: height } = currentTarget as HTMLImageElement;
+        <img src={picture.src} alt={picture.alt} style:width={scrolls ? `${size!.width}px` : undefined} onerror={(event) => { if (onShow(event)) onfailure(picture.ref); }}
+          onload={(event) => {
+            if (!onShow(event)) return;
+            const { naturalWidth: width, naturalHeight: height } = event.currentTarget as HTMLImageElement;
             measured = { src: picture.src, width, height };
           }} />
       {/key}
