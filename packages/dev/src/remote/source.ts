@@ -7,6 +7,7 @@ import {
   type WorkspaceEntry, type WorkspaceFile,
 } from "@runfn/core";
 import { isCredentialKey } from "../config/credentials.js";
+import { hostProgram } from "../config/host-programs.js";
 
 export type RemoteSourceFile = WorkspaceFile & WorkspaceEntry;
 
@@ -91,14 +92,15 @@ export function assertRemoteSourceUpload(file: WorkspaceFile): void {
   }
 }
 
-function runGit(root: string, args: readonly string[], signal?: AbortSignal): Promise<Uint8Array> {
+async function checkoutGit(root: string): Promise<RemoteSourceGit> {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
   for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"]) {
     delete env[name];
   }
-  return new Promise((resolve, reject) => {
-    const child = execFile("git", ["-c", "core.fsmonitor=false", ...args], {
-      cwd: root, env, encoding: "buffer", maxBuffer: 16 * 1024 * 1024, timeout: 15_000, signal,
+  const git = await hostProgram("git", env, root).catch(() => { throw failed("could not be enumerated by Git"); });
+  return (cwd, args, signal) => new Promise((resolve, reject) => {
+    const child = execFile(git.file, ["-c", "core.fsmonitor=false", ...args], {
+      cwd, env: git.env, encoding: "buffer", maxBuffer: 16 * 1024 * 1024, timeout: 15_000, signal,
     }, (error, stdout) => {
       if (!error) resolve(stdout);
       else reject(failed("could not be enumerated by Git"));
@@ -209,7 +211,7 @@ Promise<RemoteSourceFile | undefined> {
 }
 
 export async function readRemoteSource(root: string, options: RemoteSourceOptions = {}): Promise<RemoteSource> {
-  const { git = runGit, signal } = options;
+  const { signal } = options;
   signal?.throwIfAborted();
   const supplied = await lstat(path.resolve(root), { bigint: true }).catch(() => undefined);
   if (!supplied?.isDirectory()) throw failed("checkout is missing or is a link or non-directory");
@@ -220,6 +222,7 @@ export async function readRemoteSource(root: string, options: RemoteSourceOption
   if (configured !== undefined && path.isAbsolute(configured)) throw failed("runtime directory is outside the checkout");
   const runtimeDir = configured === undefined ? undefined :
     validateWorkspacePath(configured.split("/").filter((part) => part !== "" && part !== ".").join("/")).toLowerCase();
+  const git = options.git ?? await checkoutGit(checkout);
   const names = await listFiles(checkout, git, runtimeDir, signal);
   const files = new Map<string, RemoteSourceFile>();
   const stamps = new Map<string, FileStamp>();
