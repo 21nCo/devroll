@@ -98,6 +98,8 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
     const key = feedbackEventKey(feedback.id);
     const replyKey = replyEventKey(replied.replies[0]!.id);
     const before = await new DaemonClient({ projectRoot: project.root }).getFeedback(feedback.id);
+    expect(before.delivery?.[key]?.deliveredAt).toEqual(expect.any(String));
+    expect(before.delivery?.[replyKey]?.acknowledgedAt).toEqual(expect.any(String));
     expect(await ok(agent, "list_unacknowledged_feedback")).toEqual({ items: [] });
 
     await plainStatus(daemon, feedback.id, "open");
