@@ -15,7 +15,7 @@
     mode?: CompareMode;
     /** Mark changes, kept while the mode changes. */
     marked?: boolean;
-    /** Opens one side at full size. The modes that lay one image over the other leave it to a button in `children`. */
+    /** Opens one side at full size. Slider and Onion skin, where a drag compares, leave it to a button in `children`. */
     onopen?: (side: CompareSide) => void;
     /** Drawn beside the summary, for the side that the mode shows. */
     children?: Snippet<[CompareSide]>;
@@ -41,7 +41,7 @@
   {:else if shown === "slider"}
     <Slider {pair} {threshold} bind:marked />
   {:else if shown === "toggle"}
-    <Toggle {pair} {threshold} bind:marked bind:side={toggled} />
+    <Toggle {pair} {threshold} bind:marked bind:side={toggled} {onopen} />
   {:else if shown === "onion"}
     <OnionSkin {pair} {threshold} bind:marked />
   {:else}

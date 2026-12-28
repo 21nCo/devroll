@@ -1,10 +1,9 @@
 <script lang="ts">
-  import { onMount } from "svelte";
   import type { StoredReview } from "../lib/api";
   import { reportReadLabel } from "../reports/list/model";
   import Icon from "../shell/Icon.svelte";
+  import Sheet from "../shell/Sheet.svelte";
   import { openAndStale, plural } from "./model";
-  import { portal } from "./portal";
 
   let { review, busy, checking, checkFailed, error, onsubmit, oncancel }: {
     review: StoredReview;
@@ -19,37 +18,10 @@
   const decidedCount = $derived(review.decisions.decisions.length);
   const listed = $derived(openAndStale(review));
   const reportRead = $derived(reportReadLabel(review));
-
-  let sheet: HTMLElement | undefined = $state();
-  // Focus the top of the sheet so long open or stale lists are read from the start.
-  onMount(() => sheet?.focus());
-
-  /** Escape closes the sheet; Tab stays inside it while it is open. */
-  function onkeydown(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      oncancel();
-      return;
-    }
-    if (event.key !== "Tab" || !sheet) return;
-    const focusable = [...sheet.querySelectorAll<HTMLElement>("button:not(:disabled)")];
-    const first = focusable[0];
-    const last = focusable.at(-1);
-    if (!first || !last) return;
-    if (event.shiftKey && (document.activeElement === first || document.activeElement === sheet)) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
 </script>
 
-<!-- Moved to the end of the page: the pinned bar it is declared in would clip a fixed scrim to the bar. The page behind it is inert. -->
-<div class="layer" use:portal>
-<div class="scrim" role="presentation" onclick={oncancel}></div>
-<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="submit-title" tabindex="-1" bind:this={sheet} {onkeydown}>
+<!-- The focus starts at the top of the sheet, so long open or stale lists are read from the start. -->
+<Sheet class="submit-sheet" labelledby="submit-title" onclose={oncancel}>
   <h2 id="submit-title">Submit {plural(decidedCount, "decision")}</h2>
   <p class="sm muted">The agent has been getting each decision as you made it. Submitting closes this revision: the record is the request snapshot plus these decisions.</p>
   {#if checking}<p class="sm muted" role="status">Re-checking item bases…</p>{/if}
@@ -77,16 +49,13 @@
       <Icon name={checkFailed ? "refresh" : "send"} size={15} /> {checkFailed ? "Retry re-check" : "Submit"}
     </button>
   </div>
-</div>
-</div>
+</Sheet>
 
 <style>
-  .scrim { position: fixed; inset: 0; z-index: 40; background: var(--dp-scrim); }
-  .sheet {
-    position: fixed; z-index: 41; top: 14vh; left: 50%; transform: translateX(-50%); width: min(520px, calc(100vw - 32px));
-    max-height: 76vh; overflow: auto; display: grid; gap: 12px; padding: 20px; border-radius: 12px; background: var(--dp-card); box-shadow: var(--dp-shadow);
+  :global(.submit-sheet) {
+    top: 14vh; left: 50%; transform: translateX(-50%); width: min(520px, calc(100vw - 32px));
+    max-height: 76vh; overflow: auto; gap: 12px; padding: 20px;
   }
-  .sheet:focus { outline: none; }
   h2 { font-size: 17px; }
   .note { display: grid; gap: 6px; padding: 8px 10px; border-radius: 7px; background: var(--dp-info-soft); color: var(--dp-info-text); }
   .note p { display: flex; gap: 7px; align-items: flex-start; }

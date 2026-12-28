@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import { tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CompareMode } from "./compare/pair";
 import { fileDetails, type LibraryDiff, type ScreenshotLibrary, type Shot } from "./library";
@@ -25,7 +26,17 @@ function show(shots: Shot[], options: { mode?: CompareMode; switcher?: "strip" |
   return render(Screenshots, { library, switcher, block: { type: "screenshots", id: "one", title: "Sample", for: { items: ["item"] }, shots, mode } });
 }
 
-const fullSize = () => screen.findByRole("button", { name: "Full size" });
+/** The Full size button, once the images the viewer shows have loaded. */
+async function fullSize() {
+  const button = await screen.findByRole<HTMLButtonElement>("button", { name: "Full size" });
+  for (const image of document.querySelectorAll('[data-evidence="screenshots"] img')) await fireEvent.load(image);
+  return button;
+}
+/** Opens a picture by a click on it. */
+async function clickPicture(name: string) {
+  await fullSize();
+  await fireEvent.click(screen.getByRole("button", { name: `Open ${name}, at full size` }));
+}
 const dialog = () => screen.getByRole("dialog");
 const picture = () => within(dialog()).getByRole("img").getAttribute("alt");
 const closed = () => waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -65,9 +76,10 @@ describe.each<[CompareMode, string]>([
 });
 
 it.each<[CompareMode, string[]]>([
-  ["side", ["Desktop, before", "Desktop, after"]], ["diff", ["Desktop, after, with the changes highlighted"]],
+  ["side", ["Desktop, before", "Desktop, after"]], ["toggle", ["Desktop, before"]], ["diff", ["Desktop, after, with the changes highlighted"]],
 ])("opens a picture on a click in the mode %s", async (mode, names) => {
   show([desktop], { mode });
+  await fullSize();
   for (const name of names) {
     const open = await screen.findByRole("button", { name: `Open ${name}, at full size` });
     await enter(open);
@@ -78,7 +90,7 @@ it.each<[CompareMode, string[]]>([
   }
 });
 
-it.each<CompareMode>(["slider", "toggle", "onion"])("leaves a click and a drag on the pictures alone in the mode %s", async (mode) => {
+it.each<CompareMode>(["slider", "onion"])("leaves a click and a drag on the pictures alone in the mode %s", async (mode) => {
   const { container } = show([desktop], { mode });
   await fullSize();
   expect(screen.queryByRole("button", { name: /at full size/ })).toBeNull();
@@ -91,12 +103,18 @@ it("opens the image that Toggle shows", async () => {
   await fireEvent.click(await screen.findByRole("button", { name: "After" }));
   await fireEvent.click(await fullSize());
   expect(picture()).toBe("Desktop, after");
+  await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  await closed();
+  expect(screen.queryByRole("button", { name: /^Open Desktop, before/ })).toBeNull();
+  await clickPicture("Desktop, after");
+  expect(picture()).toBe("Desktop, after");
 });
 
 it.each([
   ["a new", { ...desktop, before: null }, "Desktop, after"], ["a removed", { ...desktop, after: null }, "Desktop, before"],
 ])("opens the picture of %s screen, by a click and by the button", async (_name, shot, name) => {
   show([shot]);
+  await fullSize();
   for (const button of [`Open ${name}, at full size`, "Full size"]) {
     await fireEvent.click(await screen.findByRole("button", { name: button }));
     expect(picture()).toBe(name);
@@ -124,7 +142,7 @@ it("opens nothing for a missing picture, and still opens the other one", async (
 
 it("steps through every picture of the block, and skips one that turns out to be missing", async () => {
   show([desktop, { ...phone, before: GONE }], { mode: "side" });
-  await fireEvent.click(await screen.findByRole("button", { name: "Open Desktop, before, at full size" }));
+  await clickPicture("Desktop, before");
   expect(dialog().getAttribute("aria-label")).toBe("Screenshot: Before · Desktop");
   expect(dialog().textContent).toContain("1 of 4");
   expect(dialog().textContent).toContain("1440×900");
@@ -143,7 +161,7 @@ it("steps through every picture of the block, and skips one that turns out to be
 
 it("closes when the opened picture does not load, and puts the focus on the button that is left", async () => {
   show([desktop], { mode: "side" });
-  await fireEvent.click(await screen.findByRole("button", { name: "Open Desktop, before, at full size" }));
+  await clickPicture("Desktop, before");
   await fireEvent.error(within(dialog()).getByRole("img"));
   await closed();
   expect(screen.getByText("The before image is missing from the library")).toBeTruthy();
@@ -155,7 +173,8 @@ it("keeps Tab inside the sheet and the page behind it inert", async () => {
   await fireEvent.click(await fullSize());
   expect(container.inert).toBe(true);
   const buttons = within(dialog()).getAllByRole("button");
-  expect(document.activeElement).toBe(buttons[0]);
+  expect(document.activeElement).toBe(within(dialog()).getByRole("button", { name: "Close" }));
+  buttons[0]!.focus();
   await fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey: true });
   expect(document.activeElement).toBe(buttons.at(-1));
   await fireEvent.keyDown(document.activeElement!, { key: "Tab" });
@@ -179,10 +198,119 @@ it("keeps Escape from what listens behind the sheet", async () => {
   }
 });
 
+it("gives the focus back to the picture that was clicked, also in a browser that does not focus a clicked button", async () => {
+  show([desktop], { mode: "side" });
+  const link = document.body.appendChild(document.createElement("button"));
+  try {
+    link.focus();
+    await clickPicture("Desktop, before");
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await closed();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Open Desktop, before, at full size" })));
+  } finally {
+    link.remove();
+  }
+});
+
+it("opens nothing before the image has loaded, and keeps the focus in the viewer when it turns out to be missing", async () => {
+  const { container } = show([desktop], { mode: "side" });
+  const open = await screen.findByRole("button", { name: "Open Desktop, after, at full size" });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Full size" }).disabled).toBe(true);
+  await enter(open);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await fireEvent.load(container.querySelector('img[hidden][src="/image/a"]')!);
+  await fireEvent.error(container.querySelector('img[hidden][src="/image/b"]')!);
+  expect(open.isConnected).toBe(false);
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Full size" })));
+});
+
+it("puts the focus on the viewer when no picture is left to open", async () => {
+  show([{ ...desktop, before: null }]);
+  await clickPicture("Desktop, after");
+  await fireEvent.error(within(dialog()).getByRole("img"));
+  await closed();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("region", { name: "Screenshots: Sample" })));
+});
+
+it.each([
+  ["another image element finds its file missing", async (view: ReturnType<typeof show>) => {
+    await fireEvent.error(view.container.querySelector('img[hidden][src="/image/a"]')!);
+  }, "Full size"],
+  ["a refresh takes its shot away", async (view: ReturnType<typeof show>) => {
+    await view.rerender({ block: { type: "screenshots", id: "one", title: "Sample", for: { items: ["item"] }, shots: [{ ...phone, before: null }], mode: "side" } });
+    await fireEvent.load(screen.getByAltText("Phone, after"));
+  }, undefined],
+])("closes for good when %s, with the focus in the viewer", async (_name, lose, focused) => {
+  const view = show([desktop], { mode: "side" });
+  await clickPicture("Desktop, before");
+  await lose(view);
+  await closed();
+  await waitFor(() => expect(screen.getByRole("region", { name: "Screenshots: Sample" }).contains(document.activeElement)).toBe(true));
+  if (focused) expect(document.activeElement).toBe(screen.getByRole("button", { name: focused }));
+  await view.rerender({ block: { type: "screenshots", id: "one", title: "Sample", for: { items: ["item"] }, shots: [desktop], mode: "side" } });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+describe("the actual size", () => {
+  let resized: () => void;
+  beforeEach(() => {
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(run: () => void) { resized = run; }
+      observe() { /* The test says when. */ }
+      disconnect() { /* Nothing to stop. */ }
+    });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  const actual = () => within(dialog()).queryByRole("button", { name: "Actual size" });
+  const region = () => within(dialog()).queryByRole("region", { name: "Picture at its actual size" });
+  /** jsdom lays nothing out, so the room for the picture is given here. */
+  async function room(width: number, height: number) {
+    const stage = within(dialog()).getByRole("img").parentElement!;
+    Object.defineProperties(stage, { clientWidth: { value: width, configurable: true }, clientHeight: { value: height, configurable: true } });
+    resized();
+    await tick();
+  }
+
+  it("shows a picture larger than the window pixel for pixel in a place that scrolls, with the keyboard too", async () => {
+    show([desktop], { mode: "side" });
+    await clickPicture("Desktop, before");
+    await room(1300, 800);
+    expect(region()).toBeNull();
+    await enter(actual()!);
+    expect(actual()!.getAttribute("aria-pressed")).toBe("true");
+    expect(within(dialog()).getByRole("img").style.width).toBe("1440px");
+    expect(region()!.tabIndex).toBe(0);
+
+    // The arrow keys scroll there, and step elsewhere. The next picture keeps the size.
+    region()!.focus();
+    expect(await fireEvent.keyDown(region()!, { key: "ArrowRight" })).toBe(true);
+    expect(picture()).toBe("Desktop, before");
+    await fireEvent.keyDown(actual()!, { key: "ArrowRight" });
+    expect(picture()).toBe("Desktop, after");
+    expect(region()).not.toBeNull();
+
+    await fireEvent.click(actual()!);
+    expect(region()).toBeNull();
+    expect(within(dialog()).getByRole("img").style.width).toBe("");
+  });
+
+  it("has no button for a picture that fits, and keeps the focus in the sheet when the button goes", async () => {
+    show([desktop], { mode: "side" });
+    await clickPicture("Desktop, before");
+    await room(1300, 800);
+    await enter(actual()!);
+    await room(1500, 1000);
+    expect(actual()).toBeNull();
+    expect(region()).toBeNull();
+    expect(document.activeElement).toBe(within(dialog()).getByRole("button", { name: "Close" }));
+  });
+});
+
 describe("the file", () => {
   it("names the picture at once, and its type and size when it has loaded", async () => {
     const { container } = show([desktop], { mode: "side" });
-    await fullSize();
+    await screen.findByRole("button", { name: "Full size" });
     const line = () => container.querySelector("[data-file]")!;
     expect(line().textContent).toBe("sha256:bbbbbbbbbbbb");
     expect(line().getAttribute("title")).toBe(AFTER);

@@ -121,31 +121,44 @@
   let opener: HTMLElement | undefined;
   let viewer: HTMLElement | undefined = $state();
   const openedAt = $derived(opened ? pictures.findIndex(({ shot, side }) => shot === opened?.shot && side === opened.side) : -1);
+  /** A picture opens once it has loaded: until then its file can still turn out to be missing. */
+  const ready = (ref: string | null | undefined) => holds(ref) && loadedImages.has(ref!);
 
   function open(side: CompareSide) {
-    if (!shot || !holds(shot[side])) return;
-    opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
-    opened = { shot: shot.id, side };
+    if (shot && ready(shot[side])) opened = { shot: shot.id, side };
   }
-  /** Focus goes back to what opened the picture, or to the viewer's button when that is gone. */
-  async function closeFullSize() {
-    opened = undefined;
+  /** Focus goes to `target`, or to the viewer's button when that is gone, or to the viewer when it has no button. */
+  async function restoreFocus(target?: HTMLElement) {
     await tick();
-    const target = opener?.isConnected && opener !== document.body ? opener : viewer?.querySelector<HTMLElement>("[data-full-size]");
-    target?.focus({ preventScroll: true });
+    if (!viewer) return;
+    for (const next of [target, viewer.querySelector<HTMLElement>("[data-full-size]")]) {
+      next?.focus({ preventScroll: true });
+      if (next && document.activeElement === next) return;
+    }
+    viewer.tabIndex = -1;
+    viewer.focus({ preventScroll: true });
   }
+  function closeFullSize() {
+    opened = undefined;
+    void restoreFocus(opener);
+  }
+  // A refresh can take away the shot that is open.
+  $effect(() => { if (opened && openedAt < 0) untrack(closeFullSize); });
+
   function stepTo(index: number) {
     const next = pictures[index];
     if (next) opened = { shot: next.shot, side: next.side, stepped: true };
   }
-  /** A picture that turns out to be missing is skipped while stepping, and closes when it was the one opened. */
-  function skipFailed() {
+  /** Any image element can find a file missing. At full size, that picture is skipped while stepping, and closes when it was the one opened. */
+  function imageMissing(ref: string) {
     const index = openedAt;
-    const picture = pictures[index];
-    if (!picture) return;
-    missingImages.add(picture.ref);
-    if (opened?.stepped && pictures.length) stepTo(index % pictures.length);
-    else void closeFullSize();
+    const shown = pictures[index]?.ref === ref;
+    const focused = viewer?.contains(document.activeElement) ? document.activeElement : null;
+    missingImages.add(ref);
+    if (shown && opened?.stepped && pictures.length) stepTo(index % pictures.length);
+    else if (shown) closeFullSize();
+    // The controls of the comparison go with it.
+    else if (focused) void tick().then(() => { if (!focused.isConnected) void restoreFocus(); });
   }
 
   function pickMode(next: CompareMode | undefined) {
@@ -173,7 +186,7 @@
   {@const picked = [side, side === "after" ? "before" : "after"].find((name): name is CompareSide => holds(shot?.[name as CompareSide]))}
   {#if picked && shot?.[picked]}
     <div class="details">
-      <button type="button" class="btn ghost sm" data-full-size onclick={() => open(picked)}><Icon name="expand" size={12} /> Full size</button>
+      <button type="button" class="btn ghost sm" data-full-size disabled={!ready(shot[picked])} onclick={() => open(picked)}><Icon name="expand" size={12} /> Full size</button>
       <span class="xs faint mono" title={shot[picked]} data-file>{fileDetails(shot[picked], files.get(shot[picked]))}</span>
     </div>
   {/if}
@@ -184,7 +197,7 @@
   {#if tabs || (pair && !missing)}
     <!-- A stored diff can outlive either image. Check both sources even in modes that draw only one. -->
     {#each sources as ref (ref)}
-      {#if ref}<img src={library.image(ref)} alt="" hidden onload={() => loadedImages.add(ref)} onerror={() => missingImages.add(ref)} />{/if}
+      {#if ref}<img src={library.image(ref)} alt="" hidden onload={() => loadedImages.add(ref)} onerror={() => imageMissing(ref)} />{/if}
     {/each}
   {/if}
   {#if pair && !missing}
@@ -205,7 +218,7 @@
         {#each sides as side}
           {@const ref = side === "Before" ? before : after}
           <ScreenshotSide {library} {side} label={shot.label} ref={ref ?? null} missing={!!ref && missingImages.has(ref)}
-            onload={() => ref && loadedImages.add(ref)} onfailure={() => ref && missingImages.add(ref)}
+            onload={() => ref && loadedImages.add(ref)} onfailure={() => ref && imageMissing(ref)}
             onopen={() => open(side === "Before" ? "before" : "after")} />
         {/each}
       </Sides></div>
@@ -215,9 +228,11 @@
 {/snippet}
 
 {#if interactive && shot}
+  <!-- A click names its button here, because Safari does not focus a button on a click. -->
   <!-- The shortcut is scoped to focus within this viewer, including the controls of the selected comparison. -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <section class="block" data-evidence="screenshots" bind:this={viewer} aria-label="Screenshots: {block.title}" onkeydown={step}>
+  <section class="block" data-evidence="screenshots" bind:this={viewer} aria-label="Screenshots: {block.title}" onkeydown={step}
+    onclickcapture={({ target }) => { opener = (target as Element).closest<HTMLElement>("button") ?? undefined; }}>
     <header class="head">
       <strong class="path sm">{block.title}</strong>
       <span class="xs">{plural(block.shots.length, "view")}</span>
@@ -256,7 +271,7 @@
               <span class="preview" aria-hidden="true">
                 <!-- The error can arrive after a source check has already picked the other thumbnail. -->
                 {#each thumbnail ? [thumbnail] : [] as ref (ref)}
-                  <img src={library.image(ref)} alt="" loading="lazy" onerror={() => missingImages.add(ref)} />
+                  <img src={library.image(ref)} alt="" loading="lazy" onerror={() => imageMissing(ref)} />
                 {/each}
               </span>
               <span class="name xs">
@@ -274,7 +289,7 @@
     </div>
   </section>
   {#if openedAt >= 0}
-    <FullSize {pictures} at={openedAt} onstep={stepTo} onclose={closeFullSize} onfailure={skipFailed} />
+    <FullSize {pictures} at={openedAt} onstep={stepTo} onclose={closeFullSize} onfailure={imageMissing} />
   {/if}
 {/if}
 

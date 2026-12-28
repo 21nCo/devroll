@@ -1,5 +1,5 @@
-<!-- One picture at full size over the page, in the same kind of sheet as the submit and export sheets. The arrow keys and
-     the side buttons step through the other pictures of the block. -->
+<!-- One picture at full size over the page, in the app's sheet. It opens fitted into the window. A picture larger than that
+     has a button for its actual size, which scrolls. The arrow keys and the side buttons step through the other pictures. -->
 <script lang="ts" module>
   export interface FullSizePicture {
     ref: string;
@@ -12,9 +12,8 @@
 </script>
 
 <script lang="ts">
-  import { onMount } from "svelte";
   import Icon from "../../shell/Icon.svelte";
-  import { portal } from "../../submit/portal";
+  import Sheet from "../../shell/Sheet.svelte";
 
   let { pictures, at, onstep, onclose, onfailure }: {
     pictures: readonly FullSizePicture[];
@@ -22,7 +21,7 @@
     onstep: (at: number) => void;
     onclose: () => void;
     /** The picture on show did not load. */
-    onfailure: () => void;
+    onfailure: (ref: string) => void;
   } = $props();
 
   const picture = $derived(pictures[at]!);
@@ -31,65 +30,86 @@
 
   let sheet: HTMLElement | undefined = $state();
   let close: HTMLButtonElement | undefined = $state();
-  onMount(() => close?.focus());
+  let stage: HTMLElement | undefined = $state();
+  let room = $state<{ width: number; height: number }>();
   $effect(() => {
-    // The side buttons go when one picture is left. Focus stays in the sheet.
+    const element = stage;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => (room = { width: element.clientWidth, height: element.clientHeight }));
+    observer.observe(element);
+    return () => observer.disconnect();
+  });
+  const larger = $derived(!!size && (!room || size.width > room.width || size.height > room.height));
+  /** Kept while stepping, so two pictures can be compared at their actual size. */
+  let actual = $state(false);
+  const scrolls = $derived(actual && larger);
+
+  $effect(() => {
+    // The side buttons go when one picture is left, and the size button when the picture fits. Focus stays in the sheet.
     void pictures.length;
+    void larger;
+    void scrolls;
     if (sheet && !sheet.contains(document.activeElement)) close?.focus();
   });
 
   const step = (by: number) => onstep((at + by + pictures.length) % pictures.length);
 
-  /** Escape closes the sheet, the arrow keys step, and Tab stays inside it. */
+  /** The arrow keys step, except in a picture that they scroll. The page behind hears neither them nor Escape. */
   function onkeydown(event: KeyboardEvent) {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.key === "Escape") onclose();
-    else if (event.key === "ArrowRight" && pictures.length > 1) step(1);
-    else if (event.key === "ArrowLeft" && pictures.length > 1) step(-1);
-    else if (event.key === "Tab" && sheet) {
-      const buttons = [...sheet.querySelectorAll("button")];
-      const next = buttons.indexOf(document.activeElement as HTMLButtonElement) + (event.shiftKey ? -1 : 1);
-      buttons[(next + buttons.length) % buttons.length]!.focus();
-    } else return;
-    event.preventDefault();
+    if (event.key === "Escape") event.stopPropagation();
+    const by = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    if (!by) return;
     event.stopPropagation();
+    if (pictures.length < 2 || (scrolls && event.target === stage)) return;
+    event.preventDefault();
+    step(by);
   }
 </script>
 
-<!-- At the end of the page: the viewer is a size container, which would hold a fixed sheet. The page behind it is inert. -->
-<div class="layer" use:portal>
-<div class="scrim" role="presentation" onclick={onclose}></div>
-<div class="sheet" role="dialog" aria-modal="true" aria-label="Screenshot: {picture.label}" tabindex="-1" bind:this={sheet} {onkeydown}>
-  <div class="row sm">
+<Sheet class="full-size-sheet" label="Screenshot: {picture.label}" initial="[data-close]" {onclose} {onkeydown} bind:element={sheet}>
+  <div class="row sm head">
     <span class="grow trunc" aria-live="polite">{picture.label}</span>
-    {#if pictures.length > 1}<span class="xs faint">{at + 1} of {pictures.length}</span>{/if}
+    {#if pictures.length > 1}<span class="xs faint count">{at + 1} of {pictures.length}</span>{/if}
     {#if size}<span class="xs faint mono">{size.width}×{size.height}</span>{/if}
-    <button type="button" class="btn ghost sm" onclick={onclose} aria-label="Close" bind:this={close}><Icon name="x" size={14} /></button>
+    {#if larger}<button type="button" class="btn ghost sm" aria-pressed={actual} onclick={() => (actual = !actual)}>Actual size</button>{/if}
+    <button type="button" class="btn ghost sm" onclick={onclose} aria-label="Close" data-close bind:this={close}><Icon name="x" size={14} /></button>
   </div>
-  <div class="stage">
+  <div class="place">
     {#if pictures.length > 1}
       <button type="button" class="btn sm step" onclick={() => step(-1)} aria-label="Previous picture"><Icon name="caretLeft" /></button>
     {/if}
-    {#key picture.src}
-      <img src={picture.src} alt={picture.alt} onerror={onfailure}
-        onload={({ currentTarget }) => {
-          const { naturalWidth: width, naturalHeight: height } = currentTarget as HTMLImageElement;
-          measured = { src: picture.src, width, height };
-        }} />
-    {/key}
+    <!-- A place that scrolls is a tab stop, so the keyboard reaches all of the picture. -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div class="stage" class:scrolls role={scrolls ? "region" : undefined} aria-label={scrolls ? "Picture at its actual size" : undefined}
+      tabindex={scrolls ? 0 : undefined} bind:this={stage}>
+      {#key picture.src}
+        <img src={picture.src} alt={picture.alt} style:width={scrolls ? `${size!.width}px` : undefined} onerror={() => onfailure(picture.ref)}
+          onload={({ currentTarget }) => {
+            const { naturalWidth: width, naturalHeight: height } = currentTarget as HTMLImageElement;
+            measured = { src: picture.src, width, height };
+          }} />
+      {/key}
+    </div>
     {#if pictures.length > 1}
       <button type="button" class="btn sm step next" onclick={() => step(1)} aria-label="Next picture"><Icon name="caretRight" /></button>
     {/if}
   </div>
-</div>
-</div>
+</Sheet>
 
 <style>
-  .scrim { position: fixed; inset: 0; z-index: 40; background: var(--dp-scrim); }
-  .sheet { position: fixed; z-index: 41; inset: 3vh 3vw; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 8px; padding: 10px 12px 12px; border-radius: 12px; background: var(--dp-card); color: var(--dp-strong); box-shadow: var(--dp-shadow); }
-  .sheet:focus { outline: none; }
-  .stage { position: relative; min-width: 0; min-height: 0; border-radius: var(--dp-radius); background: var(--dp-sunken); }
-  img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: scale-down; }
+  :global(.sheet.full-size-sheet) { inset: 3vh 3vw; grid-template-rows: auto minmax(0, 1fr); gap: 8px; padding: 10px 12px 12px; }
+  .head { color: var(--dp-strong); }
+  .head > :not(.grow) { flex: none; }
+  .btn[aria-pressed="true"] { background: var(--dp-hover); color: var(--dp-strong); }
+  .place { position: relative; min-width: 0; min-height: 0; }
+  .stage { position: absolute; inset: 0; display: flex; border-radius: var(--dp-radius); background: var(--dp-sunken); overflow: hidden; }
+  .stage.scrolls { overflow: auto; }
+  .stage:focus-visible { outline-offset: -2px; }
+  /* Drawn as in the comparison, without the turn an EXIF orientation asks for, so it agrees with the recorded size. */
+  img { width: 100%; height: 100%; object-fit: scale-down; image-orientation: none; }
+  /* Auto margins centre a side that fits and leave all of a longer one in reach. */
+  .scrolls img { flex: none; height: auto; margin: auto; }
   .step { position: absolute; z-index: 1; top: 50%; left: 10px; transform: translateY(-50%); }
   .step.next { right: 10px; left: auto; }
 </style>

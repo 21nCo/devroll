@@ -160,6 +160,9 @@ it("limits the height of the images, and opens one at full size from the file wi
   expect(viewer.querySelector<HTMLElement>(".shown.capped")!.style.getPropertyValue("--ratio")).toBe(String(40 / 30));
   const sheet = () => document.querySelector('[role="dialog"]');
   const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+  // jsdom loads no images, so the test says when each one has loaded.
+  viewer.querySelector(`img[hidden][src="${screenshots.images[ref(0)]}"]`)!.dispatchEvent(new window.Event("load"));
+  await settle();
 
   viewer.querySelector<HTMLButtonElement>('button[aria-label="Open View 0, before, at full size"]')!.click();
   await settle();
@@ -167,14 +170,14 @@ it("limits the height of the images, and opens one at full size from the file wi
   document.activeElement!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   await settle();
   expect(sheet()).toBeNull();
+  viewer.querySelector(`img[hidden][src="${screenshots.images[ref(1)]}"]`)!.dispatchEvent(new window.Event("load"));
+  await settle();
   await press(viewer, "Slider");
   await press(viewer, "Full size");
   expect(sources(sheet()!)).toEqual([screenshots.images[ref(1)]]);
   sheet()!.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
   await settle();
 
-  viewer.querySelector(`img[hidden][src="${screenshots.images[ref(1)]}"]`)!.dispatchEvent(new window.Event("load"));
-  await settle();
   const bytes = Buffer.from(screenshots.images[ref(1)]!.split(",")[1]!, "base64").length;
   expect(viewer.querySelector("[data-file]")!.textContent).toBe(`WEBP · ${Math.max(1, Math.round(bytes / 1000))} KB · ${ref(1).slice(0, 19)}`);
 
