@@ -34,7 +34,7 @@ it("gives the slider a round handle that moves with the divider", () => {
 
 it("leaves room for the slider's labels over a short image, which would cut them off", () => {
   // jsdom lays nothing out, so the room is read from the styles: the labels start 8px down and are 18px high.
-  expect(sliderSource).toContain(".ends { position: absolute; inset: 8px 8px auto;");
+  expect(sliderSource).toMatch(/\.ends \{\s*position: absolute; top: 8px;/);
   expect(tagSource).toContain("height: 18px;");
   expect(Number(/\.stack\) \{[^}]*min-height: (\d+)px;/.exec(sliderSource)?.[1])).toBeGreaterThanOrEqual(8 + 18);
 });
@@ -76,8 +76,8 @@ describe("Side by side", () => {
     return children.map((child) => (child.type === "Rule" ? value(child.block, "grid-template-columns") : undefined)).find(Boolean);
   };
   function columns(width: number) {
-    const narrow = rules.filter((rule): rule is AST.CSS.Atrule => rule.type === "Atrule" && rule.name === "container")
-      .find(({ prelude }) => width <= Number(/^\(max-width: (\d+)px\)$/.exec(prelude)![1]));
+    const narrow = rules.filter((rule): rule is AST.CSS.Atrule => rule.type === "Atrule")
+      .find(({ name, prelude }) => name === "container" && width <= Number(/^\(max-width: (\d+)px\)$/.exec(prelude)![1]));
     return columnsOf(narrow?.block?.children ?? rules);
   }
 

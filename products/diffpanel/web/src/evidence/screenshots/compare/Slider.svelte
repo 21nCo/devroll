@@ -21,12 +21,12 @@
   <CompareStack {pair} {boxes} clip={position}>
     <div class="control">
       <span class="line" style:left="{position}%" data-divider><span class="handle"><Icon name="arrowLeft" size={11} /><Icon name="arrowRight" size={11} /></span></span>
-      <div class="ends" aria-hidden="true"><SideTag side="Before" /><SideTag side="After" /></div>
       <input
         type="range" min="0" max="100" step="0.5" bind:value={position}
         aria-label="Divider between before and after" aria-valuetext="{Math.round(position)}% before"
       />
     </div>
+    <div class="ends" aria-hidden="true"><SideTag side="Before" /><SideTag side="After" /></div>
   </CompareStack>
 </div>
 
@@ -34,7 +34,12 @@
   .compare { display: grid; gap: 8px; min-width: 0; }
   /* Room for the labels and the handle over a short image, which would cut them off. */
   .compare > :global(.stack) { align-content: start; min-height: 34px; }
-  .ends { position: absolute; inset: 8px 8px auto; display: flex; justify-content: space-between; }
+  /* Keep the labels outside the clipped control so they can extend past a narrow image. */
+  .ends {
+    position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
+    width: max-content; min-width: calc(100% - 16px); display: flex; gap: 8px;
+    justify-content: space-between; pointer-events: none;
+  }
   .control { --thumb: 24px; position: absolute; inset: 0; overflow: hidden; }
   .control:has(:focus-visible) { outline: 2px solid var(--dp-accent); outline-offset: 2px; }
   .line { position: absolute; inset-block: 0; width: 2px; margin-left: -1px; background: var(--dp-accent); }
