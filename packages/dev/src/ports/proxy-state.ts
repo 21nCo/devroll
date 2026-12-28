@@ -10,6 +10,7 @@ export interface PersistedProxyRoute {
   certificateFile?: string; keyFile?: string; certificateDigest?: string;
   /** A route to a process group leader DevFn started outside a lifecycle; it is dropped once that whole group is verified gone. */
   serviceProcess?: { pid: number; birthSignature: string };
+  remotePreview?: true;
   /** A public-tunnel origin route, served only on the public origin listener. */
   exposure?: "public";
   /** The tunnel binding's public domain containing the hostname; required for public routes. */
@@ -113,6 +114,8 @@ export function parsePersistedProxyRoutes(value: unknown): PersistedProxyRoute[]
     const service = route.serviceProcess as { pid?: unknown; birthSignature?: unknown } | undefined;
     if (service !== undefined && (!service || typeof service !== "object" || !isProcessId(service.pid) ||
       !nonempty(service.birthSignature) || !canonicalBirthSignature(service.birthSignature))) throw new Error("Invalid route service process.");
+    if (route.remotePreview !== undefined && (route.remotePreview !== true || !service ||
+      route.exposure !== undefined || route.tls !== "internal")) throw new Error("Invalid remote preview route.");
     if ((route.holder !== undefined && (!nonempty(route.holder) || !path.isAbsolute(route.holder))) ||
       (route.holderRuntime !== undefined && (!nonempty(route.holderRuntime) || route.holder === undefined))) throw new Error("Invalid route holder.");
     const hostname = route.hostname.toLowerCase();

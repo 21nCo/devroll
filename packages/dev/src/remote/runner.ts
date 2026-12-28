@@ -158,6 +158,7 @@ async function run() {
       });
       registeredController = true;
       receipt.routes = await proxy.upsert(routes.map((route) => ({ ...route,
+        remotePreview: true,
         serviceProcess: { pid: process.pid, birthSignature: processIdentity } })), instanceId);
     }, { signal });
     ownsRoutes = true;

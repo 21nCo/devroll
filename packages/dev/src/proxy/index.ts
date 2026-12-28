@@ -87,6 +87,8 @@ export interface ProxyRoute {
   certificateDigest?: string;
   /** A route to a process group leader DevFn started outside a lifecycle; the next transition that changes routes drops it once that whole group is verified gone. */
   serviceProcess?: { pid: number; birthSignature: string };
+  /** A remote preview guarded by its own local freshness service. */
+  remotePreview?: true;
   /** A public tunnel origin route: served only on PUBLIC_ORIGIN_PORT with internal TLS. */
   exposure?: "public";
   /** The tunnel binding's public domain; the hostname is one of its subdomains. */
@@ -281,7 +283,10 @@ function upstreamProtected(route: ProxyRoute): boolean {
 function reverseProxy(route: ProxyRoute, indent: string): string[] {
   const target = `${route.targetHost === "::1" ? "[::1]" : route.targetHost}:${route.targetPort}`;
   if (!upstreamProtected(route)) return [`${indent}reverse_proxy ${target}`];
-  return [`${indent}reverse_proxy ${target} {`, `${indent}  lb_try_duration ${UPSTREAM_DIAL_RETRY}`, `${indent}  transport http {`,
+  // Keep HMR through unrelated route reloads. The freshness gate still closes
+  // its own streams immediately on disconnect, expiry or stop.
+  const streamSettings = route.remotePreview ? [`${indent}  stream_close_delay 30m`] : [];
+  return [`${indent}reverse_proxy ${target} {`, `${indent}  lb_try_duration ${UPSTREAM_DIAL_RETRY}`, ...streamSettings, `${indent}  transport http {`,
     `${indent}    max_conns_per_host ${UPSTREAM_MAX_CONNECTIONS}`, `${indent}  }`, `${indent}}`];
 }
 

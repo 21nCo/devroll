@@ -77,6 +77,16 @@ describe("Caddy route rendering", () => {
   });
 
 
+  it("preserves a remote preview's WebSocket across sibling route reloads", () => {
+    const local: ProxyRoute = { id: "local", instanceId: "local", hostname: "local-app.localhost",
+      targetHost: "127.0.0.1", targetPort: 4100, tls: "internal", updatedAt: "now" };
+    const remote: ProxyRoute = { ...local, id: "remote", instanceId: "remote", hostname: "remote-app.localhost",
+      targetPort: 4101, serviceProcess: { pid: 1234, birthSignature: "linux:123" }, remotePreview: true };
+    const config = renderCaddyfile([local, remote]);
+    expect(config).toContain(guardedProxy("127.0.0.1:4100", "  "));
+    expect(config).toContain("reverse_proxy 127.0.0.1:4101 {\n    lb_try_duration 10s\n    stream_close_delay 30m");
+  });
+
   it("renders explicit routes without a catch-all", () => {
     const output = renderCaddyfile([{ id: "a", instanceId: "i", hostname: "app-i.localhost", targetHost: "127.0.0.1", targetPort: 4100, tls: "off", updatedAt: "now" }]);
     expect(output).toContain(`http://app-i.localhost {\n${guardedProxy("127.0.0.1:4100", "  ")}\n}`);
