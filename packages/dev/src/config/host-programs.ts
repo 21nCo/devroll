@@ -21,16 +21,27 @@ async function enclosingProject(folder: string): Promise<string | undefined> {
   return project;
 }
 
+/** The folders of every project this process has worked on. `devroll mcp` and `--config` reach projects outside the working directory. */
+const projectFolders = new Set<string>();
+
+/** From now on, take no installed program from the project that holds this folder. */
+export function noteProjectFolder(folder: string): void { projectFolders.add(path.resolve(folder)); }
+
+/** The working directory, unless it was removed. */
+function workingFolder(): string[] {
+  try { return [process.cwd()]; } catch { return []; }
+}
+
 /** The name an environment gives the search path. Windows ignores its case, but a copied environment does not. */
 const searchPathKey = (env: NodeJS.ProcessEnv): string =>
   process.platform === "win32" ? Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH" : "PATH";
 
 /**
- * The PATH folders a project cannot fill: absolute ones, outside the projects of the working directory and `cwd`, and
- * never the `node_modules/.bin` that npm and npx put first.
+ * The PATH folders a project cannot fill: absolute ones, outside the projects of the working directory, of `cwd` and of
+ * every noted folder, and never the `node_modules/.bin` that npm and npx put first.
  */
 async function hostFolders(env: NodeJS.ProcessEnv, cwd: string | undefined): Promise<string[]> {
-  const projects = await Promise.all([process.cwd(), ...(cwd === undefined ? [] : [cwd])].map(enclosingProject));
+  const projects = await Promise.all([...workingFolder(), ...projectFolders, ...(cwd === undefined ? [] : [cwd])].map(enclosingProject));
   const inProject = (folder: string) => /(^|[\\/])node_modules[\\/]\.bin([\\/]|$)/.test(folder)
     || projects.some((project) => project !== undefined && (folder === project || folder.startsWith(`${project}${path.sep}`)));
   const folders: string[] = [];
@@ -53,12 +64,19 @@ export async function findHostProgram(name: string, env: NodeJS.ProcessEnv = pro
   return await findIn([...await hostFolders(env, undefined), ...more], name);
 }
 
+const withSearchPath = (env: NodeJS.ProcessEnv, folders: string[]): NodeJS.ProcessEnv => ({ ...env, [searchPathKey(env)]: folders.join(path.delimiter) });
+
+/** The environment with a PATH that leaves out the project's own folders, for a process that looks programs up later. */
+export async function hostEnvironment(env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
+  return withSearchPath(env, await hostFolders(env, undefined));
+}
+
 /** The file and environment to start an installed program with. The PATH it receives also leaves out the project's own folders. */
 export async function hostProgram(name: string, env: NodeJS.ProcessEnv = process.env, cwd?: string): Promise<{ file: string; env: NodeJS.ProcessEnv }> {
   const folders = await hostFolders(env, cwd);
   const file = await findIn(folders, name);
   if (file === undefined) throw Object.assign(new Error(`${name} was not found in a PATH folder outside this project.`), { code: "ENOENT" });
-  return { file, env: { ...env, [searchPathKey(env)]: folders.join(path.delimiter) } };
+  return { file, env: withSearchPath(env, folders) };
 }
 
 export type HostProgramRunner = (name: string, args: readonly string[], options: ExecFileOptions & { cwd?: string }) => Promise<{ stdout: string; stderr: string }>;

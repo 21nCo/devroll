@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { runCli } from "../../src/cli/index.js";
 import { findHostProgram, hostProgram, runHostProgram } from "../../src/config/host-programs.js";
 import { PS, systemProgram, windowsPowerShell } from "../../src/config/system-programs.js";
 import { ngrokCommand } from "../../src/proxy/tunnel/index.js";
@@ -47,6 +48,18 @@ describe.skipIf(process.platform === "win32")("installed programs", () => {
       await plant(folder);
       expect((await hostProgram("tool", { PATH: [folder, path.dirname(installed)].join(path.delimiter) }, cwd)).file).toBe(installed);
     }
+  });
+
+  it("are never taken from a project that a command names outside the working directory", async () => {
+    const named = path.join(root, "named"), entered = path.join(root, "entered");
+    for (const project of [named, entered]) await plant(path.join(project, "bin"), "caddy");
+    await writeFile(path.join(named, "devroll.config.json"), "{}");
+    const env = { PATH: [named, entered].map((project) => path.join(project, "bin")).join(path.delimiter) };
+    expect(await findHostProgram("caddy", env)).toBe(path.join(named, "bin", "caddy"));
+    // The command stops at the trust question; the folders count from its start.
+    const args = ["status", "--json", "--state-dir", path.join(root, "state"), "--config", path.join(named, "devroll.config.json")];
+    expect(await runCli(args, { cwd: entered, stdout: () => undefined, stderr: () => undefined })).toBe(1);
+    expect(await findHostProgram("caddy", env)).toBeUndefined();
   });
 
   it("are never taken from the checkout that holds the working directory", async () => {

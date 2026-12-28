@@ -43,6 +43,7 @@ it.each([
   ["processes", "processes/index.js"],
   ["proxy", "proxy/index.js"],
   ["proxy/attach", "proxy/attach.js"],
+  ["host-programs", "config/host-programs.js"],
 ])("loads @devroll/dev/%s without the compiler, CliFn or a native helper", async (subpath, entry) => {
   const modules = await observeModules('await import("@devroll/dev/" + process.argv[1]);', [subpath]);
   expect(modules.some((filename) => filename.endsWith(`/dist/${entry}`))).toBe(true);

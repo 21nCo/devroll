@@ -5,6 +5,7 @@ import { createContext, Script } from "node:vm";
 import type TypeScript from "typescript";
 
 import { DevFnConfigError } from "./errors.js";
+import { noteProjectFolder } from "./host-programs.js";
 import { resolveContainedPath } from "./paths.js";
 import { validateDevFnConfig, validateDevFnPolicy } from "./schema.js";
 import { defaultStateDir, readTrustedManifest } from "./trust.js";
@@ -59,6 +60,7 @@ export async function resolveDevFnManifestPath(options: ManifestPathOptions = {}
   if (options.configPath) {
     const resolved = path.resolve(start, options.configPath);
     if (!await exists(resolved)) throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", `Config file not found: ${resolved}`);
+    noteProjectFolder(path.dirname(resolved));
     return { root: path.dirname(resolved), path: resolved };
   }
   let root = path.resolve(start);
@@ -72,6 +74,7 @@ export async function resolveDevFnManifestPath(options: ManifestPathOptions = {}
         if (options.stderr) options.stderr(warning);
         else process.stderr.write(warning);
       }
+      noteProjectFolder(root);
       return { root, path: path.join(root, selected) };
     }
     const parent = path.dirname(root);

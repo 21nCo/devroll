@@ -18,6 +18,7 @@ Use `@devroll/dev` for the lifecycle API. Old modules are now subpaths of one pa
 | --- | --- |
 | `/core` | Runs lifecycle operations and records receipts. |
 | `/config` | Resolves, validates, and loads manifests. |
+| `/host-programs` | Finds and starts installed programs such as `git`, never one from the project. Needs no Devroll state. |
 | `/ports`, `/processes` | Manages port leases, process identity, and readiness. |
 | `/compose` | Starts and stops selected Docker Compose services. |
 | `/proxy`, `/proxy/attach` | Manages Caddy routes and holds a local name. |
@@ -25,7 +26,7 @@ Use `@devroll/dev` for the lifecycle API. Old modules are now subpaths of one pa
 | `/testing`, `/testing/networking` | Provides fixtures and networking qualification. |
 | `/cli` | Runs the Dev command executor for integrations. |
 
-The port, process, proxy, and attach entry points do not need the optional TypeScript or CliFn peers. For SDK manifest loading, install `@clifn/core@0.13.2`. Executable manifests also need TypeScript. The CLI supplies both peers.
+The port, process, proxy, attach, and host program entry points do not need the optional TypeScript or CliFn peers. For SDK manifest loading, install `@clifn/core@0.13.2`. Executable manifests also need TypeScript. The CLI supplies both peers.
 
 - [CLI reference](docs/content/docs/reference/cli.md)
 - [Migration](docs/modules/cli/MIGRATION.md)

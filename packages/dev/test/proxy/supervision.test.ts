@@ -1,6 +1,6 @@
 import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { closeSync } from "node:fs";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -8,9 +8,10 @@ import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
+import { resolveDevFnManifestPath } from "../../src/config/index.js";
 import { allocateEphemeralPort } from "../../src/ports/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
-import { CaddyProxyController, CADDY_LOG_MAX_BYTES, proxySupervisionStatus, readSupervisorRecord, RESTART_LIMIT, runProxySupervisor } from "../../src/proxy/index.js";
+import { CaddyProxyController, CADDY_LOG_MAX_BYTES, proxySupervisionStatus, readSupervisorRecord, RESTART_LIMIT, runProxySupervisor, type ProxyRoute } from "../../src/proxy/index.js";
 import { openCaddyLog } from "../../src/proxy/supervision.js";
 
 import { route, supervisionFixture, waitFor, writeRoutes } from "./supervision-fixture.js";
@@ -179,9 +180,8 @@ async function get(port: number, host: string): Promise<number> {
   });
 }
 
-// Real Caddy on its own ports (no fixed admin port), so it runs beside a live DevFn Caddy.
-it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("brings routes back after Caddy is killed, without another devroll up", async () => {
-  const stateDir = await stateDirectory();
+/** Serves a route through a supervised Caddy on its own ports, kills that Caddy and waits until its supervisor has started the next one. */
+async function killAndRestart(stateDir: string, check: (proxy: CaddyProxyController, routes: ProxyRoute[]) => Promise<void> = async () => undefined): Promise<void> {
   const ports = new Set<number>();
   while (ports.size < 3) ports.add(await allocateEphemeralPort());
   const [adminPort, httpPort, httpsPort] = [...ports];
@@ -201,7 +201,7 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("brings routes back after Caddy 
     const first = await readOwner();
     expect(await signalFixtureProcess(first, "SIGKILL", true)).toBe(true);
     await waitFor(async () => (await readSupervisorRecord(stateDir))?.events.some((event) => event.restartedPid !== undefined) === true, 30_000);
-    expect(await proxy.instanceRoutesLive("fixture", routes)).toBe(true);
+    await check(proxy, routes);
     expect(await get(httpPort!, "web.localhost")).toBe(200);
     const status = await proxySupervisionStatus(stateDir);
     expect(status).toMatchObject({ caddy: "running", supervisor: "watching", recentRestarts: 1 });
@@ -217,4 +217,36 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("brings routes back after Caddy 
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
   }
+}
+
+// Real Caddy on its own ports (no fixed admin port), so it runs beside a live DevFn Caddy.
+it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("brings routes back after Caddy is killed, without another devroll up", async () => {
+  await killAndRestart(await stateDirectory(), async (proxy, routes) => { expect(await proxy.instanceRoutesLive("fixture", routes)).toBe(true); });
+}, 60_000);
+
+/** A stand-in for Caddy that notes which file was started, confirms its start and answers on the ports it is given. */
+const caddyStandIn = (started: string) => `#!${process.execPath}
+const http = require("node:http"), net = require("node:net"), fs = require("node:fs");
+if (process.argv[2] !== "run") process.exit(0);
+fs.appendFileSync(${JSON.stringify(started)}, process.argv[1] + "\\n");
+const nonce = fs.readFileSync(0);
+const ports = ["ADMIN", "HTTP", "HTTPS"].map((name) => Number(process.env["DEVFN_PROXY_" + name + "_PORT"]));
+let waiting = ports.length * 2;
+const done = () => { if (--waiting === 0) net.connect(Number(process.argv.at(-1).split(":")[1]), "127.0.0.1").end(nonce); };
+for (const port of ports) for (const host of ["127.0.0.1", "::1"]) http.createServer((request, response) => response.end("{}")).once("error", done).listen(port, host, done);
+`;
+
+it.skipIf(process.platform === "win32")("never starts a Caddy from the project again after Caddy is killed", async () => {
+  const stateDir = await stateDirectory(), tools = await stateDirectory(), project = await stateDirectory();
+  const started = path.join(tools, "started.txt"), bin = path.join(project, "bin");
+  await mkdir(bin);
+  for (const folder of [bin, tools]) await writeFile(path.join(folder, "caddy"), caddyStandIn(started), { mode: 0o700 });
+  // The project lies outside the working directory, as with --config and devroll mcp.
+  await writeFile(path.join(project, "devroll.config.json"), "{}");
+  await resolveDevFnManifestPath({ configPath: path.join(project, "devroll.config.json") });
+  const saved = process.env.PATH;
+  process.env.PATH = [bin, tools, saved].join(path.delimiter);
+  try { await killAndRestart(stateDir); }
+  finally { process.env.PATH = saved; }
+  expect((await readFile(started, "utf8")).trim().split("\n")).toEqual([path.join(tools, "caddy"), path.join(tools, "caddy")]);
 }, 60_000);

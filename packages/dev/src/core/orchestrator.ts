@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 
 import { ComposeController, composeProjectName, createComposeEnvironment, createComposeReadinessEnvironment, effectiveComposeServiceNetworks, fingerprintComposeSource, selectedComposeEndpointReferences, type ComposeServiceDnsNames } from "../compose/index.js";
 import { CHECKOUT_STATE_ADAPTERS, defaultStateDir, exactLocalName, isCredentialKey, loadDevFnPolicy, validateDevFnConfig, type DevFnConfig, type HealthCheck } from "../config/index.js";
+import { noteProjectFolder } from "../config/host-programs.js";
 import { PS, windowsPowerShell } from "../config/system-programs.js";
 import { clientListenerPorts, FilePortRegistry, forwardTargetPortFor, installedForwardTarget, inspectContainerRunning, isPortAvailable, PortRegistryError, recentlyRefreshed, resolvePolicy, scanListenerState, withFileLock, withRoutingLock, type ListenerInfo, type ListenerScanResult, type PortAllocation, type RegistryInvocation, type RegistryState, localNamesFile, readLocalNameClaims, writeLocalNameClaims, type StoredLocalNameClaim } from "../ports/index.js";
 import { checkReadinessNow, createProcessEnvironment, resolveAdapterCommand, ProcessSupervisor, processExists, readProcessLog, type ManagedProcess } from "../processes/index.js";
@@ -2019,6 +2020,7 @@ export class DevFnOrchestrator {
   public async doctor(options: { config: DevFnConfig; root: string; profile?: string; stateDir?: string; runtime?: string }): Promise<{ ok: boolean; diagnostics: Array<{ code: string; severity: "error" | "warning" | "info"; message: string; details?: unknown }> }> {
     const diagnostics: Array<{ code: string; severity: "error" | "warning" | "info"; message: string; details?: unknown }> = [];
     const stateDir = options.stateDir ?? defaultStateDir();
+    noteProjectFolder(options.root);
     const plan = createPlan(options.config, options.profile);
     const major = Number(process.versions.node.split(".")[0]);
     if (major < 22) diagnostics.push({ code: "DEVFN_NODE_VERSION", severity: "error", message: `Node 22 or newer is required; found ${process.version}.` });

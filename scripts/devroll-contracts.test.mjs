@@ -17,8 +17,8 @@ const exportsByPackage = {
     "./protocol": "protocol", "./owned": "owned", "./example": "example-adapter", "./testing": "testing",
   },
   dev: {
-    ".": "core/index", "./core": "core/index", "./config": "config/index", "./compose": "compose/index",
-    "./processes": "processes/index", "./ports": "ports/index", "./proxy": "proxy/index", "./proxy/attach": "proxy/attach",
+    ".": "core/index", "./core": "core/index", "./config": "config/index", "./host-programs": "config/host-programs",
+    "./compose": "compose/index", "./processes": "processes/index", "./ports": "ports/index", "./proxy": "proxy/index", "./proxy/attach": "proxy/attach",
     "./proxy/forward-443": "proxy/bundled/forward-443", "./proxy/oauth-relay": "proxy/oauth-relay/index",
     "./proxy/tunnel": "proxy/tunnel/index", "./testing": "testing/index", "./testing/networking": "testing/networking/index",
     "./cli": "cli/index",

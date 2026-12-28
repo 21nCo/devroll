@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 
-import { runHostProgram } from "../config/host-programs.js";
+import { noteProjectFolder, runHostProgram } from "../config/host-programs.js";
 import { DevFnError, type RoutingIdentity } from "./types.js";
 
 async function git(root: string, args: string[]): Promise<string | undefined> {
@@ -51,6 +51,7 @@ export const isNamedRuntime = (runtime: string | undefined): boolean => (runtime
 export async function resolveInstanceIdentity(projectId: string, root: string, requestedRuntime?: string): Promise<RoutingIdentity> {
   const runtime = selectRuntime(requestedRuntime);
   const named = isNamedRuntime(runtime);
+  noteProjectFolder(root);
   const manifestPath = await realpath(root);
   const topLevel = await git(root, ["rev-parse", "--show-toplevel"]);
   const worktreePath = topLevel ? await realpath(topLevel) : manifestPath;

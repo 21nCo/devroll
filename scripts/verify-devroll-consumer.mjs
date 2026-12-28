@@ -19,7 +19,7 @@ const nameOf = (id) => id === "devroll" ? id : `@devroll/${id}`;
 const installed = (cwd, id) => join(cwd, "node_modules", nameOf(id));
 const readJson = async (file) => JSON.parse(await readFile(file, "utf8"));
 const probeScripts = join(root, "packages", "probe", "scripts");
-const lightEntries = ["ports", "processes", "proxy", "proxy/attach"].map((entry) => `@devroll/dev/${entry}`);
+const lightEntries = ["ports", "processes", "proxy", "proxy/attach", "host-programs"].map((entry) => `@devroll/dev/${entry}`);
 
 export const consumerEnv = {
   ...process.env,

@@ -26,6 +26,11 @@
       "import": "./dist/config/index.js",
       "default": "./dist/config/index.js"
     },
+    "./host-programs": {
+      "types": "./dist/config/host-programs.d.ts",
+      "import": "./dist/config/host-programs.js",
+      "default": "./dist/config/host-programs.js"
+    },
     "./compose": {
       "types": "./dist/compose/index.d.ts",
       "import": "./dist/compose/index.js",
