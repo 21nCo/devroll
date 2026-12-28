@@ -111,27 +111,29 @@ try {
   assert.equal(cliDenied.error.code,'E_STORAGE_CAP_EXCEEDED');
   await assert.rejects(readFile(join(project,`.artifacts/runs/${cliRunId}/checkpoints/oversized-cli/checkpoint.json`)),{code:'ENOENT'});
 
-  // A local page opened through `devroll mcp` stays in the folder the server started from.
+  // A local page opened through either MCP server stays in the folder the server started from.
   const outsidePage=join(process.cwd(),'outside.html');
   await writeFile(outsidePage,'<!doctype html><h1>Outside page</h1>');
   await writeFile(join(project,'local.html'),`<!doctype html><h1>Local page</h1><iframe src="../outside.html"></iframe><a id="outside" href="${pathToFileURL(outsidePage).href}">Leave</a>`);
+  for(const [prefix,args] of [['devroll_probe',[bin,'mcp']],['probefn',[bin,'probe','mcp','serve','--stdio']]]){
   const unified=new Client({name:'installed-browser-acceptance',version:'1.0.0'});
-  const unifiedCall=async(name,args)=>(await unified.callTool({name:`devroll_probe_${name}`,arguments:{sessionId:'local_page',...args}})).structuredContent;
-  await unified.connect(new StdioClientTransport({command:process.execPath,args:[bin,'mcp'],cwd:project,env,stderr:'inherit'}));
+  const unifiedCall=async(name,toolArgs)=>(await unified.callTool({name:`${prefix}_${name}`,arguments:{sessionId:`local_page_${prefix}`,...toolArgs}})).structuredContent;
+  await unified.connect(new StdioClientTransport({command:process.execPath,args,cwd:project,env,stderr:'inherit'}));
   try {
-    const opened=[await unifiedCall('session_start',{configPath:'devroll.probe.config.ts',runId:'local_page_run',url:'data:text/html,Start'}),
+    const opened=[await unifiedCall('session_start',{configPath:'devroll.probe.config.ts',runId:`local_page_run_${prefix}`,url:'data:text/html,Start'}),
       await unifiedCall('page_open',{url:pathToFileURL(join(project,'local.html')).href}),
       await unifiedCall('checkpoint_create',{name:'local'})];
     for(const result of opened)assert.equal(result.ok,true,JSON.stringify(result));
-    const localDom=await readFile(join(project,'.artifacts/runs/local_page_run/checkpoints/local/dom.json'),'utf8');
+    const localDom=await readFile(join(project,`.artifacts/runs/local_page_run_${prefix}/checkpoints/local/dom.json`),'utf8');
     assert(localDom.includes('Local page'));
     assert.equal((await unifiedCall('page_open',{url:pathToFileURL(outsidePage).href})).error.code,'E_CONFIG_INVALID');
     await unifiedCall('page_act',{action:'click',selector:'#outside'});
     assert.equal((await unifiedCall('page_find',{query:'Outside page'})).ok,false);
     await unifiedCall('session_stop',{});
   } finally { await unified.close(); }
-  const localRun=join(project,'.artifacts/runs/local_page_run');
+  const localRun=join(project,`.artifacts/runs/local_page_run_${prefix}`);
   for(const entry of await readdir(localRun,{recursive:true,withFileTypes:true}))if(entry.isFile()&&/\.(json|ndjson)$/.test(entry.name))assert(!(await readFile(join(entry.parentPath,entry.name),'utf8')).includes('>Outside page<'),entry.name);
+  }
   console.log(JSON.stringify({localPagesStayInWorkspace:true}));
 
   const report=await call('probefn_report_export',{sessionId,format:'json',artifactOnly:true});

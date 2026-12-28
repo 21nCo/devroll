@@ -196,6 +196,8 @@ The server binds to its starting directory. Explicit tool paths must resolve ins
 
 Review the files, then run `devroll mcp trust FILE...` from the server's starting directory. Edits require trust again. Trust covers the file you name, not the files it imports, so read those too. Review runs that use configuration from a base commit check the contents at that commit. `devroll mcp trust` keeps the last two versions you trusted, so a review can use a base commit and a branch that changes `panel.json`: check out and trust each one. The Probe-only MCP server uses the same record over stdio and TCP. Plain `devroll probe` and `devroll review` commands need no trust record. Flow files and saved reports need no trust.
 
+Probe tools open `http`, `https`, `file`, `data` and `about` addresses. A local page can load files only from the folder where the MCP server started, including through links, frames, popups and scripts. Known limit: local pages need Chromium or WebKit, because Playwright cannot apply this limit in Firefox. Plain `devroll probe` commands set no limit.
+
 Only the CLI can record trust, install browsers, set up HTTPS, open public tunnels, and publish reviews.
 
 ## Configuration and state

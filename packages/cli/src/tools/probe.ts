@@ -1,11 +1,10 @@
 import { defaultStateDir, readWorkspaceConfiguration, untrustedConfiguration } from "@devroll/dev/config";
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import type { McpFnObjectSchema, McpFnToolDefinition } from "@mcpfn/core";
 import { createProbefnError, toErrorEnvelope, type ProbefnConfig } from "@devroll/probe/contracts";
 import type { SessionManager } from "@devroll/probe/core";
-import { ProbefnRuntime, type McpToolResponse, type RuntimeTransportContext, type ToolDefinition } from "@devroll/probe/mcp-server";
+import { ProbefnRuntime, verifyWorkspaceAddress, type McpToolResponse, type RuntimeTransportContext, type ToolDefinition } from "@devroll/probe/mcp-server";
 import { z } from "zod";
 import type { MountedTools, ToolContext } from "../contracts.js";
 import { pathValue, type ExecutorContext, type ToolResult } from "./executor.js";
@@ -14,8 +13,6 @@ import { workspacePath, WorkspacePathError } from "./workspace.js";
 
 const defaultArtifactRoot = ".artifacts";
 const defaultBaselineRoot = ".artifacts/baselines";
-
-const openedSchemes: ReadonlySet<string> = new Set(["http:", "https:", "file:", "data:", "about:"]);
 
 const metadata = {
   session_start: ["Start a configured browser session", false],
@@ -42,21 +39,6 @@ function invalidPath(error: unknown) {
     : error;
 }
 
-async function verifyFileUrl(cwd: string, value: string): Promise<string> {
-  const url = URL.parse(value);
-  // A flow step's address without a scheme is checked once it is resolved.
-  if (url && !openedSchemes.has(url.protocol)) throw new WorkspacePathError(`Agent tools open http, https, file, data and about addresses, not ${url.protocol}`);
-  if (url?.protocol !== "file:") return value;
-  let filename: string;
-  try { filename = fileURLToPath(url); }
-  catch { throw new WorkspacePathError("File URL is not a valid workspace path."); }
-  const canonical = await workspacePath(cwd, filename, "File URL", { kind: "file" });
-  const verified = pathToFileURL(canonical);
-  verified.search = url.search;
-  verified.hash = url.hash;
-  return verified.href;
-}
-
 async function validateConfigPaths(cwd: string, config: ProbefnConfig): Promise<void> {
   await workspacePath(cwd, config.artifactRoot, "artifactRoot", { kind: "directory", allowMissing: true });
   await workspacePath(cwd, config.baselineRoot, "baselineRoot", { kind: "directory", allowMissing: true });
@@ -64,7 +46,7 @@ async function validateConfigPaths(cwd: string, config: ProbefnConfig): Promise<
     if (server.cwd !== undefined) {
       await workspacePath(cwd, server.cwd, "Dev server cwd", { kind: "directory", allowMissing: server.mode === "attach" });
     }
-    if (server.url !== undefined) server.url = await verifyFileUrl(cwd, server.url);
+    if (server.url !== undefined) server.url = await verifyWorkspaceAddress(cwd, server.url);
   }
 }
 
@@ -90,21 +72,12 @@ export async function mountTools(context: ExecutorContext): Promise<MountedTools
         const canonical = await workspacePath(cwd, filename, "Flow file", { kind: "file" });
         const flow = await super.loadBrowserFlow(path.relative(cwd, canonical));
         for (const step of flow.steps) {
-          if (step.command === "page.open") step.url = await verifyFileUrl(cwd, step.url);
+          if (step.command === "page.open") step.url = await verifyWorkspaceAddress(cwd, step.url);
         }
         return flow;
       } catch (error) {
         throw invalidPath(error);
       }
-    }
-
-    override async verifyNavigationUrl(url: string) {
-      try { return await verifyFileUrl(cwd, url); }
-      catch (error) { throw invalidPath(error); }
-    }
-
-    override localFileCheck() {
-      return (url: string) => verifyFileUrl(cwd, url);
     }
 
     protected override async verifyWorkspacePath({ filename, kind }: { filename: string; kind: "file" | "directory" }) {
@@ -155,7 +128,7 @@ export async function mountTools(context: ExecutorContext): Promise<MountedTools
               await workspacePath(cwd, runtime.sessionRoot(data.sessionId), "artifactRoot", { kind: "directory", allowMissing: true });
             }
             const verified = typeof data.url === "string"
-              ? { ...args, url: await verifyFileUrl(cwd, data.url) }
+              ? { ...args, url: await verifyWorkspaceAddress(cwd, data.url) }
               : args;
             if (typeof data.configPath === "string") {
               const { path: filename, digest } = await readWorkspaceConfiguration(cwd, data.configPath, "configPath");

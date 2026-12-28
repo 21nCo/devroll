@@ -1,6 +1,7 @@
 import { streamPageVideo } from '../browser-runner/index.js';
 import { settleAction } from '../browser-runner/action-settlement.js';
 import { limitLocalFiles, type LocalFileCheck } from '../browser-runner/local-files.js';
+import { verifyWorkspaceAddress } from './workspace-address.js';
 import { readEventSinkFamily, readEventSinkPage, type EventPageOptions, assertArtifactIdentifier, childArtifactIdentifier, MAX_ARTIFACT_IDENTIFIER_LENGTH } from '../storage/index.js';
 import { createServer, type Server as NetServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
@@ -586,13 +587,14 @@ export class ProbefnRuntime {
     return loadFlow(this.repoRoot, filename);
   }
 
+  /** The address to open. An MCP server limits it; plain commands do not. */
   public verifyNavigationUrl(url: string): Promise<string> {
-    return Promise.resolve(url);
+    return this.configurationRoot === undefined ? Promise.resolve(url) : verifyWorkspaceAddress(this.configurationRoot, url);
   }
 
-  /** The files a page may load from this computer. Undefined sets no limit. */
+  /** The check for each local file a page loads. Undefined for plain commands, which set no limit. */
   public localFileCheck(): LocalFileCheck | undefined {
-    return undefined;
+    return this.configurationRoot === undefined ? undefined : url => this.verifyNavigationUrl(url);
   }
 
   protected verifyWorkspacePath(entry: { filename: string; kind: 'file' | 'directory' }): Promise<string> {

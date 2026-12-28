@@ -49,6 +49,10 @@ Browsers are not downloaded when Devroll is installed. Run
   devroll probe browsers install
 once before starting a browser session.
 
+The MCP server opens http, https, file, data and about addresses. A local page
+can load files only from the folder where the server started, and only in
+Chromium and WebKit.
+
   devroll probe session start --config devroll.probe.config.ts
   devroll probe session list [--artifact-root PATH]
   devroll probe events console|network|page-errors --session ID [--limit N] [--offset N] [--artifact-root PATH]

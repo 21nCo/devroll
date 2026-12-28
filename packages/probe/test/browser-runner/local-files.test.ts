@@ -7,6 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { limitLocalFiles } from '../../src/browser-runner/local-files.js';
+import { ProbefnRuntime } from '../../src/mcp-server/server.js';
+import { verifyWorkspaceAddress } from '../../src/mcp-server/workspace-address.js';
 
 let browser: Browser;
 let root: string;
@@ -33,9 +35,7 @@ afterAll(async () => {
   if (root) await rm(root, { recursive: true, force: true });
 });
 
-const insideWorkspace = async (url: string) => {
-  if (!url.startsWith(new URL('.', index).href)) throw new Error('Outside the test workspace.');
-};
+const insideWorkspace = (url: string) => verifyWorkspaceAddress(path.join(root, 'workspace'), url);
 
 async function withPage(use: (page: Page, context: BrowserContext) => Promise<void>) {
   const context = await browser.newContext();
@@ -95,6 +95,28 @@ it('refuses a local page in Firefox, which offers no way to limit it', async () 
   await expect(limitLocalFiles(context, index, insideWorkspace)).rejects.toMatchObject({ code: 'E_CONFIG_INVALID' });
   await expect(limitLocalFiles(context, index, undefined)).resolves.toBeUndefined();
   await expect(limitLocalFiles(context, 'http://test.local/', insideWorkspace)).resolves.toBeUndefined();
+});
+
+it('checks an address before it navigates', async () => {
+  const route = vi.fn();
+  const context = { browser: () => null, route } as unknown as BrowserContext;
+  await expect(limitLocalFiles(context, outside, insideWorkspace)).rejects.toMatchObject({ code: 'E_CONFIG_INVALID', message: expect.stringContaining('workspace') });
+  await expect(limitLocalFiles(context, `view-source:${index}`, insideWorkspace)).rejects.toMatchObject({
+    code: 'E_CONFIG_INVALID', message: 'Agent tools open http, https, file, data and about addresses, not view-source:',
+  });
+  expect(route).not.toHaveBeenCalled();
+  await expect(verifyWorkspaceAddress(root, '/cart')).resolves.toBe('/cart');
+  await expect(verifyWorkspaceAddress(root, `${index}?view=1#top`)).resolves.toBe(`${index}?view=1#top`);
+});
+
+it('limits an MCP server and leaves plain commands alone', async () => {
+  const server = new ProbefnRuntime(path.join(root, 'workspace'));
+  await expect(server.verifyNavigationUrl(outside)).rejects.toMatchObject({ code: 'E_CONFIG_INVALID' });
+  await expect(server.localFileCheck()!(outside)).rejects.toMatchObject({ code: 'E_CONFIG_INVALID' });
+  await expect(server.localFileCheck()!(index)).resolves.toBe(index);
+  const commandLine = new ProbefnRuntime(path.join(root, 'workspace'), undefined, { configuration: 'command-line' });
+  await expect(commandLine.verifyNavigationUrl(outside)).resolves.toBe(outside);
+  expect(commandLine.localFileCheck()).toBeUndefined();
 });
 
 it.each(['link', 'frame'])('never reaches a local file from a web page through a %s, without the limit', async kind => {
