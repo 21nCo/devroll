@@ -1,4 +1,4 @@
-import { lstat, readFile } from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { isCredentialKey, resolveContainedPath, type DevFnConfig } from "../config/index.js";
 import { resolveEndpointTemplates } from "../core/endpoints.js";
@@ -47,6 +47,8 @@ export async function remoteProfile(
   config: DevFnConfig, root: string, manifest: string, profile: string | undefined,
   localNames: Readonly<Record<string, string>>, identity: RoutingIdentity,
 ) {
+  const manifestRelative = path.relative(root, manifest);
+  root = await realpath(root);
   const requested = profile ?? config.defaultProfile ?? "default";
   const selected = config.profiles[requested];
   if (!selected?.remote) unsupported(`Profile ${requested} does not opt in to remote preview.`);
@@ -80,7 +82,6 @@ export async function remoteProfile(
     (spec.health?.type === "http" && spec.health.url)) {
     unsupported("Remote preview requires a readiness check on its local HTTP port.");
   }
-  const manifestRelative = path.relative(root, manifest);
   await resolveContainedPath(root, manifestRelative, "manifest");
   const effectiveManifest = manifestRelative.split(path.sep).join("/");
   const cwd = path.relative(root, await resolveContainedPath(root, spec.cwd ?? ".", "remote process cwd")).split(path.sep).join("/") || ".";
