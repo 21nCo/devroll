@@ -331,7 +331,7 @@ async function dispatch(
       const downloading = url.searchParams.get("download") === "1";
       const built = await (downloading ? pairedDownload() : build(false));
       const form = await built.form();
-      const incomplete = !downloading && await built.incompleteScreenshots();
+      const incomplete = await built.incompleteScreenshots();
       return sendJson(response, 200, { ...form, ...(incomplete ? { incomplete } : {}) }, headers);
     }
     const built = await pairedDownload();

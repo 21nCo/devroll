@@ -50,6 +50,19 @@ const page = (dialog: HTMLElement) => ({
   label: within(dialog).getByRole("link", { name: /Download (HTML|ZIP)/ }).textContent,
 });
 
+const params = (url: string) => new URL(url, "http://localhost").searchParams;
+
+async function clickDownload(link: HTMLElement) {
+  link.addEventListener("click", (event) => event.preventDefault(), { once: true });
+  await fireEvent.click(link);
+  return params(link.getAttribute("href")!);
+}
+
+async function returnToWholeReview(dialog: HTMLElement) {
+  await fireEvent.click(within(dialog).getByRole("button", { name: /This report/ }));
+  await fireEvent.click(within(dialog).getByRole("button", { name: /Whole review/ }));
+}
+
 describe("the form of an export in the Export sheet", () => {
   it("is one file while its images are within the limit, and says why", async () => {
     const dialog = await open(async () => SMALL);
@@ -105,21 +118,38 @@ describe("the form of an export in the Export sheet", () => {
     await waitFor(() => expect(page(dialog).label).toBe("Download ZIP"));
   });
 
-  it("refreshes a complete preview from the download and starts a fresh pair when returning to a scope", async () => {
-    const preview = vi.fn().mockResolvedValueOnce(LARGE).mockResolvedValueOnce(SMALL).mockResolvedValueOnce(LARGE);
+  it("keeps a complete ZIP paired with its JSON after switching scopes", async () => {
+    const preview = vi.fn().mockResolvedValue(LARGE);
     const dialog = await open(preview);
     const download = await within(dialog).findByRole("link", { name: "Download ZIP" });
-    download.addEventListener("click", (event) => event.preventDefault(), { once: true });
-    await fireEvent.click(download);
-    const params = (index: number) => new URL(preview.mock.calls[index]![0], "http://localhost").searchParams;
-    expect(params(1).get("download")).toBe("1");
-    expect(params(1).get("pair")).toBe(params(0).get("pair"));
+    const zip = await clickDownload(download);
+    await waitFor(() => expect(preview).toHaveBeenCalledTimes(2));
+
+    await returnToWholeReview(dialog);
+    await within(dialog).findByRole("link", { name: "Download ZIP" });
+    const json = await clickDownload(within(dialog).getByRole("link", { name: "Download JSON" }));
+    expect(json.get("pair")).toBe(zip.get("pair"));
+    expect(params(preview.mock.calls[2]![0]).get("pair")).toBe(zip.get("pair"));
+  });
+
+  it("pairs an incomplete page with its JSON and lets a new page download retry after switching scopes", async () => {
+    const preview = vi.fn().mockResolvedValue(LARGE)
+      .mockResolvedValueOnce(LARGE).mockResolvedValueOnce({ ...SMALL, incomplete: true });
+    const dialog = await open(preview);
+    const download = await within(dialog).findByRole("link", { name: "Download ZIP" });
+    const original = await clickDownload(download);
+    expect(params(preview.mock.calls[1]![0]).get("download")).toBe("1");
+    expect(original.get("pair")).toBe(params(preview.mock.calls[0]![0]).get("pair"));
     await within(dialog).findByRole("link", { name: "Download HTML" });
 
-    await fireEvent.click(within(dialog).getByRole("button", { name: /This report/ }));
-    await fireEvent.click(within(dialog).getByRole("button", { name: /Whole review/ }));
-    await within(dialog).findByRole("link", { name: "Download ZIP" });
-    expect(params(2).get("pair")).not.toBe(params(0).get("pair"));
+    await returnToWholeReview(dialog);
+    const restored = await within(dialog).findByRole("link", { name: "Download ZIP" });
+    const json = within(dialog).getByRole("link", { name: "Download JSON" });
+    expect((await clickDownload(json)).get("pair")).toBe(original.get("pair"));
+    const replacement = await clickDownload(restored);
+    expect(replacement.get("pair")).not.toBe(original.get("pair"));
+    expect(replacement.get("pair")).toBe(params(preview.mock.calls[2]![0]).get("pair"));
+    expect((await clickDownload(json)).get("pair")).toBe(replacement.get("pair"));
   });
 
   it("shows the saved filename while a download of unknown form stays neutral", async () => {

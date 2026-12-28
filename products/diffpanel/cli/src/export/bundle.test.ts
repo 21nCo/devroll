@@ -465,4 +465,19 @@ describe("the daemon", () => {
     expect(await checked.json()).toEqual({ form: "bundle", screenshots: 2, imageBytes: expect.any(Number) });
     expect(reads).toBe(2);
   });
+
+  it("reports missing images in an existing download and retries them for a new pair", async () => {
+    const original = "revision=1&pair=original";
+    await rename(imagePath, `${imagePath}.away`);
+    const partialPage = await call(`?format=html&${original}`);
+    expect(partialPage.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    await partialPage.arrayBuffer();
+    await rename(`${imagePath}.away`, imagePath);
+
+    const checked = await call(`?format=form&download=1&${original}`);
+    expect(await checked.json()).toMatchObject({ form: "file", screenshots: 1, incomplete: true });
+    const replacement = await call("?format=html&revision=1&pair=replacement");
+    expect(replacement.headers.get("content-type")).toBe("application/zip");
+    await replacement.arrayBuffer();
+  });
 });

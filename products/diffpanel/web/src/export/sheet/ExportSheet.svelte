@@ -38,9 +38,17 @@
   const choice = $derived<ExportChoice>(choosable ? picked : "review");
   const plan = $derived(exportPlan(review, choice, reportId));
 
-  // Both files in the current scope use one snapshot. Returning to a scope starts a new pair so it can retry missing images.
+  // Keep a started pair for its other file even when the user switches scope.
+  interface DownloadPair {
+    id: string;
+    requestedPage?: boolean;
+    incomplete?: boolean;
+  }
+  const startedPairs = new Map<string, DownloadPair>();
+  const downloadScope = $derived(JSON.stringify([reviewId, revision, plan.reportId]));
+  // Returning to a scope gives a fresh preview and lets a new page download retry a previous incomplete page.
   const pair = $derived.by(() => {
-    void target;
+    void downloadScope;
     return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   });
   const place = $derived(review.request.items.findIndex((item) => item.id === plan.reportId));
@@ -52,10 +60,15 @@
    * link gets its drawn address back, so an address copied from it is still an export of its own.
    */
   function download({ currentTarget: link }: { currentTarget: HTMLAnchorElement }, format: "html" | "json") {
-    link.href = downloadUrl(format, pair);
+    const previous = startedPairs.get(downloadScope);
+    const retryPage = format === "html" && previous?.incomplete && previous.id !== pair;
+    const current: DownloadPair = previous && !retryPage ? previous : { id: pair };
+    startedPairs.set(downloadScope, current);
+    link.href = downloadUrl(format, current.id);
     setTimeout(() => link.setAttribute("href", downloadUrl(format)));
-    if (format === "html" && formUrl) {
-      void checkForm(formUrl, `${formUrl}&download=1`);
+    if (format === "html") {
+      current.requestedPage = true;
+      if (formUrl) checkForm(formUrl, current);
     }
   }
   /** The middle button follows a link too, but sends `auxclick` in place of `click`. The right button sends it as well. */
@@ -128,19 +141,28 @@
   const formUrl = $derived(plan.screenshots && client.exportForm ? downloadUrl("form", pair) : undefined);
   let checked = $state.raw<{ url: string; form?: ExportFormPreview }>();
   let formRequest: AbortController | undefined;
-  function checkForm(url: string, endpoint = url) {
+  function checkForm(url: string, downloaded?: DownloadPair) {
     formRequest?.abort();
     const stop = new AbortController();
     formRequest = stop;
+    const endpoint = downloaded ? `${downloadUrl("form", downloaded.id)}&download=1` : url;
     void client.exportForm!(endpoint, stop.signal).then(
-      (form) => { if (!stop.signal.aborted) checked = { url, form }; },
+      (form) => {
+        if (stop.signal.aborted) return;
+        if (downloaded?.requestedPage) downloaded.incomplete = form.incomplete;
+        // The file's form is known after a download, even when some images were missing.
+        checked = { url, form: downloaded && form.incomplete ? { ...form, incomplete: false } : form };
+      },
       () => { if (!stop.signal.aborted) checked = { url }; },
     );
   }
   $effect(() => {
     const url = formUrl;
     if (!url) return;
-    untrack(() => checkForm(url));
+    untrack(() => {
+      const downloaded = startedPairs.get(downloadScope);
+      checkForm(url, downloaded?.incomplete ? undefined : downloaded);
+    });
     return () => formRequest?.abort();
   });
   const form = $derived(checked?.url === formUrl ? checked?.form : undefined);
