@@ -218,11 +218,13 @@ Renaming a Dev manifest preserves its instance identity and state paths. After a
 | `devfn setup`, `devfn attach`, `devfn restart` | `devroll dev setup`, `devroll dev attach`, `devroll dev restart` |
 | `probefn …` | `devroll probe …` |
 | `reviewfn review …`, `reviewfn panel …` | `devroll review --base REF --head REF …`, `devroll review panel …` |
-| `@devfn/cli` and other `@devfn/*` SDK imports | `@devroll/dev/cli` and the matching `@devroll/dev/*` subpaths |
+| Importing `@devfn/cli` | `@devroll/dev/cli` |
+| Other `@devfn/*` SDK imports | `@devroll/dev/*` with the same name, for example `@devroll/dev/core` |
 | `@probefn/cli` executable | `devroll probe …` |
 | Older Probe SDK imports | The matching `@devroll/probe/*` subpaths, including `@devroll/probe/cli` for the executor |
-| Importing `reviewfn`, `@superfunctions/reviewfn-core`, or `@superfunctions/reviewfn-cli` | `@devroll/review` for the core and `@devroll/review/cli` for the command API |
-| Other `@superfunctions/reviewfn-*` SDK imports | The corresponding `@devroll/review/*` subpaths |
+| Importing `reviewfn` or `@superfunctions/reviewfn-core` | `@devroll/review` |
+| Importing `@superfunctions/reviewfn-cli` | `@devroll/review/cli` |
+| Other `@superfunctions/reviewfn-*` SDK imports | `@devroll/review/*` with the same name, for example `@devroll/review/github` |
 | `@harnessfn/core` SDK imports | `@devroll/harness` and the corresponding subpaths |
 
 The `devfn` executable alias warns on stderr and remains available for one release. Existing `devfn.config.*` manifests are still read. Old Probe config names still work when passed explicitly. For this release, Review reads `.reviewfn/` when the new folder has no config, policy, or panel file. Move Review config files together. `DEVFN_*`, `PROBEFN_*`, `REVIEWFN_*`, and existing stored identifiers keep their names. Unified MCP uses `devroll_probe_*` names. `devroll probe mcp serve` keeps the old `probefn_*` names for one release.
