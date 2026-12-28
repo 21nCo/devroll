@@ -412,7 +412,7 @@ describe("the file", () => {
   });
 
   it("is read once, while another image loads and when both sides are the same image", async () => {
-    let answer = (_file: ImageFile) => {};
+    let answer: (file: ImageFile) => void = () => {};
     file.mockImplementation((of) => (of === BEFORE ? new Promise((resolve) => { answer = resolve; }) : Promise.resolve({ type: "image/png" })));
     const { container, unmount } = show([desktop], { mode: "side" });
     await screen.findByRole("button", { name: "Full size" });
