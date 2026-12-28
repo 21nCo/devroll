@@ -21,55 +21,92 @@
   onMount(() => { interactive = true; });
 
   const sides = ["Before", "After"] as const;
-  let selectedId = $state<string>();
+  let selectedId = $state(untrack(() => block.shots[0]?.id));
   let pickedMode = $state<CompareMode>();
   let marked = $state(false);
   let strip: HTMLElement | undefined = $state();
   const at = $derived(Math.max(0, block.shots.findIndex(({ id }) => id === selectedId)));
   const shot = $derived(block.shots[at]);
+  $effect(() => {
+    selectedId = shot?.id;
+  });
   const key = $derived(shot && shotKey(shot));
   const before = $derived(shot?.before);
   const after = $derived(shot?.after);
   const label = $derived(shot?.label ?? "");
-  let result = $state.raw<{ key: string; diff: LibraryDiff | null }>();
+  let unavailable = $state<string>();
   const compared = new SvelteMap<string, LibraryDiff>();
-  const diff = $derived(key ? compared.get(key) ?? (result?.key === key ? result.diff : undefined) : undefined);
+  const diff = $derived(key ? compared.get(key) ?? (unavailable === key ? null : undefined) : undefined);
   const pair = $derived(diff && before && after
     ? linkedPair(library, label, { ref: before, ...diff.beforeSize }, { ref: after, ...diff.afterSize }, diff)
     : null);
   const missingImages = new SvelteSet<string>();
-  const missing = $derived((!!before && missingImages.has(before)) || (!!after && missingImages.has(after)));
+  const missing = $derived(!!shot && isMissing(shot));
+  let retryComparison = $state(0);
 
-  $effect(() => {
-    if (!key || !before || !after || untrack(() => compared.has(key))) return;
-    const current = key;
-    const controller = new AbortController();
-    void library.diff(before, after, controller.signal).then((nextDiff) => {
-      if (controller.signal.aborted) return;
-      result = { key: current, diff: nextDiff };
-      if (nextDiff) compared.set(current, nextDiff);
-    }).catch(() => {
-      if (!controller.signal.aborted) result = { key: current, diff: null };
-    });
-    return () => controller.abort();
+  function isMissing(view: Shot) {
+    return (!!view.before && missingImages.has(view.before)) || (!!view.after && missingImages.has(view.after));
+  }
+
+  // Only a fresh block retries failed sources. Keep each placeholder visible until that image loads.
+  const retrySources = $derived.by(() => {
+    const refs = new Set(block.shots.flatMap(({ before, after }) => [before, after]));
+    return untrack(() => [...refs].filter((ref): ref is string => ref !== null && missingImages.has(ref)));
   });
 
-  // Every tab says whether its shot changed, so the other comparisons load too: one at a time, the open one last,
-  // because the effect above already loads it. The list is a string, so a refresh with the same shots starts nothing.
-  const tabPairs = $derived(JSON.stringify(tabs && block.shots.length > 1 ? block.shots.filter((view) => view.before && view.after) : []));
-  $effect(() => {
-    const open = untrack(() => key);
-    const views = (JSON.parse(tabPairs) as Shot[]).sort((a, b) => Number(shotKey(a) === open) - Number(shotKey(b) === open));
+  function recovered(ref: string) {
+    if (!missingImages.delete(ref)) return;
+    const views = tabs ? block.shots : shot ? [shot] : [];
+    if (views.some((view) => (view.before === ref || view.after === ref)
+      && view.before && view.after && !isMissing(view) && !compared.has(shotKey(view)))) {
+      retryComparison += 1;
+    }
+  }
+
+  const requests = $derived.by(() => {
+    retryComparison;
+    // A fresh snapshot can restore comparison metadata even when both source images were already available.
+    const shots = block.shots;
+    const views = tabs ? shots : shot ? [shot] : [];
+    const source = library;
     const controller = new AbortController();
+    const pending = new Map<string, Promise<LibraryDiff | null>>();
+
+    function load(view: Shot) {
+      const current = shotKey(view);
+      if (controller.signal.aborted || !view.before || !view.after
+        || untrack(() => isMissing(view) || compared.has(current))) return;
+      const existing = pending.get(current);
+      if (existing) return existing;
+      const request = source.diff(view.before, view.after, controller.signal).catch(() => null).then((loaded) => {
+        if (loaded && !controller.signal.aborted) compared.set(current, loaded);
+        return loaded;
+      }).finally(() => pending.delete(current));
+      pending.set(current, request);
+      return request;
+    }
+    return { views, load, abort: () => controller.abort() };
+  });
+
+  $effect(() => {
+    const { views, load, abort } = requests;
+    // Tab status requests belong to the snapshot, so selecting a different tab leaves them running.
+    const open = untrack(() => shot);
     void (async () => {
-      for (const view of views) {
-        if (controller.signal.aborted) return;
-        if (untrack(() => compared.has(shotKey(view)))) continue;
-        const loaded = await library.diff(view.before!, view.after!, controller.signal).catch(() => null);
-        if (loaded && !controller.signal.aborted) compared.set(shotKey(view), loaded);
-      }
+      for (const view of views) if (view !== open) await load(view);
     })();
-    return () => controller.abort();
+    return abort;
+  });
+
+  $effect(() => {
+    const open = shot;
+    if (!open) return;
+    let current = true;
+    // Start the selected comparison immediately, or join it if tab status already requested the pair.
+    void requests.load(open)?.then((loaded) => {
+      if (current && !loaded) unavailable = shotKey(open);
+    });
+    return () => { current = false; };
   });
 
   const labels = $derived(tabLabels(block.shots));
@@ -81,7 +118,7 @@
   const sources = $derived([...new Set((tabs ? block.shots : shot ? [shot] : []).flatMap((view) => [view.before, view.after]))]);
 
   function statusOf(view: Shot): "Missing" | "New" | "Removed" | "Changed" | "Same" | undefined {
-    if ((view.before && missingImages.has(view.before)) || (view.after && missingImages.has(view.after))) return "Missing";
+    if (isMissing(view)) return "Missing";
     if (!view.before) return "New";
     if (!view.after) return "Removed";
     const comparedDiff = compared.get(shotKey(view));
@@ -144,6 +181,13 @@
   <!-- The shortcut is scoped to focus within this viewer, including the controls of the selected comparison. -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <section class="block" data-evidence="screenshots" aria-label="Screenshots: {block.title}" onkeydown={step}>
+    {#key block}
+      {#each retrySources as ref (ref)}
+        {#if missingImages.has(ref)}
+          <img src={library.image(ref)} alt="" hidden onload={() => recovered(ref)} />
+        {/if}
+      {/each}
+    {/key}
     <header class="head">
       <strong class="path sm">{block.title}</strong>
       <span class="xs">{plural(block.shots.length, "view")}</span>
