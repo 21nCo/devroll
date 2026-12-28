@@ -43,10 +43,10 @@ class FlaggingHarness extends CliHarnessAdapter {
   }
 }
 
-function coordinator(harness: CliHarnessAdapter = new CliHarnessAdapter({ environment }), abortGraceMs = 100): PanelCoordinator {
+function coordinator(harness: CliHarnessAdapter = new CliHarnessAdapter({ environment }), abortGraceMs = 100, artifacts = new MemoryArtifactStore()): PanelCoordinator {
   return new PanelCoordinator({
     sourceControl: new FakeSourceControlAdapter({ baseCommit: base, headCommit: head, changedPaths: ["src/index.ts"] }), contexts: [new FakeContextAdapter("fixture", manifest)],
-    execution: new FakeExecutionAdapter(), artifacts: new MemoryArtifactStore(), harnesses: [harness], harnessContractVersions: { cli: "1" }, workspaceRoot, abortGraceMs, environment,
+    execution: new FakeExecutionAdapter(), artifacts, harnesses: [harness], harnessContractVersions: { cli: "1" }, workspaceRoot, abortGraceMs, environment,
   });
 }
 
@@ -148,9 +148,12 @@ describe("generic CLI slots in the panel", () => {
 
   it("voids a slot whose CLI reported another model, printed text that stalls its reporter, and hung past its deadline", async () => {
     const panelPolicy: PanelPolicy = { version: 1, slots: [slot("stalling", "stalling", "model-r")], quorum: { stage1: 1, stage2: 0 }, requirementsSlot: null, incremental: "full", profiles: { stalling: await profile("stalling", String.raw`stderr-regex:served model: (\S+)|(?:a+)+$`, ["--model-stderr", "model-x", "--stderr", `${"a".repeat(40)}!`, "--hang", "1"]) } };
-    const result = await coordinator().run({ root: repo, base, head, config, policy: { ...DEFAULT_POLICY, limits: { ...DEFAULT_POLICY.limits, harnessTimeoutMs: 3_000 } }, panelPolicy });
+    // Review has 300 ms to stop the CLI, and the CLI runs for 1,950 ms of the 3.8 seconds.
+    const artifacts = new MemoryArtifactStore();
+    const result = await coordinator(undefined, 300, artifacts).run({ root: repo, base, head, config, policy: { ...DEFAULT_POLICY, limits: { ...DEFAULT_POLICY.limits, harnessTimeoutMs: 3_800 } }, panelPolicy });
     expect(result.validation).toMatchObject({ valid: true });
-    expect(result.report.slotRuns[0]).toMatchObject({ terminal: "void", voidReasons: ["model_mismatch"], identity: { model: "model-x" } });
+    const { reasons } = await artifacts.readJson<{ reasons: string[] }>(result.report.slotRuns[0]!.outputArtifact!);
+    expect(result.report.slotRuns[0], reasons.join(" ")).toMatchObject({ terminal: "void", voidReasons: ["model_mismatch"], identity: { model: "model-x" } });
   }, 120_000);
 
   it("refuses a pull-request review in preflight", async () => {
