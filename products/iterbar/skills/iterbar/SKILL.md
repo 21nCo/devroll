@@ -83,14 +83,16 @@ step 1 and step 7 say.
 1. At the start of a session, before you have a cursor, call `list_feedback` without filters and keep its `cursor`.
    A listing without a cursor counts everything sent before it as seen, so at the start of a session check every item
    it returns, whatever its status, resolved and done ones included, using the replies each item carries.
-   Call `list_unacknowledged_feedback` and use its `pendingKeys` to decide what still needs handling. An acknowledged
-   event needs no more work, including when it comes back in a poll or its thread is still open. Use `list_feedback`
+   Call `list_unacknowledged_feedback` and use its `pendingKeys` to decide what still needs handling. Except on a
+   winner pick, an acknowledged event needs no more work, including when it comes back in a poll or its thread is still open. Use `list_feedback`
    to resume unfinished `working` items left by an interrupted session once you know no agent is still working on them.
    Claiming acknowledges the original feedback, so these items may be absent from the pending list. A pending original
    comment on a thread marked archived, done or resolved needs no code or status change. Clear its key with
    `acknowledge_feedback` after handling any pending user replies you read. Handle other pending new feedback.
    An open thread whose original-feedback key is pending again was reopened by the user and needs handling, also when
    you handled that event before.
+   An acknowledgement never settles a winner pick: `get_slot_picks` decides what the pick still needs, also when the
+   pending list omits it.
    Among pending replies, answer any user reply that no later agent reply answers, judged by what the replies say,
    not by who wrote last. A user may have replied after an
    earlier session read the thread and before it replied; that reply comes before the agent's, yet nobody has
@@ -192,7 +194,7 @@ or the previous wait). It returns when a user sends new feedback or replies in a
 Before you stop, call `list_feedback` without filters and with your latest cursor once more to see if a user replied
 after your last read. Before you stop, `list_unacknowledged_feedback`
 must return an empty `items` list. Check it when an unfiltered listing or a wait reports a positive
-`unacknowledged` count, or when a wait returns `null` because it could not read the count. The count is of event keys across all
+`unacknowledged` count, or `null` because it could not read the count. The count is of event keys across all
 threads, including on timeout. Read and handle the
 pending events it lists, even if your cursor is past them. If you have handled a thread and it needs no reply or
 status change, use `acknowledge_feedback` with its `feedbackId`. It acknowledges the original feedback and the user

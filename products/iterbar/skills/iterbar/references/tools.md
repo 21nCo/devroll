@@ -62,7 +62,8 @@ seen only what you were shown:
 - without a cursor: the cursor starts now, and everything sent before the call counts as seen.
 
 An unfiltered listing also returns `unacknowledged`, the number of pending event keys across all threads. Advancing
-the cursor and recording delivery leave those keys pending. Filtered listings omit the count.
+the cursor and recording delivery leave those keys pending. Filtered listings omit the count. It is `null` if the count
+could not be read; the items, events and cursor are still complete, and `unacknowledgedUnavailable` explains what to do next.
 
 A listing without a cursor counts everything sent before it as seen, so at the start of a session check every item it
 returns, whatever its status, resolved and done ones included, using the replies each item carries. Call
@@ -74,6 +75,8 @@ list. A pending original comment on a thread marked archived, done or resolved n
 its key with `acknowledge_feedback` after handling any pending user replies you read. Handle other pending new feedback.
 An open thread whose original-feedback key is pending again was reopened by the user and needs handling, also when you
 handled that event before.
+An acknowledgement never settles a winner pick: `get_slot_picks` decides what the pick still needs, also when the pending
+list omits it.
 Among pending replies, answer any user reply that no later agent reply answers, judged by what the replies say, not
 by who wrote last (a user can reply after you read a thread and before you reply, so their reply comes first and is still
 unanswered; a user reply leaves the status as it was, so a resolved thread can hold one). Such a reply on a resolved or
@@ -156,8 +159,8 @@ Inputs: `batchId` (any item's `batchId`); `includeAttachments` (default `true`).
 
 Result: `{ batchId, count, expectedCount, complete, lastArrivedAt, items }`, where each entry of `items` is
 `{ feedback, attachments }` as `get_feedback` returns them, plus `supersededBy` (the newest copy's id) on an earlier copy
-of a comment the user sent again after a lost answer, perhaps edited: act on the copy it names, reply on this one that
-it was sent again and set it `resolved`. Judge the newest copy against the code as it is now: if the code already
+of a comment the user sent again after a lost answer, perhaps edited: act on the copy it names only if that copy
+also needs action (see the selection below), reply on this one that it was sent again and set it `resolved`. Judge the newest copy against the code as it is now: if the code already
 does what it asks, reply that it is done and set it `done`; otherwise make the change. Attachments are inlined up to
 24 MiB per call; past that an attachment has `inlined: false` and is read from its `path`. Entries come in the order the user put them in the tray (by `batchIndex`; a retried comment keeps its place), then any
 without an index in arrival order. If `wait_for_feedback` returns events for other threads while you wait for the rest of

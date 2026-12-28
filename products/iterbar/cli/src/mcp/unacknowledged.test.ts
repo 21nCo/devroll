@@ -186,6 +186,17 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
       .toContain("add the unfinished working items you are resuming from this result");
   });
 
+  it("tells agents that an acknowledgement settles no winner pick and selects no superseding copy", async () => {
+    const plain = (text: string) => text.replaceAll("`", "").replace(/\s+/g, " ");
+    const docs = (path: string) => readFile(new URL(`../../../skills/iterbar/${path}`, import.meta.url), "utf8").then(plain);
+    const picks = "An acknowledgement never settles a winner pick: get_slot_picks decides what the pick still needs, also when the pending list omits it.";
+    const [guide, reference] = [await docs("SKILL.md"), await docs("references/tools.md")];
+    for (const text of [SESSION_RULE, guide, reference]) expect(text).toContain(picks);
+    expect(guide).toContain("Except on a winner pick, an acknowledged event needs no more work");
+    expect(guide).toContain("act on the copy it names if it also needs action");
+    expect(reference).toContain("act on the copy it names only if that copy also needs action");
+  });
+
   it("refuses to acknowledge a thread this connection has not read, or one that is gone", async () => {
     const daemon = await project.startDaemon();
     const { id } = await comment(daemon);
@@ -309,6 +320,38 @@ describe("unacknowledged feedback", { timeout: 30_000 }, () => {
     const result = await ok(agent, tool, tool === "wait_for_feedback" ? { timeoutSeconds: 1 } : {});
     expect(result).toMatchObject({ unacknowledged: replies + 1 });
     expect(listings.mock.calls.some(([query]) => query?.since !== undefined)).toBe(true);
+  });
+
+  it.each([true, false])("list_feedback keeps a burst and its cursor when only the count fails (cursor passed: %s)", async (resumed) => {
+    await project.startDaemon();
+    const agent = await project.connectAgent();
+    const base = Date.now() - 600_000;
+    const older = feedbackItem("feedback-older", base);
+    const burst = feedbackItem("feedback-burst", base + 1, Array.from({ length: MAX_CURSOR_SEEN + 1 }, (_, index) =>
+      [`reply-${String(index).padStart(5, "0")}`, "user", base + 1_000 + index] as const));
+    vi.spyOn(DaemonClient.prototype, "markDelivered").mockResolvedValue([]);
+    const first = vi.spyOn(DaemonClient.prototype, "listFeedbackAndRuns").mockResolvedValue({ items: [older], controlRuns: [] });
+    const listings = vi.spyOn(DaemonClient.prototype, "listFeedback").mockResolvedValue([older]);
+    const { cursor } = await ok<{ cursor: string }>(agent, "list_feedback");
+    if (resumed) first.mockResolvedValue({ items: [older, burst], controlRuns: [] });
+    let relisted = false;
+    let countFailed = false;
+    listings.mockImplementation((query) => {
+      if (query?.since !== undefined) relisted = true;
+      else if (relisted) {
+        countFailed = true;
+        return Promise.reject(new Error("The count listing failed"));
+      }
+      return Promise.resolve([older, burst]);
+    });
+
+    const result = await ok<{ cursor: string }>(agent, "list_feedback", resumed ? { cursor } : {});
+    expect(countFailed).toBe(true);
+    expect(result).toMatchObject({
+      items: [{ id: older.id }, { id: burst.id }], cursor: expect.any(String) as string, unacknowledged: null,
+      unacknowledgedUnavailable: expect.stringContaining("list_unacknowledged_feedback") as string,
+    });
+    expect(result.cursor).not.toBe(cursor);
   });
 
   it("returns new feedback and advances the cursor when only the full listing stalls", async () => {

@@ -128,6 +128,8 @@ export const SESSION_RULE =
   "Clear it with acknowledge_feedback after handling any pending user replies you read. Handle other pending new feedback. " +
   "An open thread whose original-feedback key is pending again was reopened by the user and needs handling, also " +
   "when you handled that event before. " +
+  "An acknowledgement never settles a winner pick: get_slot_picks decides what the pick still needs, also when the " +
+  "pending list omits it. " +
   "Among pending replies, answer any user reply that no later agent reply answers, judged by what the replies say, " +
   "not by who wrote last. " +
   "Such a reply on a resolved or done thread reopens it: set_status working and " +
@@ -184,6 +186,14 @@ async function readAttachments(
   return { attachments, blocks };
 }
 
+/** The project-wide pending count of a result, or `null` with what to do instead when it could not be read. */
+function pendingCount(unacknowledged: number | null) {
+  return unacknowledged === null ? {
+    unacknowledged,
+    unacknowledgedUnavailable: "The full feedback listing could not be read. Call list_unacknowledged_feedback to check pending work.",
+  } : { unacknowledged };
+}
+
 /** Whether `a` and `b` are the same announcement; the daemon gives announcements no id. */
 function sameAnnouncement(a: Announcement, b: Announcement): boolean {
   return a.note === b.note && a.announcedAt === b.announcedAt && a.expiresAt === b.expiresAt;
@@ -208,7 +218,7 @@ export function registerTools(context: ToolContext): void {
       "skipped, but the items it shows come back too. Use filters to look things up and the unacknowledged list to " +
       "find pending work. An unfiltered listing also returns controlRuns: the latest dev control runs agents made " +
       "with run_control (oldest first, large values truncated), history to read, never work to handle, and " +
-      "unacknowledged, the number of pending event keys across all threads. " + SESSION_RULE + " " + HANDLED_EVENT_RULE,
+      "unacknowledged, the number of pending event keys across all threads, or null if the count could not be read. " + SESSION_RULE + " " + HANDLED_EVENT_RULE,
     inputSchema: {
       status: feedbackStatusSchema.optional().describe("Only items with this status (a lookup; it leaves your cursor unchanged)."),
       kind: feedbackKindSchema.optional().describe("\"comment\" or \"choose_variant\"."),
@@ -231,26 +241,28 @@ export function registerTools(context: ToolContext): void {
       return more;
     };
     // Items merged from several listings can hold a thread deleted in between, so they are counted from a new listing.
-    const countPending = async (items: readonly Feedback[]) => countUnacknowledged(relisted ? await client.listFeedback() : items);
+    // The feedback and its cursor are complete by then, so a failed count never costs the agent the result.
+    const countPending = async (items: readonly Feedback[]) => pendingCount(
+      relisted ? await client.listFeedback().then(countUnacknowledged).catch(() => null) : countUnacknowledged(items));
     if (!filtered) {
       // The control runs agents made on the dev page are listed next to the feedback; they are not events.
       const { items, controlRuns } = await client.listFeedbackAndRuns();
       if (cursor) {
         // Every listed event is shown to the agent, so the cursor may move past all of them.
         const observed = await observe(cursor, items, relist);
-        const unacknowledged = await countPending(observed.items);
+        const count = await countPending(observed.items);
         const delivery = await marks.record(observed.items, signal);
         return success({
           items: observed.items, events: describeEvents(observed.events), controlRuns, cursor: encodeCursor(observed.cursor),
-          unacknowledged, ...delivery,
+          ...count, ...delivery,
         });
       }
       // A second listing proves when the first was committed, so the cursor keeps only the newest events by key.
       const observed = await observe(cursorProvenBy(items), await client.listFeedback(), relist);
-      const unacknowledged = await countPending(observed.items);
+      const count = await countPending(observed.items);
       const delivery = await marks.record(observed.items, signal);
       return success({
-        items: observed.items, controlRuns, cursor: encodeCursor(observed.cursor), unacknowledged, ...delivery,
+        items: observed.items, controlRuns, cursor: encodeCursor(observed.cursor), ...count, ...delivery,
       });
     }
     // The agent sees only the filtered items, so the cursor must not count anything else as seen: an agent's cursor
@@ -567,10 +579,7 @@ export function registerTools(context: ToolContext): void {
           outcome: result.outcome,
           items: result.items,
           events: describeEvents(result.events),
-          unacknowledged,
-          ...(unacknowledged === null ? {
-            unacknowledgedUnavailable: "The full feedback listing could not be read. Call list_unacknowledged_feedback to check pending work.",
-          } : {}),
+          ...pendingCount(unacknowledged),
           // Missing only when a wait without a cursor timed out before its baseline listings: nothing was handed over.
           ...(result.cursor ? { cursor: encodeCursor(result.cursor) } : {}),
           ...delivery,
