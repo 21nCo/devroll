@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { builtinModules } from "node:module";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 
+import { failingNpm } from "./failing-npm.mjs";
+
 const root = resolve(import.meta.dirname, "..");
 const npmCli = resolve(dirname(process.execPath), process.platform === "win32"
   ? "node_modules/npm/bin/npm-cli.js"
@@ -355,10 +357,12 @@ try {
     assert.equal(store.openFeedbackStore, cliStore.openFeedbackStore);
     assert.equal(daemon.startDaemon, cliDaemon.startDaemon);
   `);
+  const frontDoors = await failingNpm(join(temporaryRoot, "failing-npm"));
   const viaFrontDoor = execFileSync(process.execPath, [join(iterbarConsumer, "node_modules", "iterbar", "bin", "iterbar.mjs"), "--help"], {
-    encoding: "utf8", env: { ...process.env, NODE_PATH: "", npm_execpath: join(temporaryRoot, "no-npm", "npm-cli.js") },
+    encoding: "utf8", env: frontDoors.env,
   });
   assert.match(viaFrontDoor, /Usage: iterbar <command>/);
+  assert(!frontDoors.used(), "iterbar must run the CLI installed next to it");
   await typeCheck(iterbarConsumer, [
     'import { feedbackSchema } from "iterbar";',
     'import type { FeedbackStore } from "iterbar/store";',
