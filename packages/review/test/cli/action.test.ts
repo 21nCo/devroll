@@ -24,7 +24,8 @@ it.skipIf(process.platform === "win32")("routes the exact Action argv as an opti
       const env = { PATH: process.env.PATH, node_bin: process.execPath, tool_dir: root, workspace: root, runner_temp: tmpdir(),
         DEVROLL_REVIEW_BASE: "a".repeat(40), DEVROLL_REVIEW_HEAD: "b".repeat(40), DEVROLL_REVIEW_PR: "19",
         DEVROLL_REVIEW_OUTPUT: path.join(root, "retained output"), DEVROLL_REVIEW_ISSUE: issue, OPENAI_BASE_URL: "https://proxy.example.invalid" };
-      const run = spawnSync("/bin/bash", ["-eu", "-c", command], { cwd: root, env, encoding: "utf8", timeout: 5_000 });
+      // The Action's `shell: bash` reads no startup files either.
+      const run = spawnSync("/bin/bash", ["--noprofile", "--norc", "-eu", "-c", command], { cwd: root, env, encoding: "utf8", timeout: 5_000 });
       expect(run.stderr).toBe("");
       expect(run.status).toBe(5);
       const argv: string[] = JSON.parse(run.stdout);

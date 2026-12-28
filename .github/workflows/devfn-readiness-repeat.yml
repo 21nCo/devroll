@@ -41,6 +41,8 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Build trusted esbuild native binding
         run: pnpm --filter @devroll/dev rebuild esbuild
+      - name: Build Dev, whose tests start their child scripts from the build
+        run: pnpm --filter @devroll/dev build
       - name: Run the readiness tests repeatedly, without retries
         working-directory: packages/dev
         shell: bash
