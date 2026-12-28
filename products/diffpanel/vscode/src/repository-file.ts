@@ -28,9 +28,11 @@ export async function resolveWorkingFile(repositoryRoot: string, file: ReviewFil
   const candidates = workingFileCandidates(repositoryRoot, file);
   const root = await locationOf(repositoryRoot);
   if (root === undefined) return null;
+  const prefix = root?.endsWith(sep) ? root : `${root}${sep}`;
   for (const candidate of candidates) {
     const location = await locationOf(candidate);
-    if (root === null || location === null || !await resolvesInside(root, location ?? candidate)) {
+    // An existing location is compared itself: looking it up again could find another one than the one returned.
+    if (root === null || location === null || !(location?.startsWith(prefix) ?? await resolvesInside(root, candidate))) {
       throw outsideRepository(relative(repositoryRoot, candidate));
     }
     if (location !== undefined) return location;

@@ -13,6 +13,7 @@ const editor = vi.hoisted(() => ({
   showTextDocument: vi.fn(async () => {}),
   showErrorMessage: vi.fn(),
   textDocuments: [] as unknown[],
+  afterResolve: undefined as (() => void) | undefined,
 }));
 
 vi.mock("vscode", () => {
@@ -43,6 +44,17 @@ vi.mock("vscode", () => {
     },
   };
 });
+vi.mock("./repository-file.js", async (original) => {
+  const real = await original<typeof import("./repository-file.js")>();
+  return {
+    ...real,
+    resolveWorkingFile: async (...args: Parameters<typeof real.resolveWorkingFile>) => {
+      const location = await real.resolveWorkingFile(...args);
+      editor.afterResolve?.();
+      return location;
+    },
+  };
+});
 // Only the command under test runs: the review list and the panels need the CLI and a webview.
 vi.mock("./cli.js", () => ({ DiffpanelCli: class {} }));
 vi.mock("./content.js", () => ({ DiffpanelContentProvider: class {} }));
@@ -64,6 +76,7 @@ beforeEach(async () => {
   mkdirSync(repository);
   vi.clearAllMocks();
   editor.textDocuments.length = 0;
+  editor.afterResolve = undefined;
   editor.openTextDocument.mockImplementation(async (uri: Uri) => load(uri));
   await activate({ extensionPath: "/fake-extension", extensionUri: {}, subscriptions: [] } as unknown as vscode.ExtensionContext);
 });
@@ -295,6 +308,69 @@ describe("Open Working File", () => {
     });
     await openWorkingFile({ filePath: "src/example.ts" });
     expectNotShown(path);
+  });
+
+  it("opens the file when it is tried again while the editor still holds the earlier text", async () => {
+    const path = put(join(repository, "src", "example.ts"));
+    const document = { ...load({ fsPath: path }), uri: { scheme: "file", fsPath: path } };
+    editor.openTextDocument.mockImplementationOnce(async () => {
+      put(path, "fake saved text\n");
+      return document;
+    });
+    await openWorkingFile({ filePath: "src/example.ts" });
+    expectNotShown(path, "Working file changed while it was being opened. Try again: src/example.ts");
+
+    vi.clearAllMocks();
+    editor.textDocuments.push(document);
+    editor.openTextDocument.mockResolvedValueOnce(document);
+    await openWorkingFile({ filePath: "src/example.ts" });
+    expectOpened(path);
+  });
+
+  it("opens an open document with unsaved edits again after its location could not be confirmed once", async () => {
+    const path = put(join(repository, "src", "example.ts"));
+    const document = { ...load({ fsPath: path }), isDirty: true, uri: { scheme: "file", fsPath: path }, getText: () => "fake unsaved text\n" };
+    editor.textDocuments.push(document);
+    editor.openTextDocument.mockImplementationOnce(async () => {
+      renameSync(path, join(root, "away.ts"));
+      return document;
+    });
+    await openWorkingFile({ filePath: "src/example.ts" });
+    expectNotShown(path);
+
+    renameSync(join(root, "away.ts"), path);
+    vi.clearAllMocks();
+    editor.openTextDocument.mockResolvedValueOnce(document);
+    await openWorkingFile({ filePath: "src/example.ts" });
+    expectOpened(path);
+  });
+
+  it("shows nothing when a second run starts before the first has refused the document", async () => {
+    const path = put(join(repository, "src", "example.ts"));
+    const document = { ...load({ fsPath: path }), getText: () => "fake outside text\n" };
+    let second: Promise<void> | undefined;
+    editor.openTextDocument.mockResolvedValue(document);
+    editor.openTextDocument.mockImplementationOnce(async () => {
+      editor.textDocuments.push(document);
+      second = openWorkingFile({ filePath: "src/example.ts" });
+      await new Promise((done) => setTimeout(done, 50));
+      return document;
+    });
+    await openWorkingFile({ filePath: "src/example.ts" });
+    await second;
+    expect(editor.openTextDocument).toHaveBeenCalledTimes(2);
+    expect(editor.showErrorMessage).toHaveBeenCalledTimes(2);
+    expect(editor.showTextDocument).not.toHaveBeenCalled();
+  });
+
+  it("does not ask the editor when the folder is a link out of the repository before the file is read", async () => {
+    put(join(repository, "src", "example.ts"));
+    put(join(root, "outside", "example.ts"));
+    editor.afterResolve = linkOutside;
+    await openWorkingFile({ filePath: "src/example.ts" });
+    expect(editor.showErrorMessage.mock.calls).toEqual([["Working file could not be confirmed inside the reviewed repository: src/example.ts"]]);
+    expect(editor.openTextDocument).not.toHaveBeenCalled();
+    expect(editor.showTextDocument).not.toHaveBeenCalled();
   });
 
   it("says when neither path exists", async () => {

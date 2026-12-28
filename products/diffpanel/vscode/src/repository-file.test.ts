@@ -1,9 +1,23 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ReviewFile } from "diffpanel";
 import { repositoryFilePath, resolveWorkingFile, workingFileCandidates } from "./repository-file.js";
+
+const lookup = vi.hoisted(() => ({ after: undefined as ((path: string) => void) | undefined }));
+
+vi.mock("../../storage/src/assets/contained.js", async (original) => {
+  const real = await original<typeof import("../../storage/src/assets/contained.js")>();
+  return {
+    ...real,
+    canonicalPath: async (path: string) => {
+      const location = await real.canonicalPath(path);
+      lookup.after?.(path);
+      return location;
+    },
+  };
+});
 
 describe("repository file paths", () => {
   it("resolves current and renamed paths inside the review repository", () => {
@@ -26,6 +40,27 @@ describe("repository file paths", () => {
       writeFileSync(join(root, "src/previous.ts"), "fake previous\n");
       expect(await resolveWorkingFile(root, reviewFile())).toBe(join(root, "src", "previous.ts"));
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a location outside the repository that leads into it only while it is checked", async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "diffpanel-repository-file-")));
+    const repository = join(root, "repository");
+    try {
+      for (const folder of [join(root, "outside"), join(repository, "inside")]) {
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(join(folder, "current.ts"), "fake current\n");
+      }
+      symlinkSync(join(root, "outside"), join(repository, "src"), "junction");
+      lookup.after = (path) => {
+        if (path !== join(repository, "src", "current.ts")) return;
+        renameSync(join(root, "outside"), join(root, "moved"));
+        symlinkSync(join(repository, "inside"), join(root, "outside"), "junction");
+      };
+      await expect(resolveWorkingFile(repository, reviewFile())).rejects.toThrow("linked out of the reviewed repository");
+    } finally {
+      lookup.after = undefined;
       rmSync(root, { recursive: true, force: true });
     }
   });
