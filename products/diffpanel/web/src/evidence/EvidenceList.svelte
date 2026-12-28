@@ -44,13 +44,14 @@
     });
     for (const [id, next] of nextScreenshots) {
       const prior = previousScreenshots.get(id) ?? [];
+      const signatures = (group: ScreenshotKey[]) => JSON.stringify(group.map(({ signature }) => signature).sort());
+      // With the same signatures the group only moved, so matching by signature keeps repeated blocks in order.
+      const edited = prior.length === next.length && signatures(prior) !== signatures(next);
       const reserved = new Set<ScreenshotKey>();
       const unassigned = next.filter((identity, index) => {
         const samePosition = prior[index];
-        if (prior.length !== next.length || samePosition?.signature !== identity.signature) return true;
-        // An edit can duplicate another block's signature. Give the unchanged occurrence first claim.
-        const sameSignature = ({ signature }: ScreenshotKey) => signature === identity.signature;
-        if (next.filter(sameSignature).length <= prior.filter(sameSignature).length) return true;
+        // An edit can add or remove a repeat of another block's signature. Unchanged blocks get first claim to their keys.
+        if (!edited || samePosition?.signature !== identity.signature) return true;
         identity.key = samePosition.key;
         reserved.add(samePosition);
         return false;

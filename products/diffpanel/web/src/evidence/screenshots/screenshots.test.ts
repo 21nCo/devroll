@@ -412,3 +412,28 @@ it("keeps the before image when the missing after image fails in both the probe 
   expect(screen.getByAltText("Desktop, before")).toBeTruthy();
   expect(button(/^Desktop/).querySelector("img")?.getAttribute("src")).toBe(`/api/assets/${encodeURIComponent(BEFORE)}`);
 });
+
+it("keeps viewer choices in place when an edit leaves fewer copies of a repeated same-ID block", async () => {
+  stubLibrary();
+  const shots = [desktop, { ...phone, after: AFTER }];
+  const [, checkout] = props(shots, { mode: "slider" }).evidence;
+  const [, payment] = props(shots, { mode: "slider", title: "Payment" }).evidence;
+  const { rerender } = render(EvidenceList, { evidence: structuredClone([checkout!, checkout!, payment!]) });
+  const viewers = screen.getAllByRole("region", { name: /^Screenshots: / });
+  const [first, second] = viewers.map((viewer) => within(viewer));
+  await fireEvent.click(await first!.findByRole("button", { name: "Toggle" }));
+  await fireEvent.click(second!.getByRole("button", { name: /Phone.*390×844/ }));
+  await fireEvent.click(await second!.findByRole("button", { name: "Onion skin" }));
+  await fireEvent.click(second!.getByRole("button", { name: "Mark changes" }));
+
+  await rerender({ evidence: structuredClone([payment!, checkout!, payment!]) });
+
+  const updated = screen.getAllByRole("region", { name: /^Screenshots: / });
+  expect(updated.map((viewer) => viewer.getAttribute("aria-label"))).toEqual(["Screenshots: Payment", "Screenshots: Checkout", "Screenshots: Payment"]);
+  updated.forEach((viewer, index) => expect(viewer).toBe(viewers[index]));
+  expect(first!.getByRole("button", { name: /Desktop.*1440×900/ }).getAttribute("aria-pressed")).toBe("true");
+  expect(first!.getByRole("button", { name: "Toggle" }).getAttribute("aria-pressed")).toBe("true");
+  expect(second!.getByRole("button", { name: /Phone.*390×844/ }).getAttribute("aria-pressed")).toBe("true");
+  expect(second!.getByRole("button", { name: "Onion skin" }).getAttribute("aria-pressed")).toBe("true");
+  expect(second!.getByRole("button", { name: "Mark changes" }).getAttribute("aria-pressed")).toBe("true");
+});
