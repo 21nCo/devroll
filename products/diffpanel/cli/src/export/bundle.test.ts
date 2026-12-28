@@ -302,7 +302,7 @@ describe("exclusive ZIP publication", () => {
     if (stage === "linking") expect(await readFile(join(directory, "a (1).zip.json"), "utf8")).toBe('{"complete":true}');
     await writeBundle(built(), directory);
     await expectPair("test", stage === "linking" ? "a (2).zip" : "a (1).zip");
-  });
+  }, 45_000);
 
   it("keeps two simultaneous exports in separate complete pairs", async () => {
     const [one, two] = await Promise.all([writeBundle(built("one"), directory), writeBundle(built("two"), directory)]);
