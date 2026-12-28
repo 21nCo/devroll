@@ -19,7 +19,7 @@ concurrency:
 jobs:
   workspace:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -48,6 +48,6 @@ jobs:
           # Two Turbo tasks at a time on the runner's 4 CPUs: each package's tests start their own workers and
           # subprocesses, and more at once slow them past their timeouts. No task rebuilds another package while
           # others run (scripts/workspace-test-scripts.test.mjs), so any number is safe from build races.
-          TURBO_CONCURRENCY: "2"
+          TURBO_CONCURRENCY: "1"
           DEVROLL_PACKED_BROWSER: "1"
         run: pnpm validate
