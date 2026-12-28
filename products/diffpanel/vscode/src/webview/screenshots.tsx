@@ -13,6 +13,7 @@ export type { ScreenshotsBlock };
 export interface LibraryImages {
   uris: Readonly<Record<string, string>>;
   settled: boolean;
+  generation?: number;
   /** The library's comparison of two refs, or null when the pair has none. */
   compare: (before: string, after: string) => Promise<ScreenshotDiff | null>;
 }
@@ -29,6 +30,7 @@ type LibraryAnswer =
   | { type: "images"; request: number; images: Record<string, string | ArrayBuffer>; done: boolean }
   /** Images given earlier that the library no longer has. */
   | { type: "imagesGone"; refs: string[] }
+  | { type: "libraryChanged" }
   | { type: "comparison"; request: number; before: string; after: string; diff: ScreenshotDiff | null };
 
 /** Finished comparisons kept for a view that is shown again. Each has the picture of its changed pixels. */
@@ -39,6 +41,7 @@ const KEPT_COMPARISONS = 20;
  * that arrives gets a `blob:` address, released once the review shown no longer has it or the view goes.
  */
 export function useLibraryImages(review: GeneratedReview | null | undefined, post: (message: object) => void): LibraryImages {
+  const [generation, setGeneration] = useState(0);
   const [images, setImages] = useState<Omit<LibraryImages, "compare"> & { review: typeof review }>({ uris: {}, settled: false, review: undefined });
   const comparisons = useRef(new Map<string, { request: number; answer: ReturnType<LibraryImages["compare"]>; settle: (diff: ScreenshotDiff | null) => void }>());
   // The last ones used, oldest first. A ref names the content of its image, so an answer stays right.
@@ -67,13 +70,23 @@ export function useLibraryImages(review: GeneratedReview | null | undefined, pos
   }, []);
   const held = useRef<Readonly<Record<string, string>>>({});
   // Only the answers to the last request are for the review shown.
-  const request = useRef<{ id: number; review: typeof review }>({ id: 0, review: undefined });
+  const request = useRef<{ id: number | null; review: typeof review }>({ id: null, review: undefined });
   const hold = (uris: Record<string, string>, settled: boolean) => {
     held.current = uris;
     setImages({ uris, settled, review: request.current.review });
   };
   useEffect(() => {
     const listener = ({ data }: MessageEvent<LibraryAnswer>) => {
+      if (data.type === "libraryChanged") {
+        request.current.id = null;
+        for (const { settle } of comparisons.current.values()) settle(null);
+        comparisons.current.clear();
+        finished.current.clear();
+        Object.values(held.current).forEach(release);
+        hold({}, false);
+        setGeneration((current) => current + 1);
+        return;
+      }
       if (data.type === "comparison") {
         const key = `${data.before} ${data.after}`;
         const asked = comparisons.current.get(key);
@@ -121,9 +134,9 @@ export function useLibraryImages(review: GeneratedReview | null | undefined, pos
     hold(uris, wanted.length === 0);
     if (wanted.length > 0) post({ type: "resolveImages", request: request.current.id, refs: wanted });
     // `post` only posts a message; a new function for it is no reason to ask again.
-  }, [review]);
+  }, [review, generation]);
   // A review that was just opened has no answer yet, whatever was known about the one before it.
-  return { uris: images.uris, settled: images.settled && images.review === review, compare };
+  return { uris: images.uris, settled: images.settled && images.review === review, compare, generation };
 }
 
 /** Frees an image's bytes. A file address has none. */
@@ -132,8 +145,8 @@ function release(uri: string): void {
 }
 
 /** Each block by the change it goes under: the first of its changes in the list, so it shows once. */
-export function screenshotsByItem(visuals: readonly ScreenshotsBlock[], itemIds: readonly string[]): Map<string, ScreenshotsBlock[]> {
-  const byItem = new Map<string, ScreenshotsBlock[]>();
+export function screenshotsByItem<Block extends ScreenshotsBlock>(visuals: readonly Block[], itemIds: readonly string[]): Map<string, Block[]> {
+  const byItem = new Map<string, Block[]>();
   for (const block of visuals) {
     const id = itemIds.find((candidate) => block.for.items.includes(candidate));
     if (id) byItem.set(id, [...byItem.get(id) ?? [], block]);
@@ -264,15 +277,15 @@ function SingleSide({ side, label, imageRef, uri, missing, onFailure }: {
 }
 
 /** The before/after screenshots of a change, one viewport or theme at a time. */
-export function Screenshots({ block }: { block: ScreenshotsBlock }): React.JSX.Element {
-  const { uris, settled, compare } = useContext(LibraryImagesContext);
+export function Screenshots({ block, divider }: { block: ScreenshotsBlock; divider?: { position?: number } }): React.JSX.Element {
+  const { uris, settled, compare, generation } = useContext(LibraryImagesContext);
   const place = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(0);
   const [selectedId, setSelectedId] = useState(block.shots[0]!.id);
   const [pickedMode, setPickedMode] = useState<CompareMode>();
   const [marked, setMarked] = useState(false);
-  const [position, setPosition] = useState(MIDDLE);
-  const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
+  const [position, setPosition] = useState(divider?.position ?? MIDDLE);
+  const [failures, setFailures] = useState<{ generation: typeof generation; refs: ReadonlySet<string> }>();
   const [result, setResult] = useState<{ key: string; pair: ComparedPair | null }>();
   const [compared, setCompared] = useState<Readonly<Record<string, PairDiff>>>({});
   useEffect(() => {
@@ -283,14 +296,21 @@ export function Screenshots({ block }: { block: ScreenshotsBlock }): React.JSX.E
 
   const shot = block.shots.find(({ id }) => id === selectedId) ?? block.shots[0]!;
   const { before, after, label } = shot;
-  const uriOf = (ref: string | null) => (ref && !failed.has(ref) ? uris[ref] : undefined);
-  const isMissing = (ref: string | null) => !!ref && (failed.has(ref) || (settled && !uris[ref]));
-  const fail = (ref: string | null) => { if (ref) setFailed((refs) => new Set(refs).add(ref)); };
+  const failed = failures?.generation === generation ? failures?.refs : undefined;
+  const uriOf = (ref: string | null) => (ref && !failed?.has(ref) ? uris[ref] : undefined);
+  const isMissing = (ref: string | null) => !!ref && (failed?.has(ref) || (settled && !uris[ref]));
+  const fail = (ref: string | null) => {
+    if (ref) setFailures((current) => ({ generation, refs: new Set(current?.generation === generation ? current?.refs : undefined).add(ref) }));
+  };
+  const moveDivider = (value: number) => {
+    if (divider) divider.position = value;
+    setPosition(value);
+  };
   const beforeUri = uriOf(before);
   const afterUri = uriOf(after);
   const key = shotKey(shot);
   // An image that was gone and came back has a new address, and what was compared before still has the old one.
-  const resultKeyOf = (view: ScreenshotsBlock["shots"][number]) => `${shotKey(view)} ${uriOf(view.before)} ${uriOf(view.after)}`;
+  const resultKeyOf = (view: ScreenshotsBlock["shots"][number]) => `${generation} ${shotKey(view)} ${uriOf(view.before)} ${uriOf(view.after)}`;
   const resultKey = resultKeyOf(shot);
   // A closed section has no width. Its images are compared once it opens.
   const visible = width > 0;
@@ -303,7 +323,7 @@ export function Screenshots({ block }: { block: ScreenshotsBlock }): React.JSX.E
       if (pair) setCompared((diffs) => ({ ...diffs, [resultKey]: pair.diff }));
     }, () => { if (!cancelled) setResult({ key: resultKey, pair: null }); });
     return () => { cancelled = true; };
-  }, [visible, key, label, beforeUri, afterUri, compare]);
+  }, [visible, resultKey, label, before, after, beforeUri, afterUri, compare]);
 
   const pair = result?.key === resultKey && beforeUri && afterUri ? result.pair : undefined;
   const missing = isMissing(before) || isMissing(after);
@@ -315,7 +335,7 @@ export function Screenshots({ block }: { block: ScreenshotsBlock }): React.JSX.E
     <p><strong>{label}</strong> · {shotDetails(shot)}</p>
     {loading ? <p role="status">Loading screenshots…</p> : pair ? <>
       <Choices label="Compare mode" options={COMPARE_MODES} value={mode} onPick={(next) => { setPickedMode(next); rememberMode(next); }} />
-      <Comparison key={key} pair={pair} mode={mode} threshold={block.threshold} marked={marked} onMark={setMarked} position={position} onPosition={setPosition} />
+      <Comparison key={key} pair={pair} mode={mode} threshold={block.threshold} marked={marked} onMark={setMarked} position={position} onPosition={moveDivider} />
     </> : <>
       {!missing && before && after && <p>Comparison unavailable</p>}
       <div className="shot-sides" key={key}>

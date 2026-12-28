@@ -1,6 +1,7 @@
-import React, { useId, useRef, useState } from "react";
+import React, { createContext, useContext, useId, useLayoutEffect, useRef, useState } from "react";
 import type { Chapter } from "diffpanel";
 import { groupFiles, itemLocationLabel, moveDescription, otherFileChapters, partitionChanges, type ItemMatch } from "@diffpanel/presentation";
+import { matchScreenshots, type ScreenshotGroups } from "../../../web/src/evidence/screenshots/identity.js";
 import { Screenshots, screenshotsByItem, type ScreenshotsBlock } from "./screenshots.js";
 
 export interface EvidenceProps {
@@ -14,10 +15,15 @@ export interface EvidenceProps {
 }
 
 /** The screenshots under each change, worked out once for the whole chapter so every list shows a block in the same place. */
-type PlacedScreenshots = ReadonlyMap<string, ScreenshotsBlock[]>;
+type ScreenshotView = { key: string; position?: number };
+type PlacedBlock = ScreenshotsBlock & { view: ScreenshotView };
+type PlacedScreenshots = ReadonlyMap<string, PlacedBlock[]>;
+export type ScreenshotState = Map<string | undefined, ScreenshotGroups<ScreenshotView>>;
+export const ScreenshotStateContext = createContext<ScreenshotState | null>(null);
 
 const PAGE_SIZE = 30;
 const NO_SCREENSHOTS: PlacedScreenshots = new Map();
+const NO_BLOCKS: readonly ScreenshotsBlock[] = [];
 
 export function FileList({ matches, chapters, chapterId, screenshots = NO_SCREENSHOTS, onOpen, onChapter }: Omit<EvidenceProps, "visuals"> & { screenshots?: PlacedScreenshots }): React.JSX.Element {
   const [limit, setLimit] = useState(PAGE_SIZE);
@@ -62,34 +68,8 @@ export function FileList({ matches, chapters, chapterId, screenshots = NO_SCREEN
   </div>;
 }
 
-interface PlacedBlock { id: string; content: string; key: number }
-
-/**
- * The blocks under one change. A review may use a block ID twice, so each block is known by its content, and the viewer
- * of one stays with it when another goes. A block whose content was edited is the only one of its ID left without a match.
- */
-function ScreenshotList({ blocks = [] }: { blocks?: ScreenshotsBlock[] }): React.JSX.Element {
-  const placed = useRef<PlacedBlock[]>([]);
-  const lastKey = useRef(0);
-  const before = placed.current;
-  const taken = new Set<PlacedBlock>();
-  const next = blocks.map((block) => ({ id: block.id, content: JSON.stringify(block), key: 0 }));
-  const take = (block: PlacedBlock, known: PlacedBlock | undefined) => {
-    if (!known) return;
-    block.key = known.key;
-    taken.add(known);
-  };
-  // One in its old place comes first, so an edit that makes another block equal to it does not take its viewer.
-  next.forEach((block, index) => { if (before[index]?.content === block.content) take(block, before[index]); });
-  const unmatched = (list: PlacedBlock[], id: string) => list.filter((block) => block.id === id && (list === next ? !block.key : !taken.has(block)));
-  for (const block of next) if (!block.key) take(block, unmatched(before, block.id).find(({ content }) => content === block.content));
-  for (const block of next) {
-    const known = unmatched(before, block.id);
-    if (!block.key && known.length === 1 && unmatched(next, block.id).length === 1) take(block, known[0]);
-  }
-  for (const block of next) block.key ||= ++lastKey.current;
-  placed.current = next;
-  return <>{blocks.map((block, index) => <Screenshots key={next[index]!.key} block={block} />)}</>;
+function ScreenshotList({ blocks = [] }: { blocks?: PlacedBlock[] }): React.JSX.Element {
+  return <>{blocks.map((block) => <Screenshots key={block.view.key} block={block} divider={block.view} />)}</>;
 }
 
 function HunkList({ matches, screenshots, onOpen }: Pick<EvidenceProps, "matches" | "onOpen"> & { screenshots: PlacedScreenshots }): React.JSX.Element {
@@ -105,8 +85,17 @@ function HunkList({ matches, screenshots, onOpen }: Pick<EvidenceProps, "matches
 }
 
 export function ReviewEvidence(props: EvidenceProps): React.JSX.Element | null {
-  const { visuals = [], ...list } = props;
-  const screenshots = screenshotsByItem(visuals, props.matches.map(({ item }) => item.id));
+  const { visuals = NO_BLOCKS, ...list } = props;
+  const reviewState = useContext(ScreenshotStateContext);
+  const localState = useRef<ScreenshotState>(new Map());
+  const state = reviewState ?? localState.current;
+  const listId = useId();
+  const lastKey = useRef(0);
+  // Reconcile all the chapter's blocks before placement, including those hidden by the current navigation.
+  const { keys, groups } = matchScreenshots(visuals, state.get(props.chapterId) ?? new Map(), () => ({ key: `${listId}-${++lastKey.current}` }));
+  useLayoutEffect(() => { state.set(props.chapterId, groups); }, [state, props.chapterId, groups]);
+  const placed = visuals.map((block, index) => ({ ...block, view: keys[index]! }));
+  const screenshots = screenshotsByItem(placed, props.matches.map(({ item }) => item.id));
   // A change with screenshots is always listed by itself: inside a group of repeated edits they would be hidden.
   const { transformations, individual: others } = partitionChanges(props.matches.filter(({ item }) => !screenshots.has(item.id)));
   const listed = new Set(others);

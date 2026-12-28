@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GeneratedReview } from "diffpanel";
 import type { ScreenshotDiff } from "../screenshot-diff.js";
-import { ReviewEvidence } from "./review-evidence.js";
+import { ReviewEvidence, ScreenshotStateContext, type ScreenshotState } from "./review-evidence.js";
 import { LibraryImagesContext, Screenshots, useLibraryImages, type ScreenshotsBlock } from "./screenshots.js";
 
 const [before, after] = ["a", "b"].map((digit) => `sha256:${digit.repeat(64)}`) as [string, string];
@@ -279,4 +279,74 @@ it("shows a review that was just opened as loading from its first render", async
   await settle();
   expect(text()).toContain("The before image is missing from the library");
   expect(text()).toContain(otherBefore);
+});
+
+it("keeps the selected viewport and ignores old image and comparison replies when the library changes in place", async () => {
+  const wide = block.shots[0]!;
+  const shown = { ...block, mode: "slider" as const, shots: [wide, { ...wide, id: "phone", label: "Phone", before: after, after: before }] };
+  const review = { chapters: [{ visuals: [shown] }] } as unknown as GeneratedReview;
+  const asked: { type: string; request: number }[] = [];
+  const latest = (type: string) => asked.filter((message) => message.type === type).at(-1)!.request;
+  function Page(): React.JSX.Element {
+    const images = useLibraryImages(review, (message) => asked.push(message as typeof asked[number]));
+    return <LibraryImagesContext.Provider value={images}><Screenshots block={shown} /></LibraryImagesContext.Provider>;
+  }
+  const receive = (data: object) => act(async () => { window.dispatchEvent(new MessageEvent("message", { data })); });
+  const addresses = (request: number, library: string) => receive({ type: "images", request, images: { [before]: `fake:${library}/before`, [after]: `fake:${library}/after` }, done: true });
+  const comparison = (request: number, result: ScreenshotDiff | null) => receive({ type: "comparison", request, before: after, after: before, diff: result });
+
+  await act(async () => root.render(<Page />));
+  const firstImages = latest("resolveImages");
+  await addresses(firstImages, "first");
+  await act(async () => stripChoice("Phone").click());
+  const firstComparison = latest("compareImages");
+  await receive({ type: "libraryChanged" });
+  expect(stripChoice("Phone").getAttribute("aria-checked")).toBe("true");
+  const nextImages = latest("resolveImages");
+  expect(nextImages).not.toBe(firstImages);
+  await addresses(firstImages, "first");
+  expect(document.querySelector("img")).toBeNull();
+  await addresses(nextImages, "next");
+  const nextComparison = latest("compareImages");
+  expect(nextComparison).not.toBe(firstComparison);
+  await comparison(firstComparison, null);
+  expect(text()).toContain("Loading screenshots…");
+  expect(text()).not.toContain("Comparison unavailable");
+  await comparison(nextComparison, diff);
+  expect(text()).toContain("5% of pixels changed");
+  expect(document.querySelector(".shot-frame img")?.getAttribute("src")).toBe("fake:next/after");
+
+  await receive({ type: "libraryChanged" });
+  await addresses(latest("resolveImages"), "next");
+  expect(latest("compareImages")).not.toBe(nextComparison);
+  expect(text()).not.toContain("5% of pixels changed");
+});
+
+it("keeps each repeated block's divider across reordering and leaving and returning to a chapter", async () => {
+  const first: ScreenshotsBlock = { ...block, mode: "slider", caption: "Repeated screen" };
+  const other: ScreenshotsBlock = { ...first, caption: "Distinct screen" };
+  const file = { id: "fake-file", filePath: "fake.ts", oldPath: null, status: "modified" as const, beforeBlob: "x", afterBlob: "y", additions: 1, deletions: 1, language: "typescript", size: 1, items: [] };
+  const item = { id: "fake-item", kind: "hunk" as const, filePath: file.filePath, oldPath: null, status: "modified" as const, ordinal: 0, oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, patch: "@@ -1 +1 @@\n-old\n+new", contentHash: "fake" };
+  const images = { uris: { [before]: "fake:before", [after]: "fake:after" }, settled: true, compare: async () => diff };
+  const state: ScreenshotState = new Map();
+  const showChapter = (visuals: ScreenshotsBlock[], chapterId = "first-chapter", review = state) => act(async () => root.render(
+    <ScreenshotStateContext.Provider value={review}>
+      <LibraryImagesContext.Provider value={images}>
+        <ReviewEvidence key={chapterId} chapterId={chapterId} matches={[{ file, item }]} chapters={[]} visuals={visuals} onOpen={() => {}} onChapter={() => {}} />
+      </LibraryImagesContext.Provider>
+    </ScreenshotStateContext.Provider>,
+  ));
+
+  await showChapter([first, first, other]);
+  await moveDivider("23");
+  expect(dividers()).toEqual(["23", "50", "50"]);
+  await showChapter([other, first, first]);
+  expect(dividers()).toEqual(["50", "23", "50"]);
+  await act(async () => [...document.querySelectorAll("button")].find((button) => button.textContent === "Browse all files")!.click());
+  expect(dividers()).toEqual(["50", "23", "50"]);
+  await showChapter([], "different-chapter");
+  await showChapter([other, first, first]);
+  expect(dividers()).toEqual(["50", "23", "50"]);
+  await showChapter([other, first, first], "fresh-review", new Map());
+  expect(dividers()).toEqual(["50", "50", "50"]);
 });

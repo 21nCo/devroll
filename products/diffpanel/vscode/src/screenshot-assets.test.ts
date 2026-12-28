@@ -307,6 +307,24 @@ describe("details panel", () => {
     expect(optionsSet()).toBe(1);
     expect(messages).toEqual([]);
   });
+
+  it("invalidates the images on a live page without reloading it or sending a tree selection", () => {
+    onSystem("win32");
+    put(imagePath(HEX));
+    const { provider, view, messages, receive } = openPanel();
+    provider.show(fakeSelection);
+    receive({ type: "ready", refreshImagesInPlace: true });
+    const html = view.webview.html;
+    const otherHome = join(root, "other-home");
+    const moved = put(join(otherHome, "assets", "sha256", HEX.slice(0, 2), `${HEX}.png`));
+
+    messages.length = 0;
+    changeHome(otherHome);
+    expect(view.webview.html).toBe(html);
+    expect(messages).toEqual([{ type: "libraryChanged" }]);
+    receive({ type: "resolveImages", request: 2, refs: [REF] });
+    expect(messages.at(-1)).toEqual({ type: "images", request: 2, images: { [REF]: `file:///webview${moved}` }, done: true });
+  });
 });
 
 const fakeSelection = { run: { summary: { runId: "fake-run" }, review: null } as unknown as StoredRun };

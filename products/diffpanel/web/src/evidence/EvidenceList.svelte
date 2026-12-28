@@ -6,6 +6,7 @@
   import IssueList from "./IssueList.svelte";
   import { safeHref, type Evidence } from "./model";
   import type { ScreenshotsEvidence } from "./screenshots/compare/pair";
+  import { matchScreenshots, type ScreenshotGroups } from "./screenshots/identity";
   import { daemonLibrary } from "./screenshots/library";
   import Screenshots from "./screenshots/Screenshots.svelte";
   import SequenceDiagram from "./SequenceDiagram.svelte";
@@ -21,53 +22,13 @@
     screenshots?: Snippet<[ScreenshotsEvidence]>;
   } = $props();
 
-  type ScreenshotKey = { key: symbol; signature: string };
-  let previousScreenshots = new Map<string, ScreenshotKey[]>();
-
-  function screenshotSignature(entry: ScreenshotsEvidence): string {
-    return JSON.stringify([
-      entry.title, entry.caption, [...entry.for.items].sort(), entry.mode, entry.threshold,
-      entry.shots.map(({ id, label, viewport, theme, state, before, after }) =>
-        [id, label, viewport.width, viewport.height, theme, state, before, after]),
-    ]);
-  }
+  let previousScreenshots: ScreenshotGroups<symbol> = new Map();
 
   const entries = $derived.by(() => {
-    const nextScreenshots = new Map<string, ScreenshotKey[]>();
-    const keyed = evidence.map((entry) => {
-      if (entry.type !== "screenshots") return { entry, identity: undefined };
-      const identity = { key: Symbol(), signature: screenshotSignature(entry) };
-      const next = nextScreenshots.get(entry.id) ?? [];
-      next.push(identity);
-      nextScreenshots.set(entry.id, next);
-      return { entry, identity };
-    });
-    for (const [id, next] of nextScreenshots) {
-      const prior = previousScreenshots.get(id) ?? [];
-      const signatures = (group: ScreenshotKey[]) => JSON.stringify(group.map(({ signature }) => signature).sort());
-      // With the same signatures the group only moved, so matching by signature keeps repeated blocks in order.
-      const edited = prior.length === next.length && signatures(prior) !== signatures(next);
-      const reserved = new Set<ScreenshotKey>();
-      const unassigned = next.filter((identity, index) => {
-        const samePosition = prior[index];
-        // An edit can add or remove a repeat of another block's signature. Unchanged blocks get first claim to their keys.
-        if (!edited || samePosition?.signature !== identity.signature) return true;
-        identity.key = samePosition.key;
-        reserved.add(samePosition);
-        return false;
-      });
-      const previous = prior.filter((identity) => !reserved.has(identity));
-      const unmatched = unassigned.filter((identity) => {
-        const match = previous.findIndex(({ signature }) => signature === identity.signature);
-        if (match < 0) return true;
-        identity.key = previous.splice(match, 1)[0]!.key;
-        return false;
-      });
-      // A single remaining block on each side is an edit, once unchanged same-ID blocks have been matched.
-      if (previous.length === 1 && unmatched.length === 1) unmatched[0]!.key = previous[0]!.key;
-    }
-    previousScreenshots = nextScreenshots;
-    return keyed.map(({ entry, identity }, index) => ({ entry, key: identity?.key ?? index }));
+    const { keys, groups } = matchScreenshots(evidence.filter((entry) => entry.type === "screenshots"), previousScreenshots, Symbol);
+    previousScreenshots = groups;
+    let screenshot = 0;
+    return evidence.map((entry, index) => ({ entry, key: entry.type === "screenshots" ? keys[screenshot++]! : index }));
   });
 </script>
 

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { Chapter, GeneratedReview, ReviewFile, ReviewItem } from "diffpanel";
 import type { StoredRun } from "@diffpanel/storage";
@@ -8,7 +8,7 @@ import {
   childChapters,
   uniqueFileCount,
 } from "@diffpanel/presentation";
-import { FileList, ReviewEvidence } from "./review-evidence.js";
+import { FileList, ReviewEvidence, ScreenshotStateContext, type ScreenshotState } from "./review-evidence.js";
 import { CaptureCoverage, DiagramDirectory } from "./review-overview.js";
 import { LibraryImagesContext, useLibraryImages } from "./screenshots.js";
 import "./styles.css";
@@ -36,12 +36,14 @@ const Navigation = createContext<{ chapters: Chapter[]; onChapter: (chapter: Cha
 function App(): React.JSX.Element {
   const [selection, setSelection] = useState<DetailsSelection | null>(null);
   const [allFiles, setAllFiles] = useState(false);
+  const runId = selection?.run.summary.runId;
+  const screenshotState = useMemo<ScreenshotState>(() => new Map(), [runId]);
   useEffect(() => {
     const listener = (event: MessageEvent<{ type?: string; payload?: DetailsSelection | null }>) => {
       if (event.data.type === "selection") { setSelection(event.data.payload ?? null); setAllFiles(false); }
     };
     window.addEventListener("message", listener);
-    vscodeApi.postMessage({ type: "ready" });
+    vscodeApi.postMessage({ type: "ready", refreshImagesInPlace: true });
     return () => window.removeEventListener("message", listener);
   }, []);
 
@@ -71,6 +73,7 @@ function App(): React.JSX.Element {
   return (
     <Navigation.Provider value={{ chapters: review?.chapters ?? [], onChapter: (next) => open({ run, chapter: next }) }}>
     <LibraryImagesContext.Provider value={images}>
+    <ScreenshotStateContext.Provider value={screenshotState}>
     <main key={`${run.summary.runId}:${chapter?.id ?? "overview"}`}>
       <header>
         <div className="eyebrow">{run.summary.repositoryName}</div>
@@ -157,6 +160,7 @@ function App(): React.JSX.Element {
       ))}
       </>}
     </main>
+    </ScreenshotStateContext.Provider>
     </LibraryImagesContext.Provider>
     </Navigation.Provider>
   );

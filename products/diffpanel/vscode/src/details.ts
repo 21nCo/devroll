@@ -17,6 +17,7 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
   private view: vscode.WebviewView | undefined;
   private selection: DetailsSelection | undefined;
   private library: string | null | undefined;
+  private refreshImagesInPlace = false;
   /** Counts the libraries the page was given. What was asked of an earlier one is not answered. */
   private generation = 0;
   /** The page's last request for images. An earlier one is not answered any further. */
@@ -38,6 +39,7 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
     this.library = undefined;
+    this.refreshImagesInPlace = false;
     this.allowLibrary(view.webview);
     const homeChanges = vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration("diffpanel.home")) this.allowLibrary(view.webview);
@@ -47,9 +49,11 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
       if (this.view === view) this.view = undefined;
     });
     view.webview.html = this.html(view.webview);
-    view.webview.onDidReceiveMessage((message: { type?: string; runId?: string; itemId?: string; chapterId?: string; request?: unknown; refs?: unknown; before?: unknown; after?: unknown }) => {
+    view.webview.onDidReceiveMessage((message: { type?: string; refreshImagesInPlace?: boolean; runId?: string; itemId?: string; chapterId?: string; request?: unknown; refs?: unknown; before?: unknown; after?: unknown }) => {
+      if (this.view !== view) return;
       // The page asks for the selection once it listens, so one sent while it was loading is not lost.
       if (message.type === "ready") {
+        this.refreshImagesInPlace = message.refreshImagesInPlace === true;
         this.given.clear();
         this.pushSelection();
       }
@@ -143,7 +147,7 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
 
   /**
    * Lets the webview load files from the extension's `dist`, and from the image library only where it gets file addresses.
-   * When the library moves (the `diffpanel.home` setting changed), the page is loaded again and asks for its images anew.
+   * When the library moves, the page clears its image cache and asks for the current review's images again.
    */
   private allowLibrary(webview: vscode.Webview): void {
     const library = screenshotLibrary(
@@ -157,8 +161,14 @@ export class DetailsProvider implements vscode.WebviewViewProvider {
     const localResourceRoots = [vscode.Uri.joinPath(this.extensionUri, "dist")];
     if (library !== null && !provesOpenFile()) localResourceRoots.push(vscode.Uri.file(library));
     webview.options = { enableScripts: true, localResourceRoots };
-    // The same options again do not reload the page. A page with a new nonce does, and holds nothing of the library before.
-    if (moved) webview.html = this.html(webview);
+    if (!moved) return;
+    this.given.clear();
+    if (this.refreshImagesInPlace) {
+      void webview.postMessage({ type: "libraryChanged" });
+    } else {
+      // A page that cannot handle a library change needs new HTML to drop its old addresses.
+      webview.html = this.html(webview);
+    }
   }
 
   private html(webview: vscode.Webview): string {
