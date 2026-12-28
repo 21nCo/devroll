@@ -10,6 +10,8 @@ export interface InlineScreenshots {
   images: Record<string, string>;
   /** By `pairKey`. A pair that has no comparison is left out. */
   diffs: Record<string, { diff: LibraryDiff; mask: string }>;
+  /** The size of each image's file by ref, only where the images are files beside the page. */
+  bytes?: Record<string, number>;
 }
 
 export const DATA_ID = "diffpanel-screenshots";

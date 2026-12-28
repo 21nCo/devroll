@@ -152,6 +152,38 @@ describe("the Monday example with six shots", () => {
   });
 });
 
+it("limits the height of the images, and opens one at full size from the file with the network off", async () => {
+  const [first, second] = SIX as [typeof SIX[number], typeof SIX[number]];
+  const { html, screenshots } = await exported(withBlocks(block("full", [first, { ...second, before: null }], { mode: "side" })));
+  const { window, document, asked } = await open(html);
+  const viewer = document.querySelector('[data-evidence="screenshots"]')!;
+  expect(viewer.querySelector<HTMLElement>(".shown.capped")!.style.getPropertyValue("--ratio")).toBe(String(40 / 30));
+  const sheet = () => document.querySelector('[role="dialog"]');
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+  viewer.querySelector<HTMLButtonElement>('button[aria-label="Open View 0, before, at full size"]')!.click();
+  await settle();
+  expect(sources(sheet()!)).toEqual([screenshots.images[ref(0)]]);
+  document.activeElement!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  await settle();
+  expect(sheet()).toBeNull();
+  await press(viewer, "Slider");
+  await press(viewer, "Full size");
+  expect(sources(sheet()!)).toEqual([screenshots.images[ref(1)]]);
+  sheet()!.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
+  await settle();
+
+  viewer.querySelector(`img[hidden][src="${screenshots.images[ref(1)]}"]`)!.dispatchEvent(new window.Event("load"));
+  await settle();
+  const bytes = Buffer.from(screenshots.images[ref(1)]!.split(",")[1]!, "base64").length;
+  expect(viewer.querySelector("[data-file]")!.textContent).toBe(`WEBP · ${Math.max(1, Math.round(bytes / 1000))} KB · ${ref(1).slice(0, 19)}`);
+
+  viewer.querySelectorAll<HTMLButtonElement>(".thumb")[1]!.click();
+  await settle();
+  expect(viewer.querySelector(".alone.capped")).not.toBeNull();
+  expect(asked).toEqual([]);
+});
+
 it("carries a ref and a pair used by two blocks once", async () => {
   const shared = SIX.slice(0, 1);
   const { html, screenshots, source } = await exported(withBlocks(block("first", shared), block("second", [...shared, { ...shared[0]!, id: "swap", before: ref(1), after: ref(0) }])));

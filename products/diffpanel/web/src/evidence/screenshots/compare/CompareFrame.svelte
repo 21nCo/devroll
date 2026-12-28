@@ -1,7 +1,8 @@
 <script lang="ts">
+  import OpenPicture from "./OpenPicture.svelte";
   import { areaBoxes, type PairDiff, type PairImage } from "./pair";
 
-  let { image, alt, diff, mask, boxes = false }: {
+  let { image, alt, diff, mask, boxes = false, onopen }: {
     image: PairImage;
     alt: string;
     diff: PairDiff;
@@ -9,6 +10,8 @@
     mask?: string;
     /** Draws a box around each changed area. */
     boxes?: boolean;
+    /** Opens the image at full size on a click. Left out where images lie over each other. */
+    onopen?: () => void;
   } = $props();
 
   // The boxes and the mask are placed on the canvas of the pair, so an image smaller than it keeps its own share. The
@@ -23,6 +26,7 @@
     style:width="{share}%" style:aspect-ratio="{image.width} / {image.height}"
   />
   {#if mask !== undefined}<img class="mask" src={mask} alt="" data-mask />{/if}
+  {#if onopen}<OpenPicture {alt} {onopen} />{/if}
   {#if boxes}
     <svg viewBox="0 0 {diff.width} {diff.height}" preserveAspectRatio="none" aria-hidden="true" data-boxes>
       <path d={areaBoxes(diff)} vector-effect="non-scaling-stroke" />
