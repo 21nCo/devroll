@@ -29,6 +29,8 @@ export class DownloadPairs<T = BuiltExport> {
   /** How many pages are being made from each pair (`use`). Such a pair is not let go. */
   readonly #used = new Map<string, number>();
 
+  constructor(private readonly options: { replaceAbandoned?: boolean } = {}) {}
+
   /** The export this pair ID already has for this review, revision and report, or the one `build` makes. */
   get(pairId: string, { reviewId, revision, reportId }: ExportRequest & { revision: number }, now: () => Date,
     build: (signal: AbortSignal) => Promise<T>, keep: (result: T) => boolean = () => true, retryIncomplete = false,
@@ -40,10 +42,14 @@ export class DownloadPairs<T = BuiltExport> {
     if (running) {
       const again = (retry: boolean) =>
         this.get(pairId, { reviewId, revision, reportId }, now, build, keep, retry, signal);
-      // Let an abandoned read finish its current unit and close before looking up a replacement.
-      if (running.stop.signal.aborted) return running.built.then(() => again(retryIncomplete), () => again(retryIncomplete));
-      const built = this.#join(running, signal);
-      return retryIncomplete ? built.then((result) => keep(result) ? result : again(false)) : built;
+      if (!running.stop.signal.aborted) {
+        const built = this.#join(running, signal);
+        return retryIncomplete ? built.then((result) => keep(result) ? result : again(false)) : built;
+      }
+      // Let an abandoned read close before replacing it unless the build only joins another cache's read.
+      if (!this.options.replaceAbandoned) {
+        return running.built.then(() => again(retryIncomplete), () => again(retryIncomplete));
+      }
     }
     const kept = this.#finished.get(key);
     if (kept) {
@@ -61,6 +67,7 @@ export class DownloadPairs<T = BuiltExport> {
       if (this.#building.get(key) === started) this.#building.delete(key);
     };
     void built.then((result) => {
+      if (this.#building.get(key) !== started) return;
       if (keep(result)) this.#finish(key, built, now().getTime());
       else forget();
     }, forget).catch(forget);

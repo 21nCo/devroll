@@ -740,6 +740,47 @@ describe("closing a screenshot form preview", () => {
     }
   }, 20_000);
 
+  it("lets an attachment join the live preview after its download form disconnects", async () => {
+    const test = await holdFirstImage();
+    const preview = new AbortController();
+    const form = new AbortController();
+    const gets = vi.spyOn(DownloadPairs.prototype, "get");
+    const attempt = `${pair}&attempt=late-attachment`;
+    const closedPreview = test.call(`${previewQuery}&${pair}`, AbortSignal.any([preview.signal, deadline()])).catch((error: unknown) => error);
+    const attemptCalls = () => gets.mock.calls.filter(([id]) => id === "closing-preview:late-attachment");
+    try {
+      await vi.waitFor(() => expect(test.imagesRead).toHaveBeenCalledTimes(1));
+      const closedForm = test.call(`format=form&download=1&${attempt}`, AbortSignal.any([form.signal, deadline()])).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(gets.mock.calls.some((args) => args[0] === "closing-preview" && args[5])).toBe(true));
+      form.abort();
+      await vi.waitFor(() => expect(attemptCalls()[0]?.[6]?.aborted).toBe(true));
+      expect(await closedForm).toMatchObject({ name: "AbortError" });
+
+      const page = test.call(`format=html&${attempt}`);
+      void page.catch(() => undefined);
+      await vi.waitFor(() => expect(attemptCalls()).toHaveLength(2));
+      preview.abort();
+      await vi.waitFor(() => expect(test.disconnected).toHaveBeenCalledTimes(2));
+      test.unblock();
+      expect(await closedPreview).toMatchObject({ name: "AbortError" });
+
+      const downloaded = await page;
+      expect(downloaded.status).toBe(200);
+      const html = await downloaded.text();
+      expect(test.imagesRead).toHaveBeenCalledTimes(2);
+      expect(test.libraryClosed).toHaveBeenCalledTimes(1);
+      expect(test.encoded).toHaveLength(1);
+      const images = Object.values(test.encoded[0]!);
+      expect(images).toHaveLength(2);
+      for (const uri of images) expect(html).toContain(`href="${uri}"`);
+    } finally {
+      preview.abort();
+      form.abort();
+      gets.mockRestore();
+      await test.close();
+    }
+  }, 20_000);
+
   it("shares an incomplete read between overlapping paired downloads without an attempt ID", async () => {
     await rename(imagePath, `${imagePath}.away`);
     const test = await holdFirstImage();

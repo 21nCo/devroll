@@ -546,7 +546,9 @@ function storeQueues(store: ReviewStore): StoreQueueState {
   if (!state) {
     state = {
       queues: new Map(), exportQueues: new Map(), latestSubmitExports: new Map(),
-      downloadPairs: new DownloadPairs(), pairScreenshots: new DownloadPairs(), attemptScreenshots: new DownloadPairs(),
+      downloadPairs: new DownloadPairs(), pairScreenshots: new DownloadPairs(),
+      // A late attachment must be able to join a live preview. Only the image read itself needs time to close.
+      attemptScreenshots: new DownloadPairs({ replaceAbandoned: true }),
     };
     queuesByStore.set(store, state);
   }
