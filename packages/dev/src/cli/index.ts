@@ -1264,7 +1264,8 @@ async function runCommand(args: ParsedArgs, { cwd, env, stateDir, output }: { cw
       } else {
         if (!args.onMachine && ["up", "status", "logs", "down", "url", "restart"].includes(args.command)) {
           const location = args.configPath ? path.dirname(path.resolve(cwd, args.configPath)) : cwd;
-          const receipt = await findRemoteRuntime(location, args.runtime, !args.configPath && options.discoverAncestors !== false);
+          const receipt = await findRemoteRuntime(location, args.runtime, !args.configPath && options.discoverAncestors !== false,
+            args.configPath ? path.basename(args.configPath) : undefined);
           if (receipt) {
             const remote = await import("../remote/command.js");
             if (args.command === "up" || args.command === "restart") {

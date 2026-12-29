@@ -61,6 +61,14 @@ async function controllerLive(receipt: LifecycleReceipt) {
   return identity && await processIdentityStatus(identity.pid, identity.birthSignature, identity.startedAt) === "running";
 }
 
+/** Only NOT_FOUND from the allocation lookup confirms the machine is absent. */
+export async function attachRecordedMachine<T>(attach: () => Promise<T>): Promise<T | undefined> {
+  try { return await attach(); }
+  catch (error) {
+    if ((error as { code?: string })?.code !== "NOT_FOUND") throw error;
+  }
+}
+
 /** Check both in-progress name reservations and the routes already published by Caddy under the routing lock. */
 export async function assertRemoteRouteOwnership(
   proxy: CaddyProxyController, registry: FilePortRegistry, stateDir: string,
@@ -111,6 +119,9 @@ export async function startRemote(options: StartOptions) {
     if (previous && !previous.remote) {
       throw new DevFnError("DEVFN_RUNTIME_INVALID", "This runtime is already local. Run devroll down before selecting a machine.");
     }
+    if (previous?.remote && previous.remote.manifest !== manifest) {
+      throw new DevFnError("DEVFN_RUNTIME_INVALID", "This remote runtime belongs to another manifest. Select that manifest or use a different runtime.");
+    }
     if (previous?.remote && (previous.remote.machine !== machine || previous.remote.cleanupPending ||
       (profile !== undefined && profile !== previous.profile))) {
       throw new DevFnError("DEVFN_RUNTIME_INVALID", "This runtime holds a different machine or has pending cleanup. Run devroll down first.");
@@ -122,10 +133,18 @@ export async function startRemote(options: StartOptions) {
     }
     if (previous?.remote?.ref && (previous.remote.notFound ||
       previous.remote.expiresAt !== undefined && previous.remote.expiresAt <= Date.now())) {
-      const ended = await stopRemoteLocked(previous, stateDir);
-      if (!ended.ok) throw new DevFnError("DEVFN_REMOTE_STOP_UNCONFIRMED", ended.cleanup.errors[0]!);
-      await clearPreviousRemote(previous);
-      previous = null;
+      const ref = previous.remote.ref;
+      const { run, close } = await remoteProvider(registered);
+      try {
+        const confirmed = await attachRecordedMachine(() => run.machines.attach(ref));
+        signal?.throwIfAborted();
+        if (!confirmed || confirmed.expiresAt !== undefined && confirmed.expiresAt <= Date.now()) {
+          const ended = await stopRemoteLocked(previous, stateDir);
+          if (!ended.ok) throw new DevFnError("DEVFN_REMOTE_STOP_UNCONFIRMED", ended.cleanup.errors[0]!);
+          await clearPreviousRemote(previous);
+          previous = null;
+        }
+      } finally { await close(); }
     }
     const preview = await remoteProfile(config, root, manifest, profile ?? previous?.profile, names, identity);
     if (previous?.remote && (JSON.stringify(previous.localNames ?? {}) !== JSON.stringify(preview.names) ||

@@ -63,13 +63,16 @@ export async function readReceipt(config: DevFnConfig, root: string, instanceId:
 }
 
 /** Find a remote lifecycle from a subdirectory without importing its provider. */
-export async function findRemoteRuntime(cwd: string, runtime?: string, discoverAncestors = true): Promise<LifecycleReceipt | null> {
+export async function findRemoteRuntime(cwd: string, runtime?: string, discoverAncestors = true, manifest?: string): Promise<LifecycleReceipt | null> {
   const selected = selectRuntime(runtime);
-  let root = await realpath(cwd);
+  let root = await realpath(cwd).catch((error: NodeJS.ErrnoException) => {
+    if (!manifest || error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+    throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", `Config file not found: ${path.join(cwd, manifest)}`);
+  });
   for (;;) {
     const parent = path.dirname(root);
     if (parent === root) return null;
-    const receipt = await readStableRemoteReceipt(root, selected);
+    const receipt = await readStableRemoteReceipt(root, selected, manifest && path.join(root, manifest));
     if (receipt) return receipt;
     if (!discoverAncestors) return null;
     try {
@@ -83,7 +86,7 @@ export async function findRemoteRuntime(cwd: string, runtime?: string, discoverA
 }
 
 /** A remote lifecycle is reachable even if its manifest has been removed. */
-export async function readStableRemoteReceipt(root: string, runtime: string): Promise<LifecycleReceipt | null> {
+export async function readStableRemoteReceipt(root: string, runtime: string, manifest?: string): Promise<LifecycleReceipt | null> {
   const directory = await resolveContainedPath(root, path.join(".devfn", "receipts"), "receipt");
   const names = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return [] as string[];
@@ -93,6 +96,7 @@ export async function readStableRemoteReceipt(root: string, runtime: string): Pr
   for (const name of names.filter((file) => /^[0-9a-f]{12}\.json$/.test(file))) {
     const value = await parseReceipt(path.join(directory, name), root, name.slice(0, -5));
     if (!value?.remote || value.state === "stopped" || (value.runtime ?? DEFAULT_RUNTIME) !== runtime) continue;
+    if (manifest && value.remote.manifest !== manifest) continue;
     const identity = await resolveInstanceIdentity(value.projectId, root, runtime);
     if (identity.instanceId === value.instanceId) found.push(value);
   }

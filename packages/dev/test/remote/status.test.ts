@@ -7,7 +7,8 @@ import { runCli } from "../../src/cli/index.js";
 import { resolveInstanceIdentity } from "../../src/core/identity.js";
 import { findRemoteRuntime, writeReceipt } from "../../src/core/runtime.js";
 import type { LifecycleReceipt } from "../../src/core/types.js";
-import { tailRemoteLogs } from "../../src/remote/command.js";
+import * as runner from "../../src/remote/runner.js";
+import * as commands from "../../src/remote/command.js";
 import { RemoteStartupError, remoteSyncFailureState } from "../../src/remote/startup-error.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 
@@ -60,13 +61,46 @@ it("stops remote discovery at an inner manifest or the workspace boundary", asyn
   expect(await findRemoteRuntime(inner)).toBeNull();
 });
 
+it("uses a remote receipt only for the exact explicit manifest, even if that file is gone", async () => {
+  await status((await processBirthSignature(process.pid))!);
+  const alternate = path.join(root, "other.json");
+  await writeFile(alternate, '{"version":1,"project":{"id":"other"},"profiles":{"default":{}}}');
+  async function run(file: string, runtime = "default") {
+    let output = "";
+    await runCli(["status", "--config", file, "--runtime", runtime, "--json"], { cwd: root, stdout: (text) => { output += text; } });
+    return output;
+  }
+  expect(await run("other.json")).not.toContain("example.localhost");
+  expect(await run("devroll.config.json")).toContain("example.localhost");
+  expect(await run("devroll.config.json", "other")).not.toContain("example.localhost");
+});
+
+it("gives the explicit config path when its directory is missing", async () => {
+  let output = "";
+  await runCli(["status", "--config", "missing/devroll.config.json", "--json"], { cwd: root, stdout: (text) => { output += text; } });
+  expect(output).toContain(`Config file not found: ${path.join(root, "missing/devroll.config.json")}`);
+});
+
 
 it.each([
   [["one\ntw", "o\nthree\n"], 1, "three\n"],
   [["one\n", "\nlast"], 2, "\nlast"],
   [["three\n"], 0, ""],
 ] as const)("tails complete lines across log chunks", (chunks, tail, expected) => {
-  expect(tailRemoteLogs(chunks, tail)).toBe(expected);
+  expect(commands.tailRemoteLogs(chunks, tail)).toBe(expected);
+});
+
+it("keeps a live allocation after an old deadline or missing service", async () => {
+  const expiresAt = Date.now() + 60_000;
+  await expect(commands.attachRecordedMachine(async () => ({ expiresAt }))).resolves.toEqual({ expiresAt });
+  await expect(commands.attachRecordedMachine(async () => { throw Object.assign(new Error("Machine absent"), { code: "NOT_FOUND" }); })).resolves.toBeUndefined();
+  await expect(commands.attachRecordedMachine(async () => { throw Object.assign(new Error("Transport unavailable"), { code: "MACHINE_LOST" }); })).rejects.toThrow("Transport unavailable");
+});
+
+it("fences fresh requests before a one-file apply as well as a multi-file apply", () => {
+  for (const changedPaths of [["app.js"], ["app.js", "styles.css"]]) {
+    expect(runner.remoteApplyState(changedPaths, "devroll.config.json", true, false)).toBe("committing");
+  }
 });
 
 it.each([

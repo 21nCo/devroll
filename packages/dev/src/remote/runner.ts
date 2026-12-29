@@ -1,8 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
-import type { Machine, PortForward, ServiceStatus } from "@runfn/core";
+import type { Machine, PortForward } from "@runfn/core";
 import { loadTrustedDevFnConfig } from "../config/index.js";
 import { isProjectDigestTrusted } from "../config/trust.js";
 import { resolveInstanceIdentity } from "../core/identity.js";
@@ -13,13 +12,14 @@ import { FilePortRegistry, withRoutingLock } from "../ports/index.js";
 import { processBirthSignature } from "../processes/index.js";
 import { resolveHttpReadinessUrl } from "../processes/readiness.js";
 import { CaddyProxyController, ProxyError, resolveProxySettings } from "../proxy/index.js";
-import { assertRemoteRouteOwnership, remoteProvider } from "./command.js";
+import { assertRemoteRouteOwnership, attachRecordedMachine, remoteProvider } from "./command.js";
 import { createFreshnessGate, type FreshnessFailure } from "./freshness.js";
 import { readRegisteredMachine } from "./machines.js";
-import { frozenInstall, remoteProfile, REMOTE_HEARTBEAT_TIMEOUT_MS } from "./profile.js";
+import { frozenInstall, remoteProfile } from "./profile.js";
 import { releaseMachineClaim, writeRemoteInput } from "./receipt.js";
-import { readRemoteSource, remoteWatchFilter } from "./source.js";
-import { RemoteStartupError, remoteSyncFailureState } from "./startup-error.js";
+import { clearRemoteReplacedDirectories, probeRemoteService, reconcileRemoteService, type RemoteSettings } from "./service.js";
+import { excludedRemoteReplayPaths, readRemoteSource, remoteWatchFilter } from "./source.js";
+import { remoteSyncFailureState } from "./startup-error.js";
 import { createRemoteSourceSync, type RemoteSourceAcknowledgement, type RemoteSourceSyncState } from "./sync.js";
 import { watchRemoteSource } from "./watch.js";
 
@@ -32,18 +32,13 @@ async function json<T>(file: string): Promise<T | undefined> {
   }
 }
 
-async function waitService(machine: Machine, generation: number, signal: AbortSignal): Promise<ServiceStatus> {
-  const guard = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
-  for (;;) {
-    guard.throwIfAborted();
-    const status = await machine.service!.status();
-    if (status.generation === generation && status.state === "running") return status;
-    if (status.generation === generation && status.state === "failed") throw new RemoteStartupError("service");
-    await sleep(100, undefined, { signal: guard });
-  }
+export function remoteApplyState(changedPaths: readonly string[], manifest: string, published: boolean, recovering: boolean) {
+  if (recovering) return "copy-failed";
+  if (published && changedPaths.includes(manifest)) return "restarting";
+  return "committing";
 }
 
-async function health(port: number, pathname: string, expected: number | undefined, signal: AbortSignal, timeoutMs = REMOTE_HEARTBEAT_TIMEOUT_MS) {
+async function health(port: number, pathname: string, expected: number | undefined, signal: AbortSignal, timeoutMs: number) {
   const url = resolveHttpReadinessUrl({ type: "http", port: "forward", path: pathname }, { forward: port });
   const response = await fetch(url, { redirect: "manual", signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) });
   await response.body?.cancel();
@@ -109,16 +104,19 @@ async function run() {
     void previous?.close().catch(() => {});
   };
   const ensureMachine = async () => {
-    sdk ??= await remoteProvider(registered);
+    const provider = sdk ??= await remoteProvider(registered);
     if (!machine) {
       if (!remote.ref && !remote.createRequested) {
         remote.createRequested = true;
         await persist("starting");
       }
-      machine = remote.ref ? await sdk.run.machines.attach(remote.ref) : await sdk.run.machines.create({
+      const ref = remote.ref;
+      machine = ref ? await attachRecordedMachine(() => provider.run.machines.attach(ref)) : await provider.run.machines.create({
         provider: "ssh", lifetime: "persistent", maxLifeMs: registered.maxLifeMs, operationId: remote.operationId,
         metadata: { devrollInstance: instanceId, devrollInvocation: remote.operationId }, signal,
       });
+      remote.notFound = machine ? undefined : true;
+      if (!machine) throw new DevFnError("DEVFN_REMOTE_UNAVAILABLE", `Preview unavailable. Run devroll up --on ${remote.machine} to recover.`);
       remote.ref = { provider: machine.provider, id: machine.id };
       remote.expiresAt = machine.expiresAt;
       port = Number(machine.metadata?.runfnPort);
@@ -171,41 +169,30 @@ async function run() {
     async function synchronize(ack: RemoteSourceAcknowledgement, verified: AbortSignal) {
       const target = await ensureMachine();
       await refreshDeadline();
+      profile = validatedProfile;
       const state = await json<RemoteSourceSyncState>(syncFile);
       const install = await frozenInstall(root);
       const relevant = state?.acknowledged.entries.filter(({ path: file }) => file === install.lock || profile.restartOn.has(file)) ?? [];
       const revision = createHash("sha256").update(JSON.stringify(relevant.map(({ path: file, digest }) => [file, digest]).sort())).digest("hex");
-      const applied = await json<{ revision: string; pending?: true }>(settingsFile);
-      const currentForward = forward;
-      const checkCurrentForward = currentForward && applied?.revision === revision && !applied.pending;
-      const [observed] = await Promise.all([
-        target.service!.status(),
-        checkCurrentForward && health(currentForward.port, profile.readinessPath, profile.readinessStatus, verified),
-      ]);
-      let status = observed;
-      if (applied?.revision !== revision || applied?.pending || status.state === "idle" || status.state === "failed") {
-        const installChanged = !applied || applied.revision !== revision &&
-          ack.changedPaths.some((file) => file === install.lock || file === "package.json");
-        invalidate(installChanged ? "installing" : "restarting");
-        await persist("starting", installChanged ? "Installing dependencies." : "Restarting the remote preview.");
-        if (installChanged) {
-          const result = await target.exec(install.argv, { timeoutMs: 120_000, signal });
-          if (result.reason !== "exited" || result.exitCode !== 0) throw new RemoteStartupError("install");
-        }
-        await writeRemoteInput(settingsFile, { revision, pending: true });
-        const generation = Math.max(remote.generation, status.generation ?? 0) + 1;
-        await target.service!.apply({ operationId: `devroll-${invocation}-${generation}`, generation, ...profile.build(port) });
-        status = await waitService(target, generation, signal);
-        await writeRemoteInput(settingsFile, { revision });
-        remote.generation = generation;
-      } else if (status.state === "starting" && status.generation) {
-        status = await waitService(target, status.generation, signal);
-      }
+      const settings = await json<RemoteSettings>(settingsFile);
+      const service = target.service!;
+      const status = await reconcileRemoteService({
+        settings, revision, current: await service.status(), generation: remote.generation, operationId: remote.operationId,
+        installChanged: !settings || settings.revision !== revision && ack.changedPaths.some((file) => file === install.lock || file === "package.json"),
+        spec: profile.build(port), apply: (input) => service.apply(input), status: () => service.status(),
+        install: () => target.exec(install.argv, { timeoutMs: 120_000, signal }),
+        async begin(installing) {
+          invalidate(installing ? "installing" : "restarting");
+          await persist("starting", installing ? "Installing dependencies." : "Restarting the remote preview.");
+        },
+        save: (next) => writeRemoteInput(settingsFile, next), signal,
+      });
       if (status.bootId !== ack.bootId || !status.launchId || status.state !== "running") {
         throw new Error("The checked source and running service no longer match.");
       }
       if (forward && remote.launchId !== status.launchId) invalidate("restarting");
-      if (!forward) {
+      const currentForward = forward;
+      if (!currentForward) {
         const active = await target.ports!.forward({ port, signal });
         void active.closed.then(() => {
           if (forward !== active || signal.aborted) return;
@@ -216,7 +203,8 @@ async function run() {
         forward = active;
       }
       const active = forward;
-      if (!checkCurrentForward || active !== currentForward) {
+      if (!active) throw new Error("The private forward closed during verification.");
+      if (active !== currentForward) {
         await health(active.port, profile.readinessPath, profile.readinessStatus, verified, profile.startupReadinessTimeoutMs);
       }
       verified.throwIfAborted();
@@ -228,7 +216,7 @@ async function run() {
       ready = true;
       published = true;
       remote.bootId = ack.bootId;
-      remote.notFound = undefined;
+      remote.generation = status.generation ?? remote.generation;
       remote.sourceDigest = ack.digest;
       remote.launchId = status.launchId;
       await persist("ready");
@@ -242,6 +230,8 @@ async function run() {
         async status() { return (await ensureMachine()).workspace!.status(); },
       },
       readSource: (signal) => readRemoteSource(root, { runtimeDir: loaded.config.runtimeDir, signal }),
+      excludedReplayPaths: (paths, signal) => excludedRemoteReplayPaths(root, paths, loaded.config.runtimeDir, signal),
+      async clearReplacedDirectories(paths, signal) { await clearRemoteReplacedDirectories(await ensureMachine(), paths, signal); },
       loadState: () => json(syncFile),
       saveState: (state) => writeRemoteInput(syncFile, state),
       async validateApply(entries) {
@@ -262,10 +252,9 @@ async function run() {
         profileDigest = digest;
       },
       onApplying({ changedPaths, recovering }) {
-        if (changedPaths.includes(profile.manifest) && remote.sourceDigest) invalidate("restarting");
-        profile = validatedProfile;
-        if (recovering) invalidate("copy-failed");
-        else if (ready) gate.setState({ state: changedPaths.length > 1 ? "committing" : "pending" });
+        const state = remoteApplyState(changedPaths, profile.manifest, !!remote.sourceDigest, recovering);
+        if (state === "committing") gate.setState({ state });
+        else invalidate(state);
       },
       onVerified: synchronize,
       onError(error) {
@@ -274,9 +263,8 @@ async function run() {
         const expired = remote.expiresAt !== undefined && remote.expiresAt <= Date.now();
         const copyRefused = errorCode === "TRANSFER_FAILED" || errorCode === "PATH_OUTSIDE";
         invalidate(expired ? "expired" : copyRefused ? "copy-failed" : "disconnected");
-        if (errorCode === "NOT_FOUND" || errorCode === "MACHINE_LOST") {
-          if (errorCode === "NOT_FOUND") remote.notFound = true;
-          machine = undefined;
+        if (errorCode === "NOT_FOUND" || errorCode === "MACHINE_LOST") machine = undefined;
+        if (remote.notFound) {
           void persist("degraded", `Preview unavailable. Run devroll up --on ${remote.machine} to recover.`).catch(() => {});
         } else {
           const reason = errorCode === "DEVFN_MANIFEST_UNTRUSTED" || (error instanceof Error && /manifest is not trusted/i.test(error.message))
@@ -295,10 +283,15 @@ async function run() {
     });
     sourceSync.start();
     heartbeat = setInterval(() => {
-      if (!ready || !forward || activeProbe || signal.aborted) return;
+      if (!ready || !forward || !machine?.service || activeProbe || signal.aborted) return;
       const active = forward;
+      const service = machine.service;
       activeProbe = true;
-      void health(active.port, profile.readinessPath, profile.readinessStatus, signal).catch(() => {
+      void probeRemoteService(() => service.status()).then((status) => {
+        if (status.state !== "running" || status.launchId !== remote.launchId || status.bootId !== remote.bootId) {
+          throw new Error("The verified remote service changed.");
+        }
+      }).catch(() => {
         if (forward === active && !signal.aborted) {
           invalidate("disconnected");
           void persist("degraded", "The remote preview connection was lost.").catch(() => {});
@@ -343,7 +336,7 @@ async function launchAuthorized(): Promise<boolean> {
 }
 
 try {
-  if (await launchAuthorized()) await run();
+  if (root && manifest && stateDir && instanceId && runtime && invocation && await launchAuthorized()) await run();
 } catch {
   if (root && instanceId && runtime && invocation) {
     const receipt = await readStableRemoteReceipt(root, runtime).catch(() => null);
