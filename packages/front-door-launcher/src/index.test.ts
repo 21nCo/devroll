@@ -66,7 +66,7 @@ async function installCopy(folder: string, settings: LauncherConfig = config): P
   await mkdir(join(target, "bin"), { recursive: true });
   await writeFile(join(target, "package.json"), JSON.stringify({ name: "sample", version, type: "module", bin: { sample: "./bin/sample.mjs" } }));
   await writeFile(join(target, "bin", "sample.mjs"), `#!/usr/bin/env node\nimport { createLauncher } from ${JSON.stringify(launcherUrl)};\n`
-    + `await createLauncher(${JSON.stringify(settings)}).run(new URL("../package.json", import.meta.url));\n`, { mode: 0o755 });
+    + `await createLauncher({ ...${JSON.stringify(settings)}, verifyInstall: ${settings.verifyInstall ?? "undefined"} }).run(new URL("../package.json", import.meta.url));\n`, { mode: 0o755 });
   return join(target, "bin", "sample.mjs");
 }
 
@@ -291,7 +291,7 @@ describe("callerFolder", () => {
 });
 
 describe("projectFolder", () => {
-  it("is the outermost Git checkout, or the folder itself outside Git", async () => {
+  it("uses the outermost enclosing Git checkout, or the folder when there is no project", async () => {
     const checkout = join(temporary, "checkout");
     const nested = join(checkout, "vendor", "nested", "src");
     await mkdir(join(nested, "..", ".git"), { recursive: true });
@@ -299,6 +299,25 @@ describe("projectFolder", () => {
     await writeFile(join(checkout, ".git"), "gitdir: elsewhere\n");
     expect(projectFolder(nested, join(temporary, "home"))).toBe(checkout);
     expect(projectFolder(join(temporary, "work"), join(temporary, "home"))).toBe(join(temporary, "work"));
+  });
+
+  it("keeps a fetched CLI outside the outermost npm project when started in a subfolder outside Git", async () => {
+    const project = join(temporary, "project");
+    const nested = join(project, "nested");
+    const source = join(nested, "src");
+    const data = join(project, ".cache");
+    const home = join(temporary, "home");
+    await mkdir(source, { recursive: true });
+    await writeFile(join(project, "package.json"), "{}");
+    await writeFile(join(nested, "package.json"), "{}");
+    expect(projectFolder(source, home)).toBe(project);
+    const userData = dataFolder({}, home, project);
+    const bin = await installCopy(temporary);
+    const { env } = await fakeNpm();
+    const result = runBin(bin, [], { ...env, XDG_DATA_HOME: data, LOCALAPPDATA: data, HOME: home, USERPROFILE: home }, source);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).file).toBe(join(userData, "@sample", "cli", version, "node_modules", "@sample", "cli", "dist", "cli.js"));
+    expect(existsSync(data)).toBe(false);
   });
 
   it("is never the home folder or one above it", async () => {
@@ -584,6 +603,9 @@ describe("the front door's command", () => {
     expect(runBin(bin, [], { ...env, PATH: [otherNode, env.PATH].join(delimiter) }).status).toBe(0);
     const calls = await npmCalls(log);
     expect(calls.map(({ node }) => node)).toEqual([process.execPath, process.execPath]);
+    expect(calls.map(({ project }) => project)).toEqual(Array(2).fill({
+      private: true, dependencies: { "@sample/cli": version }, allowScripts: { "native-module": true },
+    }));
     expect(calls.map(({ args }) => args)).toEqual(npmFetchArgs({ ...config, buildPackages: ["native-module"] }, version, calls[0]!.cwd));
   });
 
@@ -651,6 +673,28 @@ describe("the front door's command", () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("sample: npm did not install the command of @sample/cli@1.2.3.");
     expect(await readdir(versions())).toEqual([]);
+  });
+
+  it("discards a failed verification, then fetches again and keeps the verified CLI", async () => {
+    const bin = await installCopy(temporary, {
+      ...config,
+      verifyInstall: (cliFile, env) => {
+        if (env.FAIL_INSTALL_CHECK || !cliFile.endsWith("cli.js")) throw new Error("Install check failed");
+      },
+    });
+    const { env, log } = await fakeNpm();
+    const badEnv = { ...env, FAIL_INSTALL_CHECK: "1" };
+    const failed = runBin(bin, [], badEnv);
+    expect([failed.status, failed.stdout]).toEqual([1, ""]);
+    expect(failed.stderr).toContain("its native dependencies could not load");
+    expect(failed.stderr).toContain("npm install --global @sample/cli@1.2.3");
+    expect(await readdir(versions())).toEqual([]);
+    expect(await npmCalls(log)).toHaveLength(1);
+
+    expect(runBin(bin, [], env).status).toBe(0);
+    expect(await readdir(versions())).toEqual([version]);
+    expect(runBin(bin, [], badEnv).status).toBe(0);
+    expect(await npmCalls(log)).toHaveLength(2);
   });
 
   it.skipIf(windows)("stops when it cannot create the user's folder", async () => {

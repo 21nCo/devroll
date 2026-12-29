@@ -23,6 +23,8 @@ export interface LauncherConfig {
    * of these alone when it fetches the CLI.
    */
   readonly buildPackages?: readonly string[];
+  /** Check a fresh install before it can be reused. Receives the CLI command file and the fetch environment. */
+  readonly verifyInstall?: (cliFile: string, env: NodeJS.ProcessEnv) => void;
 }
 
 type ReadFile = (file: string, encoding: "utf8") => string;
@@ -124,13 +126,15 @@ function isInside(folder: string, file: string): boolean {
 }
 
 /**
- * The project `folder` belongs to: its outermost Git checkout, or the folder itself outside Git. The home folder and the
- * folders above it are never a project, so undefined for those.
+ * The outermost enclosing Git checkout or npm package, or `folder` when neither exists. The home folder and its
+ * ancestors are never treated as a project.
  */
 export function projectFolder(folder: string, home: string): string | undefined {
   let project: string | undefined;
   for (let current = onDisk(folder); !isInside(current, home) && current !== path.dirname(current); current = path.dirname(current)) {
-    if (project === undefined || existsSync(path.join(current, ".git"))) project = current;
+    if (project === undefined || existsSync(path.join(current, ".git")) || existsSync(path.join(current, "package.json"))) {
+      project = current;
+    }
   }
   return project;
 }
@@ -372,18 +376,32 @@ async function fetchCli(config: LauncherConfig, version: string, folder: string,
     throw new LauncherError(`could not prepare ${parent} for ${spec}: ${(error as Error).message}. Install it yourself: ${hint}`);
   }
   try {
-    writeFileSync(path.join(staging, "package.json"), `${JSON.stringify({ private: true, dependencies: { [config.cliPackage]: version } })}\n`);
+    const manifest = {
+      private: true,
+      dependencies: { [config.cliPackage]: version },
+      allowScripts: config.buildPackages?.length
+        ? Object.fromEntries(config.buildPackages.map((name) => [name, true]))
+        : undefined,
+    };
+    writeFileSync(path.join(staging, "package.json"), `${JSON.stringify(manifest)}\n`);
+    const env = npmEnvironment(process.env, project);
     if (process.stderr.isTTY) process.stderr.write(`${config.cliBin}: fetching ${spec} (first run of this version)\n`);
     for (const args of npmFetchArgs(config, version, staging)) {
       // npm's report on what it added is not the command's output; its errors are shown.
-      const end = await waitForNpm(spawn(process.execPath, [npmCli, ...args], { cwd: staging, stdio: ["ignore", "ignore", "inherit"], env: npmEnvironment(process.env, project) }));
+      const end = await waitForNpm(spawn(process.execPath, [npmCli, ...args], { cwd: staging, stdio: ["ignore", "ignore", "inherit"], env }));
       if (end.stoppedBy) return end;
       if (end.code !== 0) {
         process.stderr.write(`${config.cliBin}: npm could not fetch ${spec}; its message is above. Run the command again when npm works, or install it yourself: ${hint}\n`);
         return end;
       }
     }
-    if (!fetchedBin(config, version, staging)) throw new LauncherError(`npm did not install the command of ${spec}. Install it yourself: ${hint}`);
+    const stagedCommand = fetchedBin(config, version, staging);
+    if (!stagedCommand) throw new LauncherError(`npm did not install the command of ${spec}. Install it yourself: ${hint}`);
+    try {
+      config.verifyInstall?.(stagedCommand, env);
+    } catch {
+      throw new LauncherError(`npm installed ${spec}, but its native dependencies could not load. Run the command again or install it yourself: ${hint}`);
+    }
     try {
       renameSync(staging, folder);
     } catch (error) {
