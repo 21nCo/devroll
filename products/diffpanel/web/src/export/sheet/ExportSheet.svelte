@@ -39,20 +39,24 @@
   const plan = $derived(exportPlan(review, choice, reportId));
 
   // Both files downloaded from one open sheet come from one export. `randomUUID` is missing on a page that is not secure.
-  const pair = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const downloadId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const pair = downloadId();
   const place = $derived(review.request.items.findIndex((item) => item.id === plan.reportId));
-  function downloadUrl(format: "html" | "json" | "form", pairId?: string): string {
-    return exportUrl(reviewId, revision, format, plan.reportId, { item: place < 0 ? undefined : place, pair: pairId });
+  function downloadUrl(format: "html" | "json" | "form", pairId?: string, attempt?: string): string {
+    return exportUrl(reviewId, revision, format, plan.reportId, {
+      item: place < 0 ? undefined : place, pair: pairId, attempt, download: format === "form" && attempt !== undefined,
+    });
   }
   /**
    * Gives the request of this click the pair ID. The browser reads the address right after the click's handlers; then the
    * link gets its drawn address back, so an address copied from it is still an export of its own.
    */
   function download({ currentTarget: link }: { currentTarget: HTMLAnchorElement }, format: "html" | "json") {
-    link.href = downloadUrl(format, pair);
+    const attempt = format === "html" && formUrl ? downloadId() : undefined;
+    link.href = downloadUrl(format, pair, attempt);
     setTimeout(() => link.setAttribute("href", downloadUrl(format)));
-    if (format === "html" && formUrl) {
-      checkForm(formUrl, `${formUrl}&download=1`);
+    if (attempt && formUrl) {
+      checkForm(formUrl, downloadUrl("form", pair, attempt));
     }
   }
   /** The middle button follows a link too, but sends `auxclick` in place of `click`. The right button sends it as well. */

@@ -3,6 +3,7 @@ import { link, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } 
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { deflateSync } from "node:zlib";
 import { AssetStore } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { createReviewDecisions, isDecisionItem, type ReviewRequest } from "diffpanel";
@@ -10,9 +11,11 @@ import { strFromU8, unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startReviewDaemon } from "../serve/index.js";
 import { TINY_PNGS } from "../testing/tiny-pngs.js";
-import { writeBundle, writeExport } from "./export.js";
+import { buildExport, writeBundle, writeExport } from "./export.js";
 import { runExport } from "./export-command.js";
-import { clock, mondayBundle, otherReport, oversizedRenderer, renderer, reportId } from "./fixture.js";
+import { clock, decisionId, mondayBundle, otherReport, oversizedRenderer, renderer, reportId } from "./fixture.js";
+import { pngChunk } from "./image-fixture.js";
+import { librarySource } from "./screenshots.js";
 
 // An export whose images are over 25 MB, through the command and the daemon. The two images of the library are tiny; the
 // renderer here makes each 15 MB, as a review with many screenshots would.
@@ -390,6 +393,50 @@ describe("the daemon", () => {
     expect(reads).toBe(1);
   });
 
+  it("keeps both encoded images from the preview when the library declines an over-limit comparison", async () => {
+    // The pair's common canvas is over 25 million pixels, though each source is small enough to encode quickly.
+    const png = (width: number, height: number) => {
+      const header = Buffer.alloc(13);
+      header.writeUInt32BE(width);
+      header.writeUInt32BE(height, 4);
+      header[8] = 8;
+      return Buffer.concat([
+        TINY_PNGS[0]!.subarray(0, 8), pngChunk("IHDR", header),
+        pngChunk("IDAT", deflateSync(Buffer.alloc((width + 1) * height))), pngChunk("IEND", Buffer.alloc(0)),
+      ]);
+    };
+    const library = await AssetStore.open(home);
+    const review = structuredClone(request);
+    review.revision = 2;
+    const evidence = review.items.find(isDecisionItem)?.evidence?.[0];
+    if (evidence?.type !== "screenshots") throw new Error("Expected screenshot evidence");
+    try {
+      evidence.shots[0]!.before = (await library.addBytes(png(5000, 1))).asset.ref;
+      evidence.shots[0]!.after = (await library.addBytes(png(1, 5001))).asset.ref;
+    } finally {
+      library.close();
+    }
+    imageSize = 1000;
+    const store = await ReviewStore.open(home);
+    try {
+      await store.publish(review);
+      const built = await buildExport(store, large, review, clock(EXPORTED_AT), () => librarySource(home));
+      expect(await built.incompleteScreenshots()).toBe(false);
+    } finally {
+      await store.close();
+    }
+    expect(reads).toBe(1);
+
+    const pair = "revision=2&pair=library-mask-limit";
+    const preview = await call(`?format=form&${pair}`);
+    expect(await preview.json()).toEqual({ form: "file", screenshots: 2, imageBytes: 2000 });
+    expect(reads).toBe(2);
+    const page = await call(`?format=html&${pair}&attempt=first`);
+    expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(await page.text()).toContain(`datetime="${EXPORTED_AT}"`);
+    expect(reads).toBe(2);
+  });
+
   it("writes the repeat ZIP totals from Submit to the daemon log", async () => {
     const post = (action: string) => fetch(`${daemon.url}/api/reviews/${encodeURIComponent(request.reviewId)}/${action}`, {
       method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${daemon.info.token}` },
@@ -475,6 +522,49 @@ describe("the daemon", () => {
     time = "2026-12-20T09:25:00.000Z";
 
     const [page, checked] = await Promise.all([call(`?format=html&${pair}`), call(`?format=form&download=1&${pair}`)]);
+    expect(page.headers.get("content-type")).toBe("application/zip");
+    const zip = unzipSync(new Uint8Array(await page.arrayBuffer()));
+    expect(strFromU8(zip["review.html"]!)).toContain(`<time datetime="${EXPORTED_AT}"`);
+    expect(await checked.json()).toMatchObject({ form: "bundle", screenshots: 2 });
+    expect(await (await call(`?format=json&${pair}`)).text()).toBe(source);
+    expect(reads).toBe(3);
+  });
+
+  it.each(["form", "html"])("uses one result per download click when %s finishes first", async (first) => {
+    const pair = "revision=1&pair=recovery-between-requests";
+    const attempt = (format: string, id = "first") => call(
+      `?format=${format}&${pair}&attempt=${id}${format === "form" ? "&download=1" : ""}`,
+    );
+    const assertPartial = async (format: string) => {
+      const response = await attempt(format);
+      if (format === "form") {
+        expect(await response.json()).toEqual({ form: "file", screenshots: 1, imageBytes: 15_000_000 });
+      } else {
+        expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
+        expect(await response.text()).toContain(`datetime="${EXPORTED_AT}"`);
+      }
+      expect(reads).toBe(2);
+    };
+
+    const source = await (await call(`?format=json&${pair}`)).text();
+    expect(JSON.parse(source)).toMatchObject({ exportedAt: EXPORTED_AT, decisions: { decisions: [] } });
+    await rename(imagePath, `${imagePath}.away`);
+    const preview = await call(`?format=form&${pair}`);
+    expect(await preview.json()).toMatchObject({ form: "file", screenshots: 1, incomplete: true });
+    expect(reads).toBe(1);
+
+    await assertPartial(first);
+    await rename(`${imagePath}.away`, imagePath);
+    await assertPartial(first === "form" ? "html" : "form");
+
+    const decided = await fetch(new URL(`/api/reviews/${encodeURIComponent(request.reviewId)}/decide`, daemon.url), {
+      method: "POST", headers: { authorization: `Bearer ${daemon.info.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ revision: 1, itemId: decisionId(request), actionId: request.items.find(isDecisionItem)!.actions[0]!.id }),
+      signal: AbortSignal.timeout(8000),
+    });
+    expect(decided.status).toBe(200);
+    time = "2026-12-20T09:25:00.000Z";
+    const [page, checked] = await Promise.all([attempt("html", "second"), attempt("form", "second")]);
     expect(page.headers.get("content-type")).toBe("application/zip");
     const zip = unzipSync(new Uint8Array(await page.arrayBuffer()));
     expect(strFromU8(zip["review.html"]!)).toContain(`<time datetime="${EXPORTED_AT}"`);
