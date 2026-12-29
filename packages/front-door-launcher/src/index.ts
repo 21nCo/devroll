@@ -352,11 +352,8 @@ export function npmFetchArgs(config: LauncherConfig, version: string, folder: st
 
 /** How to install the CLI without this launcher. Its command has the front door's name, so a global front door must go first. */
 function installHint(config: LauncherConfig, version: string, frontDoor: unknown): string {
-  let install = `npm install --global ${config.cliPackage}@${version}`;
-  if (config.buildPackages?.length) {
-    const packages = config.buildPackages;
-    install += ` --ignore-scripts, then npm rebuild --global --ignore-scripts=false --allow-scripts=${packages.join(",")} ${packages.join(" ")}`;
-  }
+  const allowScripts = config.buildPackages?.length ? ` --allow-scripts=${config.buildPackages.join(",")}` : "";
+  const install = `npm install --global${allowScripts} ${config.cliPackage}@${version}`;
   return process.env.npm_command === "exec" || typeof frontDoor !== "string" ? install
     : `${install} (after npm uninstall --global ${frontDoor}, if you installed that globally)`;
 }
