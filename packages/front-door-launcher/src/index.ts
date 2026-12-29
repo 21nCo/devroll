@@ -395,8 +395,8 @@ async function fetchCli(config: LauncherConfig, version: string, folder: string,
         process.stderr.write(`${config.cliBin}: npm could not fetch ${spec}; its message is above. Run the command again when npm works, or install it yourself: ${hint}\n`);
         return end;
       }
+      requireOwn(path.join(parent, path.basename(staging)), base);
     }
-    requireOwn(path.join(parent, path.basename(staging)), base);
     const stagedCommand = fetchedBin(config, version, staging);
     if (!stagedCommand) throw new LauncherError(`npm did not install the command of ${spec}. Install it yourself: ${hint}`);
     try {
