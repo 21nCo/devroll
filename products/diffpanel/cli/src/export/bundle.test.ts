@@ -3,18 +3,16 @@ import { link, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } 
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { deflateSync } from "node:zlib";
 import { AssetStore } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { createReviewDecisions, isDecisionItem, type ReviewRequest } from "diffpanel";
 import { strFromU8, unzipSync } from "fflate";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startReviewDaemon } from "../serve/index.js";
 import { TINY_PNGS } from "../testing/tiny-pngs.js";
 import { buildExport, writeBundle, writeExport } from "./export.js";
 import { runExport } from "./export-command.js";
 import { clock, decisionId, mondayBundle, otherReport, oversizedRenderer, renderer, reportId } from "./fixture.js";
-import { pngChunk } from "./image-fixture.js";
 import { librarySource } from "./screenshots.js";
 
 // An export whose images are over 25 MB, through the command and the daemon. The two images of the library are tiny; the
@@ -393,50 +391,6 @@ describe("the daemon", () => {
     expect(reads).toBe(1);
   });
 
-  it("keeps both encoded images from the preview when the library declines an over-limit comparison", async () => {
-    // The pair's common canvas is over 25 million pixels, though each source is small enough to encode quickly.
-    const png = (width: number, height: number) => {
-      const header = Buffer.alloc(13);
-      header.writeUInt32BE(width);
-      header.writeUInt32BE(height, 4);
-      header[8] = 8;
-      return Buffer.concat([
-        TINY_PNGS[0]!.subarray(0, 8), pngChunk("IHDR", header),
-        pngChunk("IDAT", deflateSync(Buffer.alloc((width + 1) * height))), pngChunk("IEND", Buffer.alloc(0)),
-      ]);
-    };
-    const library = await AssetStore.open(home);
-    const review = structuredClone(request);
-    review.revision = 2;
-    const evidence = review.items.find(isDecisionItem)?.evidence?.[0];
-    if (evidence?.type !== "screenshots") throw new Error("Expected screenshot evidence");
-    try {
-      evidence.shots[0]!.before = (await library.addBytes(png(5000, 1))).asset.ref;
-      evidence.shots[0]!.after = (await library.addBytes(png(1, 5001))).asset.ref;
-    } finally {
-      library.close();
-    }
-    imageSize = 1000;
-    const store = await ReviewStore.open(home);
-    try {
-      await store.publish(review);
-      const built = await buildExport(store, large, review, clock(EXPORTED_AT), () => librarySource(home));
-      expect(await built.incompleteScreenshots()).toBe(false);
-    } finally {
-      await store.close();
-    }
-    expect(reads).toBe(1);
-
-    const pair = "revision=2&pair=library-mask-limit";
-    const preview = await call(`?format=form&${pair}`);
-    expect(await preview.json()).toEqual({ form: "file", screenshots: 2, imageBytes: 2000 });
-    expect(reads).toBe(2);
-    const page = await call(`?format=html&${pair}&attempt=first`);
-    expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");
-    expect(await page.text()).toContain(`datetime="${EXPORTED_AT}"`);
-    expect(reads).toBe(2);
-  });
-
   it("writes the repeat ZIP totals from Submit to the daemon log", async () => {
     const post = (action: string) => fetch(`${daemon.url}/api/reviews/${encodeURIComponent(request.reviewId)}/${action}`, {
       method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${daemon.info.token}` },
@@ -572,4 +526,70 @@ describe("the daemon", () => {
     expect(await (await call(`?format=json&${pair}`)).text()).toBe(source);
     expect(reads).toBe(3);
   });
+});
+
+it("keeps both encoded images from the preview when the library declines an over-limit comparison", async () => {
+  // Load the shared source fixture through Vitest so the CLI build does not include storage's test code.
+  const { png } = await vi.importActual<{ png(width: number, height: number): Buffer }>(
+    "../../../storage/src/assets/image-fixture.js",
+  );
+  const review = structuredClone(request);
+  review.revision = 2;
+  const evidence = review.items.find(isDecisionItem)?.evidence?.[0];
+  if (evidence?.type !== "screenshots") throw new Error("Expected screenshot evidence");
+  const shot = evidence.shots[0]!;
+  const library = await AssetStore.open(home);
+  try {
+    // The pair's common canvas is over 25 million pixels, though each source is small enough to encode quickly.
+    shot.before = (await library.addBytes(png(5000, 1))).asset.ref;
+    shot.after = (await library.addBytes(png(1, 5001))).asset.ref;
+  } finally {
+    library.close();
+  }
+
+  const store = await ReviewStore.open(home);
+  try {
+    await store.publish(review);
+    const built = await buildExport(store, renderer, review, clock(EXPORTED_AT), () => librarySource(home));
+    expect(await built.incompleteScreenshots()).toBe(false);
+  } finally {
+    await store.close();
+  }
+
+  const real = await renderer();
+  const encodedReads: Record<string, string>[] = [];
+  const daemon = await startReviewDaemon({
+    home, port: 0, now: clock(EXPORTED_AT),
+    renderer: async () => ({
+      ...real,
+      async inlineScreenshots(input, open) {
+        const result = await real.inlineScreenshots!(input, open) as { images: Record<string, string> };
+        encodedReads.push(result.images);
+        return result;
+      },
+    }),
+  });
+  try {
+    const call = (query: string) => fetch(`${daemon.url}/api/reviews/${encodeURIComponent(review.reviewId)}/export?revision=2&pair=library-mask-limit&${query}`, {
+      headers: { authorization: `Bearer ${daemon.info.token}` }, signal: AbortSignal.timeout(20_000),
+    });
+    const preview = await call("format=form");
+    expect(await preview.json()).toEqual({ form: "file", screenshots: 2, imageBytes: expect.any(Number) });
+    expect(encodedReads).toEqual([{
+      [shot.before]: expect.stringMatching(/^data:image\/webp;base64,/),
+      [shot.after]: expect.stringMatching(/^data:image\/webp;base64,/),
+    }]);
+
+    const page = await call("format=html&attempt=first");
+    expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    const html = await page.text();
+    expect(html).toContain(`datetime="${EXPORTED_AT}"`);
+    const images = encodedReads[0]!;
+    expect(images[shot.before]).not.toBe(images[shot.after]);
+    expect(html).toContain(`href="${images[shot.before]}"`);
+    expect(html).toContain(`href="${images[shot.after]}"`);
+    expect(encodedReads).toHaveLength(1);
+  } finally {
+    await daemon.close();
+  }
 });
