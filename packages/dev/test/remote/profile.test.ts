@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { validateDevFnConfig, type DevFnConfig } from "../../src/config/index.js";
+import { localRouteHostname } from "../../src/core/endpoints.js";
 import { resolveInstanceIdentity } from "../../src/core/identity.js";
 import { findRemoteRuntime } from "../../src/core/runtime.js";
 import { remoteProfile, REMOTE_HEARTBEAT_TIMEOUT_MS } from "../../src/remote/profile.js";
@@ -32,22 +33,70 @@ describe("remote profile preflight", () => {
   });
   afterEach(() => rm(root, { recursive: true, force: true }));
 
-  async function preflight() {
-    const identity = await resolveInstanceIdentity(config.project.id, root);
-    return remoteProfile(config, root, path.join(root, "devroll.config.json"), undefined, { web: "example" }, identity);
+  async function preflight(names: Record<string, string> = { web: "example" }, runtime?: string) {
+    const identity = await resolveInstanceIdentity(config.project.id, root, runtime);
+    const localHostname = localRouteHostname(config.hostnames!.web!, "web", config.project.id, identity.instanceId);
+    const preview = await remoteProfile(config, root, path.join(root, "devroll.config.json"), undefined, names, identity);
+    return { ...preview, localHostname };
   }
 
   it("leaves a checkout without a remote receipt to the normal local commands", async () => {
     await expect(findRemoteRuntime(root)).resolves.toBeNull();
   });
 
-  it("uses the existing local name and passes the assigned remote port to one native process", async () => {
+  it("derives a sibling of the requested local name and passes the assigned port to one native process", async () => {
     const plan = await preflight();
     expect(plan.names).toEqual({ web: "example" });
+    expect(plan.config.hostnames!.web!.name).toBe("example-remote");
     expect(plan.readinessPath).toBe("/health?deep=1");
     expect(plan.readinessStatus).toBe(200);
     expect(plan.restartOn).toEqual(new Set(["devroll.config.json", "package-lock.json", "package.json", "settings.json"]));
     expect(plan.build(50123)).toMatchObject({ argv: ["node", "preview.mjs"], cwd: ".", env: { PORT: "50123" }, port: 50123 });
+  });
+
+  it("keeps the generated local hostname's hash in the remote sibling", async () => {
+    const preview = await preflight({});
+    expect(preview.localHostname).toMatch(/^web-o-[0-9a-f]{20}\.localhost$/);
+    expect(preview.config.hostnames!.web!.name).toBe(preview.localHostname.replace(/\.localhost$/, "-remote"));
+  });
+
+  it("takes the whole remote hostname from the profile and retains it when reloading the saved names", async () => {
+    const manifest = validateDevFnConfig({
+      ...config, profiles: { default: { ...config.profiles.default, remote: {
+        ...config.profiles.default!.remote, name: "review.dev.localhost",
+      } } },
+    });
+    expect(manifest.profiles.default!.remote).toMatchObject({ name: "review.dev" });
+    config = manifest;
+    const start = await preflight({ "": "example" }, "on-host");
+    const reconnect = await preflight(start.names, "on-host");
+    expect(start.config.hostnames!.web!.name).toBe("review.dev");
+    expect(reconnect.config.hostnames!.web!.name).toBe("review.dev");
+  });
+
+  it("validates the name with the existing DNS rules", () => {
+    expect(() => validateDevFnConfig({
+      ...config, profiles: { default: { ...config.profiles.default, remote: {
+        ...config.profiles.default!.remote, name: "Invalid Name",
+      } } },
+    })).toThrow("profiles.default.remote.name must be lowercase DNS labels");
+  });
+
+  it.each(["shop", "api.shop.localhost"])("refuses a remote name that overlaps a manifest local name (%s)", (name) => {
+    expect(() => validateDevFnConfig({
+      ...config, hostnames: { web: { target: "app", name: "shop", tls: "internal" } },
+      profiles: { default: { ...config.profiles.default, remote: { ...config.profiles.default!.remote, name } } },
+    })).toThrow("shop.localhost is a local address for this project");
+  });
+
+  it("checks the resolved name against the local override again at start", async () => {
+    config.profiles.default!.remote = Object.assign(config.profiles.default!.remote!, { name: "example" });
+    await expect(preflight()).rejects.toThrow("example.localhost is a local address for this project");
+  });
+
+  it("refuses even a default remote name when the project uses it locally", async () => {
+    config.hostnames!.other = { target: "app", name: "example-remote", profiles: ["other"] };
+    await expect(preflight()).rejects.toThrow("example-remote.localhost is a local address for this project");
   });
 
   it("uses a configured readiness timeout for startup without altering the heartbeat timeout", async () => {

@@ -3,10 +3,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/index.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
 import { resolveInstanceIdentity } from "../../src/core/identity.js";
 import { writeReceipt } from "../../src/core/runtime.js";
 import type { LifecycleReceipt } from "../../src/core/types.js";
-import { recoverRemote, stopRemote } from "../../src/remote/command.js";
+import { FilePortRegistry, writeLocalNameClaims } from "../../src/ports/index.js";
+import { processBirthSignature } from "../../src/processes/index.js";
+import { recoverRemote, startRemote, stopRemote } from "../../src/remote/command.js";
 import { machineInUse, readRecoveryClaim, recordMachineClaim } from "../../src/remote/receipt.js";
 
 const mocks = vi.hoisted(() => ({
@@ -69,6 +72,45 @@ it("stops an ambiguous create without consulting the active machine list", async
   await expect(stopRemote(receipt, stateDir)).resolves.toMatchObject({ ok: true, state: "stopped" });
   expect(mocks.stopByOperation).toHaveBeenCalledWith(reservation, undefined);
   expect(await machineInUse(stateDir, machine)).toBe(false);
+});
+
+it.each([false, true])("refuses a held remote address before launching a helper (after stop: %s)", async (stopped) => {
+  const { root } = receipt;
+  const config = validateDevFnConfig({
+    version: 1,
+    project: { id: receipt.projectId },
+    ports: { app: {} },
+    processes: { web: { adapter: "command", command: ["node", "preview.mjs"], ports: ["app"] } },
+    hostnames: { web: { target: "app", tls: "internal" } },
+    profiles: { default: { processes: ["web"], proxy: true, remote: {
+      process: "web", port: "app", install: "frozen-lockfile",
+    } } },
+  });
+  const manifest = path.join(root, "devroll.config.json");
+  await mkdir(root);
+  await Promise.all([
+    writeFile(manifest, JSON.stringify(config)),
+    writeFile(path.join(root, "package.json"), '{}'),
+    writeFile(path.join(root, "package-lock.json"), '{}'),
+  ]);
+  if (stopped) {
+    receipt.instanceId = (await resolveInstanceIdentity(receipt.projectId, root)).instanceId;
+    receipt.runtimeDir = path.join(root, ".devfn", "instances", receipt.instanceId);
+    await mkdir(receipt.runtimeDir, { recursive: true });
+    await writeReceipt({ ...receipt, state: "stopped", localNames: { web: "shop" } });
+  }
+  const holder = path.join(directory, "another-checkout");
+  const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
+  await registry.reserve({
+    projectId: "other-project", instanceId: "test-holder", invocationId: "test-owner", profile: "default",
+    requests: [], initialState: "ready", owners: [{ node: "web", process: {
+      pid: process.pid, birthSignature: (await processBirthSignature(process.pid))!, recordedAt: new Date().toISOString(),
+    } }],
+  });
+  await writeLocalNameClaims(stateDir, [{ hostname: "shop-remote.localhost", instanceId: "test-holder", invocationId: "test-owner", holder }]);
+  await expect(startRemote({ cwd: root, stateDir, config, manifest, machine, localNames: stopped ? {} : { "": "shop" },
+    signal: AbortSignal.timeout(4_000) }))
+    .rejects.toThrow(`shop-remote.localhost is held by the DevFn lifecycle in ${holder}`);
 });
 
 it("announces checkout-loss recovery before it stops anything and keeps the claim until retry succeeds", async () => {
