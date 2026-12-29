@@ -8,6 +8,7 @@ import {
 } from "@runfn/core";
 import { isCredentialKey } from "../config/credentials.js";
 import { hostProgram } from "../config/host-programs.js";
+import { readTunnelBindings } from "../proxy/tunnel/state.js";
 
 export type RemoteSourceFile = WorkspaceFile & WorkspaceEntry;
 
@@ -33,11 +34,14 @@ export type RemoteSourceGit = (
 export interface RemoteSourceOptions {
   /** DevFn's configured checkout-relative runtime directory. */
   runtimeDir?: string;
+  stateDir?: string;
   git?: RemoteSourceGit;
   signal?: AbortSignal;
 }
 
-const MAX_FILE_BYTES = 64 * 1024 * 1024;
+// Match RunFn's initial workspace apply limits.
+const MAX_TRANSFER_FILES = 10_000;
+const MAX_TRANSFER_BYTES = 64n * 1024n * 1024n;
 const EXCLUDED = new Set([
   ".git", "node_modules", ".iterbar", ".devfn", ".ssh", ".aws", ".gnupg", ".kube", ".docker",
   ".npmrc", ".netrc", "_netrc", ".pypirc", ".yarnrc", ".yarnrc.yml", ".git-credentials",
@@ -134,12 +138,36 @@ async function checkoutGit(root: string): Promise<RemoteSourceGit> {
   });
 }
 
-export async function excludedRemoteReplayPaths(root: string, paths: readonly string[], configured?: string, signal?: AbortSignal) {
+async function canonicalCredentialPath(file: string): Promise<string> {
+  try { return await realpath(file); }
+  catch (error) {
+    const parent = path.dirname(file);
+    const code = (error as NodeJS.ErrnoException).code;
+    if (parent === file || (code !== "ENOENT" && code !== "ENOTDIR")) throw error;
+    return path.join(await canonicalCredentialPath(parent), path.basename(file));
+  }
+}
+
+async function registeredCredentialPaths(root: string, stateDir?: string) {
+  const paths = new Set<string>();
+  for (const binding of stateDir ? await readTunnelBindings(stateDir) : []) {
+    if (binding.provider !== "cloudflare") continue;
+    const file = binding.cloudflare.credentialsFile;
+    for (const spelling of [path.resolve(file), await canonicalCredentialPath(file)]) {
+      paths.add(path.relative(root, spelling).split(path.sep).join("/").toLowerCase());
+    }
+  }
+  return paths;
+}
+
+export async function excludedRemoteReplayPaths(root: string, paths: readonly string[], options: RemoteSourceOptions = {}) {
   if (!paths.length) return [];
-  const runtimeDir = configuredRuntimePath(configured);
+  const runtimeDir = configuredRuntimePath(options.runtimeDir);
+  const credentials = await registeredCredentialPaths(root, options.stateDir);
   const git = await checkoutGit(root);
-  const ignored = await git(root, ["check-ignore", "--no-index", "-z", "--stdin"], signal, `${paths.join("\0")}\0`);
-  return [...paths.filter((file) => excludedRemoteSourcePath(file, runtimeDir)), ...splitGitPaths(ignored)];
+  const ignored = await git(root, ["check-ignore", "--no-index", "-z", "--stdin"], options.signal, `${paths.join("\0")}\0`);
+  const excluded = new Set(splitGitPaths(ignored));
+  return paths.filter((file) => credentials.has(file.toLowerCase()) || excludedRemoteSourcePath(file, runtimeDir) || excluded.has(file));
 }
 
 /** Classify events before allowing a pending source generation to publish. */
@@ -184,8 +212,10 @@ const comparePaths = (left: string, right: string): number =>
   Buffer.compare(Buffer.from(left), Buffer.from(right));
 
 async function listFiles(
-  root: string, git: RemoteSourceGit, runtimeDir: string | undefined, signal?: AbortSignal,
+  root: string, git: RemoteSourceGit, runtimeDir: string | undefined, options: RemoteSourceOptions,
 ): Promise<string[]> {
+  const { stateDir, signal } = options;
+  const credentials = await registeredCredentialPaths(root, stateDir);
   const command = async (...flags: string[]) => {
     signal?.throwIfAborted();
     return splitGitPaths(await git(root, ["ls-files", ...flags, "-z", "--", "."], signal));
@@ -200,14 +230,14 @@ async function listFiles(
     if (!listed.has(name)) throw failed("has inconsistent Git ignore results");
   }
   const omitted = [...new Set(tracked)].filter((name) =>
-    !ignored.has(name) && !privateSourcePath(name, runtimeDir) && outputPath(name)).sort(comparePaths);
+    !ignored.has(name) && !credentials.has(name.toLowerCase()) && !privateSourcePath(name, runtimeDir) && outputPath(name)).sort(comparePaths);
   if (omitted.length) {
     const examples = omitted.slice(0, 10).map((file) => JSON.stringify(file)).join(", ");
     throw failed(`excludes ${omitted.length} tracked file(s) in output directories: ${examples}. Move required source out of those directories or ignore generated files in Git`);
   }
   const names = new Set<string>();
   for (const name of visible) {
-    if (ignored.has(name)) continue;
+    if (ignored.has(name) || credentials.has(name.toLowerCase())) continue;
     if (excludedRemoteSourcePath(name, runtimeDir)) continue;
     const relative = validateWorkspacePath(name);
     if (names.has(relative)) throw failed("has conflicting Git entries");
@@ -259,7 +289,6 @@ async function readFile(root: string, relative: string, stamp: FileStamp, signal
 Promise<RemoteSourceFile | undefined> {
   if (!stamp.file) return undefined; // An unstaged deletion stays in the index.
   const before = stamp.file;
-  if (before.size > BigInt(MAX_FILE_BYTES)) throw failed("has a file larger than the transfer limit");
   const handle = await open(path.join(root, relative), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     .catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP") throw new SourceEdited("changed while being opened");
@@ -294,7 +323,7 @@ export async function readRemoteSource(root: string, options: RemoteSourceOption
   if (!rootStamp.isDirectory() || !sameNode(supplied, rootStamp)) throw failed("checkout changed during the scan");
   const runtimeDir = configuredRuntimePath(options.runtimeDir);
   const git = options.git ?? await checkoutGit(checkout);
-  const names = await listFiles(checkout, git, runtimeDir, signal);
+  const names = await listFiles(checkout, git, runtimeDir, options);
   const nameSet = new Set(names);
   const directories = new Set<string>();
   for (const name of names) {
@@ -304,14 +333,29 @@ export async function readRemoteSource(root: string, options: RemoteSourceOption
   }
   const files = new Map<string, RemoteSourceFile>();
   const stamps = new Map<string, FileStamp>();
+  let fileCount = 0;
+  let totalBytes = 0n;
   for (const relative of names) {
     signal?.throwIfAborted();
     const stamp = await inspectPath(checkout, relative, nameSet, directories);
     stamps.set(relative, stamp);
+    if (stamp.file) {
+      fileCount++;
+      totalBytes += stamp.file.size;
+    }
+  }
+  if (fileCount > MAX_TRANSFER_FILES) {
+    throw failed(`has ${fileCount} files, exceeding the RunFn limit of ${MAX_TRANSFER_FILES} entries per transfer`);
+  }
+  if (totalBytes > MAX_TRANSFER_BYTES) {
+    throw failed(`has ${totalBytes} bytes, exceeding the RunFn limit of ${MAX_TRANSFER_BYTES} bytes per transfer`);
+  }
+  for (const [relative, stamp] of stamps) {
+    signal?.throwIfAborted();
     const file = await readFile(checkout, relative, stamp, signal);
     if (file) files.set(relative, file);
   }
-  const again = await listFiles(checkout, git, runtimeDir, signal);
+  const again = await listFiles(checkout, git, runtimeDir, options);
   if (again.length !== names.length || again.some((name, index) => name !== names[index])) {
     throw new SourceEdited("Git file selection changed during the scan");
   }

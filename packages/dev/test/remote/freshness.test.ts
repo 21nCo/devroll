@@ -175,6 +175,16 @@ describe("freshness gate", () => {
     expect(response.body).toBe('{"test":true}');
   });
 
+  it.each(["POST", "GET", "DELETE", "OPTIONS"])("frames an unknown-length %s body for the upstream", async (method) => {
+    const { gate, request, upstreams } = await fixture();
+    ready(gate);
+    request("/upload", { "transfer-encoding": "chunked" }, method, "test-body");
+    const upstream = upstreams[0];
+    await finished(upstream.stream);
+    expect(upstream.options.headers).toMatchObject({ "transfer-encoding": "chunked" });
+    expect(upstream.stream.body).toBe("test-body");
+  });
+
   it("publishes only after explicit readiness, retains the last acknowledged generation during copies, and drains a commit queue on ack", async () => {
     const { gate, request, status, respond, upstreams } = await fixture();
     gate.setTarget({ port: 31301, generation: 1 });

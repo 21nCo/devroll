@@ -129,7 +129,11 @@ export async function startRemote(options: StartOptions) {
     const registered = await readRegisteredMachine(stateDir, machine);
     if (!registered) throw new DevFnError("DEVFN_RUNTIME_INVALID", `Unknown machine ${machine}. Run devroll dev machine list.`);
     if (previous?.remote && previous.remote.registration !== registered.revision) {
-      throw new DevFnError("DEVFN_RUNTIME_INVALID", "This runtime's machine registration changed. Restore it before recovering or stopping the runtime.");
+      if (previous.state !== "failed" || previous.remote.ref || previous.remote.createRequested || await controllerLive(previous)) {
+        throw new DevFnError("DEVFN_RUNTIME_INVALID", "This runtime's machine registration changed. Restore it before recovering or stopping the runtime.");
+      }
+      await clearPreviousRemote(previous);
+      previous = null;
     }
     if (previous?.remote?.ref && (previous.remote.notFound ||
       previous.remote.expiresAt !== undefined && previous.remote.expiresAt <= Date.now())) {
@@ -157,7 +161,7 @@ export async function startRemote(options: StartOptions) {
     const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
     await withRoutingLock(stateDir, () => assertRemoteRouteOwnership(proxy, registry, stateDir, routes, instanceId, authorization), { signal });
     const { readRemoteSource } = await import("./source.js");
-    await readRemoteSource(root, { runtimeDir: config.runtimeDir, signal });
+    await readRemoteSource(root, { runtimeDir: config.runtimeDir, stateDir, signal });
     signal?.throwIfAborted();
     if (previous?.remote && await controllerLive(previous)) {
       await writeRemoteInput(path.join(previous.runtimeDir, "remote-refresh.json"), { operationId: authorization });
@@ -219,14 +223,18 @@ export async function startRemote(options: StartOptions) {
         const current = await readStableRemoteReceipt(root, selectRuntime(runtime));
         if (current?.invocationId === authorization) await stopRemoteLocked(current, stateDir);
       }
-      if (startupLimit?.aborted && !options.signal?.aborted) {
-        throw new DevFnError("DEVFN_REMOTE_UNAVAILABLE", "The remote preview did not confirm readiness within 180 seconds. Check devroll ps.");
-      }
       throw error;
     }
   };
-  return withRemoteLock(root, `remote-${selectRuntime(runtime)}`, () =>
-    withRemoteLock(root, instanceId, () => withMachineClaimLock(stateDir, instanceId, start), signal), signal);
+  try {
+    return await withRemoteLock(root, `remote-${selectRuntime(runtime)}`, () =>
+      withRemoteLock(root, instanceId, () => withMachineClaimLock(stateDir, instanceId, start), signal), signal);
+  } catch (error) {
+    if (startupLimit?.aborted && !options.signal?.aborted) {
+      throw new DevFnError("DEVFN_REMOTE_UNAVAILABLE", "The remote preview did not confirm readiness within 180 seconds. Check devroll ps.");
+    }
+    throw error;
+  }
 }
 
 async function waitForRemote(config: DevFnConfig, receipt: LifecycleReceipt, authorization: string, signal?: AbortSignal) {
@@ -236,7 +244,10 @@ async function waitForRemote(config: DevFnConfig, receipt: LifecycleReceipt, aut
     if (current?.remote?.lastRefreshId === authorization && current.state === "ready") {
       return { ok: true, ...current, routes: routeReports(current) };
     }
-    if (current?.invocationId === authorization && current.state === "failed") return { ok: false, ...current };
+    if (current?.state === "failed" &&
+        (current.invocationId === authorization || current.remote?.lastRefreshId === authorization)) {
+      return { ok: false, ...current };
+    }
     await sleep(100, undefined, { signal });
   }
 }

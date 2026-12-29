@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { manifestDigest } from "@runfn/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { compareRemoteSource, excludedRemoteReplayPaths, readRemoteSource, remoteWatchFilter, type RemoteSourceGit } from "../../src/remote/source.js";
 import { createRemoteSourceSync } from "../../src/remote/sync.js";
+import { registerTunnelBinding } from "../../src/proxy/tunnel/state.js";
+import { fixtureBinding } from "../proxy/fixtures/tunnel.js";
 
 function nul(paths: readonly string[]): Buffer {
   return Buffer.from(paths.length ? `${paths.join("\0")}\0` : "");
@@ -61,6 +63,37 @@ it("ignores output, nested runtime state and Git exclusions without hiding sibli
 });
 
 describe("readRemoteSource", () => {
+  it("reports the size of an initial tree over RunFn's byte limit", async () => {
+    await put("first.bin", "a");
+    await put("second.bin", "");
+    await truncate(path.join(root, "second.bin"), 64 * 1024 * 1024 + 1);
+    await expect(readRemoteSource(root, { git: gitView({ tracked: ["first.bin", "second.bin"] }) }))
+      .rejects.toThrow("has 67108866 bytes, exceeding the RunFn limit of 67108864 bytes per transfer");
+  });
+
+  it("reports the number of files over RunFn's initial transfer entry limit", async () => {
+    const names = Array.from({ length: 10_001 }, (_, index) => `file-${index}.txt`);
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    mkdirSync(path.join(root, "src"));
+    for (const name of names) writeFileSync(path.join(root, "src", name), "");
+    const error = await readRemoteSource(root, { git: gitView({ tracked: names.map((name) => `src/${name}`) }) }).then(() => undefined, (error: Error) => error);
+    expect(error?.message).toContain("has 10001 files, exceeding the RunFn limit of 10000 entries per transfer");
+  });
+
+  it.each([true, false])("keeps an arbitrarily named registered credential local (tracked: %s)", async (tracked) => {
+    execFileSync("git", ["init", "--quiet", root]);
+    const file = "random-name.json";
+    const credentials = path.join(root, file);
+    const stateDir = path.join(root, ".devfn");
+    await writeFile(credentials, '{"TunnelSecret":"test-tunnel-secret"}', { mode: 0o600 });
+    if (tracked) execFileSync("git", ["-C", root, "add", "--", file]);
+    await put("app.js", "public");
+    const stagedPaths = [...(await readRemoteSource(root, { stateDir })).files.keys()];
+    expect(stagedPaths).toContain(file);
+    await registerTunnelBinding(stateDir, fixtureBinding(root, credentials));
+    expect([...(await readRemoteSource(root, { stateDir })).files.keys()]).toEqual(["app.js"]);
+    await expect(excludedRemoteReplayPaths(root, stagedPaths, { stateDir })).resolves.toEqual([file]);
+  });
   it("combines working-tree bytes, untracked files and ignores, and excludes tracked state", async () => {
     const denied = [
       ".git", "site/.env.example", ".dev.vars.local", "site/.npmrc", "tls/server.pem",

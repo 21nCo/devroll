@@ -308,6 +308,10 @@ export async function createFreshnessGate(options: FreshnessGateOptions = {}): P
     const navigation = /^(document|iframe|frame)$/.test(String(destination ?? ""));
     const inject = navigation || destination === undefined;
     const requestHeaders = messageHeaders(request.headers, "request");
+    if (requestHeaders["content-length"] === undefined &&
+        (request.headers["transfer-encoding"] !== undefined || request.headers["content-length"] !== undefined)) {
+      requestHeaders["transfer-encoding"] = "chunked";
+    }
     if (inject && (request.method === "GET" || request.method === "HEAD")) {
       requestHeaders["accept-encoding"] = "identity";
       for (const header of ["if-none-match", "if-modified-since", "if-range", "range"]) {

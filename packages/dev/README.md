@@ -32,6 +32,8 @@ The server keeps running across client disconnects. An explicit `up --on` sets a
 
 Choose local `devroll up` for sign-in, secrets, Docker, multiple programs, additional routes or resources. Remote preview supports one private native program and no browser credentials.
 
+The initial source copy can contain up to 10,000 files and 64 MiB of file contents. Devroll checks these limits before allocating a machine. Each RunFn SSH transfer has a 30-second limit, so a slow link can time out even below these sizes.
+
 ## Configuration and SDK
 
 Devroll still reads `devfn.config.*` and preserves `.devfn/`, machine state, and `DEVFN_*` names. Trust attaches to the path and contents. Inspect and trust the file again after moving it.

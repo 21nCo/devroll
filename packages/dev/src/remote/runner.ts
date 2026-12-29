@@ -76,7 +76,8 @@ async function run() {
   const loaded = await loadTrustedDevFnConfig({ cwd: root, configPath: manifest, stateDir });
   const identity = await resolveInstanceIdentity(loaded.config.project.id, root, runtime);
   let profile = await remoteProfile(loaded.config, root, manifest, receipt.profile, receipt.localNames ?? {}, identity);
-  await readRemoteSource(root, { runtimeDir: loaded.config.runtimeDir, signal });
+  const sourceOptions = { runtimeDir: loaded.config.runtimeDir, stateDir };
+  await readRemoteSource(root, { ...sourceOptions, signal });
   const proxy = new CaddyProxyController(stateDir);
   const gate = await createFreshnessGate();
   gate.setState({ state: "disconnected" });
@@ -229,8 +230,8 @@ async function run() {
         async apply(request) { return (await ensureMachine()).workspace!.apply(request); },
         async status() { return (await ensureMachine()).workspace!.status(); },
       },
-      readSource: (signal) => readRemoteSource(root, { runtimeDir: loaded.config.runtimeDir, signal }),
-      excludedReplayPaths: (paths, signal) => excludedRemoteReplayPaths(root, paths, loaded.config.runtimeDir, signal),
+      readSource: (signal) => readRemoteSource(root, { ...sourceOptions, signal }),
+      excludedReplayPaths: (paths, signal) => excludedRemoteReplayPaths(root, paths, { ...sourceOptions, signal }),
       async clearReplacedDirectories(paths, signal) { await clearRemoteReplacedDirectories(await ensureMachine(), paths, signal); },
       loadState: () => json(syncFile),
       saveState: (state) => writeRemoteInput(syncFile, state),

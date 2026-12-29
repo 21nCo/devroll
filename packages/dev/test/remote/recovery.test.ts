@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -23,7 +23,10 @@ vi.mock("@runfn/core", () => ({ runfn: () => ({
 }) }));
 vi.mock("../../src/proxy/index.js", async (original) => ({
   ...await original<typeof import("../../src/proxy/index.js")>(),
-  CaddyProxyController: class { removeInstance = mocks.removeInstance; },
+  CaddyProxyController: class {
+    removeInstance = mocks.removeInstance;
+    async assertRouteOwnershipAvailable() {}
+  },
 }));
 vi.mock("../../src/remote/machines.js", async (original) => ({
   ...await original<typeof import("../../src/remote/machines.js")>(),
@@ -76,7 +79,7 @@ it("stops an ambiguous create without consulting the active machine list", async
   expect(await machineInUse(stateDir, machine)).toBe(false);
 });
 
-it.each([false, true])("refuses a held remote address before reading source (after stop: %s)", async (stopped) => {
+async function previewConfig() {
   const { root } = receipt;
   const config = validateDevFnConfig({
     version: 1,
@@ -95,6 +98,12 @@ it.each([false, true])("refuses a held remote address before reading source (aft
     writeFile(path.join(root, "package.json"), '{}'),
     writeFile(path.join(root, "package-lock.json"), '{}'),
   ]);
+  return { config, manifest };
+}
+
+it.each([false, true])("refuses a held remote address before reading source (after stop: %s)", async (stopped) => {
+  const { root } = receipt;
+  const { config, manifest } = await previewConfig();
   if (stopped) {
     receipt.instanceId = (await resolveInstanceIdentity(receipt.projectId, root)).instanceId;
     receipt.runtimeDir = path.join(root, ".devfn", "instances", receipt.instanceId);
@@ -115,6 +124,44 @@ it.each([false, true])("refuses a held remote address before reading source (aft
     signal: AbortSignal.timeout(4_000) }))
     .rejects.toThrow(`shop-remote.localhost is held by the DevFn lifecycle in ${holder}`);
   expect(mocks.readSource).not.toHaveBeenCalled();
+});
+
+async function prepareFailedPreview() {
+  const inputs = await previewConfig();
+  receipt.instanceId = (await resolveInstanceIdentity(receipt.projectId, receipt.root)).instanceId;
+  receipt.runtimeDir = path.join(receipt.root, ".devfn", "instances", receipt.instanceId);
+  receipt.state = "failed";
+  receipt.remote!.reason = "The remote app failed to start.";
+  return { ...inputs, cwd: receipt.root, stateDir, machine, localNames: {} };
+}
+
+it("reports the original app failure after a second up instead of waiting for its timeout", async () => {
+  const inputs = await prepareFailedPreview();
+  receipt.remote!.controller = {
+    pid: process.pid, birthSignature: (await processBirthSignature(process.pid))!, startedAt: new Date().toISOString(),
+  };
+  await writeReceipt(receipt);
+  const refresh = path.join(receipt.runtimeDir, "remote-refresh.json");
+  const start = startRemote({ ...inputs, signal: AbortSignal.timeout(2_000) });
+  const acknowledge = async () => {
+    await expect.poll(() => readFile(refresh, "utf8").catch(() => undefined), { timeout: 1_500 }).toBeTypeOf("string");
+    receipt.remote!.lastRefreshId = JSON.parse(await readFile(refresh, "utf8")).operationId;
+    await writeReceipt(receipt);
+  };
+  await Promise.all([
+    expect(start).resolves.toMatchObject({ ok: false, state: "failed", remote: { reason: receipt.remote!.reason } }),
+    acknowledge(),
+  ]);
+});
+
+it.each([false, true])("uses a corrected registration only before any create attempt (attempted: %s)", async (attempted) => {
+  const inputs = await prepareFailedPreview();
+  receipt.remote!.createRequested = attempted;
+  await writeReceipt(receipt);
+  mocks.registration.mockResolvedValue({ name: machine, revision: "test-corrected-registration" });
+  mocks.readSource.mockRejectedValue(new Error("Reached source preflight"));
+  await expect(startRemote(inputs)).rejects.toThrow(attempted ? "machine registration changed" : "Reached source preflight");
+  expect(mocks.stopByOperation).not.toHaveBeenCalled();
 });
 
 it("announces checkout-loss recovery before it stops anything and keeps the claim until retry succeeds", async () => {
