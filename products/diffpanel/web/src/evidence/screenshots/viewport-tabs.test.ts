@@ -147,6 +147,18 @@ describe("a comparison", () => {
     expect(timesAsked(A, C)).toBe(2);
   });
 
+  it("waits for a viewport to open before retrying a failed background comparison shared by two shots", async () => {
+    let failures = 1;
+    answer = (_, after) => after === C && failures-- > 0 ? status(503) : Response.json(diff());
+    const twin = { ...phone, id: "twin", label: "Twin" };
+    render(Screenshots, props([desktop, phone, twin, tablet]));
+    await waitFor(() => expect(tab("Tablet Changed")).toBeTruthy());
+    expect(timesAsked(A, C)).toBe(1);
+    await fireEvent.click(tab(/^Twin/));
+    await waitFor(() => expect(tab("Twin Changed")).toBeTruthy());
+    expect(timesAsked(A, C)).toBe(2);
+  });
+
   it("is shared by shots with the same two images", async () => {
     render(Screenshots, props([desktop, { ...desktop, id: "again", label: "Again" }]));
     await waitFor(() => expect(tab("Desktop Changed")).toBeTruthy());

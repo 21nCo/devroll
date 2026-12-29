@@ -88,7 +88,7 @@
     if (!missingImages.delete(ref)) return;
     // The filmstrip renders a new visible image, which reports its own load.
     if (tabs) loadedImages.add(ref);
-    for (const view of requests.views) if (view.before === ref || view.after === ref) void requests.load(view, true);
+    for (const view of requests.views) if (view.before === ref || view.after === ref) void requests.load(view, "recover");
   }
 
   const requests = $derived.by(() => {
@@ -100,18 +100,20 @@
     const pending = new Map<string, Promise<LibraryDiff | null | undefined>>();
     const unavailable = new SvelteMap<string, "missing" | "failed">();
 
-    function load(view: Shot, retryMissing = false): Promise<LibraryDiff | null | undefined> | undefined {
+    function load(view: Shot, reason: "open" | "preload" | "recover" = "open"): Promise<LibraryDiff | null | undefined> | undefined {
       const { before, after } = view;
       if (controller.signal.aborted || !before || !after) return;
       const current = pairKey(before, after);
       if (untrack(() => isMissing(view))) return;
       // A filmstrip reveals a shot's comparison only after the reader visits it or opens it at full size.
       if (!tabs) viewedComparisons.add(shotKey(view));
-      if (untrack(() => compared.has(current) || (!retryMissing && unavailable.get(current) === "missing"))) return;
+      const previous = untrack(() => unavailable.get(current));
+      if (untrack(() => compared.has(current)) || (reason === "preload" && previous) || (reason === "open" && previous === "missing")) return;
       const existing = pending.get(current);
       if (existing) {
         // A request started before recovery may still answer that the pair is missing.
-        return retryMissing ? existing.then((loaded) => loaded === null ? pending.get(current) ?? load(view, true) : loaded) : existing;
+        if (reason !== "recover") return existing;
+        return existing.then((loaded) => loaded === null ? pending.get(current) ?? load(view, "recover") : loaded);
       }
       const request = source.diff(before, after, controller.signal).then((loaded) => {
         if (!controller.signal.aborted) {
@@ -148,7 +150,7 @@
     // Tab status requests belong to the snapshot, so selecting a different tab leaves them running.
     const open = untrack(() => shot);
     void (async () => {
-      for (const view of views) if (view !== open) await load(view);
+      for (const view of views) if (view !== open) await load(view, "preload");
     })();
     return abort;
   });
