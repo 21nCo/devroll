@@ -6,8 +6,12 @@ export function assertDiffpanelStorageOwner(home: string): string {
   home = resolve(join(home, "."));
   if (process.platform === "win32") return home;
   for (const path of [home, join(home, "blobs"), join(home, "runs"), join(home, "exports"), ...[join(home, "assets")].filter(existsSync)]) {
-    const folder = statSync(path, { throwIfNoEntry: false });
-    if (folder?.isDirectory()) assertDiffpanelFolderOwner(path, folder.uid);
+    try {
+      const folder = statSync(path, { throwIfNoEntry: false });
+      if (folder?.isDirectory()) assertDiffpanelFolderOwner(path, folder.uid);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") throw error;
+    }
   }
   return home;
 }

@@ -1,3 +1,4 @@
+import childProcess from "node:child_process";
 import fs from "node:fs";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -53,3 +54,34 @@ it.skipIf(process.platform === "win32").each(["request", "event stream"])(
     }
   },
 );
+
+it.skipIf(process.platform === "win32")("checks the home owner again before starting a missing daemon", async () => {
+  const home = await mkdtemp(join(tmpdir(), "diffpanel-daemon-owner-"));
+  const { uid } = await stat(home);
+  const statSync = fs.statSync;
+  let homeChecks = 0;
+  const owner = vi.spyOn(fs, "statSync").mockImplementation((path, options) => {
+    const entry = statSync(path, options);
+    if (path === home && entry && ++homeChecks > 1) entry.uid = uid + 1;
+    return entry;
+  });
+  const spawn = vi.spyOn(childProcess, "spawn").mockImplementation(() => {
+    throw new Error("Unexpected daemon spawn");
+  });
+  syncBuiltinESMExports();
+  vi.mocked(readFile).mockClear();
+  try {
+    const client = new DaemonClient({ home });
+    await expect.soft(client.request("GET", "/api/reviews")).rejects.toMatchObject({
+      code: "daemon_unavailable",
+      message: `${home} belongs to another account. Set DIFFPANEL_HOME to a folder you own.`,
+    });
+    expect.soft(readFile).toHaveBeenCalledWith(join(home, "daemon.json"), "utf8");
+    expect(spawn.mock.calls.length).toBe(0);
+  } finally {
+    spawn.mockRestore();
+    owner.mockRestore();
+    syncBuiltinESMExports();
+    await rm(home, { recursive: true, force: true });
+  }
+});
