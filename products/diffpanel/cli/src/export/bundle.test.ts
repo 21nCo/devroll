@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 import { link, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,9 +10,9 @@ import { strFromU8, unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startReviewDaemon } from "../serve/index.js";
 import { TINY_PNGS } from "../testing/tiny-pngs.js";
-import { writeBundle, writeExport, type ExportRenderer } from "./export.js";
+import { writeBundle, writeExport } from "./export.js";
 import { runExport } from "./export-command.js";
-import { clock, mondayBundle, otherReport, renderer, reportId } from "./fixture.js";
+import { clock, mondayBundle, otherReport, oversizedRenderer, renderer, reportId } from "./fixture.js";
 
 // An export whose images are over 25 MB, through the command and the daemon. The two images of the library are tiny; the
 // renderer here makes each 15 MB, as a review with many screenshots would.
@@ -53,25 +52,12 @@ beforeEach(async () => {
 
 afterEach(() => rm(home, { recursive: true, force: true }));
 
-const large = async (): Promise<ExportRenderer> => {
-  const real = await renderer();
-  return {
-    ...real,
-    renderExport(input) {
-      const result = real.renderExport(input);
-      if (result.bundle) archives += 1;
-      return result;
-    },
-    inlineScreenshots: async (input, open) => {
-      const read = await real.inlineScreenshots!(input, async () => {
-        const source = await open();
-        return omitOversizedMask ? { ...source, diff: () => Promise.resolve(undefined) } : source;
-      }) as { images: Record<string, string> };
-      if (Object.keys(read.images).length) reads += 1;
-      return { ...read, images: Object.fromEntries(Object.keys(read.images).map((ref) => [ref, `data:image/webp;base64,${randomBytes(imageSize).toString("base64")}`])) };
-    },
-  };
-};
+const large = () => oversizedRenderer({
+  get imageSize() { return imageSize; },
+  get omitOversizedMask() { return omitOversizedMask; },
+  onImageRead() { reads += 1; },
+  onArchive() { archives += 1; },
+});
 const run = (options: { report?: string; json?: boolean } = {}) => runExport({ reviewId: request.reviewId, ...options }, { home, renderer: large, now: clock(EXPORTED_AT) });
 const names = () => readdir(join(home, "exports"));
 

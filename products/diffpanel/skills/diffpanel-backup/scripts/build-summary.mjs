@@ -35,7 +35,7 @@ function reportLink(origin, reviewId, itemId) {
   return `${origin}${review}${review.length + item.length > 8 * 1024 ? "#" : ""}${item}`;
 }
 
-function summarize(source, origin) {
+function summarize(source, origin, screenshots) {
   if (source.schema !== "diffpanel.export/1") throw new Error("Unsupported export schema.");
   const single = source.scope?.kind === "report";
   if (!single && source.scope?.kind !== "review") throw new Error("Unknown export scope.");
@@ -65,6 +65,7 @@ function summarize(source, origin) {
   if (period) lines.push(`Period: ${text(period)}`);
   else if (report?.run) lines.push(`Run date: ${text(report.run.at).slice(0, 10)}`);
   lines.push(`Decisions: ${recorded} recorded, ${open} open. Report-line asks: ${asks}.`);
+  if (screenshots !== undefined) lines.push(`Screenshots: ${screenshots}`);
 
   for (const { id, title: reportTitle, report } of reports) {
     const stats = firstStats(report.blocks) ?? (report.glance ? [report.glance] : []);
@@ -74,9 +75,12 @@ function summarize(source, origin) {
   return `${lines.join("\n")}\n`;
 }
 
-const [file, originInput, ...extra] = process.argv.slice(2);
-if (!file || !originInput || extra.length) {
-  process.stderr.write("Usage: node build-summary.mjs <export.json> <diffpanel-origin>\n");
+const [file, originInput, ...options] = process.argv.slice(2);
+const [flag, count] = options;
+const screenshots = options.length === 0 ? undefined : Number(count);
+if (!file || !originInput || (screenshots !== undefined &&
+    (options.length !== 2 || flag !== "--screenshots" || !/^\d+$/.test(count) || !Number.isSafeInteger(screenshots)))) {
+  process.stderr.write("Usage: node build-summary.mjs <export.json> <diffpanel-origin> [--screenshots <count>]\n");
   process.exitCode = 1;
 } else {
   try {
@@ -84,7 +88,7 @@ if (!file || !originInput || extra.length) {
     if (!["http:", "https:"].includes(origin.protocol) || origin.username || origin.password ||
         origin.pathname !== "/" || origin.search || origin.hash) throw new Error("Expected an HTTP(S) origin.");
     const source = JSON.parse(await readFile(file, "utf8"));
-    process.stdout.write(summarize(source, origin.origin));
+    process.stdout.write(summarize(source, origin.origin, screenshots));
   } catch {
     // Parser and filesystem errors can contain the original file path or export contents.
     process.stderr.write("Could not build a summary from the export JSON and Diffpanel origin.\n");
