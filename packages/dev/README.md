@@ -17,7 +17,7 @@ devroll dev machine register workshop --provider ssh --ssh-host workshop-example
 devroll dev machine list
 devroll up --on workshop --runtime remote-shop --name shop --trust
 devroll ps --runtime remote-shop
-devroll url --runtime remote-shop
+devroll dev url --runtime remote-shop
 devroll logs --runtime remote-shop
 devroll down --runtime remote-shop
 ```
