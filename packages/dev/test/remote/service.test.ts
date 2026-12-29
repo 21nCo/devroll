@@ -44,6 +44,22 @@ describe("remote service reconciliation", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("waits for explicit up instead of repeating a failed install on the same inputs", async () => {
+    let settings: service.RemoteSettings | undefined;
+    const install = vi.fn(async () => ({ reason: "exited", exitCode: 1 }));
+    const options = {
+      revision: "same-inputs", installChanged: true, current: running, generation: 1, operationId: "test-operation",
+      installAuthorization: "initial-up", spec, apply: vi.fn(), status: vi.fn(), install, begin: vi.fn(),
+      save: async (next: service.RemoteSettings) => { settings = next; }, signal: new AbortController().signal,
+    };
+    await expect(service.reconcileRemoteService({ ...options, settings })).rejects.toThrow("The frozen dependency install failed.");
+    await expect(service.reconcileRemoteService({ ...options, settings })).rejects.toThrow("The frozen dependency install failed.");
+    expect(install).toHaveBeenCalledTimes(1);
+    await expect(service.reconcileRemoteService({ ...options, settings, installAuthorization: "second-up" }))
+      .rejects.toThrow("The frozen dependency install failed.");
+    expect(install).toHaveBeenCalledTimes(2);
+  });
+
   it("uses the supervisor for transport liveness and bounds a lost SSH connection", async () => {
     vi.useFakeTimers();
     try {

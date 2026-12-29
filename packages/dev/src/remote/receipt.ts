@@ -26,6 +26,7 @@ export interface RemoteRuntimeRecord {
   reason?: string;
   cleanupPending?: true;
   machineStopped?: true;
+  routeRemoved?: true;
   notFound?: true;
 }
 
@@ -127,17 +128,15 @@ export async function releaseClaim(stateDir: string, instanceId: string, operati
   await unlink(file);
 }
 
-export async function withMachineClaimLock<T>(stateDir: string, instanceId: string, action: () => Promise<T>) {
+export async function withMachineClaimLock<T>(stateDir: string, instanceId: string, action: () => Promise<T>, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const file = claimFile(stateDir, instanceId);
   await ensurePrivateDirectory(activeDirectory(stateDir));
-  return withFileLock(file + ".lock", action, LIFECYCLE_LOCK);
+  return withFileLock(file + ".lock", action, { ...LIFECYCLE_LOCK, signal });
 }
 
 export async function withRemoteLock<T>(root: string, instance: string, action: () => Promise<T>, signal?: AbortSignal) {
-  return withInstanceLifecycleLock(root, instance, () => {
-    signal?.throwIfAborted();
-    return action();
-  });
+  return withInstanceLifecycleLock(root, instance, action, signal);
 }
 
 export async function writeRemoteInput(file: string, input: unknown) {

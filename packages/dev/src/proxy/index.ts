@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 
 import { bindProbe, clientHttpsPort, connectionRefused, defaultProxySettings, effectiveProxySettings, forwardTargetPortFor, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyOwnerStatus, proxySettingsConflict, requestedProxySettings, sameProxySettings, scanListenerState, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type PersistedProxyRoute, type ProxyOwner, type ProxySettings } from "../ports/index.js";
 import { matchesProcessIdentity, processGroupStatus, startedProcessBirthSignature, stopProcessGroup } from "../processes/index.js";
+import { isRemotePreviewSocket } from "../ports/proxy-state.js";
 import { domainContains, DomainError, ipv6LoopbackAvailable, readRegisteredDomains, verifyCertificate, verifyLocalDns } from "./domains.js";
 import { PREVIEW_STOPPED_HEADER } from "../remote/freshness.js";
 import { currentProxyBuild, describeProtocolMismatch, unsupportedProxy, type ProxyBuild } from "./bundled/compat.js";
@@ -178,6 +179,9 @@ export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = fa
     }
     if (route.targetHost !== "127.0.0.1" && route.targetHost !== "::1") throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", `Proxy target ${route.targetHost} must be a literal loopback address.`);
     if (!Number.isInteger(route.targetPort) || route.targetPort < 1 || route.targetPort > 65535) throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", `Proxy target port ${route.targetPort} must be an integer between 1 and 65535.`);
+    if (route.remoteSocket !== undefined && (route.remotePreview !== true || !isRemotePreviewSocket(route.remoteSocket))) {
+      throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", "Invalid remote preview socket.");
+    }
     const routePath = route.path ?? "/";
     const match = route.match ?? "prefix";
     if (!/^\/[A-Za-z0-9._~!$&'()+,;=:@/-]*$/.test(routePath) || routePath.includes("//") || routePath.split("/").some((part) => part === "." || part === "..") ||
@@ -264,7 +268,10 @@ function upstreamProtected(route: ProxyRoute): boolean {
 }
 
 function reverseProxy(route: ProxyRoute, indent: string): string[] {
-  const target = `${route.targetHost === "::1" ? "[::1]" : route.targetHost}:${route.targetPort}`;
+  // A legacy TCP route cannot establish that its recorded port still belongs to the helper.
+  if (route.remotePreview && !route.remoteSocket) return stoppedPreviewResponse(indent);
+  const target = route.remoteSocket ? `unix/${route.remoteSocket}`
+    : `${route.targetHost === "::1" ? "[::1]" : route.targetHost}:${route.targetPort}`;
   if (!upstreamProtected(route)) return [`${indent}reverse_proxy ${target}`];
   // Keep HMR through unrelated route reloads. The freshness gate still closes
   // its own streams immediately on disconnect, expiry or stop.
@@ -277,10 +284,13 @@ function reverseProxy(route: ProxyRoute, indent: string): string[] {
 
 /** The answer for a remote preview whose local helper ended without removing its route. */
 function stoppedPreview(route: ProxyRoute): string[] {
-  if (!route.remotePreview) return [];
-  return ["  handle_errors 502 {", "    header Cache-Control no-store", '    header Content-Type "text/html; charset=utf-8"',
-    `    header ${PREVIEW_STOPPED_HEADER} 1`,
-    '    respond `<!doctype html><meta http-equiv="refresh" content="5"><title>Preview stopped</title><p>This preview has stopped on this computer. Run <code>devroll ps</code> in its folder to see how to start it again.</p>` 503', "  }"];
+  return route.remoteSocket ? ["  handle_errors 502 {", ...stoppedPreviewResponse("    "), "  }"] : [];
+}
+
+function stoppedPreviewResponse(indent: string): string[] {
+  return [`${indent}header Cache-Control no-store`, `${indent}header Content-Type "text/html; charset=utf-8"`,
+    `${indent}header ${PREVIEW_STOPPED_HEADER} 1`,
+    indent + 'respond `<!doctype html><meta http-equiv="refresh" content="5"><title>Preview stopped</title><p>This preview has stopped on this computer. Run <code>devroll ps</code> in its folder to see how to start it again.</p>` 503'];
 }
 
 /** Path routes of one host, exact before prefix and longer before shorter, with a 404 fallback. */

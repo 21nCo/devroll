@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -138,9 +138,22 @@ export async function isProjectDigestTrusted(root: string, configPath: string, d
   return trusted;
 }
 
+const canonicalTrustPath = (file: string) => realpath(file).catch(() => path.resolve(file));
+const sameTrustFile = async (record: TrustRecord, root: string, file: string) =>
+  typeof record?.root === "string" && typeof record.configPath === "string" &&
+  (record.root === root || await canonicalTrustPath(record.root) === root) &&
+  (record.configPath === file || await canonicalTrustPath(record.configPath) === file);
+
 export async function matchProjectDigests(root: string, files: readonly { path: string; digest: string }[], stateDir: string): Promise<boolean[]> {
   const state = await readTrust(path.join(stateDir, "trust.json"));
-  return files.map(file => state.records.some(record => record?.root === root && record.configPath === file.path && record.digest === file.digest));
+  const canonicalRoot = await canonicalTrustPath(root);
+  return Promise.all(files.map(async (file) => {
+    const canonicalFile = await canonicalTrustPath(file.path);
+    for (const record of state.records) {
+      if (record?.digest === file.digest && await sameTrustFile(record, canonicalRoot, canonicalFile)) return true;
+    }
+    return false;
+  }));
 }
 
 /**
@@ -148,18 +161,19 @@ export async function matchProjectDigests(root: string, files: readonly { path: 
  * stays trusted, so a review can use both the base commit's copy and a changed branch copy.
  */
 export async function trustProject(root: string, configPath: string, stateDir = defaultStateDir(), checkedDigest?: string, { keepPrevious = false } = {}): Promise<void> {
+  const [canonicalRoot, canonicalFile] = await Promise.all([canonicalTrustPath(root), canonicalTrustPath(configPath)]);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   await withTrustLock(stateDir, async () => {
     const filePath = path.join(stateDir, "trust.json");
     const state = await readTrust(filePath);
     const digest = checkedDigest ?? await configDigest(configPath);
-    const sameFile = (record: TrustState["records"][number]) => record.root === root && record.configPath === configPath;
+    const sameFile = await Promise.all(state.records.map((record) => sameTrustFile(record, canonicalRoot, canonicalFile)));
     const next: TrustState = {
       version: 1,
       records: [
-        ...state.records.filter((record) => !sameFile(record)),
-        ...(keepPrevious ? state.records.filter((record) => sameFile(record) && record.digest !== digest).slice(-1) : []),
-        { root, configPath, digest, trustedAt: new Date().toISOString() },
+        ...state.records.filter((_record, index) => !sameFile[index]),
+        ...(keepPrevious ? state.records.filter((record, index) => sameFile[index] && record.digest !== digest).slice(-1) : []),
+        { root: canonicalRoot, configPath: canonicalFile, digest, trustedAt: new Date().toISOString() },
       ],
     };
     const temp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;

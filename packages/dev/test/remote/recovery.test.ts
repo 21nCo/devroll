@@ -1,21 +1,30 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/index.js";
 import { validateDevFnConfig } from "../../src/config/index.js";
 import { resolveInstanceIdentity } from "../../src/core/identity.js";
-import { writeReceipt } from "../../src/core/runtime.js";
+import { readStableRemoteReceipt, writeReceipt } from "../../src/core/runtime.js";
+import { withInstanceLifecycleLock } from "../../src/core/outputs.js";
 import type { LifecycleReceipt } from "../../src/core/types.js";
 import { FilePortRegistry, writeLocalNameClaims } from "../../src/ports/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 import { recoverRemote, startRemote, stopRemote } from "../../src/remote/command.js";
-import { machineInUse, readRecoveryClaim, recordMachineClaim } from "../../src/remote/receipt.js";
+import { machineInUse, readRecoveryClaim, recordMachineClaim, withMachineClaimLock } from "../../src/remote/receipt.js";
 
 const mocks = vi.hoisted(() => ({
   stopByOperation: vi.fn(), removeInstance: vi.fn(), stopGroup: vi.fn(), registration: vi.fn(), close: vi.fn(),
-  readSource: vi.fn(),
+  readSource: vi.fn(), releaseClaim: vi.fn(),
 }));
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, async unlink(file: string) {
+    if (path.basename(path.dirname(file)) === "remote-active") mocks.releaseClaim(file);
+    return fs.unlink(file);
+  } };
+});
 vi.mock("../../src/remote/source.js", () => ({ readRemoteSource: mocks.readSource }));
 vi.mock("@runfn/ssh", () => ({ ssh: () => ({ close: mocks.close, stopByOperation: mocks.stopByOperation }) }));
 vi.mock("@runfn/core", () => ({ runfn: () => ({
@@ -162,6 +171,51 @@ it.each([false, true])("uses a corrected registration only before any create att
   mocks.readSource.mockRejectedValue(new Error("Reached source preflight"));
   await expect(startRemote(inputs)).rejects.toThrow(attempted ? "machine registration changed" : "Reached source preflight");
   expect(mocks.stopByOperation).not.toHaveBeenCalled();
+});
+
+it("keeps the controller and claim when its exited leader still has an unverified group", async () => {
+  await prepareFailedPreview();
+  const controller = { pid: 2_147_483_646, birthSignature: "linux:1", startedAt: date };
+  receipt.remote!.controller = controller;
+  await writeReceipt(receipt);
+  await recordMachineClaim(stateDir, receipt);
+  mocks.stopGroup.mockRejectedValueOnce(new Error("Processes remain in the remote controller's group"));
+  await expect(stopRemote(receipt, stateDir)).rejects.toThrow("Processes remain");
+  expect(mocks.stopGroup).toHaveBeenCalledWith(controller, "remote preview controller", 5_000);
+  expect(await readStableRemoteReceipt(receipt.root, "default")).toMatchObject({ remote: { controller } });
+  expect(await machineInUse(stateDir, machine)).toBe(true);
+  expect(mocks.stopByOperation).not.toHaveBeenCalled();
+});
+
+it("retries a failed claim release through down without repeating confirmed cleanup", async () => {
+  await prepareFailedPreview();
+  await writeReceipt(receipt);
+  await recordMachineClaim(stateDir, receipt);
+  mocks.releaseClaim.mockImplementationOnce(() => { throw new Error("Cannot unlink the claim"); });
+  const down = () => runCli(["down", "--state-dir", stateDir, "--json"],
+    { cwd: receipt.root, stdout: vi.fn(), stderr: vi.fn() });
+  expect(await down()).toBe(2);
+  expect(await machineInUse(stateDir, machine)).toBe(true);
+  expect(await down()).toBe(0);
+  expect(await machineInUse(stateDir, machine)).toBe(false);
+  expect(mocks.removeInstance).toHaveBeenCalledTimes(1);
+  expect(mocks.stopByOperation).toHaveBeenCalledTimes(1);
+});
+
+it.each(["runtime", "instance", "machine claim"])("ends the %s lock wait when startup expires", async (lock) => {
+  const inputs = await prepareFailedPreview();
+  const { root, instanceId } = receipt;
+  let start: Promise<unknown> | undefined;
+  const action = async () => {
+    start = startRemote({ ...inputs, signal: AbortSignal.timeout(100) }).catch((error: unknown) => error);
+    await expect(Promise.race([start, sleep(750, "still waiting for lock", { ref: false })]))
+      .resolves.toMatchObject({ name: "TimeoutError" });
+    expect(mocks.registration).not.toHaveBeenCalled();
+  };
+  try {
+    if (lock === "machine claim") await withMachineClaimLock(stateDir, instanceId, action);
+    else await withInstanceLifecycleLock(root, lock === "runtime" ? "remote-default" : instanceId, action);
+  } finally { await start; }
 });
 
 it("announces checkout-loss recovery before it stops anything and keeps the claim until retry succeeds", async () => {

@@ -1,9 +1,10 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { runCli } from "../../src/cli/index.js";
+import { isProjectTrusted, trustProject } from "../../src/config/trust.js";
 import { resolveInstanceIdentity } from "../../src/core/identity.js";
 import { findRemoteRuntime, writeReceipt } from "../../src/core/runtime.js";
 import type { LifecycleReceipt } from "../../src/core/types.js";
@@ -81,6 +82,24 @@ it("gives the explicit config path when its directory is missing", async () => {
   expect(output).toContain(`Config file not found: ${path.join(root, "missing/devroll.config.json")}`);
 });
 
+it("names a missing explicit config folder on up", async () => {
+  let output = "";
+  await runCli(["up", "--on", "test-host", "--config", "missing/devroll.config.json", "--json"],
+    { cwd: root, stdout: (text: string) => { output += text; } });
+  expect(output).toContain(`The config folder is missing: ${path.join(root, "missing")}`);
+});
+
+it("matches a trusted manifest by its canonical checkout path", async () => {
+  const checkout = path.join(root, "checkout");
+  const alias = path.join(root, "alias");
+  const file = path.join(checkout, "devroll.config.json");
+  const stateDir = path.join(root, "state");
+  await mkdir(checkout);
+  await symlink(checkout, alias, "dir");
+  await writeFile(file, "{}");
+  await trustProject(alias, path.join(alias, "devroll.config.json"), stateDir);
+  await expect(isProjectTrusted(checkout, file, stateDir)).resolves.toBe(true);
+});
 
 it.each([
   [["one\ntw", "o\nthree\n"], 1, "three\n"],

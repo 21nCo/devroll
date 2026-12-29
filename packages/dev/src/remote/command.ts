@@ -105,6 +105,7 @@ export async function startRemote(options: StartOptions) {
     throw new DevFnError("DEVFN_RUNTIME_INVALID", "Move the Devroll state directory outside the remote checkout.");
   }
   const start = async () => {
+    signal?.throwIfAborted();
     const active = await readStableRemoteReceipt(root, selectRuntime(runtime));
     if (active && active.instanceId !== instanceId) {
       throw new DevFnError("DEVFN_RUNTIME_INVALID", "This runtime has an active remote preview under its previous project ID. Run devroll down before starting it again.");
@@ -113,6 +114,7 @@ export async function startRemote(options: StartOptions) {
     const names = Object.keys(options.localNames).length ? options.localNames
       : previous?.remote ? previous.localNames ?? {} : {};
     if (previous?.state === "stopped") {
+      signal?.throwIfAborted();
       if (previous.remote) await clearPreviousRemote(previous);
       previous = null;
     }
@@ -132,11 +134,13 @@ export async function startRemote(options: StartOptions) {
       if (previous.state !== "failed" || previous.remote.ref || previous.remote.createRequested || await controllerLive(previous)) {
         throw new DevFnError("DEVFN_RUNTIME_INVALID", "This runtime's machine registration changed. Restore it before recovering or stopping the runtime.");
       }
+      signal?.throwIfAborted();
       await clearPreviousRemote(previous);
       previous = null;
     }
     if (previous?.remote?.ref && (previous.remote.notFound ||
       previous.remote.expiresAt !== undefined && previous.remote.expiresAt <= Date.now())) {
+      signal?.throwIfAborted();
       const ref = previous.remote.ref;
       const { run, close } = await remoteProvider(registered);
       try {
@@ -164,6 +168,7 @@ export async function startRemote(options: StartOptions) {
     await readRemoteSource(root, { runtimeDir: config.runtimeDir, stateDir, signal });
     signal?.throwIfAborted();
     if (previous?.remote && await controllerLive(previous)) {
+      signal?.throwIfAborted();
       await writeRemoteInput(path.join(previous.runtimeDir, "remote-refresh.json"), { operationId: authorization });
       return waitForRemote(config, previous, authorization, signal);
     }
@@ -190,9 +195,10 @@ export async function startRemote(options: StartOptions) {
       if ((await readRegisteredMachine(stateDir, machine))?.revision !== registered.revision) {
         throw new DevFnError("DEVFN_RUNTIME_INVALID", "The machine registration changed during startup.");
       }
+      signal?.throwIfAborted();
       await writeReceipt(receipt);
       await recordMachineClaim(stateDir, receipt, config.project.name);
-    });
+    }, signal);
     const child = spawn(process.execPath, [
       fileURLToPath(new URL("./runner.js", import.meta.url)), root, manifest, stateDir, instanceId,
       selectRuntime(runtime), authorization,
@@ -228,7 +234,7 @@ export async function startRemote(options: StartOptions) {
   };
   try {
     return await withRemoteLock(root, `remote-${selectRuntime(runtime)}`, () =>
-      withRemoteLock(root, instanceId, () => withMachineClaimLock(stateDir, instanceId, start), signal), signal);
+      withRemoteLock(root, instanceId, () => withMachineClaimLock(stateDir, instanceId, start, signal), signal), signal);
   } catch (error) {
     if (startupLimit?.aborted && !options.signal?.aborted) {
       throw new DevFnError("DEVFN_REMOTE_UNAVAILABLE", "The remote preview did not confirm readiness within 180 seconds. Check devroll ps.");
@@ -380,7 +386,7 @@ export async function recoverRemote(stateDir: string, instanceId: string, announ
 async function stopRemoteLocked(current: LifecycleReceipt, stateDir: string) {
   const { instanceId } = current;
   const initial = current.remote!;
-  if (initial.controller && await controllerLive(current)) {
+  if (initial.controller) {
     await stopProcessGroup(initial.controller, "remote preview controller", 5000);
     const latest = await readStableRemoteReceipt(current.root, selectRuntime(current.runtime));
     if (!latest?.remote || latest.remote.operationId !== initial.operationId) {
@@ -390,11 +396,11 @@ async function stopRemoteLocked(current: LifecycleReceipt, stateDir: string) {
   }
   const target = current.remote!;
   const proxy = new CaddyProxyController(stateDir);
-  const routeRemoved = await proxy.removeInstance(instanceId).then(() => true, () => false);
-  const registered = await readRegisteredMachine(stateDir, target.machine);
+  const routeRemoved = target.routeRemoved === true || await proxy.removeInstance(instanceId).then(() => true, () => false);
   const expiry = new Date(target.expiresAt ?? NaN);
   const deadline = Number.isNaN(expiry.getTime()) ? "unconfirmed" : expiry.toISOString();
   let stopped = target.machineStopped === true || (!target.createRequested && !target.ref);
+  const registered = stopped ? undefined : await readRegisteredMachine(stateDir, target.machine);
   if (!stopped && registered && registered.revision === target.registration) {
     try {
       const { run, stopByOperation, close } = await remoteProvider(registered);
@@ -406,18 +412,25 @@ async function stopRemoteLocked(current: LifecycleReceipt, stateDir: string) {
     } catch { /* Preserve the reference for another verified stop attempt. */ }
   }
   const now = new Date().toISOString();
-  const ok = stopped && routeRemoved;
   const errors = [];
   if (!stopped) errors.push(`Stop unconfirmed. Retry devroll down. Machine expiry: ${deadline}.`);
   if (!routeRemoved) errors.push("Could not remove the local route. Retry devroll down.");
-  const reason = errors.join(" ");
   const next: LifecycleReceipt = {
-    ...current, state: ok ? "stopped" : "degraded", updatedAt: now,
+    ...current, state: "degraded", updatedAt: now,
     ...(routeRemoved && { routes: [], urls: {} }),
-    remote: { ...target, controller: undefined, machineStopped: stopped ? true : undefined, cleanupPending: ok ? undefined : true, reason: ok ? undefined : reason },
-    error: ok ? undefined : { code: "DEVFN_REMOTE_STOP_UNCONFIRMED", message: reason },
+    remote: { ...target, controller: undefined, machineStopped: stopped ? true : undefined,
+      routeRemoved: routeRemoved ? true : undefined, cleanupPending: true },
   };
+  if (!errors.length) {
+    await writeReceipt(next);
+    try { await releaseMachineClaim(stateDir, next); }
+    catch { errors.push("Could not release the machine claim. Retry devroll down."); }
+  }
+  const ok = errors.length === 0;
+  next.state = ok ? "stopped" : "degraded";
+  next.remote!.cleanupPending = ok ? undefined : true;
+  next.remote!.reason = errors.join(" ") || undefined;
+  next.error = ok ? undefined : { code: "DEVFN_REMOTE_STOP_UNCONFIRMED", message: errors.join(" ") };
   await writeReceipt(next);
-  if (ok) await releaseMachineClaim(stateDir, next);
   return { ok, ...next, cleanup: { errors } };
 }

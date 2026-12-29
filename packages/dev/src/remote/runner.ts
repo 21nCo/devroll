@@ -79,7 +79,7 @@ async function run() {
   const sourceOptions = { runtimeDir: loaded.config.runtimeDir, stateDir };
   await readRemoteSource(root, { ...sourceOptions, signal });
   const proxy = new CaddyProxyController(stateDir);
-  const gate = await createFreshnessGate();
+  const gate = await createFreshnessGate({ privateSocket: true });
   gate.setState({ state: "disconnected" });
   let sdk: Awaited<ReturnType<typeof remoteProvider>> | undefined;
   let machine: Machine | undefined;
@@ -143,6 +143,7 @@ async function run() {
       await commitClaims();
       receipt.routes = await proxy.upsert(routes.map((route) => ({ ...route,
         remotePreview: true,
+        remoteSocket: gate.socketPath,
         serviceProcess: { pid: process.pid, birthSignature: processIdentity } })), instanceId);
     }, { signal });
     ownsRoutes = true;
@@ -180,6 +181,7 @@ async function run() {
       const status = await reconcileRemoteService({
         settings, revision, current: await service.status(), generation: remote.generation, operationId: remote.operationId,
         installChanged: !settings || settings.revision !== revision && ack.changedPaths.some((file) => file === install.lock || file === "package.json"),
+        installAuthorization: remote.lastRefreshId ?? invocation,
         spec: profile.build(port), apply: (input) => service.apply(input), status: () => service.status(),
         install: () => target.exec(install.argv, { timeoutMs: 120_000, signal }),
         async begin(installing) {

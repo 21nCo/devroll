@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rmdir } from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo, Socket } from "node:net";
+import path from "node:path";
 import type { Duplex } from "node:stream";
 
 const LOOPBACK = "127.0.0.1";
@@ -22,6 +24,8 @@ export type FreshnessStatus =
   | { state: "pending" | "committing" | FreshnessFailure };
 
 export interface FreshnessGateOptions {
+  /** Serve Caddy over a per-invocation socket in addition to the diagnostic port. */
+  privateSocket?: boolean;
   /** Maximum wait for acknowledgement of a multi-file commit (default 2 seconds). */
   commitTimeoutMs?: number;
   /** Maximum new requests held during that commit (default 32). */
@@ -33,6 +37,7 @@ export interface FreshnessGateOptions {
 export interface FreshnessGate {
   readonly host: typeof LOOPBACK;
   readonly port: number;
+  readonly socketPath?: string;
   /** Stage the private forward and source generation. Publish with setState({ state: "ready" }). */
   setTarget(target: FreshnessTarget): void;
   setState(status: FreshnessStatus): boolean | void;
@@ -443,7 +448,7 @@ export async function createFreshnessGate(options: FreshnessGateOptions = {}): P
     upstream.end();
   }
 
-  const server = http.createServer((request, response) => {
+  function handleRequest(request: http.IncomingMessage, response: http.ServerResponse) {
     request.on("error", () => response.destroy());
     response.on("error", () => response.destroy());
     const path = request.url?.split("?", 1)[0];
@@ -468,9 +473,9 @@ export async function createFreshnessGate(options: FreshnessGateOptions = {}): P
       request.resume();
       unavailable(response, failure);
     });
-  });
+  }
 
-  server.on("upgrade", (request: http.IncomingMessage, socket: Duplex, head: Buffer) => {
+  function handleUpgrade(request: http.IncomingMessage, socket: Duplex, head: Buffer) {
     socket.pause();
     socket.on("error", () => socket.destroy());
     const path = request.url?.split("?", 1)[0];
@@ -483,25 +488,45 @@ export async function createFreshnessGate(options: FreshnessGateOptions = {}): P
     }
     if (!sameOriginUpgrade(request)) { rejectUpgrade(socket, 403); return; }
     dispatch(socket, (target) => relayUpgrade(request, socket, head, target), () => rejectUpgrade(socket, 503));
-  });
-  server.on("connection", (socket) => {
-    sockets.add(socket);
-    socket.once("close", () => sockets.delete(socket));
-  });
+  }
 
-  await new Promise<void>((resolve, reject) => {
-    const onListening = () => {
-      server.off("error", reject);
-      resolve();
-    };
+  function makeServer() {
+    const server = http.createServer(handleRequest);
+    server.on("upgrade", handleUpgrade);
+    server.on("connection", (socket) => {
+      sockets.add(socket);
+      socket.once("close", () => sockets.delete(socket));
+    });
+    return server;
+  }
+
+  const socketDir = options.privateSocket ? await mkdtemp("/tmp/devroll-gate-") : undefined;
+  const socketPath = socketDir && path.join(socketDir, "http.sock");
+  const server = makeServer();
+  const socketServer = socketPath ? makeServer() : undefined;
+  const listen = (server: http.Server, start: (ready: () => void) => void) => new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, LOOPBACK, onListening);
+    start(() => { server.off("error", reject); resolve(); });
   });
+  async function closeListeners() {
+    await Promise.all([server, ...(socketServer ? [socketServer] : [])].map((listener) =>
+      new Promise<void>((resolve) => listener.close(() => resolve()))));
+    if (socketDir) await rmdir(socketDir).catch(() => {});
+  }
+  try {
+    await listen(server, (ready) => server.listen(0, LOOPBACK, ready));
+    if (socketServer && socketPath) await listen(socketServer, (ready) => socketServer.listen(socketPath, ready));
+  } catch (error) {
+    for (const socket of sockets) socket.destroy();
+    await closeListeners();
+    throw error;
+  }
 
   const port = (server.address() as AddressInfo).port;
   return {
     host: LOOPBACK,
     port,
+    socketPath,
     setTarget(target) {
       if (closing) return;
       checkExpiry();
@@ -546,7 +571,7 @@ export async function createFreshnessGate(options: FreshnessGateOptions = {}): P
     },
     close() {
       if (!closing) {
-        closing = new Promise<void>((resolve) => server.close(() => resolve()));
+        closing = closeListeners();
         clearTimeout(expiryTimer);
         invalidate(state === "expired" ? state : "disconnected");
         for (const socket of sockets) socket.destroy();

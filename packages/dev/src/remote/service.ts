@@ -7,6 +7,7 @@ export interface RemoteSettings {
   revision: string;
   pending?: true;
   installPending?: true;
+  installAuthorization?: string;
   generation?: number;
 }
 
@@ -17,6 +18,7 @@ export async function reconcileRemoteService(options: {
   generation: number;
   operationId: string;
   installChanged: boolean;
+  installAuthorization?: string;
   spec: Omit<ServiceApplyOptions, "generation" | "operationId">;
   apply(request: ServiceApplyOptions): Promise<ServiceStatus>;
   status(): Promise<ServiceStatus>;
@@ -46,6 +48,10 @@ export async function reconcileRemoteService(options: {
     status = await waitForStart(status.generation);
   }
   const installing = options.installChanged || settings?.installPending === true;
+  const installAuthorization = options.installAuthorization ?? options.operationId;
+  if (settings?.installPending && settings.revision === revision && settings.installAuthorization === installAuthorization) {
+    throw new RemoteStartupError("install");
+  }
   if (!installing && settings?.revision === revision && status.state === "running") {
     if (!settings.pending) return status;
     if (settings.generation === status.generation && settings.generation !== undefined) {
@@ -55,7 +61,7 @@ export async function reconcileRemoteService(options: {
   }
   await options.begin(installing);
   if (installing) {
-    await options.save({ revision, pending: true, installPending: true });
+    await options.save({ revision, pending: true, installPending: true, installAuthorization });
     const result = await options.install();
     if (result.reason !== "exited" || result.exitCode !== 0) throw new RemoteStartupError("install");
     await options.save({ revision, pending: true });

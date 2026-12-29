@@ -3,6 +3,7 @@ import { chmod, link, lstat, mkdir, open, readdir, readFile, realpath, rename, u
 import path from "node:path";
 
 import { resolveContainedPath, resolveDevFnManifestPath, DevFnConfigError, type DevFnConfig, type EnvironmentOutput } from "../config/index.js";
+import { resolveExplicitConfigFolder } from "../config/load.js";
 import { DEFAULT_RUNTIME, isNamedRuntime, resolveInstanceIdentity, selectRuntime } from "./identity.js";
 import { DevFnError, type LifecycleReceipt } from "./types.js";
 
@@ -65,10 +66,7 @@ export async function readReceipt(config: DevFnConfig, root: string, instanceId:
 /** Find a remote lifecycle from a subdirectory without importing its provider. */
 export async function findRemoteRuntime(cwd: string, runtime?: string, discoverAncestors = true, manifest?: string): Promise<LifecycleReceipt | null> {
   const selected = selectRuntime(runtime);
-  let root = await realpath(cwd).catch((error: NodeJS.ErrnoException) => {
-    if (!manifest || error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
-    throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", `Config file not found: ${path.join(cwd, manifest)}`);
-  });
+  let root = manifest ? await resolveExplicitConfigFolder(path.join(cwd, manifest)) : await realpath(cwd);
   for (;;) {
     const parent = path.dirname(root);
     if (parent === root) return null;

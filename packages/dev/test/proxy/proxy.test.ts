@@ -81,10 +81,20 @@ describe("Caddy route rendering", () => {
     const local: ProxyRoute = { id: "local", instanceId: "local", hostname: "local-app.localhost",
       targetHost: "127.0.0.1", targetPort: 4100, tls: "internal", updatedAt: "now" };
     const remote: ProxyRoute = { ...local, id: "remote", instanceId: "remote", hostname: "remote-app.localhost",
-      targetPort: 4101, serviceProcess: { pid: 1234, birthSignature: "linux:123" }, remotePreview: true };
+      targetPort: 4101, serviceProcess: { pid: 1234, birthSignature: "linux:123" }, remotePreview: true,
+      remoteSocket: "/tmp/devroll-gate-ABC123/http.sock" };
     const config = renderCaddyfile([local, remote]);
     expect(config).toContain(guardedProxy("127.0.0.1:4100", "  "));
-    expect(config).toContain("reverse_proxy 127.0.0.1:4101 {\n    lb_try_duration 1s\n    stream_close_delay 30m");
+    expect(config).toContain("reverse_proxy unix//tmp/devroll-gate-ABC123/http.sock {\n    lb_try_duration 1s\n    stream_close_delay 30m");
+  });
+
+  it("serves the stopped page for a legacy remote route without dialing its old port", () => {
+    const config = renderCaddyfile([{ id: "remote", instanceId: "remote", hostname: "remote-app.localhost",
+      targetHost: "127.0.0.1", targetPort: 4101, tls: "internal", updatedAt: "now",
+      serviceProcess: { pid: 1234, birthSignature: "linux:123" }, remotePreview: true }]);
+    expect(config).not.toContain("reverse_proxy");
+    expect(config).toContain("header x-devroll-preview-stopped 1");
+    expect(config).toContain("This preview has stopped on this computer.");
   });
 
   it("renders explicit routes without a catch-all", () => {

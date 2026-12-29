@@ -127,14 +127,15 @@ export async function readRegisteredMachine(stateDir: string, name: string): Pro
 }
 
 /** Hold this same lock while reading a registration and publishing its first stable active claim. */
-export async function withMachineRegistryLock<T>(stateDir: string, action: () => Promise<T>): Promise<T> {
+export async function withMachineRegistryLock<T>(stateDir: string, action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
   try {
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     await checkStateDir(stateDir);
   } catch {
     throw invalidState();
   }
-  return await withFileLock(path.join(stateDir, "machines.lock"), action);
+  return await withFileLock(path.join(stateDir, "machines.lock"), action, { signal });
 }
 
 async function writeRegistry(stateDir: string, machines: RegisteredMachine[]): Promise<void> {

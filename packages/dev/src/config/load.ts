@@ -1,4 +1,4 @@
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { createContext, Script } from "node:vm";
 
@@ -55,11 +55,26 @@ export async function findDevFnRoot(start = process.cwd()): Promise<string> {
   return (await resolveDevFnManifestPath({ cwd: start })).root;
 }
 
+export async function resolveExplicitConfigFolder(file: string): Promise<string> {
+  const folder = path.dirname(file);
+  try {
+    const resolved = await realpath(folder);
+    if ((await stat(resolved)).isDirectory()) return resolved;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+  }
+  throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", `Config file not found: ${file}. The config folder is missing: ${folder}`);
+}
+
 export async function resolveDevFnManifestPath(options: ManifestPathOptions = {}): Promise<{ root: string; path: string }> {
   const start = options.cwd ?? process.cwd();
   if (options.configPath) {
     const resolved = path.resolve(start, options.configPath);
-    if (!await exists(resolved)) throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", `Config file not found: ${resolved}`);
+    if (!await exists(resolved)) {
+      await resolveExplicitConfigFolder(resolved);
+      throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", `Config file not found: ${resolved}`);
+    }
     return { root: path.dirname(resolved), path: resolved };
   }
   let root = path.resolve(start);
