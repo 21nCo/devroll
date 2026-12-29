@@ -7,6 +7,7 @@ const PROBEFN_ID_KEYS = new Set(['sessionId', 'runId', 'checkpointId', 'sinkId',
 // The value ends at a word; padding and other filling characters after that word belong to it.
 const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]+\b[~+/=-]*/gi;
 const KNOWN_ASSIGNMENT_KEY = /KEY|TOKEN|SECRET|PASSWORD|COOKIE|SESSION/i;
+const AUTHORIZATION_KEY = /AUTHORIZATION/i;
 const SENSITIVE_ASSIGNMENT_KEY = /AUTHORIZATION|KEY|TOKEN|SECRET|PASSWORD|COOKIE|SESSION/i;
 const SECRET_VALUE_PATTERN =
   /\b(?:(sk_(?:live|test)_|ghp_)[A-Za-z0-9]+|(xox[baprs]-)[A-Za-z0-9-]+)\b/g;
@@ -372,7 +373,7 @@ export function snapshotTextRedactions(
   if (!formValueRanges.length && !hasCredentialPrefix) return [];
   const sources: Iterable<CredentialRange>[] = [formValueRanges];
   if (hasCredentialPrefix) {
-    sources.unshift(bearerRanges(value), assignmentRanges(value, true, collector?.limit), secretRanges(value));
+    sources.unshift(bearerRanges(value), assignmentRanges(value, true, collector?.limit, KNOWN_ASSIGNMENT_KEY), secretRanges(value));
   }
   if (hasCredentialPrefix && spanEdges?.size) {
     sources.push(
@@ -381,6 +382,8 @@ export function snapshotTextRedactions(
       credentialRangesAtSpanEdges(value, spanEdges, /xox[baprs]-/g, /[A-Za-z0-9-]+/y),
     );
   }
+  // Last, so that a known form that starts at the same place is recorded first.
+  if (hasCredentialPrefix) sources.push(assignmentRanges(value, true, collector?.limit, AUTHORIZATION_KEY));
   const ranges = sources.map(source => source[Symbol.iterator]());
   const next = ranges.map(range => range.next().value as CredentialRange | undefined);
   const merged: RedactionRange[] = [];

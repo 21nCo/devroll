@@ -585,6 +585,26 @@ describe('checkpoint redaction', () => {
     }
   });
 
+  it.each([
+    ['<p>authorization=test-first&amp;token="test-second test-third" ready</p>', '<p>authorization=[REDACTED]" ready</p>'],
+    ['<p>authorization=token="test-second test-third" ready</p>', '<p>authorization=[REDACTED]" ready</p>'],
+    ['<p>authorization=token=</p><p>test-second ready</p>', '<p>authorization=[REDACTED]</p><p>[REDACTED] ready</p>'],
+  ])('masks the value of a second sensitive name inside an authorization value: %s', (html, expected) => {
+    expect(scanCheckpointHtml(html).result.value).toBe(expected);
+  });
+
+  it.each(['authorization=', ''])('masks a short key after %j and each copy that an invisible character breaks up', name => {
+    for (const prefix of ['ghp', 'xoxb']) {
+      const key = `${prefix}${prefix === 'ghp' ? '_' : '-'}ab`;
+      const { result, redact } = scanCheckpointHtml(`<p>${name}${key}</p>`);
+      expect(result.value).toBe(`<p>${name}[REDACTED]</p>`);
+      for (let index = 1; index < key.length; index++) {
+        const copy = `${key.slice(0, index)}\u200b${key.slice(index)}`;
+        expect(redact(`Copy ${copy} ready`).value).toBe('Copy [REDACTED] ready');
+      }
+    }
+  });
+
   it.each(['<button>Copy</button>', '<div>Copy</div>'])('masks an assigned value after %s', async element => {
     const value = 'test-value-after-element';
     for (const file of await writtenFiles(`<code>TOKEN=${element}${value}</code>`, [value])) expect(file).not.toContain(value);
