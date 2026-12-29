@@ -290,5 +290,5 @@ describe("the images", () => {
 
 it("carries the filmstrip viewer without the app's tabs package", () => {
   // The package names itself in its errors. The shape tokens, which start with --uifn, are no part of it.
-  expect(/@uifn\/|UIFN_/.test(screenshotScripts())).toBe(false);
+  expect(/@uifn\/|UIFN_/.test(screenshotScripts({ images: {}, diffs: {} }))).toBe(false);
 });
