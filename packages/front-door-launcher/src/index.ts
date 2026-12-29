@@ -23,6 +23,8 @@ export interface LauncherConfig {
    * of these alone when it fetches the CLI.
    */
   readonly buildPackages?: readonly string[];
+  /** Check a fresh install synchronously, or return the process that checks it so the launcher can wait for it. */
+  readonly verifyInstall?: (cliFile: string, env: NodeJS.ProcessEnv) => ChildProcess | void;
 }
 
 type ReadFile = (file: string, encoding: "utf8") => string;
@@ -124,13 +126,15 @@ function isInside(folder: string, file: string): boolean {
 }
 
 /**
- * The project `folder` belongs to: its outermost Git checkout, or the folder itself outside Git. The home folder and the
- * folders above it are never a project, so undefined for those.
+ * The outermost enclosing Git checkout or npm package, or `folder` when neither exists. The home folder and its
+ * ancestors are never treated as a project.
  */
 export function projectFolder(folder: string, home: string): string | undefined {
   let project: string | undefined;
   for (let current = onDisk(folder); !isInside(current, home) && current !== path.dirname(current); current = path.dirname(current)) {
-    if (project === undefined || existsSync(path.join(current, ".git"))) project = current;
+    if (project === undefined || existsSync(path.join(current, ".git")) || existsSync(path.join(current, "package.json"))) {
+      project = current;
+    }
   }
   return project;
 }
@@ -267,20 +271,20 @@ interface ChildEnd {
   readonly stoppedBy?: NodeJS.Signals;
 }
 
-/** Waits for npm to end, passing stop signals on to it. */
-async function waitForNpm(child: ChildProcess): Promise<ChildEnd> {
+/** Waits for npm or the install check to end, passing stop signals on to it. */
+async function waitForChild(child: ChildProcess, command: string): Promise<ChildEnd> {
   let stoppedBy: NodeJS.Signals | undefined;
   const pass = (signal: NodeJS.Signals) => {
     stoppedBy ??= signal;
     // Windows console events reach the child too. Forwarding them with kill would terminate it abruptly.
     if (process.platform === "win32" && signal !== "SIGTERM") return;
-    // npm handles SIGTERM as a request to stop, including when the terminal hangs up.
+    // Pass SIGHUP as SIGTERM so the child can shut down when the terminal hangs up.
     child.kill(signal === "SIGHUP" ? "SIGTERM" : signal);
   };
   for (const signal of STOP_SIGNALS) process.on(signal, pass);
   try {
     return await new Promise((resolve, reject) => {
-      child.once("error", (error) => reject(new LauncherError(`could not start npm: ${error.message}`)));
+      child.once("error", (error) => reject(new LauncherError(`could not start ${command}: ${error.message}`)));
       child.once("close", (code, signal) => resolve({ code, signal, ...(stoppedBy ? { stoppedBy } : {}) }));
     });
   } finally {
@@ -348,7 +352,8 @@ export function npmFetchArgs(config: LauncherConfig, version: string, folder: st
 
 /** How to install the CLI without this launcher. Its command has the front door's name, so a global front door must go first. */
 function installHint(config: LauncherConfig, version: string, frontDoor: unknown): string {
-  const install = `npm install --global ${config.cliPackage}@${version}`;
+  const allowScripts = config.buildPackages?.length ? ` --allow-scripts=${config.buildPackages.join(",")}` : "";
+  const install = `npm install --global${allowScripts} ${config.cliPackage}@${version}`;
   return process.env.npm_command === "exec" || typeof frontDoor !== "string" ? install
     : `${install} (after npm uninstall --global ${frontDoor}, if you installed that globally)`;
 }
@@ -372,18 +377,38 @@ async function fetchCli(config: LauncherConfig, version: string, folder: string,
     throw new LauncherError(`could not prepare ${parent} for ${spec}: ${(error as Error).message}. Install it yourself: ${hint}`);
   }
   try {
-    writeFileSync(path.join(staging, "package.json"), `${JSON.stringify({ private: true, dependencies: { [config.cliPackage]: version } })}\n`);
+    const manifest = {
+      private: true,
+      dependencies: { [config.cliPackage]: version },
+      allowScripts: config.buildPackages?.length
+        ? Object.fromEntries(config.buildPackages.map((name) => [name, true]))
+        : undefined,
+    };
+    writeFileSync(path.join(staging, "package.json"), `${JSON.stringify(manifest)}\n`);
+    const env = npmEnvironment(process.env, project);
     if (process.stderr.isTTY) process.stderr.write(`${config.cliBin}: fetching ${spec} (first run of this version)\n`);
     for (const args of npmFetchArgs(config, version, staging)) {
       // npm's report on what it added is not the command's output; its errors are shown.
-      const end = await waitForNpm(spawn(process.execPath, [npmCli, ...args], { cwd: staging, stdio: ["ignore", "ignore", "inherit"], env: npmEnvironment(process.env, project) }));
+      const end = await waitForChild(spawn(process.execPath, [npmCli, ...args], { cwd: staging, stdio: ["ignore", "ignore", "inherit"], env }), "npm");
       if (end.stoppedBy) return end;
       if (end.code !== 0) {
         process.stderr.write(`${config.cliBin}: npm could not fetch ${spec}; its message is above. Run the command again when npm works, or install it yourself: ${hint}\n`);
         return end;
       }
     }
-    if (!fetchedBin(config, version, staging)) throw new LauncherError(`npm did not install the command of ${spec}. Install it yourself: ${hint}`);
+    const stagedCommand = fetchedBin(config, version, staging);
+    if (!stagedCommand) throw new LauncherError(`npm did not install the command of ${spec}. Install it yourself: ${hint}`);
+    try {
+      const check = config.verifyInstall?.(stagedCommand, env);
+      if (check) {
+        const end = await waitForChild(check, "the install check");
+        if (end.stoppedBy) return end;
+        if (end.code !== 0) throw new Error(`the install check exited with ${end.signal ?? `status ${end.code}`}`);
+      }
+    } catch (error) {
+      const cause = error instanceof Error ? error.message : String(error);
+      throw new LauncherError(`npm installed ${spec}, but verification failed: ${cause}. Run the command again or install it yourself: ${hint}`);
+    }
     try {
       renameSync(staging, folder);
     } catch (error) {
