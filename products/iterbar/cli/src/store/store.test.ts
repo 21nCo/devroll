@@ -1,13 +1,19 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { renameSync } from "node:fs";
-import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { renameSync, statSync } from "node:fs";
+import { chmod, link, mkdir, readdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
 import { feedbackSchema, MAX_ATTACHMENT_BYTES, parseMessageJson, type AttachmentRef, type Feedback } from "@iterbar/core";
-import { attachmentPath, feedbackRecordPath, iterbarPaths } from "@iterbar/core/node";
+import { attachmentPath, attachmentsDirectoryPath, feedbackDirectoryPath, feedbackRecordPath, iterbarPaths } from "@iterbar/core/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openFeedbackStore, type FeedbackStore, type OpenFeedbackStoreOptions } from "./store.js";
 import { chooseVariantDraft, commentDraft, EVIDENCE, PNG, temporaryProject } from "./test-support/helpers.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, statSync: vi.fn(actual.statSync) };
+});
 
 let root: string;
 let cleanup: () => Promise<void>;
@@ -41,6 +47,162 @@ function manualClock(start: string) {
 
 const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
 const agent = { kind: "agent", name: "Claude Code" } as const;
+
+describe.skipIf(process.platform === "win32")("feedback store permissions", () => {
+  const mode = async (path: string) => (await stat(path)).mode & 0o777;
+
+  it.each(["tmpDirectory", "feedbackDirectory"] as const)("reports a %s link whose target cannot be reached", async (name) => {
+    const paths = iterbarPaths(root);
+    const target = join(root, "linked-store");
+    await mkdir(paths.directory);
+    await mkdir(target);
+    await symlink(target, paths[name]);
+    const actual = (await vi.importActual<typeof import("node:fs")>("node:fs")).statSync;
+    vi.mocked(statSync).mockImplementation((path, options) => {
+      if (path === paths[name]) throw Object.assign(new Error("Permission denied"), { code: "EACCES" });
+      return actual(path, options);
+    });
+    try {
+      await expect(open()).rejects.toMatchObject({
+        code: "corrupt_store",
+        message: `${paths[name]} is a symbolic link, which Iterbar does not follow; remove it`,
+      });
+      expect(await readdir(paths.directory)).toEqual([name === "tmpDirectory" ? "tmp" : "feedback"]);
+      expect(await readdir(target)).toEqual([]);
+    } finally {
+      vi.mocked(statSync).mockReset();
+    }
+  });
+
+  it.each(["feedback write", "control log guard"])("refuses a %s when another account owns the replacement folder", async (operation) => {
+    const store = await open();
+    const directory = store.paths.feedbackDirectory;
+    await rename(directory, join(root, "original-feedback"));
+    await mkdir(directory);
+    const actual = (await vi.importActual<typeof import("node:fs")>("node:fs")).statSync;
+    vi.mocked(statSync).mockImplementation((path, options) => {
+      const entry = actual(path, options);
+      if (path === directory && entry) entry.uid = (process.geteuid?.() ?? 0) + 1;
+      return entry;
+    });
+    try {
+      const result = operation === "feedback write" ? store.create(chooseVariantDraft) : store.assertHeld();
+      await expect(result).rejects.toThrow(`${directory} belongs to another account. Use a folder you own.`);
+      expect(await readdir(directory)).toEqual([]);
+    } finally {
+      vi.mocked(statSync).mockReset();
+    }
+  });
+
+  it.each([
+    ["directory", false], ["tmpDirectory", false], ["feedbackDirectory", false],
+    ["directory", true], ["tmpDirectory", true], ["feedbackDirectory", true],
+  ] as const)("refuses another account's %s (linked: %s) without changing the store", async (name, linked) => {
+    const paths = iterbarPaths(root);
+    const path = paths[name];
+    const directory = linked ? join(root, "linked-store") : path;
+    if (name !== "directory") await mkdir(paths.directory);
+    await mkdir(directory);
+    if (linked) await symlink(directory, path);
+    const contents = join(directory, "keep.txt");
+    await writeFile(contents, "Keep this feedback.");
+    const acl = () => process.platform === "darwin"
+      ? execFileSync("/bin/ls", ["-lde", directory], { encoding: "utf8" }).split("\n").slice(1)
+      : [];
+    await chmod(directory, 0o770);
+    if (process.platform === "darwin") execFileSync("/bin/chmod", ["+a", "everyone allow read", directory]);
+    const previousAcl = acl();
+    const otherUid = (await stat(directory)).uid + 1;
+    const realUid = vi.spyOn(process, "getuid").mockReturnValue(otherUid);
+    const actual = (await vi.importActual<typeof import("node:fs")>("node:fs")).statSync;
+    vi.mocked(statSync).mockImplementation((candidate, options) => {
+      const entry = actual(candidate, options);
+      if (candidate === path && entry) entry.uid = otherUid;
+      return entry;
+    });
+    try {
+      await expect(open()).rejects.toThrow(`${path} belongs to another account. Use a folder you own.`);
+      expect(await mode(directory)).toBe(0o770);
+      expect(acl()).toEqual(previousAcl);
+      expect(await readdir(directory)).toEqual(["keep.txt"]);
+      expect(await readFile(contents, "utf8")).toBe("Keep this feedback.");
+      if (name !== "directory") expect(await readdir(paths.directory)).toEqual([name === "tmpDirectory" ? "tmp" : "feedback"]);
+    } finally {
+      realUid.mockRestore();
+      vi.mocked(statSync).mockReset();
+    }
+  });
+
+  it("creates feedback, attachments and replies for the owner only", async () => {
+    const store = await open();
+    const item = await store.create(commentDraft, { screenshot: PNG, evidence: EVIDENCE });
+    const record = feedbackRecordPath(root, item.id);
+    expect(await mode(record)).toBe(0o600);
+    for (const ref of await store.attachments(item.id)) {
+      expect(await mode(attachmentPath(root, item.id, ref))).toBe(0o600);
+    }
+    await store.reply(item.id, { author: agent, text: "Working on it." });
+    expect(await mode(record)).toBe(0o600);
+  });
+
+  it("writes an older feedback record privately and protects old attachments inside the store", async () => {
+    const store = await open();
+    const item = await store.create(commentDraft, { screenshot: PNG, evidence: EVIDENCE });
+    const record = feedbackRecordPath(root, item.id);
+    const attachments = (await store.attachments(item.id)).map((ref) => attachmentPath(root, item.id, ref));
+    for (const file of [record, ...attachments]) await chmod(file, 0o644);
+    const reopened = await reopen(store);
+    expect(await reopened.get(item.id)).toEqual(item);
+    await reopened.reply(item.id, { author: agent, text: "Working on it." });
+    expect(await mode(record)).toBe(0o600);
+    expect(await mode(reopened.paths.feedbackDirectory)).toBe(0o700);
+    for (const file of attachments) expect(await mode(file)).toBe(0o644);
+  });
+
+  it("creates private feedback directories and closes an older store directory", async () => {
+    const store = await open();
+    const item = await store.create(chooseVariantDraft);
+    const { directory, feedbackDirectory, tmpDirectory } = store.paths;
+    for (const path of [directory, feedbackDirectory, tmpDirectory, feedbackDirectoryPath(root, item.id), attachmentsDirectoryPath(root, item.id)]) {
+      expect(await mode(path)).toBe(0o700);
+    }
+    await chmod(feedbackDirectory, 0o755);
+    await reopen(store);
+    expect(await mode(feedbackDirectory)).toBe(0o700);
+  });
+
+  it("closes the store folder without changing user files or files linked into it", async () => {
+    const store = await open();
+    const item = await store.create(chooseVariantDraft);
+    const record = feedbackRecordPath(root, item.id);
+    const notes = join(feedbackDirectoryPath(root, item.id), "notes.txt");
+    const outside = join(root, "saved-feedback.json");
+    await writeFile(notes, "user notes");
+    await writeFile(outside, await readFile(record));
+    await chmod(notes, 0o640);
+    await chmod(outside, 0o644);
+    await rm(record);
+    await link(outside, record);
+    await chmod(store.paths.feedbackDirectory, 0o755);
+    await reopen(store);
+    expect(await mode(notes)).toBe(0o640);
+    expect(await mode(outside)).toBe(0o644);
+    expect(await mode(store.paths.feedbackDirectory)).toBe(0o700);
+  });
+
+  it.skipIf(process.platform !== "darwin")("removes inherited ACLs from the store before writing feedback", async () => {
+    execFileSync("/bin/chmod", ["+a", "everyone allow list,search,read,file_inherit,directory_inherit", root]);
+    const { directory, feedbackDirectory, tmpDirectory } = iterbarPaths(root);
+    await mkdir(feedbackDirectory, { recursive: true });
+    await mkdir(tmpDirectory);
+    const store = await open();
+    const item = await store.create(chooseVariantDraft);
+    for (const path of [feedbackDirectory, tmpDirectory, feedbackRecordPath(root, item.id)]) {
+      expect(execFileSync("/bin/ls", ["-lde", path], { encoding: "utf8" })).not.toContain("group:everyone");
+    }
+    expect(execFileSync("/bin/ls", ["-lde", directory], { encoding: "utf8" })).toContain("group:everyone");
+  });
+});
 
 describe(".iterbar/ setup", () => {
   it("creates .iterbar/.gitignore containing * on first use", async () => {

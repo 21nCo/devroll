@@ -4,6 +4,10 @@ Every Iterbar package (`iterbar`, `@iterbar/core`, `@iterbar/cli`, `@iterbar/var
 `@iterbar/bar`, `@iterbar/vite`, `@iterbar/react` and `@iterbar/svelte`) is released at one version, so one entry
 covers them all.
 
+## Unreleased
+
+- Iterbar's feedback store belongs to one account, and Iterbar shows a clear error when another account tries to open it.
+
 ## 0.7.0
 
 A comment you are writing, and the drafts in the tray, now survive a page reload. `@iterbar/vite` loads the bar, so
