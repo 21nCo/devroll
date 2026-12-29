@@ -659,6 +659,7 @@ describe("closing a screenshot form preview", () => {
 
   it.each(["", `&${pair}`])("releases an abandoned read and can start fresh (pair suffix %s)", async (suffix) => {
     const test = await holdFirstImage();
+    const posts = vi.spyOn(Worker.prototype, "postMessage");
     const preview = new AbortController();
     const query = previewQuery + suffix;
     const closed = test.call(query, AbortSignal.any([preview.signal, deadline()])).catch((error: unknown) => error);
@@ -670,6 +671,10 @@ describe("closing a screenshot form preview", () => {
       await vi.waitFor(() => expect(test.libraryClosed).toHaveBeenCalledTimes(1));
       expect(await closed).toMatchObject({ name: "AbortError" });
       expect(test.imagesRead).toHaveBeenCalledTimes(1);
+      const encoderMessage = posts.mock.calls.findIndex(([message]) => message?.data instanceof Uint8Array);
+      expect(encoderMessage).toBeGreaterThanOrEqual(0);
+      const encoder = posts.mock.contexts[encoderMessage] as Worker;
+      await vi.waitFor(() => expect(encoder.threadId).toBe(-1));
 
       const fresh = await test.call(query);
       expect(fresh.status).toBe(200);
@@ -678,6 +683,7 @@ describe("closing a screenshot form preview", () => {
       expect(test.libraryClosed).toHaveBeenCalledTimes(2);
     } finally {
       preview.abort();
+      posts.mockRestore();
       await test.close();
     }
   }, 20_000);
