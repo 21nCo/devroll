@@ -210,9 +210,10 @@ it("retries once when a comparison from before image recovery returns a stale mi
   const { container, unmount } = render(Screenshots, props([desktop, phone]));
   try {
     await waitFor(() => expect(timesAsked(A, C)).toBe(1));
-    await fireEvent.error(checks(container, C)[0]!);
+    const [failed] = checks(container, C);
+    await fireEvent.error(failed!);
     await fireEvent.click(tab(/^Phone/));
-    await fireEvent.load(checks(container, C).at(-1)!);
+    await fireEvent.load(checks(container, C).find((image) => image !== failed)!);
     expect(timesAsked(A, C)).toBe(1);
     release();
     await waitFor(() => expect(tab("Phone Changed")).toBeTruthy());
