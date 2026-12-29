@@ -284,6 +284,71 @@ describe("agent progress in the mounted bar", () => {
     expect(bar.tooltip()?.hidden).toBe(true);
   });
 
+  it("limits a shared pin tooltip to its first three comments and an inbox count", async () => {
+    const items = Array.from({ length: 14 }, (_, index) => thread({
+      id: `feedback-${index + 1}`,
+      createdAt: new Date(now - (index + 1) * 60_000).toISOString(),
+      updatedAt: new Date(now).toISOString(),
+    }));
+    const bar = mount(items, true);
+    await vi.waitFor(() => expect(bar.badge()).toBe("Sent"));
+    const pin = bar.pin()!;
+    focusPin(pin);
+    expect(pin.querySelector(".pin-count")?.textContent).toBe("14");
+    expect(bar.tooltip()?.querySelector(".tooltip-detail")?.textContent).toBe([
+      "Comment 1: Sent. Not seen yet, sent 1 min ago",
+      "Comment 2: Sent. Not seen yet, sent 2 min ago",
+      "Comment 3: Sent. Not seen yet, sent 3 min ago",
+      "11 more in the inbox.",
+    ].join(" · "));
+  });
+
+  it("keeps a keyboard-focused pin tooltip on pointer exit until Escape or blur", async () => {
+    const bar = mount([thread()], true);
+    await vi.waitFor(() => expect(bar.badge()).toBe("Sent"));
+    const pin = bar.pin()!;
+    vi.spyOn(pin, "matches").mockReturnValue(true);
+    pin.focus();
+    expect(bar.root.activeElement).toBe(pin);
+    pin.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, composed: true }));
+    pin.dispatchEvent(new MouseEvent("pointerout", { bubbles: true, composed: true }));
+    expect(bar.tooltip()?.hidden).toBe(false);
+    expect(pin.getAttribute("aria-describedby")).toBe("iterbar-tooltip");
+
+    pin.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }));
+    expect(bar.tooltip()?.hidden).toBe(true);
+    expect(pin.hasAttribute("aria-describedby")).toBe(false);
+    pin.blur();
+    pin.focus();
+    expect(bar.tooltip()?.hidden).toBe(false);
+    pin.blur();
+    expect(bar.tooltip()?.hidden).toBe(true);
+    expect(pin.hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it("leaves a page control's tooltip attributes alone when the pointer leaves a pin for it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const bar = mount([thread()], true);
+    await vi.waitFor(() => expect(bar.badge()).toBe("Sent"));
+    const pin = bar.pin()!;
+    const description = document.createElement("span");
+    description.id = "page-description";
+    const control = document.createElement("button");
+    control.dataset.role = "pin";
+    control.dataset.tip = "Page tooltip";
+    control.setAttribute("aria-describedby", description.id);
+    document.body.append(control, description);
+
+    pin.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, composed: true }));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(bar.tooltip()?.hidden).toBe(false);
+    const tooltip = bar.tooltip()!;
+    pin.dispatchEvent(new MouseEvent("pointerout", { bubbles: true, composed: true, relatedTarget: control }));
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }));
+    expect(control.getAttribute("aria-describedby")).toBe(description.id);
+    expect(tooltip.hidden).toBe(true);
+  });
+
   it("keeps the old inbox status and pin label when the daemon lacks delivery support", async () => {
     const bar = mount([thread({ status: "working" })], false);
     await vi.waitFor(() => expect(bar.badge()).toBe("In progress"));

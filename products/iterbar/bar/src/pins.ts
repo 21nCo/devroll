@@ -323,16 +323,23 @@ export class PinLayer {
     this.#options.onResolve();
   }
 
+  ownsPin(element: HTMLElement): boolean {
+    return element.parentElement === this.#layer && element.dataset.role === "pin";
+  }
+
   /** Reads the detail at display time, so hovering a pin long after an event shows the current age. */
   tooltipDetail(button: HTMLElement, now = Date.now()): string | undefined {
     const threads = this.#pinThreads.get(button);
     if (!threads) return undefined;
     if (threads.length === 1) return agentProgress(threads[0]!, this.#supportsDelivery, now)?.detail;
-    return threads.map((thread, index) => {
+    const details = threads.slice(0, 3).map((thread, index) => {
       const progress = agentProgress(thread, this.#supportsDelivery, now);
       const label = progress?.label ?? STATUS_LABELS[thread.status];
       return `Comment ${index + 1}: ${label}.${progress ? ` ${progress.detail}` : ""}`;
-    }).join(" · ");
+    });
+    const remaining = threads.length - details.length;
+    if (remaining > 0) details.push(`${remaining} more in the inbox.`);
+    return details.join(" · ");
   }
 
   /** The element `pick` was recorded on, or `null` when it is not on this page. */
@@ -379,7 +386,7 @@ export class PinLayer {
       const noun = kind === "thread" ? "comment" : "draft";
       const action = ids.length === 1 ? `Open ${noun}` : `Open ${ids.length} ${noun}s`;
       const progress = threads?.map((thread) => agentProgress(thread, this.#supportsDelivery));
-      // The pin's icon still represents the newest thread. All the states are available in its text.
+      // The pin's icon represents the newest thread. Its accessible label lists all states.
       const newest = progress?.[0];
       if (pin.button.dataset.progress !== newest?.kind) pin.button.firstChild?.replaceWith(icon(newest?.glyph ?? "comment"));
       if (newest) pin.button.dataset.progress = newest.kind;

@@ -2855,10 +2855,20 @@ export class IterbarBarElement extends ElementBase {
     }
   }
 
+  #tooltipTarget(node: EventTarget | null | undefined): HTMLElement | null {
+    const target = node instanceof Element ? node.closest("[data-tip]") : null;
+    return target instanceof HTMLElement && (this.#dock.contains(target) || this.#pins.ownsPin(target)) ? target : null;
+  }
+
+  #hasKeyboardPinTooltip(): boolean {
+    const pin = this.#tooltipFor;
+    return pin !== null && this.#pins.ownsPin(pin) && this.#root.activeElement === pin && pin.matches(":focus-visible");
+  }
+
   /** Shows the tooltip of the control under the pointer (after a delay) or with keyboard focus (at once). */
   #onTipEnter(event: Event, focus: boolean): void {
-    const target = (event.composedPath()[0] as Element | undefined)?.closest?.("[data-tip]") as HTMLElement | null;
-    if (!target || !(this.#dock.contains(target) || target.dataset.role === "pin") || this.#drag) return;
+    const target = this.#tooltipTarget(event.composedPath()[0]);
+    if (!target || this.#drag || (!focus && this.#hasKeyboardPinTooltip())) return;
     if (target === this.#tooltipFor) return;
     if (focus && !target.matches(":focus-visible")) return;
     if (this.#tooltipTimer) clearTimeout(this.#tooltipTimer);
@@ -2871,15 +2881,15 @@ export class IterbarBarElement extends ElementBase {
   }
 
   #onTipLeave(event: Event): void {
-    const next = (event as PointerEvent | FocusEvent).relatedTarget as Node | null;
-    const target = (event.composedPath()[0] as Element | undefined)?.closest?.("[data-tip]");
-    if (target && next && target.contains(next)) return;
+    const next = (event as PointerEvent | FocusEvent).relatedTarget;
+    const target = this.#tooltipTarget(event.composedPath()[0]);
+    if (target && next instanceof Node && target.contains(next)) return;
+    if (event.type === "pointerout" && this.#hasKeyboardPinTooltip()) return;
     if (this.#tooltipTimer) clearTimeout(this.#tooltipTimer);
     this.#tooltipTimer = null;
     // Leaving for another control keeps the tooltip until that one's own enter replaces it.
-    const nextTip = next instanceof Element ? next.closest("[data-tip]") : null;
-    if (this.#tooltipFor && this.#tooltipFor === target && nextTip instanceof HTMLElement
-      && (this.#dock.contains(nextTip) || nextTip.dataset.role === "pin")
+    const nextTip = this.#tooltipTarget(next);
+    if (this.#tooltipFor && this.#tooltipFor === target && nextTip
       && (event.type !== "focusout" || nextTip.matches(":focus-visible"))) {
       this.#showTooltip(nextTip);
       return;
