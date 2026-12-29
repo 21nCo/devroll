@@ -1,7 +1,8 @@
-import React, { useId, useState } from "react";
+import React, { createContext, useContext, useId, useLayoutEffect, useRef, useState } from "react";
 import type { Chapter } from "diffpanel";
 import { groupFiles, itemLocationLabel, moveDescription, otherFileChapters, partitionChanges, type ItemMatch } from "@diffpanel/presentation";
-import { Screenshots, screenshotsByItem, type ScreenshotsBlock } from "./screenshots.js";
+import { matchScreenshots, type ScreenshotGroups } from "../../../web/src/evidence/screenshots/identity.js";
+import { Screenshots, screenshotsByItem, type ScreenshotsBlock, type ScreenshotView } from "./screenshots.js";
 
 export interface EvidenceProps {
   matches: ItemMatch[];
@@ -14,10 +15,39 @@ export interface EvidenceProps {
 }
 
 /** The screenshots under each change, worked out once for the whole chapter so every list shows a block in the same place. */
-type PlacedScreenshots = ReadonlyMap<string, ScreenshotsBlock[]>;
+type KeyedView = ScreenshotView & { key: string };
+type PlacedBlock = ScreenshotsBlock & { view: KeyedView };
+type PlacedScreenshots = ReadonlyMap<string, PlacedBlock[]>;
+export type ScreenshotState = Map<string | undefined, ScreenshotGroups<KeyedView>>;
+export const ScreenshotStateContext = createContext<ScreenshotState | null>(null);
+export const SaveScreenshotStateContext = createContext<(() => void) | undefined>(undefined);
+export const ChapterFileViewsContext = createContext<{
+  open: ReadonlySet<string>;
+  toggle: (chapterId: string) => void;
+} | null>(null);
+
+export type SavedScreenshotState = [string | null, [string, { signature: string; view: ScreenshotView }[]][]][];
+
+export function saveScreenshotState(state: ScreenshotState): SavedScreenshotState {
+  return Array.from(state, ([chapter, groups]): SavedScreenshotState[number] => [
+    chapter ?? null,
+    [...groups]
+      .filter(([, entries]) => entries.some(({ key }) => key.position !== undefined || key.viewport !== undefined))
+      .map(([id, entries]) => [id, entries.map(({ signature, key: { position, viewport } }) => ({ signature, view: { position, viewport } }))]),
+  ]).filter(([, groups]) => groups.length > 0);
+}
+
+export function restoreScreenshotState(saved: SavedScreenshotState): ScreenshotState {
+  let key = 0;
+  return new Map(saved.map(([chapter, groups]) => [
+    chapter ?? undefined,
+    new Map(groups.map(([id, entries]) => [id, entries.map(({ signature, view }) => ({ signature, key: { ...view, key: `saved-${++key}` } }))])),
+  ]));
+}
 
 const PAGE_SIZE = 30;
 const NO_SCREENSHOTS: PlacedScreenshots = new Map();
+const NO_BLOCKS: readonly ScreenshotsBlock[] = [];
 
 export function FileList({ matches, chapters, chapterId, screenshots = NO_SCREENSHOTS, onOpen, onChapter }: Omit<EvidenceProps, "visuals"> & { screenshots?: PlacedScreenshots }): React.JSX.Element {
   const [limit, setLimit] = useState(PAGE_SIZE);
@@ -51,7 +81,7 @@ export function FileList({ matches, chapters, chapterId, screenshots = NO_SCREEN
         {items.length === 1 && items[0]!.kind === "file" && items[0]!.status !== "snapshot" && items[0]!.patch && <details>
           <summary>File metadata</summary><pre className="patch">{items[0]!.patch}</pre>
         </details>}
-        {items.length === 1 && screenshots.get(items[0]!.id)?.map((block) => <Screenshots key={block.id} block={block} />)}
+        {items.length === 1 && <ScreenshotList blocks={screenshots.get(items[0]!.id)} />}
         {spansChapters && others.length > 0 && <details className="other-chapters">
           <summary>{chapterId ? "Also in" : "Chapters:"} {others.length} {others.length === 1 ? "chapter" : "chapters"}</summary>
           {others.map((chapter) => <button key={chapter.id} onClick={() => onChapter(chapter)}>{chapter.title}</button>)}
@@ -62,29 +92,53 @@ export function FileList({ matches, chapters, chapterId, screenshots = NO_SCREEN
   </div>;
 }
 
+function ScreenshotList({ blocks = [] }: Readonly<{ blocks?: PlacedBlock[] }>): React.JSX.Element {
+  const save = useContext(SaveScreenshotStateContext);
+  return <>{blocks.map((block) => <Screenshots key={block.view.key} block={block} view={block.view} onViewChange={save} />)}</>;
+}
+
 function HunkList({ matches, screenshots, onOpen }: Pick<EvidenceProps, "matches" | "onOpen"> & { screenshots: PlacedScreenshots }): React.JSX.Element {
   const [limit, setLimit] = useState(PAGE_SIZE);
   return <div className="hunk-list">
     {matches.slice(0, limit).map(({ item }) => <div key={item.id}>
       <button onClick={() => onOpen(item.id)}>{itemLocationLabel(item)}</button>
       {item.kind === "file" && item.status !== "snapshot" && item.patch && <pre className="patch">{item.patch}</pre>}
-      {screenshots.get(item.id)?.map((block) => <Screenshots key={block.id} block={block} />)}
+      <ScreenshotList blocks={screenshots.get(item.id)} />
     </div>)}
     {limit < matches.length && <button onClick={() => setLimit((value) => value + PAGE_SIZE)}>Show more changes ({matches.length - limit} remaining)</button>}
   </div>;
 }
 
 export function ReviewEvidence(props: EvidenceProps): React.JSX.Element | null {
-  const { visuals = [], ...list } = props;
-  const screenshots = screenshotsByItem(visuals, props.matches.map(({ item }) => item.id));
+  const { visuals = NO_BLOCKS, ...list } = props;
+  const reviewState = useContext(ScreenshotStateContext);
+  const localState = useRef<ScreenshotState>(new Map());
+  const state = reviewState ?? localState.current;
+  const listId = useId();
+  const lastKey = useRef(0);
+  // Reconcile all the chapter's blocks before placement, including those hidden by the current navigation.
+  const { keys, groups } = matchScreenshots(visuals, state.get(props.chapterId) ?? new Map(), () => ({ key: `${listId}-${++lastKey.current}` }));
+  useLayoutEffect(() => { state.set(props.chapterId, groups); }, [state, props.chapterId, groups]);
+  const placed = visuals.map((block, index) => ({ ...block, view: keys[index]! }));
+  const screenshots = screenshotsByItem(placed, props.matches.map(({ item }) => item.id));
   // A change with screenshots is always listed by itself: inside a group of repeated edits they would be hidden.
   const { transformations, individual: others } = partitionChanges(props.matches.filter(({ item }) => !screenshots.has(item.id)));
   const listed = new Set(others);
   const individual = props.matches.filter((match) => screenshots.has(match.item.id) || listed.has(match));
-  const [showAll, setShowAll] = useState(false);
+  const chapterFiles = useContext(ChapterFileViewsContext);
+  const [localShowAll, setLocalShowAll] = useState(false);
+  const { chapterId } = props;
+  const showAll = chapterFiles && chapterId !== undefined ? chapterFiles.open.has(chapterId) : localShowAll;
+  const toggleFiles = () => {
+    if (chapterFiles && chapterId !== undefined) {
+      chapterFiles.toggle(chapterId);
+    } else {
+      setLocalShowAll((current) => !current);
+    }
+  };
   if (props.matches.length === 0) return null;
   return <div className="review-evidence">
-    <div className="evidence-toolbar"><button aria-pressed={showAll} onClick={() => setShowAll(!showAll)}>{showAll ? "Show grouped changes" : "Browse all files"}</button>
+    <div className="evidence-toolbar"><button aria-pressed={showAll} onClick={toggleFiles}>{showAll ? "Show grouped changes" : "Browse all files"}</button>
       <span>{groupFiles(props.matches).length} files · {props.matches.length} changes</span></div>
     {transformations.length > 0 && <p className="compression-summary">{props.matches.length - individual.length} changes in {transformations.length} transformation {transformations.length === 1 ? "group" : "groups"} · {individual.length} individual changes</p>}
     {showAll ? <FileList {...list} screenshots={screenshots} /> : <>

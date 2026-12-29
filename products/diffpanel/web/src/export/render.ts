@@ -3,7 +3,7 @@ import { SCRIPT, STYLES } from "./assets";
 import { placeScreenshots, zipBundle } from "./bundle";
 import ExportView from "./ExportView.svelte";
 import { bundleFiles, exportFiles, exportJson, exportScope, type ExportFiles, type ExportForm, type ExportInput } from "./model";
-import { screenshotBlocks } from "./screenshots/model";
+import { PAGE_IMAGES, screenshotBlocks, type PageImages } from "./screenshots/model";
 import { screenshotScripts } from "./screenshots/scripts";
 
 export { exportReviewPrefix } from "./model";
@@ -34,8 +34,10 @@ export function renderExport(input: ExportInput): ExportResult {
   const bundled = form.form === "bundle";
   const files = bundled ? bundleFiles(exportFiles(input)) : exportFiles(input);
   const json = exportJson(input);
+  const images: PageImages = { screenshots: addresses, carriers: new Map() };
   const { head, body } = render(ExportView, {
     props: { request: input.request, decisions: input.decisions, scope, exportedAt: input.exportedAt, files, bundled },
+    context: new Map([[PAGE_IMAGES, images]]),
   });
   const viewer = screenshotBlocks(scope).length ? screenshotScripts(addresses) : "";
   const html = `<!doctype html>

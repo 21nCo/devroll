@@ -53,7 +53,11 @@ const written = async () => {
   const [html] = (await runExport({ reviewId: request.reviewId }, { home, renderer, now: clock(EXPORTED_AT) })).split("\n");
   return readFile(html!, "utf8");
 };
-const carried = (html: string) => JSON.parse(/<script type="application\/json" id="diffpanel-screenshots">(.*?)<\/script>/.exec(html)![1]!) as {
+/** The images are in the page itself, the comparisons in its data. */
+const carried = (html: string) => ({
+  ...JSON.parse(/<script type="application\/json" id="diffpanel-screenshots">(.*?)<\/script>/.exec(html)![1]!),
+  images: Object.fromEntries([...html.matchAll(/<image [^>]*data-image="([^"]+)" href="([^"]+)"/g)].map(([, of, uri]) => [of, uri])),
+}) as {
   images: Record<string, string>; diffs: Record<string, { diff: { changedPixels: number; totalPixels: number; areas: unknown[] }; mask: string }>;
 };
 

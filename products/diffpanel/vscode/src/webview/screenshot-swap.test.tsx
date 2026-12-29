@@ -278,6 +278,7 @@ it.runIf(provesOpenFile())("shows a missing picture and reads the next picture a
   show([{ ...view, id: "one", before: put(png(10)), after: put(stored) }]);
 
   await vi.waitFor(() => expect(document.body.textContent).toContain("The before image is missing from the library"), 10_000);
+  await vi.waitFor(() => expect(document.querySelector('.shot-side img[alt$=", after"]')).not.toBeNull(), 10_000);
   expect(document.querySelector('[role="status"]')).toBeNull();
   const images = [...document.querySelectorAll<HTMLImageElement>(".shot-side img")];
   expect(await Promise.all(images.map(shown))).toEqual([stored.toString("latin1")]);

@@ -12,7 +12,7 @@ import { createRouter, type HttpMethod, type Route } from "@superfunctions/http"
 import { checkBases } from "../basis/combine.js";
 import { exportAndNotify, exportOnSubmit } from "../export/backup.js";
 import { DownloadPairs } from "../export/download-pairs.js";
-import { buildExport, ExportError, type ExportScreenshotRead, type ExportServices } from "../export/export.js";
+import { buildExport, ExportError, type BuiltExport, type ExportScreenshotRead, type ExportServices } from "../export/export.js";
 import { freshnessOf, type ItemBasisCheck } from "../basis/git-basis.js";
 import { folderLookup, handleHostRoute, hostRoutes, type HostServices, type HostRoute } from "../host/api.js";
 import { assetRoutes, handleAssetRoute, isAssetRoute, type AssetRoute } from "./assets-route.js";
@@ -316,35 +316,47 @@ async function dispatch(
     const asked = rawRevision === null ? undefined : searchInteger(rawRevision, "revision");
     const pairId = url.searchParams.get("pair");
     if (pairId !== null && !/^[A-Za-z0-9-]{1,64}$/.test(pairId)) throw invalidRequest("pair must be 1 to 64 letters, digits or hyphens");
+    const attemptId = url.searchParams.get("attempt");
+    const downloading = format === "form" && url.searchParams.get("download") === "1";
+    if (attemptId !== null) {
+      if (!/^[A-Za-z0-9-]{1,64}$/.test(attemptId)) throw invalidRequest("attempt must be 1 to 64 letters, digits or hyphens");
+      if (pairId === null || (format !== "html" && !downloading)) throw invalidRequest("attempt requires a paired page or its download form");
+    }
     const reportId = await downloadReportId(store, reviewId, asked, url.searchParams);
     // A pair belongs to one revision, so "the latest" is settled before the pair is looked up.
     const revision = pairId === null ? asked : asked ?? (await store.getReview(reviewId))?.request.revision;
     const wanted = { reviewId, reportId, revision };
-    const { downloadPairs, pairScreenshots } = storeQueues(store);
+    const { downloadPairs, pairScreenshots, attemptScreenshots } = storeQueues(store);
     const pair = pairId === null || revision === undefined ? undefined : { id: pairId, wanted: { ...wanted, revision } };
     // Complete image reads can be shared with the first download. A preview with missing images must be read again.
     const build = (download: boolean) => buildExport(store, exports.renderer, wanted, exports.now, exports.screenshots,
       pair && ((read) => pairScreenshots.get(pair.id, pair.wanted, exports.now, read, ({ incomplete }) => !incomplete, download)));
-    const pairedDownload = () => pair ? downloadPairs.get(pair.id, pair.wanted, exports.now, () => build(true)) : build(true);
+    // Keep the sheet pair while using it. The click cache also retains incomplete reads so the counterpart cannot retry them.
+    const rendered = async <T>(render: (download: Pick<BuiltExport, "page" | "form">) => Promise<T>) => {
+      const use = (built: BuiltExport) => render(pair && attemptId !== null
+        ? built.downloadAttempt((read) => attemptScreenshots.get(`${pair.id}:${attemptId}`, pair.wanted, exports.now, read))
+        : { page: () => built.page(true), form: () => built.form(true) });
+      return pair ? downloadPairs.use(pair.id, pair.wanted, exports.now, () => build(true), use) : use(await build(true));
+    };
     if (format === "form") {
-      // The follow-up form request at download time uses the very same export as the two file links.
-      const downloading = url.searchParams.get("download") === "1";
-      const built = await (downloading ? pairedDownload() : build(false));
-      return sendJson(response, 200, await built.form(downloading), headers);
+      const form = downloading ? await rendered((download) => download.form()) : await (await build(false)).form();
+      return sendJson(response, 200, form, headers);
     }
-    const built = await pairedDownload();
-    const page = format === "html" ? await built.page(true) : undefined;
-    const data = Buffer.from(page?.data ?? built.json);
-    const pageType = page?.form === "bundle" ? "application/zip" : "text/html; charset=utf-8";
+    const file = format === "html"
+      ? await rendered((download) => download.page())
+      : await (pair ? downloadPairs.get(pair.id, pair.wanted, exports.now, () => build(true)) : build(true))
+        .then((built) => ({ data: built.json, name: built.files.json, form: undefined }));
+    const data = Buffer.from(file.data);
+    const pageType = file.form === "bundle" ? "application/zip" : "text/html; charset=utf-8";
     response.writeHead(200, {
       ...headers,
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
-      "content-type": page ? pageType : "application/json; charset=utf-8",
+      "content-type": format === "html" ? pageType : "application/json; charset=utf-8",
       "content-length": data.byteLength,
       // A download is data, never a page that runs in the daemon's origin.
       "content-security-policy": "default-src 'none'; sandbox",
-      "content-disposition": `attachment; filename="${page?.name ?? built.files.json}"`,
+      "content-disposition": `attachment; filename="${file.name}"`,
     });
     response.end(data);
     return;
@@ -503,6 +515,8 @@ interface StoreQueueState {
   readonly downloadPairs: DownloadPairs;
   /** The images of the exports that an open Export sheet asks for. */
   readonly pairScreenshots: DownloadPairs<ExportScreenshotRead>;
+  /** The result used by both requests for a click, including incomplete reads. */
+  readonly attemptScreenshots: DownloadPairs<ExportScreenshotRead>;
 }
 
 const queuesByStore = new WeakMap<ReviewStore, StoreQueueState>();
@@ -510,7 +524,10 @@ const queuesByStore = new WeakMap<ReviewStore, StoreQueueState>();
 function storeQueues(store: ReviewStore): StoreQueueState {
   let state = queuesByStore.get(store);
   if (!state) {
-    state = { queues: new Map(), exportQueues: new Map(), latestSubmitExports: new Map(), downloadPairs: new DownloadPairs(), pairScreenshots: new DownloadPairs() };
+    state = {
+      queues: new Map(), exportQueues: new Map(), latestSubmitExports: new Map(),
+      downloadPairs: new DownloadPairs(), pairScreenshots: new DownloadPairs(), attemptScreenshots: new DownloadPairs(),
+    };
     queuesByStore.set(store, state);
   }
   return state;

@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 import { link, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,12 +7,13 @@ import { AssetStore } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { createReviewDecisions, isDecisionItem, type ReviewRequest } from "diffpanel";
 import { strFromU8, unzipSync } from "fflate";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startReviewDaemon } from "../serve/index.js";
 import { TINY_PNGS } from "../testing/tiny-pngs.js";
-import { writeBundle, writeExport, type ExportRenderer } from "./export.js";
+import { buildExport, writeBundle, writeExport } from "./export.js";
 import { runExport } from "./export-command.js";
-import { clock, mondayBundle, otherReport, renderer, reportId } from "./fixture.js";
+import { clock, decisionId, mondayBundle, otherReport, oversizedRenderer, renderer, reportId } from "./fixture.js";
+import { librarySource } from "./screenshots.js";
 
 // An export whose images are over 25 MB, through the command and the daemon. The two images of the library are tiny; the
 // renderer here makes each 15 MB, as a review with many screenshots would.
@@ -53,25 +53,12 @@ beforeEach(async () => {
 
 afterEach(() => rm(home, { recursive: true, force: true }));
 
-const large = async (): Promise<ExportRenderer> => {
-  const real = await renderer();
-  return {
-    ...real,
-    renderExport(input) {
-      const result = real.renderExport(input);
-      if (result.bundle) archives += 1;
-      return result;
-    },
-    inlineScreenshots: async (input, open) => {
-      const read = await real.inlineScreenshots!(input, async () => {
-        const source = await open();
-        return omitOversizedMask ? { ...source, diff: () => Promise.resolve(undefined) } : source;
-      }) as { images: Record<string, string> };
-      if (Object.keys(read.images).length) reads += 1;
-      return { ...read, images: Object.fromEntries(Object.keys(read.images).map((ref) => [ref, `data:image/webp;base64,${randomBytes(imageSize).toString("base64")}`])) };
-    },
-  };
-};
+const large = () => oversizedRenderer({
+  get imageSize() { return imageSize; },
+  get omitOversizedMask() { return omitOversizedMask; },
+  onImageRead() { reads += 1; },
+  onArchive() { archives += 1; },
+});
 const run = (options: { report?: string; json?: boolean } = {}) => runExport({ reviewId: request.reviewId, ...options }, { home, renderer: large, now: clock(EXPORTED_AT) });
 const names = () => readdir(join(home, "exports"));
 
@@ -496,4 +483,113 @@ describe("the daemon", () => {
     expect(await (await call(`?format=json&${pair}`)).text()).toBe(source);
     expect(reads).toBe(3);
   });
+
+  it.each(["form", "html"])("uses one result per download click when %s finishes first", async (first) => {
+    const pair = "revision=1&pair=recovery-between-requests";
+    const attempt = (format: string, id = "first") => call(
+      `?format=${format}&${pair}&attempt=${id}${format === "form" ? "&download=1" : ""}`,
+    );
+    const assertPartial = async (format: string) => {
+      const response = await attempt(format);
+      if (format === "form") {
+        expect(await response.json()).toEqual({ form: "file", screenshots: 1, imageBytes: 15_000_000 });
+      } else {
+        expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
+        expect(await response.text()).toContain(`datetime="${EXPORTED_AT}"`);
+      }
+      expect(reads).toBe(2);
+    };
+
+    const source = await (await call(`?format=json&${pair}`)).text();
+    expect(JSON.parse(source)).toMatchObject({ exportedAt: EXPORTED_AT, decisions: { decisions: [] } });
+    await rename(imagePath, `${imagePath}.away`);
+    const preview = await call(`?format=form&${pair}`);
+    expect(await preview.json()).toMatchObject({ form: "file", screenshots: 1, incomplete: true });
+    expect(reads).toBe(1);
+
+    await assertPartial(first);
+    await rename(`${imagePath}.away`, imagePath);
+    await assertPartial(first === "form" ? "html" : "form");
+
+    const decided = await fetch(new URL(`/api/reviews/${encodeURIComponent(request.reviewId)}/decide`, daemon.url), {
+      method: "POST", headers: { authorization: `Bearer ${daemon.info.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ revision: 1, itemId: decisionId(request), actionId: request.items.find(isDecisionItem)!.actions[0]!.id }),
+      signal: AbortSignal.timeout(8000),
+    });
+    expect(decided.status).toBe(200);
+    time = "2026-12-20T09:25:00.000Z";
+    const [page, checked] = await Promise.all([attempt("html", "second"), attempt("form", "second")]);
+    expect(page.headers.get("content-type")).toBe("application/zip");
+    const zip = unzipSync(new Uint8Array(await page.arrayBuffer()));
+    expect(strFromU8(zip["review.html"]!)).toContain(`<time datetime="${EXPORTED_AT}"`);
+    expect(await checked.json()).toMatchObject({ form: "bundle", screenshots: 2 });
+    expect(await (await call(`?format=json&${pair}`)).text()).toBe(source);
+    expect(reads).toBe(3);
+  });
+});
+
+it("keeps both encoded images from the preview when the library declines an over-limit comparison", async () => {
+  // Load the shared source fixture through Vitest so the CLI build does not include storage's test code.
+  const { png } = await vi.importActual<{ png(width: number, height: number): Buffer }>(
+    "../../../storage/src/assets/image-fixture.js",
+  );
+  const review = structuredClone(request);
+  review.revision = 2;
+  const evidence = review.items.find(isDecisionItem)?.evidence?.[0];
+  if (evidence?.type !== "screenshots") throw new Error("Expected screenshot evidence");
+  const shot = evidence.shots[0]!;
+  const library = await AssetStore.open(home);
+  try {
+    // The pair's common canvas is over 25 million pixels, though each source is small enough to encode quickly.
+    shot.before = (await library.addBytes(png(5000, 1))).asset.ref;
+    shot.after = (await library.addBytes(png(1, 5001))).asset.ref;
+  } finally {
+    library.close();
+  }
+
+  const store = await ReviewStore.open(home);
+  try {
+    await store.publish(review);
+    const built = await buildExport(store, renderer, review, clock(EXPORTED_AT), () => librarySource(home));
+    expect(await built.incompleteScreenshots()).toBe(false);
+  } finally {
+    await store.close();
+  }
+
+  const real = await renderer();
+  const encodedReads: Record<string, string>[] = [];
+  const daemon = await startReviewDaemon({
+    home, port: 0, now: clock(EXPORTED_AT),
+    renderer: async () => ({
+      ...real,
+      async inlineScreenshots(input, open) {
+        const result = await real.inlineScreenshots!(input, open) as { images: Record<string, string> };
+        encodedReads.push(result.images);
+        return result;
+      },
+    }),
+  });
+  try {
+    const call = (query: string) => fetch(`${daemon.url}/api/reviews/${encodeURIComponent(review.reviewId)}/export?revision=2&pair=library-mask-limit&${query}`, {
+      headers: { authorization: `Bearer ${daemon.info.token}` }, signal: AbortSignal.timeout(20_000),
+    });
+    const preview = await call("format=form");
+    expect(await preview.json()).toEqual({ form: "file", screenshots: 2, imageBytes: expect.any(Number) });
+    expect(encodedReads).toEqual([{
+      [shot.before]: expect.stringMatching(/^data:image\/webp;base64,/),
+      [shot.after]: expect.stringMatching(/^data:image\/webp;base64,/),
+    }]);
+
+    const page = await call("format=html&attempt=first");
+    expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    const html = await page.text();
+    expect(html).toContain(`datetime="${EXPORTED_AT}"`);
+    const images = encodedReads[0]!;
+    expect(images[shot.before]).not.toBe(images[shot.after]);
+    expect(html).toContain(`href="${images[shot.before]}"`);
+    expect(html).toContain(`href="${images[shot.after]}"`);
+    expect(encodedReads).toHaveLength(1);
+  } finally {
+    await daemon.close();
+  }
 });

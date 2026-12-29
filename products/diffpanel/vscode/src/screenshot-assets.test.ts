@@ -188,6 +188,28 @@ describe("details panel", () => {
     expect(messages.at(-1)).toEqual({ type: "images", request: 7, images: { [REF]: `file:///webview${path}` }, done: true });
   });
 
+  it("reports a missing ref before the next image finishes reading", async () => {
+    onSystem("linux");
+    const missing = `sha256:${"cd".repeat(32)}`;
+    const path = put(imagePath(HEX));
+    const { provider, messages, receive } = openPanel();
+    let finishRead!: (image: ArrayBuffer) => void;
+    const readImage = vi.fn(() => new Promise<ArrayBuffer>((resolve) => { finishRead = resolve; }));
+    Object.assign(provider, { readImage });
+    messages.length = 0;
+
+    receive({ type: "resolveImages", request: 1, refs: [missing, REF] });
+    await vi.waitFor(() => expect(readImage).toHaveBeenCalledWith({ path }));
+    expect(messages).toEqual([{ type: "images", request: 1, images: {}, missing: [missing], done: false }]);
+
+    const image = new ArrayBuffer(1);
+    finishRead(image);
+    await vi.waitFor(() => expect(messages.slice(1)).toEqual([
+      { type: "images", request: 1, images: { [REF]: image }, done: false },
+      { type: "images", request: 1, images: {}, done: true },
+    ]));
+  });
+
   it.runIf(provesOpenFile())("answers only the last request, and tells the page when nothing more comes", async () => {
     put(imagePath(HEX));
     const { messages, receive } = openPanel();
@@ -235,6 +257,68 @@ describe("details panel", () => {
     expect(messages).toEqual([{ type: "selection", payload: fakeSelection }]);
   });
 
+  it("starts no comparison on Windows, and says there is none", async () => {
+    onSystem("win32");
+    const other = "cd".repeat(32);
+    put(imagePath(HEX));
+    put(imagePath(other));
+    const { provider, messages, receive } = openPanel();
+    const compared = holdComparisons(provider);
+    messages.length = 0;
+    receive({ type: "compareImages", request: 1, before: REF, after: `sha256:${other}` });
+    await vi.waitFor(() => expect(messages).toEqual([{ type: "comparison", request: 1, before: REF, after: `sha256:${other}`, diff: null }]));
+    expect(compared).toHaveLength(0);
+  });
+
+  it.runIf(provesOpenFile())("does not answer a comparison asked of an earlier library, also when that library is back", async () => {
+    const other = "cd".repeat(32);
+    const otherHome = join(root, "other-home");
+    for (const hex of [HEX, other]) {
+      put(imagePath(hex));
+      put(join(otherHome, "assets", "sha256", hex.slice(0, 2), `${hex}.png`));
+    }
+    const { provider, messages, receive } = openPanel();
+    const compared = holdComparisons(provider);
+    const ask = (request: number) => receive({ type: "compareImages", request, before: REF, after: `sha256:${other}` });
+    ask(1);
+    changeHome(otherHome);
+    ask(2);
+    changeHome(home);
+    ask(3);
+    messages.length = 0;
+    expect(compared).toHaveLength(3);
+    for (const answer of compared) answer(null);
+    await vi.waitFor(() => expect(messages).toHaveLength(1));
+    // Let any further answer arrive.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(messages).toEqual([{ type: "comparison", request: 3, before: REF, after: `sha256:${other}`, diff: null }]);
+  });
+
+  it("gives an open page on Windows the new addresses when the home setting changes, without being asked to refresh", () => {
+    onSystem("win32");
+    put(imagePath(HEX));
+    const { provider, view, messages, receive } = openPanel();
+    provider.show(fakeSelection);
+    // The page: each time it is loaded it says it is ready, and asks for the images of the selection it is sent.
+    let loaded = "";
+    const runPage = () => {
+      if (view.webview.html === loaded) return;
+      loaded = view.webview.html;
+      messages.length = 0;
+      receive({ type: "ready" });
+      expect(messages).toEqual([{ type: "selection", payload: fakeSelection }]);
+      receive({ type: "resolveImages", request: 1, refs: [REF] });
+    };
+    runPage();
+    expect(messages.at(-1)).toMatchObject({ images: { [REF]: `file:///webview${imagePath(HEX)}` } });
+
+    const otherHome = join(root, "other-home");
+    const moved = put(join(otherHome, "assets", "sha256", HEX.slice(0, 2), `${HEX}.png`));
+    changeHome(otherHome);
+    runPage();
+    expect(messages.at(-1)).toEqual({ type: "images", request: 1, images: { [REF]: `file:///webview${moved}` }, done: true });
+  });
+
   it("leaves a disposed view alone", () => {
     const { provider, messages, dispose, optionsSet } = openPanel();
     dispose();
@@ -245,6 +329,58 @@ describe("details panel", () => {
     expect(optionsSet()).toBe(1);
     expect(messages).toEqual([]);
   });
+
+  it("invalidates the images on a live page without reloading it or sending a tree selection", () => {
+    onSystem("win32");
+    put(imagePath(HEX));
+    const { provider, view, messages, receive } = openPanel();
+    provider.show(fakeSelection);
+    receive({ type: "ready", refreshImagesInPlace: true });
+    const html = view.webview.html;
+    const otherHome = join(root, "other-home");
+    const moved = put(join(otherHome, "assets", "sha256", HEX.slice(0, 2), `${HEX}.png`));
+
+    messages.length = 0;
+    changeHome(otherHome);
+    expect(view.webview.html).toBe(html);
+    expect(messages).toEqual([{ type: "libraryChanged" }]);
+    receive({ type: "resolveImages", request: 2, refs: [REF] });
+    expect(messages.at(-1)).toEqual({ type: "images", request: 2, images: { [REF]: `file:///webview${moved}` }, done: true });
+  });
+
+  it("resends the same selection identity when Windows resource roots replace the page", () => {
+    onSystem("win32");
+    put(imagePath(HEX));
+    const { provider, view, messages, receive } = openPanel();
+    provider.show(fakeSelection);
+    const ready = () => receive({ type: "ready", refreshImagesInPlace: true });
+    ready();
+    const selection = messages.at(-1) as { selectionId: string };
+    expect(selection).toMatchObject({ type: "selection", payload: fakeSelection, selectionId: expect.any(String) });
+
+    let options = view.webview.options;
+    let replaced = false;
+    Object.defineProperty(view.webview, "options", {
+      get: () => options,
+      set: (next: vscode.WebviewOptions) => {
+        replaced = next.localResourceRoots?.at(-1)?.fsPath !== options.localResourceRoots?.at(-1)?.fsPath;
+        options = next;
+      },
+    });
+    const otherHome = join(root, "replacement-home");
+    const moved = put(join(otherHome, "assets", "sha256", HEX.slice(0, 2), `${HEX}.png`));
+    changeHome(otherHome);
+    expect(replaced).toBe(true);
+    messages.length = 0; // The replacement page did not receive the old page's messages.
+    ready();
+    expect(messages).toEqual([selection]);
+    receive({ type: "resolveImages", request: 3, refs: [REF] });
+    expect(messages.at(-1)).toEqual({ type: "images", request: 3, images: { [REF]: `file:///webview${moved}` }, done: true });
+
+    provider.show(fakeSelection);
+    expect(messages.at(-1)).toMatchObject({ type: "selection", payload: fakeSelection, selectionId: expect.any(String) });
+    expect(messages.at(-1)).not.toEqual(selection);
+  });
 });
 
 const fakeSelection = { run: { summary: { runId: "fake-run" }, review: null } as unknown as StoredRun };
@@ -252,6 +388,13 @@ const fakeSelection = { run: { summary: { runId: "fake-run" }, review: null } as
 function changeHome(home: string): void {
   settings.home = home;
   for (const listener of settings.listeners) listener({ affectsConfiguration: (section) => section === "diffpanel.home" });
+}
+
+/** Puts comparisons in the test's hands instead of the worker's: one function for each that was started, to answer it. */
+function holdComparisons(provider: DetailsProvider): ((diff: null) => void)[] {
+  const started: ((diff: null) => void)[] = [];
+  Object.assign(provider, { compare: () => new Promise<null>((resolve) => { started.push(resolve); }) });
+  return started;
 }
 
 function openPanel() {

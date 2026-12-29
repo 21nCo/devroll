@@ -117,6 +117,8 @@ export interface BuiltExport {
   /** What to save or send as the page, and how many screenshots it holds. */
   page: (retryIncomplete?: boolean) => Promise<ExportPage>;
   form: (retryIncomplete?: boolean) => Promise<ExportForm & { incomplete?: boolean }>;
+  /** Both answers of one click use the screenshot read selected by `share`. */
+  downloadAttempt: (share: ShareScreenshotRead) => Pick<BuiltExport, "page" | "form">;
   /** Whether the image library lacked images or change masks for this page. */
   incompleteScreenshots: () => Promise<boolean>;
   json: string;
@@ -130,11 +132,13 @@ export interface ExportScreenshotRead {
   incomplete: boolean;
 }
 
+type ShareScreenshotRead = (read: () => Promise<ExportScreenshotRead>) => Promise<ExportScreenshotRead>;
+
 export async function buildExport(
   source: ExportSource, load: () => Promise<ExportRenderer>, { reviewId, reportId, revision }: ExportRequest, now: () => Date = () => new Date(),
   openScreenshots?: () => Promise<ScreenshotSource>,
   /** Answers with images that were read before, or reads them. */
-  keep: (read: () => Promise<ExportScreenshotRead>) => Promise<ExportScreenshotRead> = (read) => read(),
+  keep: ShareScreenshotRead = (read) => read(),
 ): Promise<BuiltExport> {
   const review = await source.getReview(reviewId, revision);
   if (!review) {
@@ -158,7 +162,7 @@ export async function buildExport(
   let result: ReturnType<typeof renderExport> | undefined;
   const base = () => result ??= renderExport(input);
   let read: Promise<ExportScreenshotRead> | undefined;
-  let whole: Promise<ReturnType<typeof renderExport>> | undefined;
+  let whole: { images: ExportScreenshotRead; page: ReturnType<typeof renderExport> } | undefined;
   let incompleteRead = false;
   const readScreenshots = (retryIncomplete = false): Promise<ExportScreenshotRead> => {
     if (!openScreenshots || !inlineScreenshots) return Promise.resolve({ screenshots: undefined, incomplete: false });
@@ -174,8 +178,9 @@ export async function buildExport(
       const screenshots = await inlineScreenshots(input, async () => {
         opened = true;
         const source = await openScreenshots();
+        // A string is the reason the library cannot give an image it holds.
         const rememberMissing = <T>(value: T | null): T | null => {
-          if (value === null) incomplete = true;
+          if (value === null || typeof value === "string") incomplete = true;
           return value;
         };
         return {
@@ -190,13 +195,22 @@ export async function buildExport(
       return images;
     }).catch((error: unknown) => { read = undefined; throw error; });
   };
-  const rendered = (images = readScreenshots()) => {
-    const page = whole ??= images.then(({ screenshots }) =>
-      screenshots === undefined ? base() : renderExport({ ...input, screenshots }));
-    return page.catch((error: unknown) => {
-      if (whole === page) whole = undefined;
-      throw error;
-    });
+  const rendered = async (reading = readScreenshots()) => {
+    const images = await reading;
+    if (images.screenshots === undefined) return base();
+    if (whole?.images === images) return whole.page;
+    const page = renderExport({ ...input, screenshots: images.screenshots });
+    whole = { images, page };
+    return page;
+  };
+  const page = async (images: Promise<ExportScreenshotRead>): Promise<ExportPage> => {
+    const { html, bundle, files, form = "file", screenshots = 0, imageBytes = 0 } = await rendered(images);
+    return { name: files.html, data: bundle ?? html, form, screenshots, imageBytes };
+  };
+  const form = async (images: Promise<ExportScreenshotRead>, preview: boolean) => {
+    const info = screenshotForm ? images.then(({ screenshots }) => screenshotForm(screenshots)) : rendered(images);
+    const [{ form = "file", screenshots = 0, imageBytes = 0 }, { incomplete }] = await Promise.all([info, images]);
+    return { form, screenshots, imageBytes, ...(incomplete && preview ? { incomplete } : {}) };
   };
   return {
     revision: request.revision,
@@ -204,15 +218,11 @@ export async function buildExport(
     get files() { return base().files; },
     reviewPrefix: renderer.exportReviewPrefix?.(request.reviewId),
     html: async () => (await rendered()).html,
-    page: async (retryIncomplete) => {
-      const { html, bundle, files, form = "file", screenshots = 0, imageBytes = 0 } = await rendered(readScreenshots(retryIncomplete));
-      return { name: files.html, data: bundle ?? html, form, screenshots, imageBytes };
-    },
-    form: async (retryIncomplete) => {
-      const images = readScreenshots(retryIncomplete);
-      const info = screenshotForm ? images.then(({ screenshots }) => screenshotForm(screenshots)) : rendered(images);
-      const [{ form = "file", screenshots = 0, imageBytes = 0 }, { incomplete }] = await Promise.all([info, images]);
-      return { form, screenshots, imageBytes, ...(incomplete && !retryIncomplete ? { incomplete } : {}) };
+    page: (retryIncomplete) => page(readScreenshots(retryIncomplete)),
+    form: (retryIncomplete) => form(readScreenshots(retryIncomplete), !retryIncomplete),
+    downloadAttempt: (share) => {
+      const images = share(() => readScreenshots(true));
+      return { page: () => page(images), form: () => form(images, false) };
     },
     incompleteScreenshots: async () => (await readScreenshots()).incomplete,
   };

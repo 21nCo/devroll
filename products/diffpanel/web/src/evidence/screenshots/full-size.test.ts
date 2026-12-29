@@ -343,9 +343,22 @@ it("opens an image that came back in a tab, whose first source image never loads
   await waitFor(() => expect(file).toHaveBeenCalledWith(AFTER));
 });
 
-it("draws a picture that stands alone the way up it has at full size", () => {
+it("lets a picture that stands alone turn upright, also at full size", async () => {
   // jsdom applies no component styles, so the rule is read.
-  for (const source of [sideSource, fullSizeSource]) expect(source).toMatch(/\n {2}img \{[^}]*image-orientation: none;/);
+  for (const source of [sideSource, fullSizeSource]) expect(source).not.toMatch(/\n {2}img \{[^}]*image-orientation: none;/);
+  show([{ ...desktop, before: null }]);
+  await clickPicture("Desktop, after");
+  expect(within(dialog()).getByRole("img").classList.contains("as-stored")).toBe(false);
+});
+
+it("opens a compared pair as stored, in the same orientation as its comparison", async () => {
+  show([desktop], { mode: "side" });
+  await clickPicture("Desktop, before");
+  expect(fullSizeSource).toMatch(/\n {2}img\.as-stored \{[^}]*image-orientation: none;/);
+  expect(within(dialog()).getByRole("img").classList.contains("as-stored")).toBe(true);
+  await fireEvent.click(within(dialog()).getByRole("button", { name: "Next picture" }));
+  expect(picture()).toBe("Desktop, after");
+  expect(within(dialog()).getByRole("img").classList.contains("as-stored")).toBe(true);
 });
 
 describe("the actual size", () => {

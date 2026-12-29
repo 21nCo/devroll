@@ -97,6 +97,18 @@ describe("the standalone report view", () => {
     expect(screen.queryByText("Standalone report")).toBeNull();
   });
 
+  it("names the report's series above the title and in the receipt bar", async () => {
+    const item = standaloneReport(vite)!;
+    const series = { id: "build-reports", title: "Weekly build reports" };
+    open(stored({ ...vite, items: [{ ...item, report: { ...item.report, series } }] }));
+
+    const label = `Part of the series ${series.title}`;
+    const article = await screen.findByRole("article");
+    expect(within(article).getByText(label)).toBeTruthy();
+    expect(within(screen.getByTestId("receipt-state")).getByText(label).getAttribute("title")).toBe(label);
+    expect(screen.queryByText("Standalone report")).toBeNull();
+  });
+
   it("shows the report as read once it is opened, and acknowledged after Acknowledge", async () => {
     open(stored(vite));
     const state = await screen.findByTestId("receipt-state");

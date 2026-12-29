@@ -325,6 +325,8 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
       startedAt: context.info.startedAt,
       projectRoot: context.info.projectRoot,
       feedbackDirectory: context.store.paths.feedbackDirectory,
+      ...(context.url.searchParams.get("features") === "1" && context.info.features !== undefined
+        ? { features: context.info.features } : {}),
     };
     sendJson(context.response, 200, body, context.headers);
   },

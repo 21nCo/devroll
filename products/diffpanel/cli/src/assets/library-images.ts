@@ -1,6 +1,13 @@
 import { dirname, join, relative } from "node:path";
-import { AssetError, AssetStore, type AssetDiff, type AssetRecord } from "@diffpanel/storage";
+import { AssetError, AssetStore, type AssetDiff, type AssetRecord, type DiffArea } from "@diffpanel/storage";
 import { asset, staysInLibrary } from "../serve/web.js";
+
+interface StoredComparison {
+  before: AssetRecord;
+  after: AssetRecord;
+  diff: AssetDiff;
+  mask: Buffer;
+}
 
 /** Reads the images of the local library and the stored diff of a pair, and never a file outside the library. */
 export class LibraryImages {
@@ -28,8 +35,22 @@ export class LibraryImages {
     return { record, bytes: await this.read(this.store.pathOf(record.ref)) };
   }
 
+  /** The stored diff and its changed areas for callers that need the comparison summary. */
+  async compare(beforeRef: string, afterRef: string): Promise<StoredComparison & { areas: DiffArea[] }> {
+    const compared = await this.readComparison(beforeRef, afterRef);
+    const { mask } = compared;
+    // The CLI also supports storage builds from before the comparison worker was added.
+    const areas = await (this.store.findChangedAreas?.(mask) ?? this.store.changedAreas(mask));
+    return { ...compared, areas };
+  }
+
+  /** The mask as a PNG, without scanning its pixels for changed areas. */
+  async compareMask(beforeRef: string, afterRef: string): Promise<Buffer> {
+    return (await this.readComparison(beforeRef, afterRef)).mask;
+  }
+
   /** The stored diff of a pair, computed first when there is none yet, and its mask as a PNG. */
-  async compare(beforeRef: string, afterRef: string): Promise<{ before: AssetRecord; after: AssetRecord; diff: AssetDiff; mask: Buffer }> {
+  private async readComparison(beforeRef: string, afterRef: string): Promise<StoredComparison> {
     // Both refs are checked before either answer. A diff row can outlive an image that `assets gc` removed while the
     // diff was computed.
     const [first, second] = [beforeRef, afterRef].map((ref) => this.store.get(ref));
@@ -47,7 +68,7 @@ export class LibraryImages {
   }
 
   /** What the compare viewer reads of a comparison, with the boxes around its changed areas. */
-  summary({ before, after, diff, mask }: Awaited<ReturnType<LibraryImages["compare"]>>) {
+  summary({ before, after, diff, areas }: Awaited<ReturnType<LibraryImages["compare"]>>) {
     const { beforeRef, afterRef, width, height, changedPixels, totalPixels, score } = diff;
     return {
       beforeRef,
@@ -59,7 +80,7 @@ export class LibraryImages {
       changedPixels,
       totalPixels,
       score,
-      areas: this.store.changedAreas(mask),
+      areas,
     };
   }
 }

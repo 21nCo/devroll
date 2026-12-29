@@ -1,12 +1,13 @@
 import { JSDOM } from "jsdom";
 import { reviewDecisionsSchema, validateReviewRequest, type ReviewDecisionItem, type ReviewRequest } from "diffpanel";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import monday from "../../../../examples/reports/monday-bundle.json";
 import mondayDecisions from "../../../../examples/reports/monday-decisions.json";
 import type { ScreenshotsEvidence } from "../../evidence/screenshots/compare/pair";
 import { renderExport } from "../render";
 import { MAX_WIDTH, shrink, webpUri, type Pixels } from "./encode";
 import { inlineScreenshots, type ScreenshotSource } from "./inline";
+import { screenshotScripts } from "./scripts";
 
 // Synthetic data only: the repository is public.
 const EXPORTED_AT = "2026-12-20T09:21:00Z";
@@ -100,6 +101,9 @@ describe("the Monday example with six shots", () => {
   let page: Awaited<ReturnType<typeof open>>;
   beforeAll(async () => {
     result = await exported(withBlocks(block("checkout")));
+  });
+  // A fresh viewer for each test, so none depends on what another one picked.
+  beforeEach(async () => {
     page = await open(result.html);
   });
 
@@ -282,4 +286,9 @@ describe("the images", () => {
     const uneven = shrink(flat(2000, 3));
     expect([uneven.width, uneven.height, ...uneven.data.slice(-4)]).toEqual([1600, 2, 40, 120, 200, 255]);
   });
+});
+
+it("carries the filmstrip viewer without the app's tabs package", () => {
+  // The package names itself in its errors. The shape tokens, which start with --uifn, are no part of it.
+  expect(/@uifn\/|UIFN_/.test(screenshotScripts({ images: {}, diffs: {} }))).toBe(false);
 });

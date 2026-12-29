@@ -37,6 +37,8 @@ export const DAEMON_FEATURES = Object.freeze(["expectedStatus", "controls", "ann
 
 export type DaemonFeature = (typeof DAEMON_FEATURES)[number];
 
+const daemonFeaturesSchema = z.array(z.string().max(64)).max(64).optional();
+
 /** Contents of `.iterbar/daemon.json`, written with mode 0600 while a daemon runs. */
 export const daemonInfoSchema = z.object({
   schemaVersion: schemaVersionSchema,
@@ -48,7 +50,7 @@ export const daemonInfoSchema = z.object({
   projectRoot: absolutePathSchema,
   startedAt: timestampSchema,
   /** {@link DAEMON_FEATURES} this daemon supports; absent from a daemon older than every feature. Unknown ones are kept. */
-  features: z.array(z.string().max(64)).max(64).optional(),
+  features: daemonFeaturesSchema,
 });
 
 /** Contents of `.iterbar/store.lock`: the single writer that owns the store. */
@@ -327,7 +329,7 @@ export const deleteAllFeedbackResponseSchema = z.object({
   leftover: z.number().int().nonnegative().default(0),
 });
 
-/** Response of `GET /info`. */
+/** Response of `GET /info`. Request `?features=1` to include the features the daemon advertises. */
 export const daemonStatusSchema = z.object({
   schemaVersion: schemaVersionSchema,
   pid: pidSchema,
@@ -335,6 +337,7 @@ export const daemonStatusSchema = z.object({
   projectRoot: absolutePathSchema,
   /** The folder that holds the feedback: deleting all data empties it. */
   feedbackDirectory: absolutePathSchema,
+  features: daemonFeaturesSchema,
 });
 
 export const daemonErrorCodeSchema = z.enum([

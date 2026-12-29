@@ -44,7 +44,11 @@ function exported(imageSize: number) {
   return { screenshots, result: renderExport({ request, decisions: DECISIONS, exportedAt: EXPORTED_AT, revisioned: true, screenshots }) };
 }
 
-const data = (html: string) => JSON.parse(/<script type="application\/json" id="diffpanel-screenshots">(.*?)<\/script>/.exec(html)![1]!) as InlineScreenshots;
+/** The images are in the page itself, the comparisons in its data. */
+const data = (html: string) => ({
+  ...JSON.parse(/<script type="application\/json" id="diffpanel-screenshots">(.*?)<\/script>/.exec(html)![1]!),
+  images: Object.fromEntries([...html.matchAll(/<image [^>]*data-image="([^"]+)" href="([^"]+)"/g)].map(([, of, uri]) => [of, uri])),
+}) as InlineScreenshots;
 const bytes = (uri: string) => Buffer.from(uri.slice(uri.indexOf(",") + 1), "base64");
 const footer = (html: string) => /<p class="xs muted foot[^"]*">([\s\S]*?)<\/p>/.exec(html)?.[1];
 
