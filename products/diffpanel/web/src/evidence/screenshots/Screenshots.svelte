@@ -84,8 +84,9 @@
   });
 
   function recovered(ref: string) {
-    loadedImages.add(ref);
     if (!missingImages.delete(ref)) return;
+    // The filmstrip renders a new visible image, which reports its own load.
+    if (tabs) loadedImages.add(ref);
     for (const view of requests.views) if (view.before === ref || view.after === ref) void requests.load(view, true);
   }
 
