@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rmdir } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, rmdir } from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import path from "node:path";
@@ -500,7 +500,19 @@ export async function createFreshnessGate(options: FreshnessGateOptions = {}): P
     return server;
   }
 
-  const socketDir = options.privateSocket ? await mkdtemp("/tmp/devroll-gate-") : undefined;
+  let socketDir: string | undefined;
+  if (options.privateSocket) {
+    const uid = process.getuid?.();
+    const parent = `/tmp/devroll-gates-${uid}`;
+    await mkdir(parent, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+    const info = await lstat(parent);
+    if (!info.isDirectory() || info.uid !== uid || (info.mode & 0o777) !== 0o700) {
+      throw new Error("The local preview socket directory is not private.");
+    }
+    socketDir = await mkdtemp(path.join(parent, "gate-"));
+  }
   const socketPath = socketDir && path.join(socketDir, "http.sock");
   const server = makeServer();
   const socketServer = socketPath ? makeServer() : undefined;

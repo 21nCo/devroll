@@ -77,7 +77,7 @@ async function run() {
   const identity = await resolveInstanceIdentity(loaded.config.project.id, root, runtime);
   let profile = await remoteProfile(loaded.config, root, manifest, receipt.profile, receipt.localNames ?? {}, identity);
   const sourceOptions = { runtimeDir: loaded.config.runtimeDir, stateDir };
-  await readRemoteSource(root, { ...sourceOptions, signal });
+  await readRemoteSource(root, { ...sourceOptions, signal, incremental: !!remote.ref });
   const proxy = new CaddyProxyController(stateDir);
   const gate = await createFreshnessGate({ privateSocket: true });
   gate.setState({ state: "disconnected" });
@@ -179,7 +179,7 @@ async function run() {
       const settings = await json<RemoteSettings>(settingsFile);
       const service = target.service!;
       const status = await reconcileRemoteService({
-        settings, revision, current: await service.status(), generation: remote.generation, operationId: remote.operationId,
+        settings, revision, sourceDigest: ack.digest, current: await service.status(), generation: remote.generation, operationId: remote.operationId,
         installChanged: !settings || settings.revision !== revision && ack.changedPaths.some((file) => file === install.lock || file === "package.json"),
         installAuthorization: remote.lastRefreshId ?? invocation,
         spec: profile.build(port), apply: (input) => service.apply(input), status: () => service.status(),
@@ -232,7 +232,7 @@ async function run() {
         async apply(request) { return (await ensureMachine()).workspace!.apply(request); },
         async status() { return (await ensureMachine()).workspace!.status(); },
       },
-      readSource: (signal) => readRemoteSource(root, { ...sourceOptions, signal }),
+      readSource: (signal) => readRemoteSource(root, { ...sourceOptions, signal, incremental: !!remote.ref }),
       excludedReplayPaths: (paths, signal) => excludedRemoteReplayPaths(root, paths, { ...sourceOptions, signal }),
       async clearReplacedDirectories(paths, signal) { await clearRemoteReplacedDirectories(await ensureMachine(), paths, signal); },
       loadState: () => json(syncFile),
@@ -290,7 +290,7 @@ async function run() {
       const active = forward;
       const service = machine.service;
       activeProbe = true;
-      void probeRemoteService(() => service.status()).then((status) => {
+      void probeRemoteService(() => service.status(), { port: active.port, signal }).then((status) => {
         if (status.state !== "running" || status.launchId !== remote.launchId || status.bootId !== remote.bootId) {
           throw new Error("The verified remote service changed.");
         }

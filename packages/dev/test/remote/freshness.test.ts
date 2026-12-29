@@ -1,5 +1,7 @@
 import { EventEmitter, once } from "node:events";
 import http from "node:http";
+import { lstat } from "node:fs/promises";
+import path from "node:path";
 import { Duplex, PassThrough, Writable } from "node:stream";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -133,6 +135,16 @@ async function finished(stream: Writable) {
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 describe("freshness gate", () => {
+  it("keeps the socket path under a private parent after the gate closes", async () => {
+    const gate = await createFreshnessGate({ privateSocket: true });
+    const parent = path.dirname(path.dirname(gate.socketPath!));
+    await gate.close();
+    const info = await lstat(parent);
+    expect(info.isDirectory()).toBe(true);
+    expect(info.uid).toBe(process.getuid?.());
+    expect(info.mode & 0o777).toBe(0o700);
+  });
+
   it("binds loopback and filters both sides while streaming ordinary requests and replies", async () => {
     const { gate, request, upstreams, listen } = await fixture();
     expect(gate.host).toBe("127.0.0.1");

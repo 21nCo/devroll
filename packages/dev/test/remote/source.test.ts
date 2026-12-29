@@ -71,6 +71,19 @@ describe("readRemoteSource", () => {
       .rejects.toThrow("has 67108866 bytes, exceeding the RunFn limit of 67108864 bytes per transfer");
   });
 
+  it("allows a small incremental transfer when the resulting tree exceeds the initial copy limit", async () => {
+    const large = "large.bin";
+    const extra = "extra.bin";
+    await put(large, "");
+    await truncate(path.join(root, large), 64 * 1024 * 1024);
+    const previous = await readRemoteSource(root, { git: gitView({ tracked: [large] }) });
+    await put(extra, "new content");
+    const current = await readRemoteSource(root, { git: gitView({ tracked: [large, extra] }), incremental: true });
+    const delta = compareRemoteSource(previous, current);
+    expect(delta.updates.map(({ path }) => path)).toEqual([extra]);
+    expect(delta.deletes).toEqual([]);
+  });
+
   it("reports the number of files over RunFn's initial transfer entry limit", async () => {
     const names = Array.from({ length: 10_001 }, (_, index) => `file-${index}.txt`);
     const { mkdirSync, writeFileSync } = await import("node:fs");

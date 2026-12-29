@@ -1,3 +1,4 @@
+import { createConnection } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Machine, ServiceApplyOptions, ServiceStatus } from "@runfn/core";
 import { DevFnError } from "../core/types.js";
@@ -7,12 +8,13 @@ export interface RemoteSettings {
   revision: string;
   pending?: true;
   installPending?: true;
-  installAuthorization?: string;
+  installFailedFor?: string;
   generation?: number;
 }
 
 export async function reconcileRemoteService(options: {
   revision: string;
+  sourceDigest?: string;
   settings?: RemoteSettings;
   current: ServiceStatus;
   generation: number;
@@ -30,7 +32,7 @@ export async function reconcileRemoteService(options: {
   const { revision, settings, signal } = options;
   let status = options.current;
   async function waitForStart(generation: number): Promise<ServiceStatus> {
-    const deadline = Date.now() + 35_000;
+    const deadline = Date.now() + 45_000;
     for (;;) {
       signal.throwIfAborted();
       const observed = await options.status();
@@ -38,8 +40,11 @@ export async function reconcileRemoteService(options: {
         if (observed.state === "running") return observed;
         if (observed.state === "failed") throw new RemoteStartupError("service");
       }
-      if (observed.generation !== generation || observed.state !== "starting") {
-        if (Date.now() >= deadline) throw new RemoteStartupError("service");
+      if (Date.now() >= deadline) {
+        if (observed.generation === generation && observed.state === "starting") {
+          throw new DevFnError("DEVFN_REMOTE_UNAVAILABLE", "The remote service is still starting.");
+        }
+        throw new RemoteStartupError("service");
       }
       await sleep(100, undefined, { signal });
     }
@@ -48,8 +53,8 @@ export async function reconcileRemoteService(options: {
     status = await waitForStart(status.generation);
   }
   const installing = options.installChanged || settings?.installPending === true;
-  const installAuthorization = options.installAuthorization ?? options.operationId;
-  if (settings?.installPending && settings.revision === revision && settings.installAuthorization === installAuthorization) {
+  const installFailedFor = JSON.stringify([options.installAuthorization ?? options.operationId, options.sourceDigest]);
+  if (settings?.installPending && settings.revision === revision && settings.installFailedFor === installFailedFor) {
     throw new RemoteStartupError("install");
   }
   if (!installing && settings?.revision === revision && status.state === "running") {
@@ -59,15 +64,19 @@ export async function reconcileRemoteService(options: {
       return status;
     }
   }
+  const reserved = settings?.generation ?? 0;
+  const generation = settings?.revision === revision && reserved > (status.generation ?? 0)
+    ? reserved : Math.max(options.generation, status.generation ?? 0, reserved) + 1;
   await options.begin(installing);
   if (installing) {
-    await options.save({ revision, pending: true, installPending: true, installAuthorization });
+    const intent = { revision, generation, pending: true, installPending: true } as const;
+    await options.save(intent);
     const result = await options.install();
-    if (result.reason !== "exited" || result.exitCode !== 0) throw new RemoteStartupError("install");
-    await options.save({ revision, pending: true });
+    if (result.reason !== "exited" || result.exitCode !== 0) {
+      await options.save({ ...intent, installFailedFor });
+      throw new RemoteStartupError("install");
+    }
   }
-  const generation = settings?.revision === revision && settings.generation !== undefined &&
-    settings.generation > (status.generation ?? 0) ? settings.generation : Math.max(options.generation, status.generation ?? 0) + 1;
   await options.save({ revision, pending: true, generation });
   signal.throwIfAborted();
   await options.apply({ ...options.spec, generation, operationId: `devroll-${options.operationId}-${generation}` });
@@ -77,7 +86,17 @@ export async function reconcileRemoteService(options: {
 }
 
 /** A supervisor response tests SSH without depending on HTTP response time. */
-export async function probeRemoteService(status: () => Promise<ServiceStatus>): Promise<ServiceStatus> {
+export async function probeRemoteService(
+  status: () => Promise<ServiceStatus>, forward?: { port: number; signal: AbortSignal },
+): Promise<ServiceStatus> {
+  if (forward && !forward.signal.aborted) {
+    // RunFn closes the forward when the launch socket cannot be reached. Keep
+    // this probe open long enough for that check, without sending HTTP.
+    const connection = createConnection({ ...forward, host: "127.0.0.1" });
+    connection.on("error", () => {});
+    const idle = setTimeout(() => connection.destroy(), 3_900);
+    connection.once("close", () => clearTimeout(idle));
+  }
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([status(), new Promise<never>((_resolve, reject) => {

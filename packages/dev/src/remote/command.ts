@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { resolveInstanceIdentity, selectRuntime } from "../core/identity.js";
 import { claimLocalNamesLocked, selectedProxyRoutes } from "../core/orchestrator.js";
-import { readReceipt, readStableRemoteReceipt, secureRuntimeDirectory, writeReceipt } from "../core/runtime.js";
+import { matchesRemoteManifest, readReceipt, readStableRemoteReceipt, secureRuntimeDirectory, writeReceipt } from "../core/runtime.js";
 import { DevFnError, type LifecycleReceipt } from "../core/types.js";
 import type { RouteHealthReport } from "../core/route-health.js";
 import { processBirthSignature, processIdentityStatus, stopProcessGroup } from "../processes/index.js";
@@ -121,7 +121,7 @@ export async function startRemote(options: StartOptions) {
     if (previous && !previous.remote) {
       throw new DevFnError("DEVFN_RUNTIME_INVALID", "This runtime is already local. Run devroll down before selecting a machine.");
     }
-    if (previous?.remote && previous.remote.manifest !== manifest) {
+    if (previous?.remote && !await matchesRemoteManifest(previous.remote.manifest, manifest)) {
       throw new DevFnError("DEVFN_RUNTIME_INVALID", "This remote runtime belongs to another manifest. Select that manifest or use a different runtime.");
     }
     if (previous?.remote && (previous.remote.machine !== machine || previous.remote.cleanupPending ||
@@ -165,12 +165,17 @@ export async function startRemote(options: StartOptions) {
     const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
     await withRoutingLock(stateDir, () => assertRemoteRouteOwnership(proxy, registry, stateDir, routes, instanceId, authorization), { signal });
     const { readRemoteSource } = await import("./source.js");
-    await readRemoteSource(root, { runtimeDir: config.runtimeDir, stateDir, signal });
+    await readRemoteSource(root, { runtimeDir: config.runtimeDir, stateDir, signal, incremental: !!previous?.remote?.ref });
     signal?.throwIfAborted();
     if (previous?.remote && await controllerLive(previous)) {
       signal?.throwIfAborted();
-      await writeRemoteInput(path.join(previous.runtimeDir, "remote-refresh.json"), { operationId: authorization });
-      return waitForRemote(config, previous, authorization, signal);
+      if (!previous.routes.some((route) => route.remotePreview && !route.remoteSocket)) {
+        await writeRemoteInput(path.join(previous.runtimeDir, "remote-refresh.json"), { operationId: authorization });
+        return waitForRemote(config, previous, authorization, signal);
+      }
+      await stopProcessGroup(previous.remote.controller!, "legacy remote preview controller", 5000);
+      previous = await readStableRemoteReceipt(root, selectRuntime(runtime)) ?? previous;
+      signal?.throwIfAborted();
     }
     const runtimeDir = await secureRuntimeDirectory(config, root, instanceId);
     await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
@@ -386,8 +391,14 @@ export async function recoverRemote(stateDir: string, instanceId: string, announ
 async function stopRemoteLocked(current: LifecycleReceipt, stateDir: string) {
   const { instanceId } = current;
   const initial = current.remote!;
+  let controllerPending = false;
   if (initial.controller) {
-    await stopProcessGroup(initial.controller, "remote preview controller", 5000);
+    const { pid, birthSignature, startedAt } = initial.controller;
+    try { await stopProcessGroup(initial.controller, "remote preview controller", 5000); }
+    catch (error) {
+      if (await processIdentityStatus(pid, birthSignature, startedAt) !== "exited") throw error;
+      controllerPending = true;
+    }
     const latest = await readStableRemoteReceipt(current.root, selectRuntime(current.runtime));
     if (!latest?.remote || latest.remote.operationId !== initial.operationId) {
       throw new DevFnError("DEVFN_RUNTIME_INVALID", "The remote runtime changed while stopping its helper. Retry devroll down.");
@@ -413,12 +424,13 @@ async function stopRemoteLocked(current: LifecycleReceipt, stateDir: string) {
   }
   const now = new Date().toISOString();
   const errors = [];
+  if (controllerPending) errors.push("Local helper group cleanup is unconfirmed. Retry devroll down.");
   if (!stopped) errors.push(`Stop unconfirmed. Retry devroll down. Machine expiry: ${deadline}.`);
   if (!routeRemoved) errors.push("Could not remove the local route. Retry devroll down.");
   const next: LifecycleReceipt = {
     ...current, state: "degraded", updatedAt: now,
     ...(routeRemoved && { routes: [], urls: {} }),
-    remote: { ...target, controller: undefined, machineStopped: stopped ? true : undefined,
+    remote: { ...target, controller: controllerPending ? initial.controller : undefined, machineStopped: stopped ? true : undefined,
       routeRemoved: routeRemoved ? true : undefined, cleanupPending: true },
   };
   if (!errors.length) {

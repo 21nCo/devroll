@@ -139,10 +139,8 @@ export async function isProjectDigestTrusted(root: string, configPath: string, d
 }
 
 const canonicalTrustPath = (file: string) => realpath(file).catch(() => path.resolve(file));
-const sameTrustFile = async (record: TrustRecord, root: string, file: string) =>
-  typeof record?.root === "string" && typeof record.configPath === "string" &&
-  (record.root === root || await canonicalTrustPath(record.root) === root) &&
-  (record.configPath === file || await canonicalTrustPath(record.configPath) === file);
+const sameTrustFile = (record: TrustRecord, root: string, file: string) =>
+  record?.root === root && record.configPath === file;
 
 export async function matchProjectDigests(root: string, files: readonly { path: string; digest: string }[], stateDir: string): Promise<boolean[]> {
   const state = await readTrust(path.join(stateDir, "trust.json"));
@@ -150,7 +148,7 @@ export async function matchProjectDigests(root: string, files: readonly { path: 
   return Promise.all(files.map(async (file) => {
     const canonicalFile = await canonicalTrustPath(file.path);
     for (const record of state.records) {
-      if (record?.digest === file.digest && await sameTrustFile(record, canonicalRoot, canonicalFile)) return true;
+      if (record?.digest === file.digest && sameTrustFile(record, canonicalRoot, canonicalFile)) return true;
     }
     return false;
   }));
@@ -167,7 +165,7 @@ export async function trustProject(root: string, configPath: string, stateDir = 
     const filePath = path.join(stateDir, "trust.json");
     const state = await readTrust(filePath);
     const digest = checkedDigest ?? await configDigest(configPath);
-    const sameFile = await Promise.all(state.records.map((record) => sameTrustFile(record, canonicalRoot, canonicalFile)));
+    const sameFile = state.records.map((record) => sameTrustFile(record, canonicalRoot, canonicalFile));
     const next: TrustState = {
       version: 1,
       records: [

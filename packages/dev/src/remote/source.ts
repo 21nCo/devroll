@@ -35,6 +35,7 @@ export interface RemoteSourceOptions {
   /** DevFn's configured checkout-relative runtime directory. */
   runtimeDir?: string;
   stateDir?: string;
+  incremental?: boolean;
   git?: RemoteSourceGit;
   signal?: AbortSignal;
 }
@@ -289,6 +290,7 @@ async function readFile(root: string, relative: string, stamp: FileStamp, signal
 Promise<RemoteSourceFile | undefined> {
   if (!stamp.file) return undefined; // An unstaged deletion stays in the index.
   const before = stamp.file;
+  assertRemoteTransferLimit(1, before.size);
   const handle = await open(path.join(root, relative), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     .catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP") throw new SourceEdited("changed while being opened");
@@ -310,6 +312,15 @@ Promise<RemoteSourceFile | undefined> {
     return { ...file, ...describeWorkspaceFile(file) };
   } finally {
     await handle.close();
+  }
+}
+
+export function assertRemoteTransferLimit(fileCount: number, totalBytes: bigint): void {
+  if (fileCount > MAX_TRANSFER_FILES) {
+    throw failed(`has ${fileCount} files, exceeding the RunFn limit of ${MAX_TRANSFER_FILES} entries per transfer`);
+  }
+  if (totalBytes > MAX_TRANSFER_BYTES) {
+    throw failed(`has ${totalBytes} bytes, exceeding the RunFn limit of ${MAX_TRANSFER_BYTES} bytes per transfer`);
   }
 }
 
@@ -344,12 +355,7 @@ export async function readRemoteSource(root: string, options: RemoteSourceOption
       totalBytes += stamp.file.size;
     }
   }
-  if (fileCount > MAX_TRANSFER_FILES) {
-    throw failed(`has ${fileCount} files, exceeding the RunFn limit of ${MAX_TRANSFER_FILES} entries per transfer`);
-  }
-  if (totalBytes > MAX_TRANSFER_BYTES) {
-    throw failed(`has ${totalBytes} bytes, exceeding the RunFn limit of ${MAX_TRANSFER_BYTES} bytes per transfer`);
-  }
+  if (!options.incremental) assertRemoteTransferLimit(fileCount, totalBytes);
   for (const [relative, stamp] of stamps) {
     signal?.throwIfAborted();
     const file = await readFile(checkout, relative, stamp, signal);

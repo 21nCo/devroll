@@ -101,6 +101,32 @@ it("matches a trusted manifest by its canonical checkout path", async () => {
   await expect(isProjectTrusted(checkout, file, stateDir)).resolves.toBe(true);
 });
 
+it("never uses a legacy trust record for the current target of an alias", async () => {
+  const checkout = path.join(root, "checkout");
+  const alias = path.join(root, "alias");
+  const file = path.join(checkout, "devroll.config.json");
+  const stateDir = path.join(root, "state");
+  await mkdir(checkout);
+  await symlink(checkout, alias, "dir");
+  await writeFile(file, "{}");
+  await trustProject(checkout, file, stateDir);
+  const trustFile = path.join(stateDir, "trust.json");
+  const trust = JSON.parse(await readFile(trustFile, "utf8"));
+  Object.assign(trust.records[0], { root: alias, configPath: path.join(alias, "devroll.config.json") });
+  await writeFile(trustFile, JSON.stringify(trust));
+  await expect(isProjectTrusted(checkout, file, stateDir)).resolves.toBe(false);
+});
+
+it("finds an explicit manifest through a spelling that resolves to the recorded file", async () => {
+  await status((await processBirthSignature(process.pid))!);
+  const manifest = path.join(root, "devroll.config.json");
+  const alias = "devroll.Config.json";
+  await writeFile(manifest, "{}");
+  const alternate = await realpath(path.join(root, alias)).then(() => alias, () => "config-alias.json");
+  if (alternate !== alias) await symlink(manifest, path.join(root, alternate));
+  await expect(findRemoteRuntime(root, undefined, false, alternate)).resolves.toMatchObject({ remote: { manifest } });
+});
+
 it.each([
   [["one\ntw", "o\nthree\n"], 1, "three\n"],
   [["one\n", "\nlast"], 2, "\nlast"],

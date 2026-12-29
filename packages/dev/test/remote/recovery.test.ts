@@ -11,6 +11,7 @@ import { withInstanceLifecycleLock } from "../../src/core/outputs.js";
 import type { LifecycleReceipt } from "../../src/core/types.js";
 import { FilePortRegistry, writeLocalNameClaims } from "../../src/ports/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
+import { remoteProfile } from "../../src/remote/profile.js";
 import { recoverRemote, startRemote, stopRemote } from "../../src/remote/command.js";
 import { machineInUse, readRecoveryClaim, recordMachineClaim, withMachineClaimLock } from "../../src/remote/receipt.js";
 
@@ -180,10 +181,31 @@ it("keeps the controller and claim when its exited leader still has an unverifie
   await writeReceipt(receipt);
   await recordMachineClaim(stateDir, receipt);
   mocks.stopGroup.mockRejectedValueOnce(new Error("Processes remain in the remote controller's group"));
-  await expect(stopRemote(receipt, stateDir)).rejects.toThrow("Processes remain");
+  await expect(stopRemote(receipt, stateDir)).resolves.toMatchObject({ ok: false, remote: {
+    controller, cleanupPending: true, routeRemoved: true, machineStopped: true,
+  } });
   expect(mocks.stopGroup).toHaveBeenCalledWith(controller, "remote preview controller", 5_000);
   expect(await readStableRemoteReceipt(receipt.root, "default")).toMatchObject({ remote: { controller } });
   expect(await machineInUse(stateDir, machine)).toBe(true);
+  expect(mocks.stopByOperation).toHaveBeenCalledTimes(1);
+  await expect(stopRemote((await readStableRemoteReceipt(receipt.root, "default"))!, stateDir))
+    .resolves.toMatchObject({ ok: true, state: "stopped" });
+  expect(mocks.stopByOperation).toHaveBeenCalledTimes(1);
+});
+
+it("retires a live legacy TCP helper before attempting to start its replacement", async () => {
+  const inputs = await prepareFailedPreview();
+  const controller = { pid: process.pid, birthSignature: (await processBirthSignature(process.pid))!, startedAt: date };
+  receipt.remote!.controller = controller;
+  const identity = await resolveInstanceIdentity(receipt.projectId, receipt.root);
+  const preview = await remoteProfile(inputs.config, receipt.root, inputs.manifest, undefined, {}, identity);
+  receipt.localNames = preview.names;
+  receipt.routes = [{ id: receipt.instanceId + ":web", instanceId: receipt.instanceId, tls: "internal", updatedAt: date,
+    hostname: preview.hostname, targetHost: "127.0.0.1", targetPort: 3100, remotePreview: true }];
+  await writeReceipt(receipt);
+  mocks.stopGroup.mockRejectedValueOnce(new Error("Reached local replacement"));
+  await expect(startRemote({ ...inputs, localNames: receipt.localNames, signal: AbortSignal.timeout(1_200) }))
+    .rejects.toThrow("Reached local replacement");
   expect(mocks.stopByOperation).not.toHaveBeenCalled();
 });
 

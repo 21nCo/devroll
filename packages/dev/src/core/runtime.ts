@@ -83,6 +83,13 @@ export async function findRemoteRuntime(cwd: string, runtime?: string, discoverA
   }
 }
 
+export async function matchesRemoteManifest(recorded: string, requested: string): Promise<boolean> {
+  if (recorded === requested) return true;
+  try {
+    return (await lstat(recorded)).isFile() && await realpath(recorded) === await realpath(requested);
+  } catch { return false; }
+}
+
 /** A remote lifecycle is reachable even if its manifest has been removed. */
 export async function readStableRemoteReceipt(root: string, runtime: string, manifest?: string): Promise<LifecycleReceipt | null> {
   const directory = await resolveContainedPath(root, path.join(".devfn", "receipts"), "receipt");
@@ -94,7 +101,7 @@ export async function readStableRemoteReceipt(root: string, runtime: string, man
   for (const name of names.filter((file) => /^[0-9a-f]{12}\.json$/.test(file))) {
     const value = await parseReceipt(path.join(directory, name), root, name.slice(0, -5));
     if (!value?.remote || value.state === "stopped" || (value.runtime ?? DEFAULT_RUNTIME) !== runtime) continue;
-    if (manifest && value.remote.manifest !== manifest) continue;
+    if (manifest && !await matchesRemoteManifest(value.remote.manifest, manifest)) continue;
     const identity = await resolveInstanceIdentity(value.projectId, root, runtime);
     if (identity.instanceId === value.instanceId) found.push(value);
   }

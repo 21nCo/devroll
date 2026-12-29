@@ -59,6 +59,25 @@ function fixture() {
 }
 
 describe("remote source sync", () => {
+  it("replaces a nested directory with a file after a separately verified deletion", async () => {
+    const fake = fixture();
+    const cleared = vi.fn(async () => {});
+    const first = createRemoteSourceSync({ ...fake.options, clearReplacedDirectories: cleared });
+    fake.setSource({ "config/old/nested.js": "old" });
+    await first.sync();
+    fake.setSource({});
+    await first.sync();
+    expect(fake.state?.acknowledged.unverifiedPaths).toBeUndefined();
+    await first.close();
+
+    fake.setSource({ config: "new" });
+    const restarted = createRemoteSourceSync({ ...fake.options, clearReplacedDirectories: cleared });
+    await restarted.sync();
+    expect(cleared).toHaveBeenCalledWith(["config/old", "config"], expect.any(AbortSignal));
+    expect(fake.state?.acknowledged.digest).toBe(snapshot({ config: "new" }).digest);
+    await restarted.close();
+  });
+
   it("replays a previously checked batch before validating and publishing the new manifest", async () => {
     const fake = fixture();
     const before = { "manifest.json": "old" };
@@ -119,6 +138,30 @@ describe("remote source sync", () => {
     if (newPath === "config") expect(clearReplacedDirectories).toHaveBeenCalledWith(["config"], expect.any(AbortSignal));
     else expect(clearReplacedDirectories).not.toHaveBeenCalled();
     expect(fake.options.onVerified).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the directory cleanup alone when the host has already staged the replacement", async () => {
+    const fake = fixture();
+    const cleared = vi.fn(async () => {});
+    const sync = createRemoteSourceSync({ ...fake.options, clearReplacedDirectories: cleared });
+    fake.setSource({ "config/nested/file": "old" });
+    await sync.sync();
+    fake.setSource({ config: "new" });
+    const apply = fake.options.workspace.apply.getMockImplementation()!;
+    fake.options.workspace.apply.mockImplementation(async (request) => {
+      if (!request.updates.length) return apply(request);
+      fake.setStatus({ pendingOperationId: request.operationId });
+      throw new Error("Lost during apply");
+    });
+    await expect(sync.sync()).rejects.toThrow("Lost during apply");
+    expect(cleared).toHaveBeenCalledTimes(1);
+    fake.options.workspace.apply.mockImplementation(async (request) => {
+      fake.setStatus({ pendingOperationId: undefined });
+      return apply(request);
+    });
+    await sync.sync();
+    expect(cleared).toHaveBeenCalledTimes(1);
+    await sync.close();
   });
 
   it("stages before upload and serializes a second scan while an edit transfers", async () => {

@@ -5,7 +5,7 @@ import {
 } from "@runfn/core";
 import { DevFnError } from "../core/types.js";
 import {
-  assertRemoteSourceUpload, compareRemoteSource, SourceEdited,
+  assertRemoteSourceUpload, assertRemoteTransferLimit, compareRemoteSource, SourceEdited,
   type RemoteSource, type RemoteSourceDelta, type RemoteSourceManifest,
 } from "./source.js";
 
@@ -27,6 +27,8 @@ export interface RemoteSourceSyncState {
     bootId?: string;
     /** Changed paths awaiting the runtime's verified callback. */
     unverifiedPaths?: readonly string[];
+    /** Former source directories RunFn may have left empty after deletes. */
+    formerDirectories?: readonly string[];
   };
   pending?: RemoteSourcePending;
 }
@@ -95,13 +97,14 @@ function checkedStatus(status: WorkspaceStatus): WorkspaceStatus {
 }
 
 function sourceManifest(state: RemoteSourceSyncState): RemoteSourceManifest {
-  const { generation, digest, entries, unverifiedPaths } = state.acknowledged;
+  const { generation, digest, entries, unverifiedPaths, formerDirectories } = state.acknowledged;
   if (!Number.isSafeInteger(generation) || generation < 0 || manifestDigest(entries) !== digest) {
     throw refused("has an invalid acknowledged manifest");
   }
-  if (unverifiedPaths !== undefined) {
-    if (!Array.isArray(unverifiedPaths)) throw refused("has invalid acknowledged source paths");
-    for (const path of unverifiedPaths) assertRemoteSourceUpload({ path, executable: false, bytes: new Uint8Array() });
+  for (const paths of [unverifiedPaths, formerDirectories]) {
+    if (paths === undefined) continue;
+    if (!Array.isArray(paths)) throw refused("has invalid acknowledged source paths");
+    for (const path of paths) assertRemoteSourceUpload({ path, executable: false, bytes: new Uint8Array() });
   }
   const files = new Map<string, WorkspaceEntry>();
   for (const entry of entries) {
@@ -148,6 +151,8 @@ function staged(
 function stageDelta(
   delta: RemoteSourceDelta, baseDigest: string, digest: string, bootId: string, signal: AbortSignal,
 ): RemoteSourcePending {
+  assertRemoteTransferLimit(delta.updates.length + delta.deletes.length,
+    delta.updates.reduce((bytes, file) => bytes + BigInt(file.bytes.byteLength), 0n));
   const operationId = randomUUID();
   const { updates, deletes } = prepareWorkspaceApply({
     operationId, baseDigest, digest, signal, updates: delta.updates, deletes: delta.deletes,
@@ -160,16 +165,19 @@ function stageDelta(
   };
 }
 
+function parents(path: string): string[] {
+  const result: string[] = [];
+  for (let slash = path.lastIndexOf("/"); slash !== -1; slash = path.lastIndexOf("/", slash - 1)) {
+    result.push(path.slice(0, slash));
+  }
+  return result;
+}
+
 function hasShapeChange({ updates, deletes }: RemoteSourceDelta): boolean {
   const added = new Set(updates.map(({ path }) => path));
   const removed = new Set(deletes);
-  const ancestorIn = (path: string, paths: Set<string>) => {
-    for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
-      if (paths.has(path.slice(0, slash))) return true;
-    }
-    return false;
-  };
-  return updates.some(({ path }) => ancestorIn(path, removed)) || deletes.some((path) => ancestorIn(path, added));
+  return [...added].some((path) => parents(path).some((parent) => removed.has(parent))) ||
+    deletes.some((path) => parents(path).some((parent) => added.has(parent)));
 }
 
 const timer: RemoteSourceSchedule = (callback, ms) => {
@@ -222,22 +230,19 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
     if (!watcherHealthy) throw refused("watcher is unhealthy");
     if (!alreadyCommitted && options.clearReplacedDirectories) {
       const files = new Set(request.updates.map(({ path }) => path));
-      const directories = new Set<string>();
-      for (const path of state.acknowledged.unverifiedPaths ?? []) {
-        if (previous.files.has(path)) continue;
-        const parents: string[] = [];
-        for (let slash = path.lastIndexOf("/"); slash !== -1; slash = path.lastIndexOf("/", slash - 1)) {
-          const parent = path.slice(0, slash);
-          parents.push(parent);
-          if (files.has(parent)) for (const directory of parents) directories.add(directory);
-        }
-      }
+      const former = new Set([
+        ...(state.acknowledged.formerDirectories ?? []),
+        ...(state.acknowledged.unverifiedPaths ?? []).filter((path) => !previous.files.has(path)).flatMap(parents),
+      ]);
+      const directories = new Set([...former].filter((path) => files.has(path) || parents(path).some((parent) => files.has(parent))));
       if (directories.size) {
         const live = checkedStatus(await options.workspace.status());
         if (live.digest !== pending.baseDigest || live.pendingOperationId && live.pendingOperationId !== pending.operationId) {
           throw refused("cannot confirm the base of a source directory replacement");
         }
-        await options.clearReplacedDirectories(sortPaths(directories).reverse(), signal);
+        if (live.pendingOperationId === undefined) {
+          await options.clearReplacedDirectories(sortPaths(directories).reverse(), signal);
+        }
       }
     }
     const applied = alreadyCommitted && excluded && excluded.length ? before : checkedStatus(await options.workspace.apply(request).catch(async (error: unknown) => {
@@ -264,9 +269,14 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
     }
     signal.throwIfAborted();
     const acknowledgement = { generation, digest: pending.digest, bootId: live.bootId, changedPaths };
+    const former = new Set([...(state.acknowledged.formerDirectories ?? []), ...request.deletes.flatMap(parents)]);
+    const liveFiles = new Set(entries.map(({ path }) => path));
+    for (const file of liveFiles) for (const parent of parents(file)) former.delete(parent);
+    const formerDirectories = sortPaths([...former].filter((path) => !liveFiles.has(path) && !parents(path).some((parent) => liveFiles.has(parent))));
     const next = {
       acknowledged: {
         generation, digest: pending.digest, entries, bootId: live.bootId,
+        ...(formerDirectories.length && { formerDirectories }),
         unverifiedPaths: sortPaths([...(state.acknowledged.unverifiedPaths ?? []), ...changedPaths]),
       },
     };
