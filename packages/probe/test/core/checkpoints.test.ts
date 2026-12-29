@@ -512,7 +512,7 @@ describe('checkpoints', () => {
   });
 
   it('scans 1 MiB of values that share one closing quote at the end in linear CPU time', async () => {
-    const opener = 'authorization=“x <span>x</span> ';
+    const opener = `authorization=“x <span>x</span> ${'y'.repeat(40)} `;
     await expectLinearCpuTime(size => {
       const html = `<p>${opener.repeat(Math.ceil(size / opener.length))}”</p>`;
       return () => scanCheckpointHtml(html);
