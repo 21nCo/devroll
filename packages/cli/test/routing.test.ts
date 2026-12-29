@@ -138,7 +138,7 @@ describe("Devroll routing", () => {
   it.each([[], ["--stdio"]].map(args => ({ args })))("runs unified MCP with $args", async ({ args }) => {
     const { context } = output();
     expect(await run(["mcp", ...args], context)).toBe(0);
-    expect(serveMcp).toHaveBeenCalledExactlyOnceWith(context, "0.1.0");
+    expect(serveMcp).toHaveBeenCalledExactlyOnceWith(context, "0.1.1");
   });
 
   it("keeps Dev failure JSON on stdout", async () => {
@@ -188,7 +188,7 @@ describe("Devroll routing", () => {
 });
 
 describe("Devroll shell", () => {
-  const rootHelp = `Devroll 0.1.0
+  const rootHelp = `Devroll 0.1.1
 
 Usage: devroll <command> [options]
 
@@ -211,10 +211,10 @@ Run devroll <command> --help for options.
     { args: ["--help"], expected: rootHelp },
     { args: ["help", "--json"], expected: JSON.stringify({ ok: true, help: rootHelp }) + "\n" },
     { args: ["--help", "--json"], expected: JSON.stringify({ ok: true, help: rootHelp }) + "\n" },
-    { args: ["version"], expected: "0.1.0\n" },
-    { args: ["--version"], expected: "0.1.0\n" },
-    { args: ["version", "--json"], expected: '{"ok":true,"version":"0.1.0"}\n' },
-    { args: ["--version", "--json"], expected: '{"ok":true,"version":"0.1.0"}\n' },
+    { args: ["version"], expected: "0.1.1\n" },
+    { args: ["--version"], expected: "0.1.1\n" },
+    { args: ["version", "--json"], expected: '{"ok":true,"version":"0.1.1"}\n' },
+    { args: ["--version", "--json"], expected: '{"ok":true,"version":"0.1.1"}\n' },
     { args: ["list"], expected: "Diffpanel  preview  diffpanel\nIterbar    preview  iterbar\n" },
     { args: ["list", "--help"], expected: "Usage: devroll list [--json]\n" },
     { args: ["mcp", "--help"], expected: "Usage: devroll mcp [--stdio]\n       devroll mcp trust FILE...\n" },

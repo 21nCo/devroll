@@ -12,6 +12,47 @@ export function compileLiteralCheckpointPattern(value: string) {
     (text, start) => text.startsWith(value, start));
 }
 
+const FORM_ANCHOR_LENGTH = 64;
+// Repeated text can match the start of a form at every position, so the comparisons have a limit.
+const MAX_COMPARED_CHUNKS_PER_CHUNK = 32;
+
+/** Find many long patterns in one pass: look their first characters up by a rolling hash, then compare the rest. */
+export function compileAnchoredCheckpointPatterns(patterns: readonly string[]) {
+  const next = (hash: number, code: number) => (Math.imul(hash, 31) + code) | 0;
+  const byAnchor = new Map<number, string[]>();
+  let oldest = 1;
+  for (let index = 0; index < FORM_ANCHOR_LENGTH; index++) oldest = Math.imul(oldest, 31);
+  for (const pattern of patterns) {
+    let hash = 0;
+    for (let index = 0; index < FORM_ANCHOR_LENGTH; index++) hash = next(hash, pattern.charCodeAt(index));
+    const candidates = byAnchor.get(hash);
+    if (candidates) candidates.push(pattern);
+    else byAnchor.set(hash, [pattern]);
+  }
+  return (text: string, from: number, to: number, matches: RedactionRange[]) => {
+    let remaining = MAX_COMPARED_CHUNKS_PER_CHUNK * Math.ceil((to - from) / CHUNK_SIZE);
+    let hash = 0;
+    for (let index = from; index < to; index++) {
+      hash = next(hash, text.charCodeAt(index));
+      const start = index + 1 - FORM_ANCHOR_LENGTH;
+      if (start < from) continue;
+      if (start > from) hash = (hash - Math.imul(oldest, text.charCodeAt(start - 1))) | 0;
+      let end = start;
+      for (const pattern of byAnchor.get(hash) ?? []) {
+        if (pattern.length > to - start) continue;
+        let offset = 0;
+        do {
+          if (--remaining < 0) throw new Error('Checkpoint values exceed the redaction matcher limit');
+          if (!text.startsWith(pattern.slice(offset, offset + CHUNK_SIZE), start + offset)) break;
+          offset += CHUNK_SIZE;
+        } while (offset < pattern.length);
+        if (offset >= pattern.length) end = Math.max(end, start + pattern.length);
+      }
+      if (end > start) appendRedaction(matches, { start, end });
+    }
+  };
+}
+
 export function compileEscapedCheckpointPattern(value: string) {
   const chunks: Array<{ start: number; end: number; offset: number }> = [];
   const buckets: number[] = [];

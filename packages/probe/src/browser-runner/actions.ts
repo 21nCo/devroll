@@ -1,6 +1,7 @@
 import type { Locator, Page } from 'playwright';
 
 import { createProbefnError } from '../contracts/errors.js';
+import { unknownPageAction, type PageAction } from '../contracts/page-actions.js';
 import type { EventDeltaBaseline, EventDeltaSummary } from '../core/index.js';
 import { captureEventDeltaBaseline, diffEventDeltaSummary } from '../core/index.js';
 
@@ -10,7 +11,7 @@ import { createLocatorForElement, findSemanticCandidates } from './semantic-find
 import { snapshotLocatorElement } from './page-model.js';
 import { rankVisionCandidates } from './vision-ranker.js';
 
-export type DeterministicActionKind = 'click' | 'fill' | 'select' | 'hover' | 'press';
+export type DeterministicActionKind = PageAction;
 
 export interface DeterministicAction {
   kind: DeterministicActionKind;
@@ -280,11 +281,7 @@ async function executeActionOnLocator(
         await locator.press(action.key);
         return;
       default:
-        throw createProbefnError({
-          code: 'E_CONFIG_INVALID',
-          message: `Unknown action ${String(action.kind)}. Known actions: click, fill, select, hover, press.`,
-          retryable: false,
-        });
+        throw unknownPageAction(action.kind);
     }
   } catch (error) {
     if (isInteractableFailure(error)) {

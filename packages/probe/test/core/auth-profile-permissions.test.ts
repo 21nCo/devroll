@@ -1,6 +1,6 @@
 import { execFileSync, fork, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { chmod, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -258,7 +258,7 @@ describe.skipIf(process.platform === 'win32')('saved auth profile permissions', 
     await profiles.saveProfile({ profileId: nextProfileId, storageState: originalState });
     const writer = writeInChild(artifactRoot, originalState, 'pause');
     const temporaryPath = await waitForRename(writer);
-    expect(path.dirname(temporaryPath)).toBe(path.dirname(storagePath));
+    expect(path.dirname(temporaryPath)).toBe(path.join(await realpath(repoRoot), path.relative(repoRoot, path.dirname(storagePath))));
     expect(path.basename(temporaryPath).length).toBeLessThanOrEqual(path.basename(storagePath).length);
     await expectPrivateProfile(temporaryPath);
     writer.child.kill('SIGTERM');

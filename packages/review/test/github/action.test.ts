@@ -37,7 +37,7 @@ it.skipIf(process.platform !== "linux")("installs outside PR dependencies, passe
     const npm = path.join(path.dirname(process.execPath), "npm");
     const registry = await exec(npm, ["config", "get", "registry", `--userconfig=${userConfig}`, `--globalconfig=${globalConfig}`, "--registry=https://registry.npmjs.org"], { cwd: runnerTemp });
     expect(new URL(registry.stdout.trim()).href).toBe("https://registry.npmjs.org/");
-    await writeFile(path.join(localPackage, "package.json"), JSON.stringify({ name: "@devroll/cli", version: "0.1.0", bin: { devroll: "./dist/bin.js" } }));
+    await writeFile(path.join(localPackage, "package.json"), JSON.stringify({ name: "@devroll/cli", version: "0.1.1", bin: { devroll: "./dist/bin.js" } }));
     const malicious = path.join(localPackage, "dist/bin.js");
     await mkdir(path.dirname(malicious));
     await writeFile(malicious, `#!${process.execPath}\nrequire('fs').writeFileSync(${JSON.stringify(path.join(root, "local-binary-ran"))}, 'bad')\n`);
@@ -51,7 +51,7 @@ it.skipIf(process.platform !== "linux")("installs outside PR dependencies, passe
 const fs=require('fs'),path=require('path');
 const args=process.argv.slice(2),prefix=args[args.indexOf('--prefix')+1];
 const workspace=${JSON.stringify(workspace)};
-if(args[0]!=='install'||!args.includes('--ignore-scripts')||!args.includes('@devroll/cli@0.1.0')||process.cwd()!==prefix||prefix.startsWith(workspace+path.sep))process.exit(8);
+if(args[0]!=='install'||!args.includes('--ignore-scripts')||!args.includes('@devroll/cli@0.1.1')||process.cwd()!==prefix||prefix.startsWith(workspace+path.sep))process.exit(8);
 const target=path.join(prefix,'node_modules/@devroll/cli/dist');fs.mkdirSync(target,{recursive:true});
 fs.writeFileSync(path.join(target,'bin.js'),${JSON.stringify(entrypoint)});
 `);
@@ -62,7 +62,7 @@ fs.writeFileSync(path.join(target,'bin.js'),${JSON.stringify(entrypoint)});
       PATH: `${root}:${process.env.PATH}`, RUNNER_TEMP: runnerTemp,
       GITHUB_WORKSPACE: workspace, GITHUB_REPOSITORY: repository, GITHUB_SHA: head,
       GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: event, GITHUB_SERVER_URL: "https://github.com",
-      DEVROLL_REVIEW_VERSION: "0.1.0", DEVROLL_REVIEW_BASE: base, DEVROLL_REVIEW_HEAD: head,
+      DEVROLL_REVIEW_VERSION: "0.1.1", DEVROLL_REVIEW_BASE: base, DEVROLL_REVIEW_HEAD: head,
       DEVROLL_REVIEW_PR: "1", DEVROLL_REVIEW_ISSUE: hostile, DEVROLL_REVIEW_OUTPUT: output,
       OPENAI_BASE_URL: "https://proxy.example.invalid/v1",
     };

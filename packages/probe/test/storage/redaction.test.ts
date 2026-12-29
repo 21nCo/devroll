@@ -32,6 +32,9 @@ describe('redactSensitiveData', () => {
     ['cookie=synthetic-cookie app_session_id=synthetic-session client_secret=synthetic-secret', 'cookie=[REDACTED] app_session_id=[REDACTED] client_secret=[REDACTED]'],
     ['authorization: bearer synthetic-token', 'authorization: Bearer [REDACTED]'],
     ['authorization: bEaReR synthetic-token', 'authorization: Bearer [REDACTED]'],
+    ['authorization: Bearer synthetic-token==', 'authorization: Bearer [REDACTED]'],
+    ['authorization: Bearer synthetic-token-~, next', 'authorization: Bearer [REDACTED], next'],
+    ['Used Bearer synthetic-token.', 'Used Bearer [REDACTED].'],
   ])('redacts credential casing in unstructured event text: %s', (line, expected) => {
     const input = { line, message: 'PORT=3100 status=ready trace_id=abc' };
     const result = redactSensitiveData(input);

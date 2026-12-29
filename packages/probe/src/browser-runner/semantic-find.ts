@@ -57,8 +57,8 @@ export async function findSemanticCandidates(
   return matchSemanticCandidates(pageModel.elements, query, mode);
 }
 
-export async function readSemanticFlowCheck(page: Page, query: string) {
-  const { elements, formValues } = await readFlowPageElements(page);
+export async function readSemanticFlowCheck(page: Page, query: string, frameLimitMs?: number) {
+  const { elements, formValues } = await readFlowPageElements(page, frameLimitMs);
   return { candidates: matchSemanticCandidates(elements, query, 'check'), formValues };
 }
 

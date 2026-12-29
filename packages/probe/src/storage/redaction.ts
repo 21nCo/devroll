@@ -4,7 +4,8 @@ import type { JsonObject, JsonValue } from '../contracts/envelopes.js';
 const REDACTED = '[REDACTED]';
 const SENSITIVE_KEY_PATTERN = /(authorization|cookie|set-cookie|token|secret|password|api[_-]?key|session)/i;
 const PROBEFN_ID_KEYS = new Set(['sessionId', 'runId', 'checkpointId', 'sinkId', 'profileId']);
-const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]+\b/gi;
+// The value ends at a word; padding and other filling characters after that word belong to it.
+const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]+\b[~+/=-]*/gi;
 const SENSITIVE_ASSIGNMENT_KEY = /KEY|TOKEN|SECRET|PASSWORD|COOKIE|SESSION/i;
 const SECRET_VALUE_PATTERN =
   /\b(?:(sk_(?:live|test)_|ghp_)[A-Za-z0-9]+|(xox[baprs]-)[A-Za-z0-9-]+)\b/g;
@@ -171,6 +172,7 @@ export function redactSnapshotText(
 }
 
 const WORD_CHARACTER = /\w/;
+const BEARER_FILLING = /[~+/=-]/;
 
 // A markup edge can supply a word boundary without interrupting a credential.
 // Reuse each value run's end for prefixes inside that run to keep the scan linear.
@@ -198,6 +200,7 @@ function* credentialRangesAtSpanEdges(
         && WORD_CHARACTER.test(value.charAt(end - 1)) === WORD_CHARACTER.test(value.charAt(end))) {
         end--;
       }
+      if (bearer && end > start) while (end < runEnd && BEARER_FILLING.test(value.charAt(end))) end++;
     }
     if (end > start) yield { start: bearer ? start : index, end, prefixStart: index, payloadStart: start };
   }

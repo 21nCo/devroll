@@ -22,6 +22,7 @@ import { reportRouteHealth, routeCheckTargets, waitForRouteChecks } from "./rout
 import { planResources, resourcePlanFingerprint, resourcesNeedComposeNetworks } from "./resources.js";
 import { livePublicUrls, profileTunnel, publicTemplateInputs, publishLifecycleTunnel, selectedPublicRoutes, selectionTemplateInputs, withdrawLifecycleTunnel, type PublicSelection, type TunnelOverrides } from "./tunnel.js";
 import { assertEnvironmentOutputsAvailable, claimEnvironmentOutputs, heldStateDirectory, LIFECYCLE_LOCK, makeStateDirectory, releaseEnvironmentOutputs, withInstanceLifecycleLock, type EnvironmentOutputClaim } from "./outputs.js";
+import { isLoopbackHost, lifecyclePortWarnings } from "./open-ports.js";
 import { orphanSummary } from "./orphan.js";
 import { listRuntimeReceipts, newRuntimeId, readReceipt, readRuntimeId, recordRuntimeId, refuseWithoutHardLinks, secureRuntimeDirectory, sharedEnvironmentOutputs, writeEnvironmentOutputs, writeReceipt, type RuntimePath } from "./runtime.js";
 import { preflightTasks, runTask, taskInputRevision, type TaskReceipt } from "./tasks.js";
@@ -79,9 +80,13 @@ function cancelledStart(signal: AbortSignal | undefined, message: string): DevFn
 }
 const startAbortCode = (error: unknown): boolean => error instanceof DevFnError && (error.code === "DEVFN_START_INTERRUPTED" || error.code === "DEVFN_START_TIMEOUT");
 
-function isLoopbackHost(host: string): boolean {
-  const normalized = host.toLowerCase().replace(/^\[|\]$/g, "");
-  return normalized === "localhost" || normalized === "::1" || /^127(?:\.\d{1,3}){3}$/.test(normalized);
+const deadlineReached = (signal: AbortSignal): boolean => signal.reason instanceof DevFnError && signal.reason.code === "DEVFN_START_TIMEOUT";
+
+/** The result of a start that met its deadline, with the warnings about the ports of its processes. An interrupt still cancels it. */
+async function withPortWarnings({ config, signal }: UpOptions, result: UpResult): Promise<UpResult> {
+  const warnings = await lifecyclePortWarnings(config, result.processes, result.allocations, signal);
+  if (signal?.aborted && !deadlineReached(signal)) throw cancelledStart(signal, "DevFn startup was cancelled during the port check.");
+  return warnings.length ? { ...result, warnings } : result;
 }
 
 async function isProcessTreeMember(pid: number, ownerPid: number): Promise<boolean> {
@@ -1269,7 +1274,8 @@ export class DevFnOrchestrator {
       if (!options.replace && receipt && receipt.state !== "stopped" && !rolledBack(receipt)) {
         const reused = await this.reuseExisting(options, plan, identity, receipt, stateDir);
         checkpoint("DevFn startup was cancelled during verification; nothing was started.");
-        return reused;
+        options.onReady?.();
+        return await withPortWarnings(options, reused);
       }
       return await this.startNew(options, plan, identity, requestedStateDir);
     });
@@ -1308,7 +1314,7 @@ export class DevFnOrchestrator {
   }
 
   /** Prepare a start or an explicit replacement while the checkout-wide lifecycle lock is held. */
-  private async startNew(options: UpOptions, plan: LifecyclePlan, identity: RoutingIdentity, requestedStateDir: string): Promise<LifecycleReceipt> {
+  private async startNew(options: UpOptions, plan: LifecyclePlan, identity: RoutingIdentity, requestedStateDir: string): Promise<UpResult> {
     assertPublicExposureConfirmed(options, plan);
     // Resource namespaces include this runtime's identity. Preflight plans
     // with the recorded one, or a new one recorded only with the state
@@ -1343,7 +1349,7 @@ export class DevFnOrchestrator {
   }
 
   private async upInstance(options: UpOptions, stateDir: string, identity: RoutingIdentity, loadedPolicy: Awaited<ReturnType<typeof loadDevFnPolicy>>,
-    decideTasks: (stateDir: string, locked?: { signal?: AbortSignal }) => Promise<unknown>, replan: () => Promise<void>): Promise<LifecycleReceipt> {
+    decideTasks: (stateDir: string, locked?: { signal?: AbortSignal }) => Promise<unknown>, replan: () => Promise<void>): Promise<UpResult> {
     return await withStateDirLifecycleLock(stateDir, identity.instanceId, async () => {
       // A concurrent first start may have recorded another; the locked pass plans with the recorded one.
       const recorded = identity.runtimeId ? await recordRuntimeId(stateDir, identity.runtimeId) : undefined;
@@ -1363,7 +1369,7 @@ export class DevFnOrchestrator {
   }
 
   private async upLocked(options: UpOptions, stateDir: string, identity: RoutingIdentity, loadedPolicy: Awaited<ReturnType<typeof loadDevFnPolicy>>,
-    decideTasks: (stateDir: string, locked?: { signal?: AbortSignal }) => Promise<unknown>, claim: EnvironmentOutputClaim): Promise<LifecycleReceipt> {
+    decideTasks: (stateDir: string, locked?: { signal?: AbortSignal }) => Promise<unknown>, claim: EnvironmentOutputClaim): Promise<UpResult> {
     // Concurrent starts may have ended task attempts since the preflight,
     // and a dead DevFn may have left one: tasks are settled and decided
     // again from their journals before any lease, replacement or node.
@@ -1384,7 +1390,7 @@ export class DevFnOrchestrator {
     return await start();
   }
 
-  private async prepareUpLocked(options: UpOptions, stateDir: string, identity: RoutingIdentity, loadedPolicy: Awaited<ReturnType<typeof loadDevFnPolicy>>, claim: EnvironmentOutputClaim, oldReady?: LifecycleReceipt): Promise<() => Promise<LifecycleReceipt>> {
+  private async prepareUpLocked(options: UpOptions, stateDir: string, identity: RoutingIdentity, loadedPolicy: Awaited<ReturnType<typeof loadDevFnPolicy>>, claim: EnvironmentOutputClaim, oldReady?: LifecycleReceipt): Promise<() => Promise<UpResult>> {
     const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
     const plan = createPlan(options.config, options.profile);
     const profileHostnames = Object.entries(options.config.hostnames ?? {}).filter(([, spec]) => !spec.profiles || spec.profiles.includes(plan.profile));
@@ -1616,7 +1622,6 @@ export class DevFnOrchestrator {
           receipt.publicUrls = urls;
         } else await withdrawLifecycleTunnel(stateDir, identity.instanceId, this.tunnelOverrides);
         if (!receipt.routes.length && await proxy.hasInstanceRoutes(identity.instanceId)) await proxy.removeInstance(identity.instanceId);
-        if (options.signal?.aborted) throw cancelledStart(options.signal, "DevFn startup was cancelled.");
         clearInterval(heartbeat);
         await registry.markActive(invocationId, startupOwners(options.config, receipt));
         // The receipt records the leases as activated, so status reports them as active, not as the planned snapshot taken before.
@@ -1625,8 +1630,10 @@ export class DevFnOrchestrator {
         receipt.state = "ready";
         receipt.updatedAt = new Date().toISOString();
         await save();
-        if (options.signal?.aborted) throw cancelledStart(options.signal, "DevFn startup was cancelled."); // An abort during activation or the ready write rolls back: no await follows.
-        return receipt;
+        if (options.signal?.aborted) throw cancelledStart(options.signal, "DevFn startup was cancelled."); // An abort during activation or the ready write rolls back.
+        options.onReady?.();
+        // Read once every node is ready, so a port a process opened after its declared ones is seen too.
+        return await withPortWarnings(options, receipt);
       } catch (thrown) {
         // An interrupt or deadline decides the outcome whatever error the abort surfaced as in the phase it hit.
         // A cancelled task keeps its own account (its name and what it left unknown) after the reason.
@@ -2014,7 +2021,9 @@ export class DevFnOrchestrator {
     // Names only: this shell's allowlisted values differ from those the running processes started with.
     const environmentChanged = runtimeReady && live.environmentChanged
       ? { environmentChanged: Object.entries(live.environmentChanged).sort(([a], [b]) => compareCodepoint(a, b)).map(([name, variables]) => ({ name, variables })) } : {};
-    return { ok: state === "ready" || state === "stopped", state, instanceId: identity.instanceId, runtime: runtimeOf(identity), profile: receipt.profile, processes, services, ...(tasks ? { tasks } : {}), ...(routes ? { routes } : {}), ...(Object.keys(exactNames).length ? { names: exactNames } : {}), ...(proxy ? { proxy } : {}), allocations: activeAllocations ?? receipt.allocations, urls: state === "ready" || (routeDegraded && !degraded) ? receipt.urls : {}, ...publicUrls, ...environmentChanged };
+    const running = new Set(processes.filter((item) => item.state === "running").map((item) => item.name));
+    const warnings = receipt.state === "ready" ? await lifecyclePortWarnings(options.config, receipt.processes.filter((item) => running.has(item.name)), receipt.allocations) : [];
+    return { ok: state === "ready" || state === "stopped", state, instanceId: identity.instanceId, runtime: runtimeOf(identity), profile: receipt.profile, ...(warnings.length ? { warnings } : {}), processes, services, ...(tasks ? { tasks } : {}), ...(routes ? { routes } : {}), ...(Object.keys(exactNames).length ? { names: exactNames } : {}), ...(proxy ? { proxy } : {}), allocations: activeAllocations ?? receipt.allocations, urls: state === "ready" || (routeDegraded && !degraded) ? receipt.urls : {}, ...publicUrls, ...environmentChanged };
   }
 
   public async doctor(options: { config: DevFnConfig; root: string; profile?: string; stateDir?: string; runtime?: string }): Promise<{ ok: boolean; diagnostics: Array<{ code: string; severity: "error" | "warning" | "info"; message: string; details?: unknown }> }> {

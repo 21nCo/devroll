@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -83,7 +84,9 @@ export async function executeCli(
     signal?: AbortSignal;
   } = {},
 ): Promise<number> {
-  const repoRoot = path.resolve(options.repoRoot ?? process.cwd());
+  const requestedRoot = path.resolve(options.repoRoot ?? process.cwd());
+  // Every command works on the real path. A folder that cannot be resolved is reported by the command itself.
+  const repoRoot = await realpath(requestedRoot).catch(() => requestedRoot);
   const io = options.io ?? {
     stdout: process.stdout,
     stderr: process.stderr,

@@ -5,9 +5,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { loadCheckpointAuditBundle } from '../../src/analyzers/index.js';
 import { buildReportJson } from '../../src/session-reporter/report-json.js';
-import { assertRepositoryRelativePath } from '../../src/storage/manifest-writer.js';
+import { assertRepositoryRelativePath, writeAtomicFile } from '../../src/storage/manifest-writer.js';
 import { readEventSinkPage } from '../../src/storage/index.js';
 import { RunFiles } from '../../src/storage/run-files.js';
+import { readBaselineRegistry } from '../../src/visual-baselines/baseline-registry.js';
 import { compareBaseline, recordBaseline } from '../../src/visual-baselines/index.js';
 
 const artifactRoot = '.artifacts/runs/run';
@@ -128,6 +129,24 @@ describe('files named by a stored record', () => {
     expect(JSON.stringify(await report(alias))).toContain(`${folder}/checkpoint.json`);
   });
 
+  it('finds a repository whose path goes back out of a linked folder', async () => {
+    const elsewhere = path.join(parent, 'elsewhere', 'deep');
+    await mkdir(elsewhere, { recursive: true });
+    await symlink(elsewhere, path.join(parent, 'linked'), 'junction');
+    const alias = [parent, 'linked', '..', 'workspace'].join(path.sep);
+    await recordBaseline({ ...input(), repoRoot: alias, sessionId: 'session', runId: 'run', baselineKey, deterministic });
+    expect(await readdir(path.join(repoRoot, '.artifacts/baselines'))).toEqual(['entries', 'registry.json']);
+    expect(JSON.stringify(await report(alias))).toContain(`${folder}/checkpoint.json`);
+  });
+
+  it('records into and compares with a baseline folder whose name starts with a tilde', async () => {
+    const baselineRoot = './~baselines';
+    await recordBaseline({ ...input(), sessionId: 'session', runId: 'run', baselineKey, deterministic, baselineRoot });
+    expect(await readdir(path.join(repoRoot, '~baselines'))).toEqual(['entries', 'registry.json']);
+    expect((await readBaselineRegistry(repoRoot, baselineRoot)).entries).toMatchObject([{ baselineKey }]);
+    await expect(RunFiles.create(repoRoot, '~baselines')).rejects.toMatchObject({ code: 'E_STORAGE_WRITE_FAILED' });
+  });
+
   it('refuses a linked baseline registry and leaves the baseline as it was', async () => {
     const before = await readFile(outside, 'utf8');
     await mkdir(path.join(repoRoot, '.artifacts/baselines'), { recursive: true });
@@ -155,8 +174,34 @@ describe('files named by a stored record', () => {
   });
 });
 
+describe('atomic writes', () => {
+  it('writes and replaces a file in a repository that is reached through a link', async () => {
+    const alias = path.join(parent, 'alias');
+    await symlink(repoRoot, alias, 'junction');
+    for (const text of ['first', 'second']) await writeAtomicFile(alias, 'notes/entry.txt', text);
+    expect(await readFile(path.join(repoRoot, 'notes/entry.txt'), 'utf8')).toBe('second');
+    expect(await readdir(path.join(repoRoot, 'notes'))).toEqual(['entry.txt']);
+  });
+
+  it('writes a file with the longest name a folder takes', async () => {
+    const name = 'n'.repeat(255);
+    await writeAtomicFile(repoRoot, `notes/${name}`, 'text');
+    expect(await readdir(path.join(repoRoot, 'notes'))).toEqual([name]);
+  });
+
+  it('refuses a linked folder and a linked file', async () => {
+    const target = path.join(parent, 'outside-folder');
+    await mkdir(target);
+    await symlink(target, path.join(repoRoot, 'notes'), 'junction');
+    await expect(writeAtomicFile(repoRoot, 'notes/entry.txt', 'text')).rejects.toMatchObject({ code: 'E_STORAGE_WRITE_FAILED' });
+    expect(await readdir(target)).toEqual([]);
+    await link(outside, path.join(repoRoot, 'entry.txt'));
+    await expect(writeAtomicFile(repoRoot, 'entry.txt', 'text')).rejects.toMatchObject({ code: 'E_STORAGE_WRITE_FAILED' });
+  });
+});
+
 describe('repository-relative paths', () => {
-  it.each(['D:folder', 'd:/folder', './D:folder', 'folder/../D:folder', 'a:b'])('refuses %s, which can name a drive', value => {
+  it.each(['D:folder', 'd:/folder', './D:folder', 'folder/../D:folder', 'D:folder/../safe', 'a:b'])('refuses %s, which can name a drive', value => {
     expect(() => assertRepositoryRelativePath(value)).toThrow('must not start with a drive name');
   });
 

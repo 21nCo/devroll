@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { SessionOwnership } from '../../src/storage/session-ownership.js';
 
@@ -71,3 +72,25 @@ it('persists a configurable finite slot budget and permits explicit capacity exp
     await expect(SessionOwnership.acquire({ ...args, maxOwnershipSlots: 1 })).rejects.toMatchObject({ code: 'E_CONFIG_INVALID' });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+it('admits a session after the first 128 of a project that stores the earlier default limit', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'probefn-ownership-'));
+  const args = { repoRoot: root, artifactRoot: '.artifacts' };
+  try {
+    (await SessionOwnership.acquire({ ...args, sessionId: 's0', runId: 'r0' })).release();
+    const directory = path.join(root, '.artifacts/.ownership');
+    const registry = new DatabaseSync(path.join(directory, 'registry.sqlite'));
+    registry.exec('UPDATE limits SET max_slots=256');
+    registry.close();
+    for (let index = 1; index <= 128; index++) (await SessionOwnership.acquire({ ...args, sessionId: `s${index}`, runId: `r${index}` })).release();
+    // Every lock stays, and a removed one is still refused.
+    const locks = (await readdir(directory)).filter(name => name !== 'registry.sqlite' && name.endsWith('.sqlite'));
+    expect(locks).toHaveLength(258);
+    await unlink(path.join(directory, locks[0]!));
+    const refused: unknown[] = [];
+    for (let index = 0; index <= 128; index++) {
+      await SessionOwnership.acquire({ ...args, sessionId: `s${index}`, runId: `r${index}` }).then(owner => owner.release(), error => refused.push(error));
+    }
+    expect(refused).toMatchObject([{ code: 'E_STORAGE_WRITE_FAILED', message: 'Registered ownership lock was removed or replaced; refusing to fork authority.' }]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 30_000);

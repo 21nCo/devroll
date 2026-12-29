@@ -18,7 +18,7 @@ const sessionStartSchema = strictObjectSchema({
   browser: z.enum(['chromium', 'firefox', 'webkit']).optional(),
   devServerName: z.string().trim().min(1).optional(),
   url: z.string().trim().min(1).optional(),
-  authProfileId: z.string().trim().min(1).optional(),
+  authProfileId: z.string().min(1).optional(),
   sessionId: z.string().trim().min(1).max(MAX_ARTIFACT_IDENTIFIER_LENGTH).optional(),
   runId: z.string().trim().min(1).max(MAX_ARTIFACT_IDENTIFIER_LENGTH).optional(),
 });

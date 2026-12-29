@@ -4,7 +4,9 @@ import {
 } from '../storage/index.js';
 
 import { mergeRedactions, type CheckpointTextCredential, type RedactedText } from './checkpoint-html.js';
-import { compileEscapedCheckpointPattern, compileLiteralCheckpointPattern } from './checkpoint-long-pattern.js';
+import {
+  compileAnchoredCheckpointPatterns, compileEscapedCheckpointPattern, compileLiteralCheckpointPattern,
+} from './checkpoint-long-pattern.js';
 
 const REDACTED = '[REDACTED]';
 const { isRawJSON } = JSON as typeof JSON & { isRawJSON?: (value: unknown) => boolean };
@@ -94,6 +96,8 @@ function createMatcher() {
       if (!patterns.has(pattern)) totalLength += pattern.length;
       patterns.set(pattern, Math.max(patterns.get(pattern) ?? 0, length));
     },
+    /** Whether patterns of this total length can be added without exceeding the limit. */
+    fits: (length: number) => totalLength + length <= MAX_MATCHER_LENGTH,
     compile() {
       if (!patterns.size) return undefined;
       // Patterns share the states of a common beginning, so the limit applies to states.
@@ -220,6 +224,32 @@ function decodeUrlText(text: string, plusAsSpace: boolean): { value: string; sta
   return { value: chunks.join(''), starts };
 }
 
+const SPACING_RUN = /[\s\u200b\u00ad]+/g;
+const UNEVEN_SPACING = /[^\S ]|\s{2}/;
+
+/** Write every run of whitespace as one space and leave invisible characters out, keeping the source offset of every code unit. */
+function evenSpacing(text: string): { value: string; starts: Uint32Array } {
+  const starts = new Uint32Array(text.length + 1);
+  const chunks: string[] = [];
+  let length = 0;
+  let offset = 0;
+  const keep = (end: number) => {
+    chunks.push(text.slice(offset, end));
+    while (offset < end) starts[length++] = offset++;
+  };
+  for (const { 0: run, index } of text.matchAll(SPACING_RUN)) {
+    keep(index);
+    if (WHITESPACE.test(run)) {
+      chunks.push(' ');
+      starts[length++] = index;
+    }
+    offset = index + run.length;
+  }
+  keep(text.length);
+  starts[length] = text.length;
+  return { value: chunks.join(''), starts };
+}
+
 function shortFragmentLength(text: string, fragments: ReadonlySet<string>, edge: 'start' | 'end'): number {
   if (!fragments.size) return 0;
   for (let length = Math.min(DISTINCTIVE_VALUE_LENGTH - 1, text.length); length > 0; length--) {
@@ -234,7 +264,7 @@ function shortFragmentLength(text: string, fragments: ReadonlySet<string>, edge:
 // Layout, ARIA and DOM can join the same text nodes differently. Long values
 // are distinctive enough to find anywhere. A short value must occupy an entire
 // field, follow its credential prefix, or match its observed text-node edge.
-// Long values are also found where a URL carries them percent-encoded.
+// Long values are also found where a URL carries them percent-encoded, and with any spacing between their words.
 export function createCheckpointValueRanges(
   formValues: Set<string>, textCredentials: readonly CheckpointTextCredential[] = [],
   { literalMarkers = false, captureMarker }: { literalMarkers?: boolean; captureMarker?: string } = {},
@@ -273,10 +303,12 @@ export function createCheckpointValueRanges(
     if (normalized.length >= DISTINCTIVE_VALUE_LENGTH) addLongValue(value, normalized);
     else if (normalized.length >= FIELD_COPY_LENGTH) exactShortValues.add(normalized);
   }
-  for (const { prefix, payload, fragments } of textCredentials) {
+  for (const { prefix, payload, fragments, matching } of textCredentials) {
+    if (matching === 'optional') continue;
     const normalized = normalizeAriaText(payload);
-    if (normalized.length >= DISTINCTIVE_VALUE_LENGTH) addLongValue(payload, normalized);
-    else if (normalized) {
+    const distinctive = normalized.length >= DISTINCTIVE_VALUE_LENGTH;
+    if (matching === 'anywhere' || distinctive) addLongValue(payload, normalized);
+    if (normalized && !distinctive) {
       exactShortValues.add(normalized);
       // An empty prefix means the intrinsic prefix (such as ghp_) is part
       // of the payload and will be removed with it.
@@ -303,24 +335,34 @@ export function createCheckpointValueRanges(
     }
   }
 
+  // Optional forms come last. They take the room that is left, and one more pass finds all the others.
+  const requiredVariants = variants.size;
+  for (const { payload, matching } of textCredentials) {
+    if (matching === 'optional') addLongValue(payload, normalizeAriaText(payload));
+  }
+
   // Cap the independent scans so the number of captured form values does
   // not multiply scan time. The shared matcher handles the other values.
   const large: ReturnType<typeof compileLiteralCheckpointPattern>[] = [];
+  const remaining: string[] = [];
   let largeValues = 0;
+  let variantIndex = 0;
   for (const value of variants) {
-    if (value.length >= LARGE_VALUE_LENGTH && largeValues < MAX_LARGE_VALUES) {
+    const optional = variantIndex++ >= requiredVariants;
+    const written = NEEDS_JSON_ESCAPE.test(value) ? [value, JSON.stringify(value).slice(1, -1)] : [value];
+    const separate = value.length >= LARGE_VALUE_LENGTH && largeValues < MAX_LARGE_VALUES;
+    if (separate) {
       largeValues++;
       large.push(compileLiteralCheckpointPattern(value));
-      const escaped = NEEDS_JSON_ESCAPE.test(value) ? compileEscapedCheckpointPattern(value) : undefined;
+      const escaped = written.length > 1 ? compileEscapedCheckpointPattern(value) : undefined;
       if (escaped) large.push(escaped);
+    } else if (optional && !longValues.fits(written.reduce((sum, { length }) => sum + length, 0))) {
+      remaining.push(...written);
     } else {
-      longValues.add(value, value.length);
-      if (NEEDS_JSON_ESCAPE.test(value)) {
-        const escaped = JSON.stringify(value).slice(1, -1);
-        longValues.add(escaped, escaped.length);
-      }
+      for (const pattern of written) longValues.add(pattern, pattern.length);
     }
   }
+  if (remaining.length) large.push(compileAnchoredCheckpointPatterns(remaining));
   const long = longValues.compile();
   const short = shortContexts.compile();
   const hasShortValues = Boolean(short || exactShortValues.size || startFragments.size || endFragments.size);
@@ -394,15 +436,23 @@ export function createCheckpointValueRanges(
   const hasLongValues = Boolean(long || large.length);
   const hasSpacedValues = [...variants].some(value => value.includes(' '));
 
+  const scanEvenSpacing = (text: string): RedactionRange[] => {
+    if (!ARIA_INVISIBLE.test(text) && !(hasSpacedValues && UNEVEN_SPACING.test(text))) return [];
+    const { value, starts } = evenSpacing(text);
+    return scan(value, false).map(({ start, end }) => ({ start: starts[start]!, end: starts[end]! }));
+  };
+
   return (text, allowShort = true) => {
     let matches = scan(text, allowShort);
     if (!hasLongValues) return matches;
+    matches = mergeRedactions(matches, scanEvenSpacing(text));
     const encoded = /%[0-9a-f]{2}/i.test(text);
     // A query can write a space as a plus sign, which is a literal plus elsewhere.
     for (const plusAsSpace of [false, true]) {
       if (plusAsSpace ? !hasSpacedValues || !text.includes('+') : !encoded) continue;
       const { value, starts } = decodeUrlText(text, plusAsSpace);
-      matches = mergeRedactions(matches, scan(value, false).map(({ start, end }) => ({ start: starts[start]!, end: starts[end]! })));
+      const found = mergeRedactions(scan(value, false), scanEvenSpacing(value));
+      matches = mergeRedactions(matches, found.map(({ start, end }) => ({ start: starts[start]!, end: starts[end]! })));
     }
     return matches;
   };

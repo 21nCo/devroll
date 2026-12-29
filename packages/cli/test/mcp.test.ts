@@ -149,11 +149,11 @@ describe("unified MCP over stdio", () => {
       stdout: fake.stdout,
       stderr,
       signal: controller.signal,
-    }, "0.1.0");
+    }, "0.1.1");
     const initialized = await request("initialize", {
       protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test-client", version: "1.0.0" },
     });
-    expect(initialized).toMatchObject({ serverInfo: { name: "devroll", version: "0.1.0" }, capabilities: { tools: {} } });
+    expect(initialized).toMatchObject({ serverInfo: { name: "devroll", version: "0.1.1" }, capabilities: { tools: {} } });
     send({ method: "notifications/initialized" });
   }
 

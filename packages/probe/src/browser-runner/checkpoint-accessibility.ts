@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import {
   CapturedCheckpointAccessibility, sensitiveCheckpointFormSelector,
 } from '../core/index.js';
-import type { Page } from 'playwright';
+import type { Frame, Page } from 'playwright';
 
 interface AriaNode {
   role: string;
@@ -203,8 +203,11 @@ export async function captureCheckpointAccessibility(
 }
 
 export function localCheckpointFrame(page: Page): PlaywrightFrame {
-  const frame = page.mainFrame();
-  const bridge = frame as unknown as { _connection?: { toImpl?(value: typeof frame): PlaywrightFrame } };
+  return localFrame(page.mainFrame());
+}
+
+export function localFrame(frame: Frame): PlaywrightFrame {
+  const bridge = frame as unknown as { _connection?: { toImpl?(value: Frame): PlaywrightFrame } };
   const root = bridge._connection?.toImpl?.(frame);
   if (!root?.selectors.callOnSelector) throw new Error('Playwright cannot bind checkpoint snapshots to sensitive controls');
   return root;

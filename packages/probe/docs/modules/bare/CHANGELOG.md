@@ -1,5 +1,11 @@
 # Changelog
 
+## Devroll 0.1.1
+
+- `maxOwnershipSlots` defaults to 65536.
+- Flow files may be links to a file inside the repository.
+- An unknown page action is named when the flow is read.
+
 ## Devroll 0.1.0
 
 The CLI is now `devroll probe`. The SDK ships as `@devroll/probe`.

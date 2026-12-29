@@ -289,11 +289,519 @@ describe('checkpoint redaction', () => {
     expect(await filesWithCopy(`<p>TOKEN="${value}";</p>`, value)).toEqual([]);
   });
 
+  it.each([String.raw`\u0061`, String.raw`\x61`, String.raw`\u{61}`])(
+    'compares a quoted value with the decoded form of %s',
+    async escape => {
+      const value = 'test-alternate-spelling';
+      const written = value.replace('a', escape);
+      expect(await filesWithCopy(`<script>TOKEN="${written}";</script>`, value)).toEqual([]);
+    },
+  );
+
+  it.each(['sensitive attribute', 'quoted assignment', 'text header'])(
+    'compares the decoded pair from a Basic credential in a %s',
+    async location => {
+      const value = 'test-user:test-basic-password';
+      const header = `Basic ${Buffer.from(value).toString('base64')}`;
+      const markup = location === 'sensitive attribute' ? `<i authorization="${header}">Public</i>`
+        : location === 'quoted assignment' ? `<script>TOKEN="${header}";</script>` : `<p>${header}</p>`;
+      expect(await filesWithCopy(markup, value)).toEqual([]);
+      const { domPath } = store.getCheckpointPaths('run_example', 'form');
+      expect(await readCheckpointJson(root, domPath)).not.toContain(header.slice('Basic '.length));
+    },
+  );
+
+  it.each(['me:pw12', 'a:b', 'test:\ufffd-password'].flatMap(pair => [
+    { pair, location: 'text', markup: (header: string) => `<p>${header}</p>` },
+    { pair, location: 'an assignment', markup: (header: string) => `<script>TOKEN="${header}";</script>` },
+    { pair, location: 'an attribute', markup: (header: string) => `<i authorization="${header}">Public</i>` },
+  ]))('compares the pair $pair of a Basic header in $location inside a sentence', async ({ pair, markup }) => {
+    const elements = [{ text: `Signed in as ${pair} today` }];
+    await capture({
+      domSnapshot: async () => `${markup(`Basic ${Buffer.from(pair).toString('base64')}`)}<p>Signed in as ${pair} today</p>`,
+      accessibilitySnapshot: async () => `- paragraph: "Signed in as ${pair} today"`,
+      layoutSnapshot: async () => ({ elements }),
+      stylesSnapshot: async () => ({ elements }),
+    }, { includeStyles: true });
+    const paths = store.getCheckpointPaths('run_example', 'form');
+    for (const file of [paths.domPath, paths.axPath, paths.layoutPath, paths.stylesPath]) {
+      const written = await readFile(path.join(root, file), 'utf8');
+      expect(written).toContain('Signed in as [REDACTED] today');
+      expect(written).not.toContain(pair);
+    }
+  });
+
+  it('keeps standalone Basic text without an encoded name and value', async () => {
+    const text = `Basic ${Buffer.from('test-public-text').toString('base64')}`;
+    const html = `<p>${text}</p>`;
+    await capture({ domSnapshot: async () => html });
+    expect(await readCheckpointJson(root, store.getCheckpointPaths('run_example', 'form').domPath)).toBe(html);
+  });
+
+  const basicPairs = ['test-user:test-basic-pass', 'test-user:test-basic-password'];
+  it.each<[string, (payload: string) => string]>([
+    ['its own element before a block', payload => `<p>Basic <code>${payload}</code></p><p>Public</p>`],
+    ['its own element before a button', payload => `<div>Basic <code>${payload}</code><button>Copy</button></div>`],
+    ['its own element before inline text', payload => `<p>Basic <code>${payload}</code><span>Copy</span></p>`],
+    ['one element before a line break', payload => `<p>Basic ${payload}<br>Public</p>`],
+    ['two elements', payload => `<p><b>Basic </b><code>${payload.slice(0, 9)}<i>${payload.slice(9)}</i></code></p><p>Public</p>`],
+    ['two elements after a cell', payload => `<table><tr><td>Name</td><td>Basic <code>${payload}</code></td><td>Public</td></tr></table>`],
+    ['two lines', payload => `<pre>Basic\n${payload}</pre>`],
+  ])('compares a Basic payload and its pair written in %s', async (_, markup) => {
+    for (const pair of basicPairs) {
+      const payload = Buffer.from(pair).toString('base64');
+      expect(await filesWithCopy(markup(payload), pair)).toEqual([]);
+      expect(await filesWithCopy(markup(payload), payload)).toEqual([]);
+    }
+  });
+
+  it.each([
+    ['a cookie string', '; Path=/; HttpOnly'], ['a list', ',test-second-entry'],
+  ])('compares the first part of a quoted value that holds %s', async (_, rest) => {
+    const value = 'test-cookie-value';
+    expect(await filesWithCopy(`<code>SESSION_COOKIE="${value}${rest}"</code>`, value)).toEqual([]);
+    expect(await filesWithCopy(`<code>SESSION_COOKIE="${value.replace('t', String.raw`\u0074`)}${rest}"</code>`, value)).toEqual([]);
+  });
+
+  it.each([String.raw`\u0061`, String.raw`\x61`, String.raw`\u{61}`])(
+    'compares a template literal with spaces and the escape %s',
+    async escape => {
+      const value = 'test alternate spelling';
+      const written = value.replace('a', escape);
+      const markup = `<script>TOKEN=\`${written}\`;</script>`;
+      expect(await filesWithCopy(markup, value)).toEqual([]);
+      expect(await filesWithCopy(markup, written)).toEqual([]);
+      expect(await readCheckpointJson(root, store.getCheckpointPaths('run_example', 'form').domPath)).not.toContain('spelling');
+    },
+  );
+
+  it.each([
+    ['escaped quotes', String.raw`\"`, String.raw`\u0061`], ['escaped quotes in a string', String.raw`\"`, String.raw`\\u0061`],
+    ['quote entities', '&quot;', String.raw`\x61`],
+  ])('compares the decoded form of a value in %s', async (_, quote, escape) => {
+    const value = 'test-alternate-spelling';
+    const written = value.replace('a', escape);
+    expect(await filesWithCopy(`<script>run("TOKEN=${quote}${written}${quote}, next")</script>`, value)).toEqual([]);
+  });
+
+  it.each([String.raw`\u0061`, String.raw`\x61`, String.raw`\u{61}`].flatMap(escape => ['"', "'", '`'].map(quote => ({ escape, quote }))))(
+    'masks the written form of the escape $escape between the quotes $quote in every file',
+    async ({ escape, quote }) => {
+      const written = 'test-alternate-spelling'.replace('a', escape);
+      const source = `TOKEN=${quote}${written}${quote};`;
+      const elements = [{ text: source }, { text: `Copy ${written}` }];
+      await capture({
+        domSnapshot: async () => `<script>${source}</script><p>Copy ${written}</p>`,
+        accessibilitySnapshot: async () => `- paragraph: ${source}\n- paragraph: Copy ${written}`,
+        layoutSnapshot: async () => ({ elements }),
+        stylesSnapshot: async () => ({ elements }),
+      }, { includeStyles: true });
+      const paths = store.getCheckpointPaths('run_example', 'form');
+      for (const file of [paths.domPath, paths.axPath, paths.layoutPath, paths.stylesPath]) {
+        const text = await readFile(path.join(root, file), 'utf8');
+        expect(text).toContain('Copy [REDACTED]');
+        // The end of the value is spelled alike however a file escapes the backslash.
+        expect(text).not.toContain('lternate-spelling');
+      }
+    },
+  );
+
+  // Capture a page whose other snapshots show the same texts, and read every file back.
+  const writtenFiles = async (dom: string, texts: string[], rows = texts) => {
+    const elements = texts.map(text => ({ text }));
+    await capture({
+      domSnapshot: async () => dom,
+      accessibilitySnapshot: async () => rows.map(text => `- paragraph: ${JSON.stringify(text)}`).join('\n'),
+      layoutSnapshot: async () => ({ elements }),
+      stylesSnapshot: async () => ({ elements }),
+    }, { includeStyles: true });
+    const paths = store.getCheckpointPaths('run_example', 'form');
+    return Promise.all([paths.domPath, paths.axPath, paths.layoutPath, paths.stylesPath]
+      .map(file => readFile(path.join(root, file), 'utf8')));
+  };
+
+  it.each([
+    'TOKEN=="%s"', 'TOKEN===%s', 'TOKEN === "%s"', 'TOKEN !== `%s`', 'TOKEN = "%s"', 'TOKEN = %s', 'TOKEN = TOKEN || "%s"', 'TOKEN=a||"%s"',
+    'TOKEN = mode === 1 ? "%s" : other', 'TOKEN = mode ? "test-first-branch" : "%s"', 'TOKEN ? "%s" : other',
+    'TOKEN = read() ?? "%s"', 'TOKEN=String("%s")', 'TOKEN = new String("%s")', 'TOKEN=b"%s"', 'TOKEN = String.raw`%s`',
+    'TOKEN=%s:', 'TOKEN=%s?', 'TOKEN=%s!', 'TOKEN=%s*', 'TOKEN=%s…', 'TOKEN=%s”', 'TOKEN=“%s”', 'TOKEN=“%s” and more',
+  ])('compares the assigned value in %s', async expression => {
+    for (const value of ['test-expression-value', ...(/["`]%s|“%s”/.test(expression) ? ['test expression value'] : [])]) {
+      const text = expression.replace('%s', value);
+      const files = await writtenFiles(`<script>${text}</script><p>Copy ${value}</p>`, [text, `Copy ${value}`]);
+      for (const file of files) {
+        expect(file).toContain('Copy [REDACTED]');
+        expect(file).not.toContain('expression');
+      }
+    }
+  });
+
+  it('keeps public strings and names beside an assignment', async () => {
+    const html = '<script>KEY = readable; label = "Public label"; run("Public text")</script><p>Press the KEY = "</p><p>Public label</p>';
+    expect(await savedDom(html)).toBe(html);
+  });
+
+  it.each([
+    ['its inline element', '<p><b>Bearer test-first-</b>second-value</p>'],
+    ['an inline element inside another', '<p><i><b>Bearer test-first-</b></i>second-value</p>'],
+    ['its inline element in a second one', '<p><b>Bearer test-first-</b><i>second-value</i></p>'],
+    ['the element that holds only the value', '<p><b>Bearer</b> <i>test-first-</i>second-value</p>'],
+  ])('compares a Bearer value that goes on after %s', async (_, markup) => {
+    const value = 'test-first-second-value';
+    for (const file of await writtenFiles(`${markup}<p>Copy ${value}</p>`, [`Bearer ${value}`, `Copy ${value}`])) {
+      expect(file).toContain('Copy [REDACTED]');
+      expect(file).not.toMatch(/test-first|second-value/);
+    }
+  });
+
+  it('compares a short Bearer value with and without the text after its inline element', async () => {
+    const files = await writtenFiles('<p><b>Bearer <i>ab</i>c1</b>next</p><p>abc1</p><p>abc1next</p>', ['abc1', 'abc1next', 'Public']);
+    for (const file of files) expect(file).not.toContain('abc1');
+  });
+
+  it.each(['Bearer %s', 'TOKEN=%s', 'TOKEN = "%s"', 'Basic %s'])(
+    'compares a value that only an accessibility row shows as %s',
+    async row => {
+      const value = Buffer.from('test-user:test-row-value').toString('base64');
+      const files = await writtenFiles(`<p>Copy ${value}</p>`, [`Copy ${value}`], [row.replace('%s', value), `Copy ${value}`]);
+      for (const file of files) {
+        expect(file).toContain('Copy [REDACTED]');
+        expect(file).not.toContain(value);
+      }
+    },
+  );
+
+  it('masks a value with spaces wherever it is written with plus signs', async () => {
+    const value = 'test spaced value';
+    const literal = value.replaceAll(' ', '+');
+    const href = `/${literal}?first=public&note=${literal}&last=public#label?copy=${literal}`;
+    const expected = href.replaceAll(literal, '[REDACTED]');
+    await capture({
+      domSnapshot: async () => `<p>Add ${literal}</p><a href="${escapeHtml(href)}">Public</a>`,
+      accessibilitySnapshot: async () => new CapturedCheckpointAccessibility(`- paragraph: Add ${literal}\n- link "Public":\n  - /url: ${href}`, [value], 0),
+      layoutSnapshot: async () => recordCheckpointMetadataRedactions({ text: `Add ${literal}`, url: href }, 0),
+    });
+    const paths = store.getCheckpointPaths('run_example', 'form');
+    expect(await readCheckpointJson(root, paths.domPath)).toBe(`<p>Add [REDACTED]</p><a href="${escapeHtml(expected)}">Public</a>`);
+    expect(await readCheckpointJson(root, paths.axPath)).toEqual({ snapshot: `- paragraph: "Add [REDACTED]"\n- link "Public":\n  - /url: "${expected}"` });
+    expect(await readCheckpointJson(root, paths.layoutPath)).toEqual({ text: 'Add [REDACTED]', url: expected });
+  });
+
+  it.each([['TOKEN=one+two+three', '<p>TOKEN=one+two+three</p>'], ['an attribute', '<i data-key="one+two+three">Public</i>']])(
+    'masks text with spaces that equals the plus signs of %s', async (_, markup) => {
+      expect(await savedDom(`${markup}<p>one two three</p>`)).toContain('<p>[REDACTED]</p>');
+      expect(await savedDom('<a href="/?token=one+two+three">Public</a><p>one two three</p>')).toContain('<p>[REDACTED]</p>');
+    },
+  );
+
+  it.each([
+    ['a template literal that starts with a line break', '`\n%s\n`'], ['a template literal that starts with a space', '` %s`'],
+    ['escaped quotes', String.raw`\"%s\"`], ['quote entities', '&quot;%s&quot;'], ['numeric quote entities', '&#39;%s&#39;'],
+  ])('compares the written and decoded form of a value with spaces in %s', async (_, quoted) => {
+    const value = 'test alternate spelling';
+    const written = value.replace('pe', String.raw`\u0070e`);
+    const files = await writtenFiles(
+      `<script>run("TOKEN=${quoted.replace('%s', written)}, next")</script><p>Copy ${value}</p><p>Copy ${written}</p>`, [`Copy ${value}`, `Copy ${written}`],
+    );
+    for (const file of files) {
+      expect(file.match(/Copy ?\[REDACTED\]/g)).toHaveLength(2);
+      expect(file).not.toMatch(/alternate|elling/);
+    }
+  });
+
+  it.each<[string, (payload: string) => string]>([
+    ['that goes on after its inline element', payload => `<p><b>Basic ${payload.slice(0, 9)}</b>${payload.slice(9)}</p>`],
+    ['that goes on in a second element', payload => `<p><b>Basic ${payload.slice(0, 9)}</b><i>${payload.slice(9)}</i></p>`],
+    ['split over elements before inline text', payload => `<p>Basic <code>${payload.slice(0, 9)}<i>${payload.slice(9)}</i></code><span>Copy</span></p>`],
+    ['split into three parts before inline text', payload => `<p>Basic <code>${payload.slice(0, 5)}<i>${payload.slice(5, 11)}</i>${payload.slice(11)}</code><span>Copy</span></p>`],
+  ])('compares a Basic payload %s', async (_, markup) => {
+    for (const pair of basicPairs) {
+      const payload = Buffer.from(pair).toString('base64').replace(/=+$/, '');
+      expect(await filesWithCopy(markup(payload), pair)).toEqual([]);
+      expect(await filesWithCopy(markup(payload), payload)).toEqual([]);
+      expect(await readCheckpointJson(root, store.getCheckpointPaths('run_example', 'form').domPath)).not.toContain(payload.slice(11));
+    }
+  });
+
+  it.each<[string, (header: string) => string]>([
+    ['text', header => `<p>${header}</p>`], ['an assignment', header => `<script>TOKEN="${header}";</script>`], ['an attribute', header => `<i authorization="${header}">Public</i>`],
+  ])('compares a short Basic payload of %s inside a sentence', async (_, markup) => {
+    const payload = Buffer.from('a:b1').toString('base64').replace(/=+$/, '');
+    const text = `Sent ${payload} today`;
+    for (const file of await writtenFiles(`${markup(`Basic ${payload}`)}<p>${text}</p>`, [text])) {
+      expect(file).toContain('Sent [REDACTED] today');
+      expect(file).not.toContain(payload);
+    }
+  });
+
+  it('compares the pair of a Basic header with one byte for each character', async () => {
+    const pair = 'test-user:test-p\u00e4ssword';
+    const payload = Buffer.from(pair, 'latin1').toString('base64');
+    for (const markup of [`<p>Basic ${payload}</p>`, `<script>TOKEN="Basic ${payload}";</script>`]) {
+      expect(await filesWithCopy(markup, pair)).toEqual([]);
+      expect(await filesWithCopy(markup, payload)).toEqual([]);
+    }
+  });
+
+  it('keeps Basic text whose bytes are no printable pair', async () => {
+    const html = `<p>Basic ${Buffer.from([0x74, 0x3a, 0x81, 0x74, 0xff, 0x74]).toString('base64')}</p>`;
+    expect(await savedDom(html)).toBe(html);
+  });
+
+  it.each([
+    ['a line break in back quotes', '`', '<br>', 'Public</pre>'] as const,
+    ...[['a line break', '"', '<br>'], ['a line break in single quotes', "'", '<br>'], ['an empty button', '"', '<button></button>'], ['a rule', '"', '<hr>']]
+      .map(([name, quote, separator]) => [`${name}, and the text right after it`, quote!, separator!, 'Next</pre><p>Public</p>'] as const),
+  ])('masks every line of a quoted value that holds %s', async (_, quote, separator, rest) => {
+    const lines = ['-----test first line-----', 'test-second-line', '-----test last line-----'];
+    const files = await writtenFiles(
+      `<pre>PRIVATE_KEY=${quote}${lines.join(separator)}${quote}${separator}${rest}`, [...lines, 'Public'],
+    );
+    for (const file of files) {
+      expect(file).toContain('Public');
+      expect(file).not.toMatch(/first|second|last|Next/);
+    }
+  });
+
+  it('masks a quoted value without a closing quote up to the next element', async () => {
+    const files = await writtenFiles('<div>TOKEN="test alpha beta<br>Public</div><p>test alpha beta</p>', ['test alpha beta', 'Public']);
+    for (const file of files) {
+      expect(file).toContain('Public');
+      expect(file).not.toMatch(/alpha|beta/);
+    }
+  });
+
+  it.each([
+    ['an apostrophe', "it's test value", "/next?note=it's+test+value"],
+    ['a quote in an earlier parameter', 'test spaced value', '/next?a={"q":1}&note=test+spaced+value'],
+    ['a parameter without a name', 'test spaced value', '/?=test+spaced+value'],
+  ])('masks a known value written with plus signs in a link with %s', async (_, value, href) => {
+    const files = await writtenFiles(`<i data-key="${value}">Public</i><a href="${escapeHtml(href)}">Public</a>`, [href, 'Public']);
+    for (const file of files) {
+      expect(file).toContain('Public');
+      expect(file).not.toMatch(/\+value/);
+    }
+  });
+
+  it.each(['<button>Copy</button>', '<div>Copy</div>'])('masks an assigned value after %s', async element => {
+    const value = 'test-value-after-element';
+    for (const file of await writtenFiles(`<code>TOKEN=${element}${value}</code>`, [value])) expect(file).not.toContain(value);
+  });
+
+  it.each([String.raw`\u0073`, String.raw`\x73`])('masks a copy that shows the escape %s without its backslash', async escape => {
+    const copy = `test-${escape.slice(1)}pelling`;
+    const files = await writtenFiles(`<script>TOKEN="test-${escape}pelling";</script><p>Copy ${copy}</p>`, [`Copy ${copy}`]);
+    for (const file of files) {
+      expect(file).toContain('Copy [REDACTED]');
+      expect(file).not.toContain('pelling');
+    }
+  });
+
+  it('keeps an ordinary word after Basic and its copies', async () => {
+    const html = '<h2>Basic Overview</h2><p>Overview</p>';
+    expect(await savedDom(html)).toBe(html);
+  });
+
+  it('writes 100 scripts that assign quoted JSON with escapes', async () => {
+    const markup = Array.from({ length: 100 }, (_, index) => {
+      const state = JSON.stringify(Array.from({ length: 200 }, (_item, id) => `https://cdn.example/test-state-${index}%2F${id}.png`));
+      return `<script>window.__SESSION__ = ${JSON.stringify(state.replaceAll('/', String.raw`\/`))};</script>`;
+    }).join('');
+    expect(await savedDom(markup)).not.toContain('test-state-');
+  });
+
+  it('compares plus signs in linear time on a page with many question marks', () => {
+    const redact = createCheckpointValueRedactor(new Set(['test spaced value']));
+    const text = `${'?a+'.repeat(100_000)}&note=test+spaced+value`;
+    const start = process.cpuUsage();
+    expect(redact(text, false).value.endsWith('note=[REDACTED]')).toBe(true);
+    expectCpuTimeBelow(start, 2_000);
+  });
+
+  const longEncoded = 'test-long-start-' + 'z'.repeat(20_000) + '%2Ftest-long-end';
+  it.each([
+    ['no end', `<!-- /?token=${longEncoded} -->`, false],
+    ['a separator', `<!-- /?token=${longEncoded}&view=public -->`, true],
+    ['the quotes of its attribute', `<a href="/?token=${longEncoded}">Public</a>`, true],
+  ])('derives the decoded form of a long URL parameter with %s: %s', (_, markup, derived) => {
+    const { credentials } = scanCheckpointHtml(markup);
+    const payloads = credentials.map(({ payload }) => payload);
+    expect(payloads).toContain(longEncoded);
+    expect(payloads.includes(decodeURIComponent(longEncoded))).toBe(derived);
+  });
+
+  it('finds decoded values beyond the room of the matcher in one pass', () => {
+    const credentials = Array.from({ length: 700 }, (_, index) => ({
+      prefix: '', payload: `test-long-${index}-`.padEnd(17_000, 'yz'), matching: 'optional' as const, fragments: [],
+    }));
+    const redact = createCheckpointValueRedactor(new Set(), credentials);
+    const text = `${'test-long-'.repeat(100_000)} ${credentials[699]!.payload} Public`;
+    redact('Public'.repeat(4_000), false);
+    const start = process.cpuUsage();
+    const { value } = redact(text, false);
+    expectCpuTimeBelow(start, 300);
+    expect(value.endsWith(' [REDACTED] Public')).toBe(true);
+  });
+
+  it('refuses text that repeats the start of a long decoded value without end', () => {
+    const credentials = Array.from({ length: 700 }, (_, index) => ({
+      prefix: '', payload: 'z'.repeat(17_000) + index, matching: 'optional' as const, fragments: [],
+    }));
+    const redact = createCheckpointValueRedactor(new Set(['test-form-value'.repeat(280_000)]), credentials);
+    const start = process.cpuUsage();
+    expect(() => redact('z'.repeat(1024 * 1024), false)).toThrow('Checkpoint values exceed the redaction matcher limit');
+    expectCpuTimeBelow(start, 2_000);
+  });
+
+  it('writes nothing of a page whose many long values share a repeating beginning', async () => {
+    const write = vi.spyOn(store, 'writeArtifact');
+    const html = Array.from({ length: 18 }, (_, index) => `<script>TOKEN=${JSON.stringify(String.raw`x\n%20`.repeat(8_774) + index)};</script>`).join('');
+    await expect(savedDom(html)).rejects.toMatchObject({
+      code: 'E_CHECKPOINT_CAPTURE_FAILED', cause: { message: 'Checkpoint values exceed the redaction matcher limit' },
+    });
+    expect(write).not.toHaveBeenCalled();
+    await expectCheckpointFilesAbsent(root, store.getCheckpointPaths('run_example', 'form'));
+  });
+
+  it.each(['"', "'", '`', String.raw`\"`])('compares a long URL parameter that ends at the quote %s', async quote => {
+    const value = 'test-long-start-' + 'z'.repeat(20_000) + 'test-long-end';
+    expect(await filesWithCopy(`<script>fetch(${quote}/next?token=${value}${quote});</script>`, value)).toEqual([]);
+  });
+
+  it('compares long decoded values when the page holds more of them than the matcher', async () => {
+    const values = Array.from({ length: 60 }, (_, index) => `test-long-${index}-` + 'z'.repeat(30_000));
+    const markup = values.map(value => `<script>TOKEN="${value.replace('t', String.raw`\u0074`)}";</script>`).join('');
+    const elements = values.map(text => ({ text }));
+    await capture({
+      domSnapshot: async () => markup + values.map(value => `<p>${value}</p>`).join(''),
+      accessibilitySnapshot: async () => values.map(value => `- paragraph: ${value}`).join('\n'),
+      layoutSnapshot: async () => ({ elements }),
+      stylesSnapshot: async () => ({ elements }),
+    }, { includeStyles: true });
+    const paths = store.getCheckpointPaths('run_example', 'form');
+    for (const file of [paths.domPath, paths.axPath, paths.layoutPath, paths.stylesPath]) {
+      expect(await readFile(path.join(root, file), 'utf8')).not.toContain('test-long-');
+    }
+  });
+
+  it('ends an assigned value at an element around noscript text: <noscript>&nbsp;<hr></noscript>Public', async () => {
+    const value = 'test-value-before-element';
+    expect(await filesWithCopy(`<div>TOKEN=${value}<noscript>&nbsp;<hr></noscript>Public</div>`, value)).toEqual([]);
+  });
+
+  it.each([
+    '<br><noscript>Next</noscript>', '<noscript><br></noscript>Next',
+    '<br>Next', '<button>Next</button>', '<div>Next</div>',
+    '<div></div>Next', '<button></button>Next', '<hr>Next', '<details></details>Next',
+  ])(
+    'compares an assigned value without the text right after it, and masks that text too: %s',
+    async boundary => {
+      const value = 'test-value-before-element';
+      expect(await filesWithCopy(`<section>TOKEN=${value}${boundary}</section>`, value)).toEqual([]);
+      const { domPath } = store.getCheckpointPaths('run_example', 'form');
+      expect(await readCheckpointJson(root, domPath)).not.toContain('Next');
+    },
+  );
+
+  it.each([16_384, 16_386, 60_000].flatMap(length => [
+    { length, delimiter: 'quotes', assignment: (value: string) => `<script>TOKEN="${value}";</script>` },
+    { length, delimiter: 'URL separator', assignment: (value: string) => `<a href="/?token=${value}&amp;view=public">Public</a>` },
+    { length, delimiter: 'URL separator after a hyphenated name', assignment: (value: string) => `<a href="/?access-token=${value}&amp;view=public">Public</a>` },
+    { length, delimiter: 'the end of an element', assignment: (value: string) => `<p>TOKEN=<code>${value}</code></p>` },
+  ]))('compares all $length characters delimited by $delimiter', async ({ length, assignment }) => {
+    const value = 'test-long-start-' + 'z'.repeat(length - 29) + 'test-long-end';
+    expect(value).toHaveLength(length);
+    expect(await filesWithCopy(assignment(value), value)).toEqual([]);
+    const paths = store.getCheckpointPaths('run_example', 'form');
+    for (const file of [paths.domPath, paths.axPath, paths.layoutPath, paths.stylesPath]) {
+      const written = await readFile(path.join(root, file), 'utf8');
+      expect(written).not.toContain(value.slice(0, 40));
+      expect(written).not.toContain(value.slice(-40));
+    }
+  });
+
+  it.each([
+    ['quoted', (first: string, second: string) => `<pre>TOKEN="<b>${first}</b><i>${second}</i>";</pre>`],
+    ['unquoted', (first: string, second: string) => `<pre>TOKEN=<b>${first}</b><i>${second}</i></pre>`],
+    ['URL', (first: string, second: string) => `<pre>/next?token=<b>${first}</b><i>${second}</i>&amp;view=public</pre>`],
+  ])('compares the parts of a long %s value split over elements', async (_, markup) => {
+    const parts = ['test-first-part-' + 'y'.repeat(9_000), 'test-second-part-' + 'z'.repeat(9_000)] as const;
+    const elements = parts.map(text => ({ text }));
+    await capture({
+      domSnapshot: async () => markup(...parts),
+      accessibilitySnapshot: async () => parts.map(part => `- paragraph: ${part}`).join('\n'),
+      layoutSnapshot: async () => ({ elements }),
+      stylesSnapshot: async () => ({ elements }),
+    }, { includeStyles: true });
+    const paths = store.getCheckpointPaths('run_example', 'form');
+    for (const file of [paths.domPath, paths.axPath, paths.layoutPath, paths.stylesPath]) {
+      expect(await readFile(path.join(root, file), 'utf8')).not.toMatch(/test-(?:first|second)-part/);
+    }
+  });
+
+  it('finds a prefixed value after a word ending in Bearer', async () => {
+    const value = 'ghp_' + 'testValue'.repeat(4);
+    const copy = `Copy${value}`;
+    const elements = [{ text: copy }];
+    await capture({
+      domSnapshot: async () => `<p>oneBearer${value}</p><p>${copy}</p>`,
+      accessibilitySnapshot: async () => `- paragraph: ${copy}`,
+      layoutSnapshot: async () => ({ elements }),
+      stylesSnapshot: async () => ({ elements }),
+    }, { includeStyles: true });
+    const paths = store.getCheckpointPaths('run_example', 'form');
+    for (const file of [paths.domPath, paths.axPath, paths.layoutPath, paths.stylesPath]) {
+      expect(await readFile(path.join(root, file), 'utf8')).not.toContain(value);
+    }
+  });
+
   const inlineState = (count: number, slash: string) => `<script>window.__SESSION__=${JSON.stringify(
     Array.from({ length: count }, (_, id) => ({
       id, slug: `item-${id}`, url: `https://cdn.example/p%2F${id}.png`, at: '2026-01-01T00:00:00+00:00',
     })),
   ).replaceAll('/', slash)}</script>`;
+
+  const stateOfSize = (kib: number, index: number, suffix: string, urls = false) => {
+    const url = 'https://images.example/item?key=' + 'test-inline-' + index;
+    const pad = urls ? url + '&view=public' : 'test-inline-state-' + index;
+    const prefix = `window.__SESSION__={"entry":"`;
+    const end = `"}${suffix}`;
+    const length = kib * 1024 - prefix.length - end.length;
+    return `<script>${prefix}${pad.repeat(Math.ceil(length / pad.length)).slice(0, length)}${end}</script>`;
+  };
+
+  it.each([
+    ...[407, 900, 1_024, 2_048].flatMap(kib => ['', ';'].map(suffix => ({ kib, suffix, count: 1, urls: false }))),
+    { kib: 1_024, suffix: ';', count: 1, urls: true },
+    { kib: 25, suffix: ';', count: 42, urls: false },
+    { kib: 60, suffix: '', count: 18, urls: false },
+  ])('writes $count inline states of $kib KiB with suffix "$suffix" and URLs $urls', async ({ kib, suffix, count, urls }) => {
+    const html = Array.from({ length: count }, (_, index) => stateOfSize(kib, index, suffix, urls)).join('');
+    const value = 'test-large-page-copy';
+    expect(await filesWithCopy(`${html}<p>Bearer ${value}</p>`, value)).toEqual([]);
+    const { domPath } = store.getCheckpointPaths('run_example', 'form');
+    const dom = await readCheckpointJson<string>(root, domPath);
+    expect(dom.match(/<\/script>/g)).toHaveLength(count);
+    expect(dom).not.toContain('test-inline-');
+  });
+
+  it.each([
+    ['script', (state: string) => `<script>window.__SESSION__=${JSON.stringify(state)};</script>`],
+    ['attribute', (state: string) => `<i data-session="${state.replaceAll('"', '&quot;')}">Public</i>`],
+  ])('writes 18 quoted states of 60 KiB in a %s', async (_, markup) => {
+    const entry = (state: number, id: number) => ({
+      url: `https://cdn.example/test-state-${state}%2F${id}.png`, at: '2026-01-01T00:00:00+00:00',
+    });
+    const html = Array.from({ length: 18 }, (_unused, state) => markup(JSON.stringify(
+      Array.from({ length: 670 }, (_item, id) => entry(state, id)),
+    ))).join('');
+    expect(html.length / 18 / 1024).toBeGreaterThan(60);
+    const value = 'test-large-page-copy';
+    expect(await filesWithCopy(`${html}<p>Bearer ${value}</p>`, value)).toEqual([]);
+    const { domPath } = store.getCheckpointPaths('run_example', 'form');
+    expect(await readCheckpointJson(root, domPath)).not.toContain('test-state-');
+  });
+
   it.each<[string, number, () => string]>([
     ['inline JSON with escaped slashes', 208, () => inlineState(2000, '\\/')],
     ['inline JSON', 407, () => inlineState(4000, '/')],
@@ -381,6 +889,41 @@ describe('checkpoint redaction', () => {
     expect(await readCheckpointJson(root, axPath)).toEqual({ snapshot: `- link "Public":\n  - /url: "${expected}"` });
     expect(await readCheckpointJson(root, layoutPath)).toEqual({ url: `http://127.0.0.1${expected}` });
     expect((await readCheckpointJson<CheckpointManifest>(root, manifestPath)).url).toBe(`http://127.0.0.1${expected}`);
+  });
+
+  it.each([
+    ['two spaces', (words: string[]) => words.join('  ')],
+    ['line breaks', (words: string[]) => words.join('\n    ')],
+    ['no-break spaces', (words: string[]) => words.join('\u00a0')],
+    ['invisible characters', (words: string[]) => words.join('\u200b \u00ad')],
+    ['encoded line breaks', (words: string[]) => words.join('%0A%20')],
+  ])('masks a copy of a long value that is written with %s', async (_, write) => {
+    const words = ['test', 'spaced', 'passphrase'];
+    const copy = write(words);
+    await capture({
+      domSnapshot: async () => `<input type="password" value="${words.join(' ')}"><p title="Copy ${copy}">Before ${copy} after</p>`,
+      accessibilitySnapshot: async () => new CapturedCheckpointAccessibility('- paragraph: Public', [words.join(' ')], 0),
+      layoutSnapshot: async () => recordCheckpointMetadataRedactions({ elements: [{ text: `Before ${copy} after` }] }, 0),
+    });
+    const { domPath, layoutPath } = store.getCheckpointPaths('run_example', 'form');
+    expect(await readCheckpointJson(root, domPath))
+      .toBe('<input type="password" value="[REDACTED]"><p title="Copy [REDACTED]">Before [REDACTED] after</p>');
+    expect(await readCheckpointJson(root, layoutPath)).toEqual({ elements: [{ text: 'Before [REDACTED] after' }] });
+  });
+
+  it('masks a copy with single spaces of a value that is written with several', () => {
+    const redact = createCheckpointValueRedactor(new Set(['test  spaced\n passphrase']));
+    expect(redact('Before test spaced passphrase\tafter')).toEqual({ value: 'Before [REDACTED]\tafter', redactionCount: 1 });
+    expect(redact('test spaced\n\nother passphrase')).toEqual({ value: 'test spaced\n\nother passphrase', redactionCount: 0 });
+  });
+
+  it('scans 1 MiB of uneven spacing in under 500 ms of CPU time', () => {
+    const redact = createCheckpointValueRedactor(new Set(['test spaced value']));
+    const text = 'test  spaced\u00a0'.repeat(80_000);
+    const start = process.cpuUsage();
+    const result = redact(`${text}/test  spaced  value`, false);
+    expectCpuTimeBelow(start, 500);
+    expect(result).toEqual({ value: `${text}/[REDACTED]`, redactionCount: 1 });
   });
 
   it.each([['escapes', '%41'], ['invalid escapes', '%ff'], ['plus signs', 'a+']])(
@@ -522,6 +1065,24 @@ describe('checkpoint redaction', () => {
   };
 
   it.each([
+    ['a field value wrapped by a line break', '<input name="api_key" value="test-first-half-test-second-half">', '<br>'],
+    ['a field value around an empty button', '<input name="api_key" value="test-first-half-test-second-half">', '<button></button>'],
+    ['a Bearer value wrapped by a line break', '<p>Bearer test-first-half-test-second-half</p>', '<br>'],
+    ['an assigned value wrapped by a line break', '<p>TOKEN=test-first-half-test-second-half</p>', '<br>'],
+  ])('masks a copy of %s', async (_, source, separator) => {
+    const dom = await savedDom(`${source}<p><code>test-first-half-${separator}test-second-half</code></p>`);
+    expect(dom).toContain(`<p><code>[REDACTED]${separator}[REDACTED]</code></p>`);
+  });
+
+  it.each([
+    ['a Bearer header', 'Bearer test-first-half-', 'test-second-half'],
+    ['a token with its own prefix', 'ghp_' + 'testFirst'.repeat(4), 'testSecond'.repeat(4)],
+  ])('masks both lines of %s wrapped by a line break', async (_, first, second) => {
+    const dom = await savedDom(`<p>${first}<br>${second}</p><p>Public</p>`);
+    expect(dom).toMatch(/^<p>(?:Bearer )?\[REDACTED\]<br>\[REDACTED\]<\/p><p>Public<\/p>$/);
+  });
+
+  it.each([
     ['<!', 'page', (html: string) => html],
     ['<!', 'srcdoc', (html: string) => `<iframe srcdoc="${html}"></iframe>`],
     ['</', 'page', (html: string) => html],
@@ -565,5 +1126,24 @@ describe('checkpoint redaction', () => {
   it('accepts a page with two low surrogates in a row', () => {
     const html = '<p>\uDC00\uDC00</p>';
     expect(scanCheckpointHtml(html).result).toEqual({ value: html, redactionCount: 0 });
+  });
+
+  it.each([
+    ['the header token inside a long encoded value', `<p>API_TOKEN=Bearer%20test-short-token%20${'z'.repeat(20_000)}</p>`, 'test-short-token'],
+    ['a short value with many encoded spaces inside', `<!-- TOKEN=test${'%20'.repeat(1_025)}1 -->`, 'test   1'],
+    ['a value with many encoded spaces beside values that fill the matcher',
+      `${Array.from({ length: 4_400 }, (_, index) => `<i data-key="${'z'.repeat(995)}${index + 10_000}"></i>`).join('')}<i data-key="test${'%20'.repeat(1_025)}compact-value"></i>`,
+      'test compact-value'],
+  ])('masks a separate copy of %s', async (_, markup, value) => {
+    for (const file of await writtenFiles(`${markup}<p>${value}</p><p>Public</p>`, [value, 'Public'])) {
+      expect(file).toContain('Public');
+      expect(file).not.toContain(value);
+    }
+  });
+
+  it('leaves single letters readable beside a one-letter value with many encoded spaces', async () => {
+    for (const file of await writtenFiles(`<p>TOKEN=a${'%20'.repeat(1_100)}</p><p>banana</p>`, ['banana'])) {
+      expect(file).toContain('banana');
+    }
   });
 });

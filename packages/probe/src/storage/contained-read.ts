@@ -1,6 +1,7 @@
 import { constants } from 'node:fs';
-import { lstat, open, readdir, type FileHandle } from 'node:fs/promises';
+import { lstat, open, readdir, realpath, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { createProbefnError } from '../contracts/errors.js';
 import { sameFile } from './file-identity.js';
@@ -14,6 +15,11 @@ export function isWithinRoot(root: string, filename: string): boolean {
   return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
+/** The real path of a repository. A `..` in the given path goes to the parent folder it names, also after a linked folder. */
+export function canonicalRepoRoot(repoRoot: string): Promise<string> {
+  return realpath(path.resolve(repoRoot));
+}
+
 function unsafePath() {
   return createProbefnError({
     code: 'E_STORAGE_WRITE_FAILED',
@@ -23,7 +29,8 @@ function unsafePath() {
 
 // The caller supplies a canonical repository root. Probe's owned tree below it
 // uses real directories and single-link regular files.
-async function inspectPath(root: string, filename: string, kind: 'directory' | 'file') {
+// A file that a save has just replaced can still be seen for a moment, without any link.
+async function inspectPath(root: string, filename: string, kind: 'directory' | 'file' | 'replaceable file') {
   if (!isWithinRoot(root, filename)) throw unsafePath();
   const segments = path.relative(root, filename).split(path.sep).filter(Boolean);
   let current = root;
@@ -32,7 +39,8 @@ async function inspectPath(root: string, filename: string, kind: 'directory' | '
     current = path.join(current, segment);
   }
   const info = await lstat(current, { bigint: true });
-  if (kind === 'directory' ? !info.isDirectory() : !info.isFile() || info.nlink !== 1n) {
+  if (kind === 'directory' ? !info.isDirectory()
+    : !info.isFile() || (info.nlink !== 1n && !(kind === 'replaceable file' && info.nlink === 0n))) {
     throw unsafePath();
   }
   return info;
@@ -46,19 +54,35 @@ export async function assertContainedRegularFile(root: string, filename: string)
   await inspectPath(root, filename, 'file');
 }
 
+const REPLACED_FILE_LOOKS = 20;
+
+/** Another process may save a file by renaming a new one over it. Then the new file is checked from the start. */
 export async function openContainedFile(root: string, filename: string): Promise<FileHandle> {
-  const before = await inspectPath(root, filename, 'file');
+  for (let look = 1; look <= REPLACED_FILE_LOOKS; look += 1) {
+    const handle = await openCheckedFile(root, filename);
+    if (handle) return handle;
+    // Writers that save without a pause need a moment to get out of step with these looks.
+    await delay(look);
+  }
+  throw unsafePath();
+}
+
+/** Undefined for a plain file that another plain file replaced during the checks. */
+async function openCheckedFile(root: string, filename: string): Promise<FileHandle | undefined> {
+  const before = await inspectPath(root, filename, 'replaceable file');
   const handle = await open(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     .catch(error => { throw isMissingPath(error) ? unsafePath() : error; });
+  let checked = false;
   try {
     const opened = await handle.stat({ bigint: true });
-    const after = await inspectPath(root, filename, 'file');
-    if (!opened.isFile() || opened.nlink !== 1n || !sameFile(before, opened)
-      || !sameFile(after, opened)) throw unsafePath();
-    return handle;
+    const after = await inspectPath(root, filename, 'replaceable file');
+    if (!opened.isFile() || opened.nlink > 1n) throw unsafePath();
+    checked = [before, opened, after].every(info => info.nlink === 1n && sameFile(info, opened));
+    return checked ? handle : undefined;
   } catch (error) {
-    await handle.close();
     throw isMissingPath(error) ? unsafePath() : error;
+  } finally {
+    if (!checked) await handle.close();
   }
 }
 

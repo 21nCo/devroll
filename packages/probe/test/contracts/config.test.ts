@@ -63,7 +63,9 @@ describe('loadConfig', () => {
   });
 
   it.each(['artifactRoot', 'baselineRoot'])('rejects a drive name in %s and keeps a later colon', field => {
-    expect(() => validateConfig({ projectName: 'test', [field]: 'D:folder' })).toThrow(`${field} must be a repository-relative path.`);
+    for (const value of ['D:folder', 'D:folder/../safe', 'folder/../D:folder']) {
+      expect(() => validateConfig({ projectName: 'test', [field]: value })).toThrow(`${field} must be a repository-relative path.`);
+    }
     expect(validateConfig({ projectName: 'test', [field]: 'run:1' })).toMatchObject({ [field]: 'run:1' });
   });
 
