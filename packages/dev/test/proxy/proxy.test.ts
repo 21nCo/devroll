@@ -77,15 +77,19 @@ describe("Caddy route rendering", () => {
   });
 
 
-  it("preserves a remote preview's WebSocket across sibling route reloads", () => {
+  it.each([
+    "/tmp/devroll-gate-ABC123/http.sock",
+    "/tmp/devroll-gates-1000/gate-ABC123/http.sock",
+  ])("preserves a remote preview's WebSocket across sibling route reloads with %s", (remoteSocket) => {
     const local: ProxyRoute = { id: "local", instanceId: "local", hostname: "local-app.localhost",
       targetHost: "127.0.0.1", targetPort: 4100, tls: "internal", updatedAt: "now" };
     const remote: ProxyRoute = { ...local, id: "remote", instanceId: "remote", hostname: "remote-app.localhost",
       targetPort: 4101, serviceProcess: { pid: 1234, birthSignature: "linux:123" }, remotePreview: true,
-      remoteSocket: "/tmp/devroll-gate-ABC123/http.sock" };
-    const config = renderCaddyfile([local, remote]);
+      remoteSocket };
+    const routes = parsePersistedProxyRoutes({ version: 1, routes: [local, remote] });
+    const config = renderCaddyfile(routes);
     expect(config).toContain(guardedProxy("127.0.0.1:4100", "  "));
-    expect(config).toContain("reverse_proxy unix//tmp/devroll-gate-ABC123/http.sock {\n    lb_try_duration 1s\n    stream_close_delay 30m");
+    expect(config).toContain(`reverse_proxy unix/${remoteSocket} {\n    lb_try_duration 1s\n    stream_close_delay 30m`);
   });
 
   it("serves the stopped page for a legacy remote route without dialing its old port", () => {

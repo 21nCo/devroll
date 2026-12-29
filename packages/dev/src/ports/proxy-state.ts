@@ -26,7 +26,7 @@ const hostnamePattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}
 const routePathPattern = /^\/[A-Za-z0-9._~!$&'()+,;=:@/-]*$/;
 const nonempty = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
 export const isRemotePreviewSocket = (value: unknown): value is string =>
-  typeof value === "string" && /^\/tmp\/devroll-gate-[A-Za-z0-9]{6}\/http\.sock$/.test(value);
+  typeof value === "string" && /^\/tmp\/devroll-(?:gates-\d{1,10}\/)?gate-[A-Za-z0-9]{6}\/http\.sock$/.test(value);
 // A birth signature in a format DevFn reads must be exactly the text its
 // producer, processBirthSignature, renders: the sweep compares that text, so
 // any other rendering of a live start time reads as a reused PID. One in no
