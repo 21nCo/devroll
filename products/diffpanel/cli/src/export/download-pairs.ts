@@ -6,6 +6,12 @@ import type { BuiltExport, ExportRequest } from "./export.js";
 const MAX_PAIRS = 4;
 const MAX_AGE_MS = 10 * 60_000;
 
+interface RunningPair<T> {
+  built: Promise<T>;
+  stop: AbortController;
+  consumers: number;
+}
+
 interface FinishedPair<T> {
   built: Promise<T>;
   /** When the build was done. The age of the pair counts from here. */
@@ -17,7 +23,7 @@ interface FinishedPair<T> {
 /** Keeps an export, or a part of one that takes long to make, for the requests of one Export sheet. */
 export class DownloadPairs<T = BuiltExport> {
   /** A running build stays for its pair, so that the other request never starts a second one. */
-  readonly #building = new Map<string, Promise<T>>();
+  readonly #building = new Map<string, RunningPair<T>>();
   /** The oldest first. Only these count toward the limit. */
   readonly #finished = new Map<string, FinishedPair<T>>();
   /** How many pages are being made from each pair (`use`). Such a pair is not let go. */
@@ -25,13 +31,20 @@ export class DownloadPairs<T = BuiltExport> {
 
   /** The export this pair ID already has for this review, revision and report, or the one `build` makes. */
   get(pairId: string, { reviewId, revision, reportId }: ExportRequest & { revision: number }, now: () => Date,
-    build: () => Promise<T>, keep: (result: T) => boolean = () => true, retryIncomplete = false,
+    build: (signal: AbortSignal) => Promise<T>, keep: (result: T) => boolean = () => true, retryIncomplete = false,
+    signal?: AbortSignal,
   ): Promise<T> {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     const key = keyOf(pairId, { reviewId, revision, reportId });
     const running = this.#building.get(key);
-    if (running) return retryIncomplete
-      ? running.then((result) => keep(result) ? result : this.get(pairId, { reviewId, revision, reportId }, now, build, keep))
-      : running;
+    if (running) {
+      const again = (retry: boolean) =>
+        this.get(pairId, { reviewId, revision, reportId }, now, build, keep, retry, signal);
+      // Let an abandoned read finish its current unit and close before looking up a replacement.
+      if (running.stop.signal.aborted) return running.built.then(() => again(retryIncomplete), () => again(retryIncomplete));
+      const built = this.#join(running, signal);
+      return retryIncomplete ? built.then((result) => keep(result) ? result : again(false)) : built;
+    }
     const kept = this.#finished.get(key);
     if (kept) {
       // Timers stand still while the computer sleeps, so the age decides. A clock set back also ends the pair.
@@ -39,14 +52,31 @@ export class DownloadPairs<T = BuiltExport> {
       if (this.#used.has(key) || isFresh(now().getTime() - kept.at)) return kept.built;
       this.#drop(key);
     }
-    const built = build();
-    this.#building.set(key, built);
+    const stop = new AbortController();
+    const built = build(stop.signal);
+    const started = { built, stop, consumers: 0 };
+    this.#building.set(key, started);
     // Neither a failed build nor a failure while it is put away may keep the pair or go unhandled.
-    built.then((result) => {
+    const forget = () => {
+      if (this.#building.get(key) === started) this.#building.delete(key);
+    };
+    void built.then((result) => {
       if (keep(result)) this.#finish(key, built, now().getTime());
-      else this.#building.delete(key);
-    }).catch(() => { this.#building.delete(key); });
-    return built;
+      else forget();
+    }, forget).catch(forget);
+    return this.#join(started, signal);
+  }
+
+  #join(running: RunningPair<T>, signal?: AbortSignal): Promise<T> {
+    running.consumers += 1;
+    if (!signal) return running.built;
+    const release = () => {
+      running.consumers -= 1;
+      if (running.consumers === 0) running.stop.abort(signal.reason);
+    };
+    if (signal.aborted) release();
+    else signal.addEventListener("abort", release, { once: true });
+    return running.built.finally(() => signal.removeEventListener("abort", release));
   }
 
   /**

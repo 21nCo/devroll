@@ -329,8 +329,10 @@ async function dispatch(
     const { downloadPairs, pairScreenshots, attemptScreenshots } = storeQueues(store);
     const pair = pairId === null || revision === undefined ? undefined : { id: pairId, wanted: { ...wanted, revision } };
     // Complete image reads can be shared with the first download. A preview with missing images must be read again.
-    const build = (download: boolean) => buildExport(store, exports.renderer, wanted, exports.now, exports.screenshots,
-      pair && ((read) => pairScreenshots.get(pair.id, pair.wanted, exports.now, read, ({ incomplete }) => !incomplete, download)));
+    const build = (download: boolean, signal?: AbortSignal) => buildExport(store, exports.renderer, wanted, exports.now, exports.screenshots,
+      (read) => pair
+        ? pairScreenshots.get(pair.id, pair.wanted, exports.now, read, ({ incomplete }) => !incomplete, download, signal)
+        : read(signal));
     // Keep the sheet pair while using it. The click cache also retains incomplete reads so the counterpart cannot retry them.
     const rendered = async <T>(render: (download: Pick<BuiltExport, "page" | "form">) => Promise<T>) => {
       const use = (built: BuiltExport) => render(pair && attemptId !== null
@@ -339,8 +341,20 @@ async function dispatch(
       return pair ? downloadPairs.use(pair.id, pair.wanted, exports.now, () => build(true), use) : use(await build(true));
     };
     if (format === "form") {
-      const form = downloading ? await rendered((download) => download.form()) : await (await build(false)).form();
-      return sendJson(response, 200, form, headers);
+      if (downloading) return sendJson(response, 200, await rendered((download) => download.form()), headers);
+      if (response.destroyed) return;
+      const preview = new AbortController();
+      const onClose = () => preview.abort();
+      response.once("close", onClose);
+      try {
+        const form = await (await build(false, preview.signal)).form();
+        if (!preview.signal.aborted) sendJson(response, 200, form, headers);
+      } catch (error) {
+        if (!preview.signal.aborted) throw error;
+      } finally {
+        response.off("close", onClose);
+      }
+      return;
     }
     const file = format === "html"
       ? await rendered((download) => download.page())

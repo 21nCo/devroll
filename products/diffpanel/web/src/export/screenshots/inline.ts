@@ -24,18 +24,21 @@ export interface ScreenshotSource {
  * `renderExport`. The source is opened only when there is a screenshot to read.
  */
 export async function inlineScreenshots(
-  input: Pick<ExportInput, "request" | "reportId">, open: () => Promise<ScreenshotSource>,
+  input: Pick<ExportInput, "request" | "reportId">, open: () => Promise<ScreenshotSource>, signal?: AbortSignal,
 ): Promise<InlineScreenshots> {
   const inlined = { images: {}, diffs: {}, stored: {}, problems: {} } satisfies InlineScreenshots as Required<InlineScreenshots>;
   const shots = screenshotBlocks(exportScope(input)).flatMap((block) => block.shots);
   if (shots.length === 0) return inlined;
+  signal?.throwIfAborted();
   const source = await open();
   const encoder = new EncodeThread();
   try {
     // One at a time: a decoded screenshot can take 256 MB.
     for (const ref of new Set(shots.flatMap(({ before, after }) => [before, after]))) {
-      const image = ref === null ? null : await source.image(ref);
-      if (ref === null || image === null) continue;
+      if (ref === null) continue;
+      signal?.throwIfAborted();
+      const image = await source.image(ref);
+      if (image === null) continue;
       if (typeof image === "string") {
         inlined.problems[ref] = image;
         continue;
@@ -49,6 +52,7 @@ export async function inlineScreenshots(
       if (before === null || after === null || !inlined.images[before] || !inlined.images[after]) continue;
       const key = pairKey(before, after);
       if (asked.has(key)) continue;
+      signal?.throwIfAborted();
       asked.add(key);
       const compared = await source.diff(before, after);
       if (compared) inlined.diffs[key] = { diff: compared.diff, mask: dataUri("image/png", compared.mask) };

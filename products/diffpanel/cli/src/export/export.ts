@@ -44,7 +44,7 @@ export interface ExportFileNames {
 
 export interface ExportRenderer {
   /** Reads the screenshots the export shows, each once, into data the page carries. */
-  inlineScreenshots?(input: ExportRenderInput, open: () => Promise<ScreenshotSource>): Promise<unknown>;
+  inlineScreenshots?(input: ExportRenderInput, open: () => Promise<ScreenshotSource>, signal?: AbortSignal): Promise<unknown>;
   /** Describes the export from the encoded images without rendering its page or ZIP. */
   screenshotForm?(screenshots: unknown): ExportForm;
   /** The filename prefix shared by exports of this review, from the same rules as `files`. */
@@ -132,7 +132,7 @@ export interface ExportScreenshotRead {
   incomplete: boolean;
 }
 
-type ShareScreenshotRead = (read: () => Promise<ExportScreenshotRead>) => Promise<ExportScreenshotRead>;
+type ShareScreenshotRead = (read: (signal?: AbortSignal) => Promise<ExportScreenshotRead>) => Promise<ExportScreenshotRead>;
 
 export async function buildExport(
   source: ExportSource, load: () => Promise<ExportRenderer>, { reviewId, reportId, revision }: ExportRequest, now: () => Date = () => new Date(),
@@ -172,7 +172,7 @@ export async function buildExport(
       whole = undefined;
       incompleteRead = false;
     }
-    return read ??= keep(async () => {
+    return read ??= keep(async (signal) => {
       let opened = false;
       let incomplete = false;
       const screenshots = await inlineScreenshots(input, async () => {
@@ -188,7 +188,7 @@ export async function buildExport(
           diff: (before, after) => source.diff(before, after).then(rememberMissing),
           close: () => source.close(),
         };
-      });
+      }, signal);
       return { screenshots: opened ? screenshots : undefined, incomplete };
     }).then((images) => {
       incompleteRead = images.incomplete;

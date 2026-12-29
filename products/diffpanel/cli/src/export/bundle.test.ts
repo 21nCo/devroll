@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { link, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +11,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startReviewDaemon } from "../serve/index.js";
 import { TINY_PNGS } from "../testing/tiny-pngs.js";
+import { DownloadPairs } from "./download-pairs.js";
 import { buildExport, writeBundle, writeExport } from "./export.js";
 import { runExport } from "./export-command.js";
 import { clock, decisionId, mondayBundle, otherReport, oversizedRenderer, renderer, reportId } from "./fixture.js";
@@ -592,4 +594,125 @@ it("keeps both encoded images from the preview when the library declines an over
   } finally {
     await daemon.close();
   }
+});
+
+describe("closing a screenshot form preview", () => {
+  const pair = "pair=closing-preview";
+  const previewQuery = "format=form";
+  const deadline = () => AbortSignal.timeout(8_000);
+
+  async function holdFirstImage() {
+    let unblock!: () => void;
+    const blocked = new Promise<void>((resolve) => { unblock = resolve; });
+    const disconnected = vi.fn();
+    const imagesRead = vi.fn();
+    const libraryClosed = vi.fn();
+    const encoded: Record<string, string>[] = [];
+    const real = await renderer();
+    const daemon = await startReviewDaemon({
+      home, port: 0, now: clock(EXPORTED_AT),
+      renderer: async () => ({
+        ...real,
+        async inlineScreenshots(input, open, signal) {
+          const result = await real.inlineScreenshots!(input, async () => {
+            const source = await open();
+            return {
+              ...source,
+              async image(ref) {
+                imagesRead(ref);
+                if (imagesRead.mock.calls.length === 1) await blocked;
+                return source.image(ref);
+              },
+              close() {
+                source.close();
+                libraryClosed();
+              },
+            };
+          }, signal) as { images: Record<string, string> };
+          encoded.push(result.images);
+          return result;
+        },
+      }),
+    });
+    const emit = ServerResponse.prototype.emit;
+    const closes = vi.spyOn(ServerResponse.prototype, "emit").mockImplementation(function (
+      this: ServerResponse, event: string | symbol, ...args: unknown[]
+    ) {
+      const emitted = emit.call(this, event, ...args);
+      if (event === "close" && !this.writableFinished && this.req.url?.includes(previewQuery)) disconnected();
+      return emitted;
+    });
+    const call = (query: string, signal = deadline()) =>
+      fetch(`${daemon.url}/api/reviews/${encodeURIComponent(request.reviewId)}/export?revision=1&${query}`, {
+        headers: { authorization: `Bearer ${daemon.info.token}` }, signal,
+      });
+    return {
+      call, disconnected, unblock, imagesRead, libraryClosed, encoded,
+      async close() {
+        unblock();
+        closes.mockRestore();
+        await daemon.close();
+      },
+    };
+  }
+
+  it.each(["", `&${pair}`])("releases an abandoned read and can start fresh (pair suffix %s)", async (suffix) => {
+    const test = await holdFirstImage();
+    const preview = new AbortController();
+    const query = previewQuery + suffix;
+    const closed = test.call(query, AbortSignal.any([preview.signal, deadline()])).catch((error: unknown) => error);
+    try {
+      await vi.waitFor(() => expect(test.imagesRead).toHaveBeenCalledTimes(1));
+      preview.abort();
+      await vi.waitFor(() => expect(test.disconnected).toHaveBeenCalledTimes(1));
+      test.unblock();
+      await vi.waitFor(() => expect(test.libraryClosed).toHaveBeenCalledTimes(1));
+      expect(await closed).toMatchObject({ name: "AbortError" });
+      expect(test.imagesRead).toHaveBeenCalledTimes(1);
+
+      const fresh = await test.call(query);
+      expect(fresh.status).toBe(200);
+      expect(await fresh.json()).toEqual({ form: "file", screenshots: 2, imageBytes: expect.any(Number) });
+      expect(test.imagesRead).toHaveBeenCalledTimes(3);
+      expect(test.libraryClosed).toHaveBeenCalledTimes(2);
+    } finally {
+      preview.abort();
+      await test.close();
+    }
+  }, 20_000);
+
+  it("finishes the shared read for a page download and its form after the preview closes", async () => {
+    const test = await holdFirstImage();
+    const preview = new AbortController();
+    const closed = test.call(`${previewQuery}&${pair}`, AbortSignal.any([preview.signal, deadline()])).catch((error: unknown) => error);
+    const gets = vi.spyOn(DownloadPairs.prototype, "get");
+    try {
+      await vi.waitFor(() => expect(test.imagesRead).toHaveBeenCalledTimes(1));
+      const attempt = `${pair}&attempt=download-click`;
+      const page = test.call(`format=html&${attempt}`);
+      void page.catch(() => undefined);
+      await vi.waitFor(() => expect(gets.mock.calls.some((args) => args[5] === true)).toBe(true), 5_000);
+      preview.abort();
+      await vi.waitFor(() => expect(test.disconnected).toHaveBeenCalledTimes(1));
+      test.unblock();
+      expect(await closed).toMatchObject({ name: "AbortError" });
+
+      const downloaded = await page;
+      expect(downloaded.status).toBe(200);
+      expect(downloaded.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      const html = await downloaded.text();
+      const form = await test.call(`format=form&download=1&${attempt}`);
+      expect(await form.json()).toEqual({ form: "file", screenshots: 2, imageBytes: expect.any(Number) });
+      expect(test.encoded).toHaveLength(1);
+      const images = Object.values(test.encoded[0]!);
+      expect(images).toHaveLength(2);
+      for (const uri of images) expect(html).toContain(`href="${uri}"`);
+      expect(test.imagesRead).toHaveBeenCalledTimes(2);
+      expect(test.libraryClosed).toHaveBeenCalledTimes(1);
+    } finally {
+      preview.abort();
+      gets.mockRestore();
+      await test.close();
+    }
+  }, 20_000);
 });
