@@ -67,10 +67,11 @@ export async function findRemoteRuntime(cwd: string, runtime?: string, discoverA
   const selected = selectRuntime(runtime);
   let root = await realpath(cwd);
   for (;;) {
+    const parent = path.dirname(root);
+    if (parent === root) return null;
     const receipt = await readStableRemoteReceipt(root, selected);
     if (receipt) return receipt;
-    const parent = path.dirname(root);
-    if (!discoverAncestors || parent === root) return null;
+    if (!discoverAncestors) return null;
     try {
       await resolveDevFnManifestPath({ cwd: root, discoverAncestors: false, stderr: () => {} });
       return null;
