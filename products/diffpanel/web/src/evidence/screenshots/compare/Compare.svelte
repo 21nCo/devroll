@@ -45,7 +45,7 @@
   {:else if shown === "slider"}
     <Slider {pair} {threshold} bind:marked startAt={divider} onmove={(next) => (divider = next)} />
   {:else if shown === "toggle"}
-    <Toggle {pair} {threshold} bind:marked bind:side={toggled} {onopen} {canopen} />
+    <Toggle {pair} {threshold} bind:marked side={toggled} onpick={(next) => (toggled = next)} {onopen} {canopen} />
   {:else if shown === "onion"}
     <OnionSkin {pair} {threshold} bind:marked />
   {:else}
