@@ -55,6 +55,9 @@ Changes to the Diffpanel packages on npm: `diffpanel`, `@diffpanel/cli`, `@diffp
 - Downloads of a report with a very long ID work.
 - When one screenshot of a pair is missing, the other stays visible. The viewer keeps its picture and mode when a review
   refreshes.
+- In a decision, a screenshot card with one viewport shows its state too, and a comparison that is unavailable is marked
+  as such. One that failed is tried again when its tab opens, and comparing large screenshots no longer holds up the
+  rest of the review app.
 - Reports in a series name that series in the review header and above the report title.
 - Long labels on decision buttons wrap inside the button, and the request for a comment goes away once a review is
   submitted.
