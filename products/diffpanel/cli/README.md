@@ -29,6 +29,7 @@ Requires Node.js 22.13 or newer.
 | `diffpanel content <run-id> <file-id> <before\|after>` | Read immutable file content for an editor diff |
 | `diffpanel prune` | Delete expired runs and collect unreferenced blobs |
 | `diffpanel serve` | Run the local review daemon and the review web app on `https://diffpanel.localhost` (`--port`, default 7377 or `DIFFPANEL_PORT`; `--stop` stops it) |
+| `diffpanel open [link]` | Open the review app, or the page of a posted link, in your browser; `--print` prints the path of the private file that opens it |
 | `diffpanel mcp` | Run the MCP server on stdin and stdout. Tools: `add_assets`, `publish_review`, `get_decisions`, `list_reviews`, `mark_working`, `mark_applied`, `reply`, `wait_for_decisions`, `backup_status`. `publish_review` takes only the `diffpanel` field of a Devroll review result as `devrollVerdict` and adds it as a report when at least one decision cites the same Git repository and every decision citing that repository uses the verdict's full commit. It starts `diffpanel serve` when no daemon answers |
 | `diffpanel export <review-id> [--report <item-id>] [--out <dir>] [--json]` | Write a review, or one of its reports, as a self-contained HTML file and its JSON source (`<review-id>-r<revision>[-<item-id>].html` and `.json`), by default into the `exports` folder of the Diffpanel data directory, and print both paths. When the images of the export are over 25 MB, the export is a `.zip` with `review.html` and `assets/`, plus its `.zip.json` source. `--json` prints the paths, the form (`file` or `bundle`), the number of screenshots in the export and the size of its images. A ZIP export never replaces an earlier file. Every saved ZIP and its source share a number, starting at ` (1)`, and saved ZIPs stay until you delete them. An HTML export replaces its HTML and JSON files whole. The review app's Export sheet can save both forms |
 | `diffpanel assets add <file...>` | Store PNG, JPEG or WebP images (at most 10 MB and 8000 px per side) and print each distinct `sha256:` ref once; a file that is refused is named on stderr with the limit it ran into, the other files are still added, and the exit code is 1. `--json` prints `{ added: [{ path, created, asset }], failed: [{ path, error }] }` |
@@ -69,6 +70,15 @@ and stops it again with `serve`, so your Devroll projects keep their own proxy a
 terminal, such as the one `diffpanel mcp` starts, uses the same addresses but never asks and never opens a browser. Links
 in MCP results keep the `http://127.0.0.1:<port>` address.
 
+That address only sends you on: the review app itself runs on another port, which is new each time `serve` starts. After a
+start, the first link you open shows a page with a button that opens the app in your default browser; from then on links
+open directly. `serve` and `diffpanel open` open the app through `open.html` in the library folder, a file only your
+account can read. For another browser or profile, open the path that `diffpanel open --print` prints there. A
+browser that cannot read that file, such as one installed as a snap on Linux, opens the address that
+`diffpanel open --address` prints; it works once. Programs
+that call the daemon read its port and token from `daemon.json` in the same folder. To forward the app over SSH, forward
+that port too, and open the printed address.
+
 The daemon also serves the stored images, read-only, to the review app and to callers with its token:
 `GET /api/assets/<ref>` returns an image, `GET /api/assets/diff?before=<ref>&after=<ref>` the PNG mask of the pixels that
 changed between two stored images, and `GET /api/assets/diff.json` with the same query
@@ -78,6 +88,19 @@ resolution scaling; `width` and `height` are the diff canvas). An unknown
 image is a 404, a malformed ref a 400, and a pair that cannot be compared a 422.
 
 Set a read-only Linear API key in `DIFFPANEL_LINEAR_API_KEY` before `diffpanel serve` so reviews can tell when a Linear issue changed after an item was written. Without it, Linear bases show as not re-checked, never stale.
+
+## On a computer that several people use
+
+This matters only on a computer that several people use with their own accounts.
+
+- The page opens only from your own account on this computer, and each start has a new key.
+- After Diffpanel has stopped, another program on the same computer may take its address. Start Diffpanel again before
+  you open the page. You then see the review app, or a page with the button "Open Diffpanel" or "Open this review"; a
+  page that looks different is not ours. Such a program gets no working key and no saved review.
+- Something you send in the very moment of a stop may not arrive at Diffpanel. Send it again after the start.
+- A page that is already open stays visible after a stop, with a warning. Close the tab when others use the computer too.
+- Old keys stay in the browser's storage and open nothing any more. Clearing the site's data for `127.0.0.1` removes
+  them.
 
 ## License
 

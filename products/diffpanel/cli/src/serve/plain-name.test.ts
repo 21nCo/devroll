@@ -97,7 +97,7 @@ afterEach(async () => {
   }
 });
 
-const discovery = async () => JSON.parse(await readFile(join(home, "daemon.json"), "utf8")) as { port: number; token: string };
+const discovery = async () => { const { linkPort: port, token } = JSON.parse(await readFile(join(home, "daemon.json"), "utf8")) as { linkPort: number; token: string }; return { port, token }; };
 
 /** Runs `diffpanel serve` until it has printed its address, and returns the daemon's port. */
 async function startServing(): Promise<number> {
@@ -171,7 +171,7 @@ it("prints and opens the plain name, and releases it on serve --stop", async () 
   const port = await startServing();
   expect(stdout).toBe(`${PLAIN_URL}\n`);
   expect(stderr).toBe("");
-  expect(opened()).toEqual([PLAIN_URL]);
+  expect(opened()).toEqual([join(home, "open.html")]);
   expect(fakes.ensurePlainNames).toHaveBeenCalledWith(expect.objectContaining({ app: "diffpanel", interactive: true }));
   expect(fakes.attach).toHaveBeenCalledWith(expect.objectContaining({ name: "diffpanel", port, plainNames: { ready: true } }));
 
@@ -197,7 +197,11 @@ it("prints the address once and serves the review without an opener", async () =
   const port = await startServing();
   expect(await status(port, {
     "sec-fetch-site": "same-origin", host: "diffpanel.localhost", origin: PLAIN_URL,
-  })).toBe(200);
+  })).toBe(410);
+  const { port: appPort, token } = JSON.parse(await readFile(join(home, "daemon.json"), "utf8")) as { port: number; token: string };
+  const app = `http://127.0.0.1:${appPort}/api/reviews`;
+  expect((await fetch(app)).status).toBe(401);
+  expect((await fetch(app, { headers: { authorization: `Bearer ${token}` } })).status).toBe(200);
   expect(stdout).toBe(`${PLAIN_URL}\n`);
   expect(fakes.spawn).not.toHaveBeenCalled();
 });
@@ -226,7 +230,7 @@ describe("only the library in the standard folder gets the plain name", () => {
         running.then(() => new Promise<never>(() => undefined)),
         vi.waitFor(() => expect(stdout).toContain("\n"), { timeout: 4_000 }),
       ]);
-      await check((JSON.parse(await readFile(join(folder, "daemon.json"), "utf8")) as { port: number }).port);
+      await check((JSON.parse(await readFile(join(folder, "daemon.json"), "utf8")) as { linkPort: number }).linkPort);
     } finally {
       // Longer than the 5 s limit of one stop, so that its reason is reported, and short enough that a run with a slow
       // start ends within the time limit of the cleanup after the test.
@@ -242,8 +246,8 @@ describe("only the library in the standard folder gets the plain name", () => {
     await serveLibrary(join(userHome, "other"), async (port) => {
       expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
       expect(stderr).toBe(`diffpanel: ${PLAIN_URL} is only for the library in the standard folder, ${home}.\n`);
-      expect(opened()).toEqual([`http://127.0.0.1:${port}`]);
-      expect(await status(port, { "sec-fetch-site": "same-origin", host: `127.0.0.1:${port}` })).toBe(200);
+      expect(opened()).toEqual([join(userHome, "other", "open.html")]);
+      expect(await status(port, { "sec-fetch-site": "same-origin", host: `127.0.0.1:${port}` })).toBe(410);
     }, variable);
     expect(fakes.ensurePlainNames).not.toHaveBeenCalled();
     expect(fakes.attach).not.toHaveBeenCalled();
@@ -331,7 +335,7 @@ describe("only the library in the standard folder gets the plain name", () => {
     };
     await serveLibrary(home, async (port) => {
       expect(stdout).toBe(`${PLAIN_URL}\n`);
-      expect(await status(port, { ...page, host: "diffpanel.localhost", origin: PLAIN_URL })).toBe(200);
+      expect(await status(port, { ...page, host: "diffpanel.localhost", origin: PLAIN_URL })).toBe(410);
       // While the first library runs, and below after it has stopped.
       await serveLibrary(other, async (otherPort) => {
         await refusesTheName(otherPort);
@@ -358,17 +362,17 @@ it("lets the review app reach the daemon through the name only", async () => {
   fakes.attach.mockResolvedValue(handle(PLAIN_URL, { urls: [PLAIN_URL, `${PLAIN_URL}:8443`] }));
   const port = await startServing();
   const page = { "sec-fetch-site": "same-origin" };
-  expect(await status(port, { ...page, host: "diffpanel.localhost" })).toBe(200);
-  expect(await status(port, { ...page, host: "diffpanel.localhost", origin: PLAIN_URL })).toBe(200);
-  expect(await status(port, { ...page, host: "diffpanel.localhost:8443", origin: `${PLAIN_URL}:8443` })).toBe(200);
-  expect(await status(port, { ...page, host: `127.0.0.1:${port}` })).toBe(200);
+  expect(await status(port, { ...page, host: "diffpanel.localhost" })).toBe(410);
+  expect(await status(port, { ...page, host: "diffpanel.localhost", origin: PLAIN_URL })).toBe(410);
+  expect(await status(port, { ...page, host: "diffpanel.localhost:8443", origin: `${PLAIN_URL}:8443` })).toBe(410);
+  expect(await status(port, { ...page, host: `127.0.0.1:${port}` })).toBe(410);
 
   expect(await status(port, { ...page, host: `diffpanel.localhost:${port}` })).toBe(403);
   expect(await status(port, { ...page, host: `localhost:${port}` })).toBe(403);
   expect(await status(port, { ...page, host: "evil.localhost" })).toBe(403);
-  expect(await status(port, { host: "diffpanel.localhost", origin: "https://evil.localhost" })).toBe(401);
+  expect(await status(port, { host: "diffpanel.localhost", origin: "https://evil.localhost" })).toBe(410);
   const authorization = `Bearer ${(await discovery()).token}`;
-  expect(await status(port, { authorization, host: "diffpanel.localhost", origin: "https://evil.localhost" })).toBe(403);
+  expect(await status(port, { authorization, host: "diffpanel.localhost", origin: "https://evil.localhost" })).toBe(410);
 });
 
 it("prints DevFn's port and the reason when the setup is declined", async () => {
@@ -466,7 +470,7 @@ it("prints the loopback address and the reason when DevFn has no route for the n
   const port = await startServing();
   expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
   expect(stderr).toContain(reason);
-  expect(opened()).toEqual([`http://127.0.0.1:${port}`]);
+  expect(opened()).toEqual([join(home, "open.html")]);
   expect(await status(port, { "sec-fetch-site": "same-origin", host: "diffpanel.localhost" })).toBe(403);
 });
 
@@ -476,7 +480,7 @@ it("prints the loopback address and serves when attach throws", async () => {
   const port = await startServing();
   expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
   expect(stderr).toContain("Caddy was not found (test). Plain names are turned off (test).");
-  expect(await status(port, { "sec-fetch-site": "same-origin", host: `127.0.0.1:${port}` })).toBe(200);
+  expect(await status(port, { "sec-fetch-site": "same-origin", host: `127.0.0.1:${port}` })).toBe(410);
 });
 
 it("neither prompts nor opens a browser outside a terminal", async () => {
@@ -603,7 +607,7 @@ describe("when setup is ready but the port-less listener cannot start", () => {
     const port = await startServing();
     expect(stdout).toBe(`${PLAIN_URL}:8443\n`);
     expect(stderr).toContain(occupied);
-    expect(opened()).toEqual([`${PLAIN_URL}:8443`]);
+    expect(opened()).toEqual([join(home, "open.html")]);
     expect(fakes.attach).toHaveBeenCalledTimes(2);
     expect(fakes.attach.mock.calls[0]![0]).toMatchObject({ plainNames: { ready: true } });
     expect(fakes.attach.mock.calls[1]![0]).toMatchObject({ stateDir: join(home, "devfn-diffpanel") });
@@ -613,7 +617,7 @@ describe("when setup is ready but the port-less listener cannot start", () => {
     expect(Number(ownEnv.DEVFN_PROXY_ADMIN_PORT)).toBeGreaterThanOrEqual(1024);
 
     const page = { "sec-fetch-site": "same-origin" };
-    expect(await status(port, { ...page, host: "diffpanel.localhost:8443", origin: `${PLAIN_URL}:8443` })).toBe(200);
+    expect(await status(port, { ...page, host: "diffpanel.localhost:8443", origin: `${PLAIN_URL}:8443` })).toBe(410);
     expect(await stopReviewDaemon(home)).toBe(true);
     expect(fakes.release).toHaveBeenCalledTimes(1);
     await proxyStopped(proxy);
@@ -972,7 +976,7 @@ describe("proxy listener lease and setup-declined shared listener retries", () =
     expect(ownEnv.DEVFN_PROXY_ADMIN_PORT).not.toBe("2019");
     expect(Number(ownEnv.DEVFN_PROXY_ADMIN_PORT)).toBeGreaterThanOrEqual(1024);
     expect(Number(ownEnv.DEVFN_PROXY_HTTP_PORT)).toBeGreaterThanOrEqual(1024);
-    expect(await status(port, { "sec-fetch-site": "same-origin", host: "diffpanel.localhost:8443", origin: `${PLAIN_URL}:8443` })).toBe(200);
+    expect(await status(port, { "sec-fetch-site": "same-origin", host: "diffpanel.localhost:8443", origin: `${PLAIN_URL}:8443` })).toBe(410);
 
     expect(await stopReviewDaemon(home)).toBe(true);
     await proxyStopped(proxy);

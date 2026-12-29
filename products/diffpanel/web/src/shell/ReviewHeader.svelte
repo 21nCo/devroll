@@ -76,7 +76,7 @@
   {:else if stream === "connecting"}
     <span class="faint">Connecting…</span>
   {:else}
-    <span class="chip warn" title="Diffpanel will retry the connection automatically"><Icon name="warning" size={11} /> Offline</span>
+    <span class="chip warn" title="Open the page again to go on"><Icon name="warning" size={11} /> Offline</span>
   {/if}
 {/snippet}
 

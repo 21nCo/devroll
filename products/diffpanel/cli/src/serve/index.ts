@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { constants, readFileSync } from "node:fs";
 import { mkdir, open, readFile, stat } from "node:fs/promises";
-import type { IncomingMessage } from "node:http";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -10,7 +11,7 @@ import { isFetchBlockedPort } from "@devroll/dev/ports";
 import { processIdentityStatus } from "@devroll/dev/processes";
 import { ensurePlainNames } from "@devroll/dev/proxy/attach";
 import {
-  DAEMON_HOST, DaemonHttpError, sendEmpty, startLocalDaemon, type LocalDaemonInfo,
+  createPageAccess, DAEMON_HOST, daemonOrigin, DaemonHttpError, sendEmpty, startLocalDaemon, type LocalDaemonInfo,
 } from "@devroll/local-daemon";
 import { hostProgram } from "@diffpanel/git";
 import { assertDiffpanelStorageOwner, defaultDiffpanelHome, DiffpanelStore } from "@diffpanel/storage";
@@ -23,7 +24,9 @@ import { HostScanner } from "../host/editors.js";
 import { SettingsStore } from "../host/settings.js";
 import { LINEAR_KEY_VARIABLE, linearKeyFromEnvironment } from "../basis/linear-basis.js";
 import type { HostServices } from "../host/api.js";
-import { handleReviewRoute, matchRoute, type ReviewRoute } from "./review-api.js";
+import { pageRoutes } from "./page-routes.js";
+import { ASK_PATH, handleReviewRoute, linkOrigin, matchRoute, type ReviewRoute } from "./review-api.js";
+import { startSignpost } from "./signpost.js";
 import { webDirectory } from "../web-directory.js";
 import { servePage } from "./web.js";
 import { attachToDevFn, type Attached } from "./devfn-proxy.js";
@@ -38,6 +41,8 @@ const STOP_POLL_MS = 25;
 const OWNERLESS_LOCK_STALE_MS = 300_000;
 
 interface ReviewDaemonInfo extends LocalDaemonInfo {
+  /** The port of posted links, which stays the same. `port` is new at each start. */
+  readonly linkPort?: number;
   readonly lockOwnerToken: string;
 }
 
@@ -45,34 +50,13 @@ function lockOwnerPath(home: string): string {
   return join(home, "daemon.lock", "owner.json");
 }
 
-function readToken(
-  request: IncomingMessage, info: LocalDaemonInfo | undefined, extraHosts: () => readonly string[],
-): string | null {
-  const bearer = extractBearerTokenFromHeader(request.headers.authorization);
-  if (!info) return bearer;
-  const { headers } = request;
-  const origin = headers.host !== undefined && extraHosts().includes(headers.host)
-    ? `https://${headers.host}`
-    : `http://${info.host}:${info.port}`;
-  if (headers.origin !== undefined && headers.origin !== origin) return bearer;
+const isRoute = (name: ReviewRoute, path: string) => {
+  const route = matchRoute("GET", path);
+  return route.kind === "found" && route.name === name;
+};
 
-  // Follow a review link even from another site. Only top-level page navigation can bootstrap the shell.
-  const method = request.method ?? "";
-  const path = URL.parse(request.url ?? "", origin)?.pathname ?? "";
-  const route = matchRoute(method, path);
-  const navigation = route.kind === "found" && route.name === "page" && method === "GET" &&
-    headers["sec-fetch-mode"] === "navigate" && headers["sec-fetch-dest"] === "document";
-  const sameOrigin = headers["sec-fetch-site"] === "same-origin" &&
-    (method === "GET" || method === "HEAD" || headers.origin === origin);
-  if (!sameOrigin && !navigation) return bearer;
-
-  // Posted links open without a secret. Fetch Metadata and Origin identify same-origin browser
-  // requests, but a local non-browser process can forge them (ROLL-167). The shared daemon still
-  // checks Host, and shutdown requires a bearer credential.
-  delete headers.origin;
-  delete headers["sec-fetch-site"];
-  return request.headers.authorization === undefined ? info.token : bearer;
-}
+/** The file that opens the review app. Only the account that runs the daemon can read it. */
+export const openFilePath = (home: string) => join(home, "open.html");
 
 function starting(): DaemonHttpError {
   return new DaemonHttpError(503, "starting", "Diffpanel is starting");
@@ -95,20 +79,29 @@ function takeLinearKey(): string | undefined {
 }
 
 export async function startReviewDaemon({
-  home = defaultDiffpanelHome(), port = DEFAULT_PORT, assets = webDirectory, renderer = rendererFrom(assets), now = () => new Date(),
-  extraHosts = () => [], onClose,
+  home = defaultDiffpanelHome(), port = 0, linkPort, assets = webDirectory, renderer = rendererFrom(assets), now = () => new Date(),
+  extraHosts = () => [], onClose, openPage = openInBrowser,
 }: {
-  home?: string; port?: number; assets?: string;
+  home?: string; assets?: string;
+  /**
+   * The reviews' own port, by default a free one that is new at each start: another account may have listened on an
+   * earlier one and left something in the browser for that address.
+   */
+  port?: number;
+  /** The port of posted links, which only sends them on. Without it links name the reviews' own port. */
+  linkPort?: number;
   /** Loads the export renderer; the one in the review app folder (`assets`) when left out. */
   renderer?: () => Promise<ExportRenderer>;
   /** The clock an export is stamped with and the auto-archive pass counts ages from. */
   now?: () => Date;
-  /** Exact hosts of the https proxy in front of the daemon, accepted besides its loopback address. */
+  /** Exact hosts of the https proxy in front of `linkPort`, accepted there besides its loopback address. */
   extraHosts?: () => readonly string[];
   /** Runs while the daemon closes, before it gives up its lifetime lock. */
   onClose?: () => Promise<void>;
+  /** Opens the private file in the user's browser when a page without the key asks for it. */
+  openPage?: (file: string) => void | Promise<void>;
 } = {}) {
-  assertUsablePort(port);
+  for (const wanted of [port, linkPort ?? 0]) assertUsablePort(wanted);
   home = assertDiffpanelStorageOwner(home);
   await mkdir(home, { recursive: true, mode: 0o700 });
   const streams = new AbortController();
@@ -157,7 +150,16 @@ export async function startReviewDaemon({
       }
     },
   };
-  let info: LocalDaemonInfo | undefined;
+  const openFile = openFilePath(home);
+  const access = createPageAccess({
+    openFile, askPath: ASK_PATH,
+    // With a slash at its end a page is not found, which holds nothing back.
+    isPage: (path) => isRoute("page", path.replace(/(?<=.)\/$/, "")),
+    isAsset: (path) => isRoute("asset", path),
+    isPicture: (path) => isRoute("library-image", path) || isRoute("library-diff-mask", path),
+  });
+  const handlePageRoute = pageRoutes(access, host.settings, () => openPage(openFile));
+  let signpost: Server | undefined;
   let store: ReviewStore | undefined;
   let openingStore: Promise<void> | undefined;
   let autoArchive: AutoArchiveSchedule | undefined;
@@ -165,28 +167,35 @@ export async function startReviewDaemon({
     name: "Diffpanel",
     dataDirectory: home,
     port,
-    describe(address) {
+    async describe(address) {
       // The shared daemon calls describe under the lifetime lock, before publishing discovery.
       assertUsablePort(address.port);
       const owner = parseLockOwner(readFileSync(lockOwnerPath(home), "utf8"));
       if (owner?.pid !== process.pid) throw new Error("Invalid Diffpanel daemon lock owner");
-      info = address;
+      access.listening(address);
+      if (linkPort !== undefined) {
+        signpost = await startSignpost(linkPort, daemonOrigin(address), extraHosts);
+        linkPort = (signpost.address() as AddressInfo).port;
+        assertUsablePort(linkPort);
+      }
       openingStore = ReviewStore.open(home).then((opened) => {
         store = opened;
       });
       // The store starts under the daemon lock. Surface a startup error once discovery completes.
       void openingStore.catch(() => undefined);
-      return { ...address, lockOwnerToken: owner.token };
+      await access.publish();
+      return { ...address, lockOwnerToken: owner.token, ...(linkPort !== undefined && { linkPort }) };
     },
-    extraHosts,
-    readToken: (request) => readToken(request, info, extraHosts),
+    readToken: (request) => access.readToken(request),
     async onClose() {
       streams.abort();
       autoArchive?.stop();
+      signpost?.close();
+      signpost?.closeAllConnections();
       // Every step runs even when an earlier one fails; the first error is the one to report.
       const errors: unknown[] = [];
       for (const step of [
-        () => onClose?.(), () => autoArchive?.idle(), () => Promise.allSettled(pending),
+        () => access.close(), () => onClose?.(), () => autoArchive?.idle(), () => Promise.allSettled(pending),
         () => openingStore?.catch(() => undefined), () => store?.close(),
       ]) {
         try {
@@ -228,6 +237,7 @@ export async function startReviewDaemon({
           context.shutdown();
           return;
         }
+        if (route === "open" || route === "prove" || route === "ask" || route === "page-state" || route === "keep") return handlePageRoute(route, context);
         if (route === "page" || route === "asset") return servePage(route, context, assets);
         // Attach body listeners immediately for accepted writes.
         if (!store) throw starting();
@@ -241,7 +251,7 @@ export async function startReviewDaemon({
       },
     },
   }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "EADDRINUSE") throw new Error(`Diffpanel port ${port} is already in use.`, { cause: error });
+    if (error.code === "EADDRINUSE") throw new Error(`Diffpanel port ${port || linkPort} is already in use.`, { cause: error });
     throw error;
   });
   try {
@@ -498,11 +508,11 @@ async function isSameFolder(path: string, other: string): Promise<boolean> {
  * read from and write to the next.
  */
 async function attachPlainName(
-  home: string, daemon: { url: string; info: { port: number } }, interactive: boolean, signal: AbortSignal,
+  home: string, daemon: { info: ReviewDaemonInfo }, interactive: boolean, signal: AbortSignal,
   /** Receives the claim on the name as soon as it begins, so that a stop can wait for it and release it. */
   onClaim: (claim: Promise<Attached>) => void,
 ): Promise<ServedAddress> {
-  const loopback = (reason: string): ServedAddress => ({ url: daemon.url, hosts: [], reason });
+  const loopback = (reason: string): ServedAddress => ({ url: linkOrigin(daemon.info), hosts: [], reason });
   let setupReason: string | undefined;
   try {
     const standardHome = standardLibraryFolder();
@@ -514,7 +524,7 @@ async function attachPlainName(
     }
     const plainNames = await ensurePlainNames({ app: PLAIN_NAME, interactive, signal });
     if (!plainNames.ready) setupReason = plainNames.reason;
-    const target = { name: PLAIN_NAME, port: daemon.info.port, signal };
+    const target = { name: PLAIN_NAME, port: daemon.info.linkPort ?? daemon.info.port, signal };
     const claim = attachToDevFn(target, plainNames);
     onClaim(claim);
     const attached = await claim;
@@ -530,8 +540,8 @@ async function attachPlainName(
   }
 }
 
-/** Opens the address in the default browser. The address is printed too, so a computer without one loses nothing. */
-export async function openInBrowser(url: string, platform = process.platform): Promise<void> {
+/* The interactive caller supplies the private opening file. Its contents stay out of process arguments. */
+export async function openInBrowser(target: string, platform = process.platform): Promise<void> {
   const [command, ...args] = platform === "darwin" ? ["open"] as const
     : platform === "win32" ? ["rundll32.exe", "url.dll,FileProtocolHandler"] as const
     : ["xdg-open"] as const;
@@ -540,7 +550,7 @@ export async function openInBrowser(url: string, platform = process.platform): P
     return undefined;
   });
   if (!opener) return;
-  const child = spawn(opener.file, [...args, url], { detached: true, stdio: "ignore", env: opener.env });
+  const child = spawn(opener.file, [...args, target], { detached: true, stdio: "ignore", env: opener.env });
   child.once("error", () => undefined);
   child.unref();
 }
@@ -565,7 +575,7 @@ export async function serve({ port, stop }: { port?: string; stop?: boolean }): 
   const home = assertDiffpanelStorageOwner(defaultDiffpanelHome());
   const daemon = await startReviewDaemon({
     home,
-    port: selectedPort,
+    linkPort: selectedPort,
     extraHosts: () => address?.hosts ?? [],
     // Under the lifetime lock, so the name is free again once `serve --stop` reports success.
     async onClose() {
@@ -595,7 +605,7 @@ export async function serve({ port, stop }: { port?: string; stop?: boolean }): 
     if (!stopping.signal.aborted) {
       process.stdout.write(`${address.url}\n`);
       if (address.reason) process.stderr.write(`diffpanel: ${address.reason}\n`);
-      if (interactive) await openInBrowser(address.url);
+      if (interactive) await openInBrowser(openFilePath(home));
     }
     await daemon.closed;
   } finally {

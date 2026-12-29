@@ -76,7 +76,7 @@ function isBrowserRequest(headers: IncomingHttpHeaders): boolean {
 }
 
 /** Compares a presented token with the daemon's in constant time. */
-function tokenMatches(presented: string | null, token: string): boolean {
+export function tokenMatches(presented: string | null, token: string): boolean {
   if (presented === null) return false;
   const left = Buffer.from(presented);
   const right = Buffer.from(token);

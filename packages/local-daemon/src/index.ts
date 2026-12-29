@@ -21,3 +21,6 @@ export {
   sendEmpty,
   sendJson,
 } from "./http.js";
+export { daemonOrigin } from "./page.js";
+export { createPageAccess, readOpenAddress, type PageAccess, type PageAccessOptions } from "./page-access.js";
+export { OPEN_PATH, PROOF_PATH } from "./page-key.js";

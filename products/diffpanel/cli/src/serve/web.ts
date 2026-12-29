@@ -117,6 +117,8 @@ export async function servePage(
     "content-security-policy": "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
     "content-type": type,
     "content-length": data.byteLength,
+    // A tab left open asks again on a port that may be another program's by then: that must not name the review.
+    "referrer-policy": "origin",
     "x-content-type-options": "nosniff",
   });
   response.end(request.method === "HEAD" ? undefined : data);

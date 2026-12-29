@@ -42,6 +42,7 @@
   const downloadId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const pair = downloadId();
   const place = $derived(review.request.items.findIndex((item) => item.id === plan.reportId));
+  let downloadError = $state<string | null>(null);
   function downloadUrl(format: "html" | "json" | "form", pairId?: string, attempt?: string): string {
     return exportUrl(reviewId, revision, format, plan.reportId, {
       item: place < 0 ? undefined : place, pair: pairId, attempt, download: format === "form" && attempt !== undefined,
@@ -51,10 +52,17 @@
    * Gives the request of this click the pair ID. The browser reads the address right after the click's handlers; then the
    * link gets its drawn address back, so an address copied from it is still an export of its own.
    */
-  function download({ currentTarget: link }: { currentTarget: HTMLAnchorElement }, format: "html" | "json") {
+  function download(event: MouseEvent & { currentTarget: HTMLAnchorElement }, format: "html" | "json") {
+    const link = event.currentTarget;
     const attempt = format === "html" && formUrl ? downloadId() : undefined;
-    link.href = downloadUrl(format, pair, attempt);
-    setTimeout(() => link.setAttribute("href", downloadUrl(format)));
+    const url = downloadUrl(format, pair, attempt);
+    if (client.downloadExport) {
+      event.preventDefault();
+      void client.downloadExport(url).then(() => (downloadError = null), (failure: Error) => (downloadError = failure.message));
+    } else {
+      link.href = url;
+      setTimeout(() => link.setAttribute("href", downloadUrl(format)));
+    }
     if (attempt && formUrl) {
       checkForm(formUrl, downloadUrl("form", pair, attempt));
     }
@@ -220,6 +228,7 @@
       </div>
       <a class="btn sm" href={downloadUrl("json")} onclick={(event) => download(event, "json")} onauxclick={(event) => auxDownload(event, "json")} download={plan.files.json}>Download JSON</a>
     </div>
+    {#if downloadError}<p class="xs" role="alert">Could not download the file: {downloadError}</p>{/if}
     <p class="xs muted">{plural(plan.reports, "report")}{plan.decisions ? `, ${plural(plan.decisions, "decision")} with their state at export` : ""}. Revision {revision}.</p>
   </section>
 

@@ -75,8 +75,8 @@ describe("library image routes", () => {
     }
   });
 
-  it("serves the review app's own origin and refuses a caller without the token", async () => {
-    expect((await get(`/api/assets/${before}`, { "sec-fetch-site": "same-origin" })).status).toBe(200);
+  it("refuses a caller without the key, the review app included", async () => {
+    expect((await get(`/api/assets/${before}`, { "sec-fetch-site": "same-origin" })).status).toBe(401);
     expect((await get(`/api/assets/${before}`, {})).status).toBe(401);
     expect((await get(`/api/assets/diff?before=${before}&after=${after}`, {})).status).toBe(401);
   });
