@@ -10,6 +10,7 @@
   import FullSize, { type FullSizePicture } from "./FullSize.svelte";
   import { fileDetails, rememberMode, rememberedMode, shotDetails, shotKey, tabLabels, type ImageFile, type LibraryDiff, type ScreenshotLibrary, type Shot } from "./library";
   import ScreenshotSide from "./ScreenshotSide.svelte";
+  import StoredImage from "./StoredImage.svelte";
 
   let { block, library, switcher = "strip", capped }: {
     block: ScreenshotsEvidence;
@@ -40,9 +41,8 @@
   const before = $derived(shot?.before);
   const after = $derived(shot?.after);
   const label = $derived(shot?.label ?? "");
-  let unavailable = $state<string>();
   const compared = new SvelteMap<string, LibraryDiff>();
-  const diff = $derived(key ? compared.get(key) ?? (unavailable === key ? null : undefined) : undefined);
+  const diff = $derived(key ? comparisonFor(key) : undefined);
   const pair = $derived(diff && before && after
     ? linkedPair(library, label, { ref: before, ...diff.beforeSize }, { ref: after, ...diff.afterSize }, diff)
     : null);
@@ -93,22 +93,34 @@
     const source = library;
     const controller = new AbortController();
     const pending = new Map<string, Promise<LibraryDiff | null>>();
+    const unavailable = new SvelteMap<string, "missing" | "failed">();
 
     function load(view: Shot) {
       const current = shotKey(view);
       if (controller.signal.aborted || !view.before || !view.after
-        || untrack(() => isMissing(view) || compared.has(current))) return;
+        || untrack(() => isMissing(view) || compared.has(current) || unavailable.get(current) === "missing")) return;
       const existing = pending.get(current);
       if (existing) return existing;
-      const request = source.diff(view.before, view.after, controller.signal).catch(() => null).then((loaded) => {
-        if (loaded && !controller.signal.aborted) compared.set(current, loaded);
+      const request = source.diff(view.before, view.after, controller.signal).then((loaded) => {
+        if (!controller.signal.aborted) {
+          if (loaded) compared.set(current, loaded);
+          else unavailable.set(current, "missing");
+        }
         return loaded;
+      }, () => {
+        // Keep the fallback visible, but let the next visit retry a failed request.
+        if (!controller.signal.aborted) unavailable.set(current, "failed");
+        return null;
       }).finally(() => pending.delete(current));
       pending.set(current, request);
       return request;
     }
-    return { views, load, abort: () => controller.abort() };
+    return { views, load, unavailable, abort: () => controller.abort() };
   });
+
+  function comparisonFor(current: string) {
+    return compared.get(current) ?? (requests.unavailable.has(current) ? null : undefined);
+  }
 
   $effect(() => {
     const { views, load, abort } = requests;
@@ -121,14 +133,8 @@
   });
 
   $effect(() => {
-    const open = shot;
-    if (!open) return;
-    let current = true;
     // Start the selected comparison immediately, or join it if tab status already requested the pair.
-    void requests.load(open)?.then((loaded) => {
-      if (current && !loaded) unavailable = shotKey(open);
-    });
-    return () => { current = false; };
+    if (shot) void requests.load(shot);
   });
 
   const labels = $derived(tabLabels(block.shots));
@@ -139,8 +145,9 @@
   /** The images to check for a missing file. Tabs check every shot, for their dots; the filmstrip has thumbnails. */
   const sources = $derived([...new Set((tabs ? block.shots : shot ? [shot] : []).flatMap((view) => [view.before, view.after]))]);
 
-  function statusOf(view: Shot): "Missing" | "New" | "Removed" | "Changed" | "Same" | undefined {
-    if (isMissing(view)) return "Missing";
+  function statusOf(view: Shot): "Missing" | "Unavailable" | "New" | "Removed" | "Changed" | "Same" | undefined {
+    const failed = [view.before, view.after].filter((ref) => ref !== null && missingImages.has(ref));
+    if (failed.length) return failed.every((ref) => library.problem?.(ref!)) ? "Unavailable" : "Missing";
     if (!view.before) return "New";
     if (!view.after) return "Removed";
     const comparedDiff = compared.get(shotKey(view));
@@ -153,18 +160,28 @@
   const pictures = $derived(block.shots.flatMap((view, index) => (["before", "after"] as const).flatMap((side): (FullSizePicture & Side)[] => {
     const ref = view[side];
     if (!ref || !holds(ref)) return [];
-    const sizes = compared.get(shotKey(view));
+    const pair = view.before && view.after && !isMissing(view);
+    const sizes = pair ? comparisonFor(shotKey(view)) : null;
     const recorded = side === "before" ? sizes?.beforeSize : sizes?.afterSize;
+    const turned = sizes === null ? library.turned?.(ref) : undefined;
     return [{
       ref, shot: view.id, side, src: library.image(ref), alt: `${view.label}, ${side}`,
       label: `${side === "before" ? "Before" : "After"} · ${labels[index]}`,
       size: recorded && (library.carried?.(recorded) ?? recorded),
+      asStored: !!sizes,
+      pending: sizes === undefined,
+      turned: turned && { ...turned, ...library.carried?.(turned) },
     }];
   })));
   let opened = $state<Side & { stepped?: boolean }>();
   let opener: HTMLElement | undefined;
   let viewer: HTMLElement | undefined = $state();
   const openedAt = $derived(opened ? pictures.findIndex(({ shot, side }) => shot === opened?.shot && side === opened.side) : -1);
+  const openedShot = $derived(opened && block.shots.find(({ id }) => id === opened?.shot));
+  $effect(() => {
+    // Full-size navigation can reach a shot whose comparison the filmstrip has not requested yet.
+    if (openedShot && openedShot !== shot) void requests.load(openedShot);
+  });
   /** A picture opens once it has loaded: until then its file can still turn out to be missing. */
   const ready = (ref: string | null | undefined) => holds(ref) && loadedImages.has(ref!);
 
@@ -299,7 +316,7 @@
                 {#each block.shots as view, index (view.id)}
                   {@const status = statusOf(view)}
                   <Tabs.Trigger unstyled type="button" value={String(index)}>{labels[index]}{#if status}
-                      {" "}<span class="dot" class:same={status === "Same"} class:missing={status === "Missing"} title={status} aria-hidden="true"></span><span class="sr">{status}</span>
+                      {" "}<span class="dot" class:same={status === "Same"} class:missing={status === "Missing" || status === "Unavailable"} title={status} aria-hidden="true"></span><span class="sr">{status}</span>
                     {/if}</Tabs.Trigger>
                 {/each}
               </Tabs.List>
@@ -322,12 +339,17 @@
               <span class="preview" aria-hidden="true">
                 <!-- The error can arrive after a source check has already picked the other thumbnail. -->
                 {#each thumbnail ? [thumbnail] : [] as ref (ref)}
-                  <img src={library.image(ref)} alt="" loading="lazy" onerror={() => imageMissing(ref)} />
+                  {@const turned = library.turned?.(ref)}
+                  {#if turned}
+                    <StoredImage stored={turned} href={library.image(ref)} cover onerror={() => imageMissing(ref)} />
+                  {:else}
+                    <img src={library.image(ref)} alt="" loading="lazy" onerror={() => imageMissing(ref)} />
+                  {/if}
                 {/each}
               </span>
               <span class="name xs">
                 <strong>{view.label}</strong>
-                {#if status}<span class="chip" class:warn={status === "Missing"} class:ok={status === "Same"}>{status}</span>{/if}
+                {#if status}<span class="chip" class:warn={status === "Missing" || status === "Unavailable"} class:ok={status === "Same"}>{status}</span>{/if}
               </span>
               <span class="xs muted">{shotDetails(view)}</span>
             </button>
@@ -355,7 +377,7 @@
   /* An image keeps its shape, so its height is capped through its width. Its margins fill the row, so nothing moves up beside it. */
   .capped { --cap: min(360px, 50vh); }
   .shown.capped :global(:is(.stack, .compare > .frame, .sides > figure)) { width: 100%; max-width: calc(var(--cap) * var(--ratio)); margin-inline: max(0px, (100% - var(--cap) * var(--ratio)) / 2); }
-  .alone.capped :global(img) { max-height: var(--cap); }
+  .alone.capped :global(.frame > :is(img, svg)) { max-height: var(--cap); }
   .body :global(:is(.tab-root, .tab-panel)) { display: grid; gap: 8px; min-width: 0; }
   .tabs { min-width: 0; }
   /* The look of shell/Segments.svelte, with buttons that grow with a wrapped label. A tab's corner follows the row's, less its 2px padding. */

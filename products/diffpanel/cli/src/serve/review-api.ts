@@ -12,7 +12,7 @@ import { createRouter, type HttpMethod, type Route } from "@superfunctions/http"
 import { checkBases } from "../basis/combine.js";
 import { exportAndNotify, exportOnSubmit } from "../export/backup.js";
 import { DownloadPairs } from "../export/download-pairs.js";
-import { buildExport, ExportError, type ExportScreenshotRead, type ExportServices } from "../export/export.js";
+import { buildExport, ExportError, type BuiltExport, type ExportScreenshotRead, type ExportServices } from "../export/export.js";
 import { freshnessOf, type ItemBasisCheck } from "../basis/git-basis.js";
 import { folderLookup, handleHostRoute, hostRoutes, type HostServices, type HostRoute } from "../host/api.js";
 import { assetRoutes, handleAssetRoute, isAssetRoute, type AssetRoute } from "./assets-route.js";
@@ -325,15 +325,18 @@ async function dispatch(
     // Complete image reads can be shared with the first download. A preview with missing images must be read again.
     const build = (download: boolean) => buildExport(store, exports.renderer, wanted, exports.now, exports.screenshots,
       pair && ((read) => pairScreenshots.get(pair.id, pair.wanted, exports.now, read, ({ incomplete }) => !incomplete, download)));
-    const pairedDownload = () => pair ? downloadPairs.get(pair.id, pair.wanted, exports.now, () => build(true)) : build(true);
+    // The page and its form read the screenshots after the build, so the pair is kept until they have.
+    const rendered = async <T>(render: (built: BuiltExport) => Promise<T>) =>
+      pair ? downloadPairs.use(pair.id, pair.wanted, exports.now, () => build(true), render) : render(await build(true));
     if (format === "form") {
       // The follow-up form request at download time uses the very same export as the two file links.
       const downloading = url.searchParams.get("download") === "1";
-      const built = await (downloading ? pairedDownload() : build(false));
-      return sendJson(response, 200, await built.form(downloading), headers);
+      const form = downloading ? await rendered((built) => built.form(true)) : await (await build(false)).form(false);
+      return sendJson(response, 200, form, headers);
     }
-    const built = await pairedDownload();
-    const page = format === "html" ? await built.page(true) : undefined;
+    const { built, page } = format === "html"
+      ? await rendered(async (built) => ({ built, page: await built.page(true) }))
+      : { built: await (pair ? downloadPairs.get(pair.id, pair.wanted, exports.now, () => build(true)) : build(true)), page: undefined };
     const data = Buffer.from(page?.data ?? built.json);
     const pageType = page?.form === "bundle" ? "application/zip" : "text/html; charset=utf-8";
     response.writeHead(200, {

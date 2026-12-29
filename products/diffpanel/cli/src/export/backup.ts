@@ -53,19 +53,24 @@ export async function exportAndNotify(
   };
   const build = async (wanted: ExportRequest) => {
     const { revision, json, files, page, incompleteScreenshots, reviewPrefix } = await buildExport(source, exports.renderer, wanted, exports.now, exports.screenshots);
+    // The page reads and encodes the screenshots, which takes long and is of no use when a newer Submit makes its own.
+    if (options.isSuperseded?.()) return undefined;
     const { name, data, ...form } = await page();
     const missingAllScreenshots = form.screenshots === 0 && await incompleteScreenshots();
     return { revision, json, files: { ...files, html: name }, html: data, form, missingAllScreenshots, reviewPrefix };
   };
-  let built = await build(request);
+  const first = await build(request);
+  if (!first) return undefined;
+  let built = first;
   const publish = async (): Promise<CompletedExport | undefined> => {
     if (options.isSuperseded?.()) return undefined;
     // An export that waited its turn behind another (for example a Submit) renders again when the stored decisions
     // changed meanwhile, so an older snapshot never replaces the files a newer one just published.
     const current = await store.getReview(request.reviewId, built.revision);
     if (current && JSON.stringify(current.decisions) !== rendered) {
-      built = await build({ ...request, revision: built.revision });
-      if (options.isSuperseded?.()) return undefined;
+      const again = await build({ ...request, revision: built.revision });
+      if (!again || options.isSuperseded?.()) return undefined;
+      built = again;
     }
     const { html, json, files: proposed } = built;
     const { directory, paths } = typeof html === "string"

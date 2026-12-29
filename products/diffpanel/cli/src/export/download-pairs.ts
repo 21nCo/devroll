@@ -20,12 +20,14 @@ export class DownloadPairs<T = BuiltExport> {
   readonly #building = new Map<string, Promise<T>>();
   /** The oldest first. Only these count toward the limit. */
   readonly #finished = new Map<string, FinishedPair<T>>();
+  /** How many pages are being made from each pair (`use`). Such a pair is not let go. */
+  readonly #used = new Map<string, number>();
 
   /** The export this pair ID already has for this review, revision and report, or the one `build` makes. */
   get(pairId: string, { reviewId, revision, reportId }: ExportRequest & { revision: number }, now: () => Date,
     build: () => Promise<T>, keep: (result: T) => boolean = () => true, retryIncomplete = false,
   ): Promise<T> {
-    const key = JSON.stringify([pairId, reviewId, revision, reportId ?? null]);
+    const key = keyOf(pairId, { reviewId, revision, reportId });
     const running = this.#building.get(key);
     if (running) return retryIncomplete
       ? running.then((result) => keep(result) ? result : this.get(pairId, { reviewId, revision, reportId }, now, build, keep))
@@ -33,8 +35,8 @@ export class DownloadPairs<T = BuiltExport> {
     const kept = this.#finished.get(key);
     if (kept) {
       // Timers stand still while the computer sleeps, so the age decides. A clock set back also ends the pair.
-      const age = now().getTime() - kept.at;
-      if (age >= 0 && age < MAX_AGE_MS) return kept.built;
+      // While a page is made from the pair, every request gets that same one.
+      if (this.#used.has(key) || isFresh(now().getTime() - kept.at)) return kept.built;
       this.#drop(key);
     }
     const built = build();
@@ -47,11 +49,43 @@ export class DownloadPairs<T = BuiltExport> {
     return built;
   }
 
-  /** Moves the pair to the finished ones, as the newest, and lets the oldest of them go when there are too many. */
-  #finish(key: string, built: Promise<T>, at: number): void {
+  /**
+   * Renders the page of the pair's export, which reads the screenshots. The pair stays until the page is done, however
+   * long that takes and however many other pairs finish meanwhile. Then it is the newest, for what is left of its time.
+   */
+  async use<R>(pairId: string, request: ExportRequest & { revision: number }, now: () => Date, build: () => Promise<T>,
+    render: (result: T) => Promise<R>,
+  ): Promise<R> {
+    const key = keyOf(pairId, request);
+    // Asked for before it counts as in use, so that a pair past its time is not kept for a new page.
+    const built = this.get(pairId, request, now, build);
+    this.#used.set(key, (this.#used.get(key) ?? 0) + 1);
+    try {
+      return await render(await built);
+    } finally {
+      const left = this.#used.get(key)! - 1;
+      if (left > 0) this.#used.set(key, left);
+      else this.#used.delete(key);
+      const kept = this.#finished.get(key);
+      if (kept) this.#finish(key, kept.built, kept.at, now().getTime() - kept.at);
+    }
+  }
+
+  /** Moves the pair to the finished ones, as the newest, and lets the oldest that is not in use go when there are too many. */
+  #finish(key: string, built: Promise<T>, at: number, age = 0): void {
     this.#building.delete(key);
-    this.#finished.set(key, { built, at, timer: setTimeout(() => this.#drop(key), MAX_AGE_MS).unref() });
-    if (this.#finished.size > MAX_PAIRS) this.#drop(this.#finished.keys().next().value!);
+    this.#drop(key);
+    if (isFresh(age) || this.#used.has(key)) {
+      // A pair in use outlives its timer. The end of its page sets a new one, or lets the pair go.
+      const timer = setTimeout(() => { if (!this.#used.has(key)) this.#drop(key); }, Math.max(0, MAX_AGE_MS - age)).unref();
+      this.#finished.set(key, { built, at, timer });
+    }
+    this.#trim();
+  }
+
+  #trim(): void {
+    const idle = [...this.#finished.keys()].filter((each) => !this.#used.has(each));
+    for (const oldest of idle.slice(0, Math.max(0, idle.length - MAX_PAIRS))) this.#drop(oldest);
   }
 
   #drop(key: string): void {
@@ -59,3 +93,8 @@ export class DownloadPairs<T = BuiltExport> {
     this.#finished.delete(key);
   }
 }
+
+const isFresh = (age: number): boolean => age >= 0 && age < MAX_AGE_MS;
+
+const keyOf = (pairId: string, { reviewId, revision, reportId }: ExportRequest): string =>
+  JSON.stringify([pairId, reviewId, revision, reportId ?? null]);
