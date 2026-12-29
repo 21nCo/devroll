@@ -8,7 +8,7 @@
   import { anchorId, reportIcon, runIcon, runLabel, setRenderContext, type ReceiptControls, type RenderContext, type RunStatus } from "./model";
   import Breadcrumbs from "./nav/Breadcrumbs.svelte";
   import SeriesInstances from "./series/SeriesInstances.svelte";
-  import { STANDALONE_LABEL } from "./standalone/model";
+  import { standaloneLabel } from "./standalone/model";
 
   // The shared report renderer: the app's detail pane uses it in app mode, and the HTML export in export mode.
   let { item, items, mode = "app", reviewId, bundle, standalone = false, back, navigate, receiptControls, decisionControls, onexport, loadSeries, onopeninstance, revision, includes, decisions, stale }: {
@@ -77,7 +77,7 @@
       {#if bundle}
         <Breadcrumbs {bundle} {item} {items} />
       {:else}
-        <span class="eyebrow">{standalone ? STANDALONE_LABEL : "Report"}</span>
+        <span class="eyebrow">{standalone ? standaloneLabel(report) : "Report"}</span>
       {/if}
       {@render back?.()}
       <span class="grow"></span>
@@ -134,6 +134,7 @@
   h2:focus { outline: none; }
   .icon-box { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 8px; background: var(--dp-info-soft); color: var(--dp-info-text); }
   .meta { flex-wrap: wrap; gap: 4px 8px; }
+  .eyebrow { overflow-wrap: anywhere; }
   .source { overflow-wrap: anywhere; }
   .run-note { color: var(--dp-fg); overflow-wrap: anywhere; }
   footer { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; padding: 10px 0; border-top: 1px solid var(--dp-border); background: var(--dp-bg); }

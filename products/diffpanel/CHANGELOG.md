@@ -28,6 +28,7 @@ Changes to the Diffpanel packages on npm: `diffpanel`, `@diffpanel/cli` and `@di
 
 ### Fixed
 
+- Reports in a series name that series in the review header and above the report title.
 - Code excerpts from a patch email that keep only its Subject line show the right rows and the right counts of added and
   removed lines.
 - Charts with extremely large values no longer lose lines or bars. A stacked total smaller than one trillionth of its
