@@ -49,8 +49,9 @@ export class LibraryImages {
   }
 
   /** The boxes around a comparison's changed areas, found without holding up the daemon's other requests. */
-  areas({ mask }: Comparison): Promise<DiffArea[]> {
-    return this.store.findChangedAreas(mask);
+  async areas({ mask }: Comparison): Promise<DiffArea[]> {
+    // The CLI also supports storage builds from before the comparison worker was added.
+    return this.store.findChangedAreas?.(mask) ?? this.store.changedAreas(mask);
   }
 
   /** What the compare viewer reads of a comparison, with the boxes around its changed areas. */

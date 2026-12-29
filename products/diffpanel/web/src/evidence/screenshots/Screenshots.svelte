@@ -44,6 +44,7 @@
   /** Where Slider's divider stands. Kept here, because the slider goes away while the next comparison loads. */
   let divider = $state(50);
   const compared = new SvelteMap<string, LibraryDiff>();
+  const viewedComparisons = new SvelteSet<string>();
   const diff = $derived(shot && comparisonOf(shot));
   const pair = $derived(diff && before && after
     ? linkedPair(library, label, { ref: before, ...diff.beforeSize }, { ref: after, ...diff.afterSize }, diff)
@@ -80,7 +81,7 @@
   const openedId = $derived(shot?.id);
   const reopenedSources = $derived.by(() => {
     openedId;
-    return untrack(() => missingOf(shot ? [shot] : []));
+    return tabs ? untrack(() => missingOf(shot ? [shot] : [])) : [];
   });
 
   function recovered(ref: string) {
@@ -96,16 +97,22 @@
     const views = tabs ? shots : shot ? [shot] : [];
     const source = library;
     const controller = new AbortController();
-    const pending = new Map<string, Promise<LibraryDiff | null>>();
+    const pending = new Map<string, Promise<LibraryDiff | null | undefined>>();
     const unavailable = new SvelteMap<string, "missing" | "failed">();
 
-    function load(view: Shot, retryMissing = false) {
+    function load(view: Shot, retryMissing = false): Promise<LibraryDiff | null | undefined> | undefined {
       const { before, after } = view;
       if (controller.signal.aborted || !before || !after) return;
       const current = pairKey(before, after);
-      if (untrack(() => isMissing(view) || compared.has(current) || (!retryMissing && unavailable.get(current) === "missing"))) return;
+      if (untrack(() => isMissing(view))) return;
+      // A filmstrip reveals a shot's comparison only after the reader visits it or opens it at full size.
+      if (!tabs) viewedComparisons.add(shotKey(view));
+      if (untrack(() => compared.has(current) || (!retryMissing && unavailable.get(current) === "missing"))) return;
       const existing = pending.get(current);
-      if (existing) return existing;
+      if (existing) {
+        // A request started before recovery may still answer that the pair is missing.
+        return retryMissing ? existing.then((loaded) => loaded === null ? pending.get(current) ?? load(view, true) : loaded) : existing;
+      }
       const request = source.diff(before, after, controller.signal).then((loaded) => {
         if (!controller.signal.aborted) {
           if (loaded) compared.set(current, loaded);
@@ -115,7 +122,7 @@
       }, () => {
         // Keep the fallback visible, but let the next visit retry a failed request.
         if (!controller.signal.aborted) unavailable.set(current, "failed");
-        return null;
+        return undefined;
       }).finally(() => pending.delete(current));
       pending.set(current, request);
       return request;
@@ -123,8 +130,10 @@
     return { views, load, unavailable, abort: () => controller.abort() };
   });
 
-  function comparisonOf({ before, after }: Shot) {
+  function comparisonOf(view: Shot) {
+    const { before, after } = view;
     if (!before || !after) return undefined;
+    if (!tabs && !viewedComparisons.has(shotKey(view))) return undefined;
     const key = pairKey(before, after);
     return compared.get(key) ?? (requests.unavailable.has(key) ? null : undefined);
   }
@@ -429,7 +438,7 @@
   .dot { display: inline-block; width: 6px; height: 6px; margin-left: 3px; border-radius: 50%; vertical-align: middle; background: var(--dp-accent); }
   .dot.same { background: var(--dp-ok); }
   .dot.missing { background: var(--dp-warn); }
-  .dot.unavailable { background: transparent; box-shadow: inset 0 0 0 1.5px var(--dp-muted); }
+  .dot.unavailable { background: transparent; box-shadow: inset 0 0 0 var(--uifn-border-width-default, 1.5px) var(--dp-muted); }
   .strip { display: flex; align-items: stretch; gap: 8px; min-width: 0; padding: 3px; overflow-x: auto; }
   .thumb { display: grid; align-content: start; gap: 4px; width: 168px; max-width: 85%; flex: none; padding: 4px; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); background: var(--dp-card); color: var(--dp-fg); text-align: left; cursor: pointer; }
   .thumb:hover { border-color: var(--dp-border-strong); }

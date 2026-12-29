@@ -88,15 +88,19 @@ export function tabLabels(shots: readonly Shot[]): string[] {
     const tell = details.find((detail) => twins.every(detail) && new Set(twins.map(detail)).size === twins.length);
     return `${shot.label} · ${(tell ?? shotDetails)(shot)}`;
   });
-  const taken = new Set(labels);
+  // HTML collapses ASCII whitespace in tab labels. Preserve the author's text but compare what is rendered.
+  const display = (label: string) => label.replace(/[ \t\n\f\r]+/g, " ").replace(/^ | $/g, "");
+  const rendered = labels.map(display);
+  const taken = new Set(rendered);
   return labels.map((label, index) => {
     // The first shot whose own label this is keeps it, wherever it stands among the shots that were given an ending.
-    const own = shots.findIndex((shot) => shot.label === label);
-    if (index === (labels[own] === label ? own : labels.indexOf(label))) return label;
+    const shown = rendered[index];
+    const own = shots.findIndex((shot, at) => display(shot.label) === shown && rendered[at] === shown);
+    if (index === (own < 0 ? rendered.indexOf(shown) : own)) return label;
     let number = 2;
-    while (taken.has(`${label} (${number})`)) number += 1;
+    while (taken.has(`${shown} (${number})`)) number += 1;
     const distinct = `${label} (${number})`;
-    taken.add(distinct);
+    taken.add(display(distinct));
     return distinct;
   });
 }

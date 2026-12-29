@@ -120,6 +120,19 @@ describe("library image routes", () => {
     expect(await (await pair("/api/assets/diff.json", before, before)).json()).toMatchObject({ score: 0, areas: [] });
   });
 
+  it("still serves comparison JSON with a storage build that has no worker method", async () => {
+    const prototype = AssetStore.prototype;
+    const method = Object.getOwnPropertyDescriptor(prototype, "findChangedAreas")!;
+    Object.defineProperty(prototype, "findChangedAreas", { ...method, value: undefined });
+    try {
+      const response = await pair("/api/assets/diff.json");
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ areas: [{ x: 0, y: 0, width: 1, height: 1 }] });
+    } finally {
+      Object.defineProperty(prototype, "findChangedAreas", method);
+    }
+  });
+
   it.each(["/api/assets/diff", "/api/assets/diff.json"])("refuses an unknown or malformed pair at %s", async (path) => {
     expect((await pair(path, before, UNKNOWN)).status).toBe(404);
     expect((await pair(path, UNKNOWN, after)).status).toBe(404);

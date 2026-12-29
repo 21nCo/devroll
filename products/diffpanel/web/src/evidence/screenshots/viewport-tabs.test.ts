@@ -103,6 +103,24 @@ describe("a comparison", () => {
     expect(timesAsked(A, C)).toBe(1);
   });
 
+  it("joins a pending background comparison when a different shot of the same pair opens", async () => {
+    const release = hold(A, C);
+    const twin = { ...phone, id: "twin", label: "Twin" };
+    const { unmount } = render(Screenshots, props([desktop, phone, twin]));
+    try {
+      await waitFor(() => expect(timesAsked(A, C)).toBe(1));
+      await fireEvent.click(tab("Twin"));
+      expect(screen.getByText("Loading comparison…")).toBeTruthy();
+      expect(timesAsked(A, C)).toBe(1);
+      release();
+      expect(await screen.findByAltText("Twin, before")).toBeTruthy();
+      expect(timesAsked(A, C)).toBe(1);
+    } finally {
+      unmount();
+      release();
+    }
+  });
+
   it.each([404, 422])("that answers %i is asked for once by both loaders, however often its viewport opens", async (code) => {
     answer = (_, after) => after === C ? status(code) : Response.json(diff());
     // The second shot of the pair is loaded in the background, after the open one is answered.
@@ -151,6 +169,18 @@ describe("a comparison", () => {
   });
 });
 
+it("shares filmstrip comparisons without marking shots that have never opened", async () => {
+  const twin = { ...desktop, id: "twin", label: "Twin" };
+  const { block, library } = props([desktop, twin]);
+  render(Screenshots, { block, library, switcher: "strip" });
+  await screen.findByRole("button", { name: /^Desktop Changed/ });
+  const unopened = screen.getByRole("button", { name: /^Twin/ });
+  expect(unopened.textContent).not.toContain("Changed");
+  await fireEvent.click(unopened);
+  expect(await screen.findByRole("button", { name: /^Twin Changed/ })).toBeTruthy();
+  expect(timesAsked(A, B)).toBe(1);
+});
+
 it("checks a missing image again when its tab opens", async () => {
   const { container } = render(Screenshots, props([desktop, phone]));
   const [failed] = checks(container, C);
@@ -163,6 +193,34 @@ it("checks a missing image again when its tab opens", async () => {
   expect(screen.queryByText("The after image is missing from the library")).toBeNull();
   expect(await screen.findByAltText("Phone, after")).toBeTruthy();
   expect(tab("Phone Changed")).toBeTruthy();
+});
+
+it("retries once when a comparison from before image recovery returns a stale miss", async () => {
+  let attempts = 0;
+  answer = (_, after) => after === C && attempts++ === 0 ? status(404) : Response.json(diff());
+  // Capture the first response at request time so recovery does not change what that request returns.
+  const next = answer;
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => { release = resolve; });
+  answer = async (before, after) => {
+    const response = next(before, after);
+    if (after === C && attempts === 1) await ready;
+    return response;
+  };
+  const { container, unmount } = render(Screenshots, props([desktop, phone]));
+  try {
+    await waitFor(() => expect(timesAsked(A, C)).toBe(1));
+    await fireEvent.error(checks(container, C)[0]!);
+    await fireEvent.click(tab(/^Phone/));
+    await fireEvent.load(checks(container, C).at(-1)!);
+    expect(timesAsked(A, C)).toBe(1);
+    release();
+    await waitFor(() => expect(tab("Phone Changed")).toBeTruthy());
+    expect(timesAsked(A, C)).toBe(2);
+  } finally {
+    unmount();
+    release();
+  }
 });
 
 describe("a refresh that changes the shots", () => {
@@ -226,6 +284,11 @@ describe("tab labels", () => {
   it("skip a number that another shot's label already ends in", () => {
     const labels = tabLabels([desktop, { ...desktop, id: "second" }, { ...phone, label: "Desktop · 1440×900 (2)" }]);
     expect(labels).toEqual(["Desktop · 1440×900", "Desktop · 1440×900 (3)", "Desktop · 1440×900 (2)"]);
+  });
+
+  it("skips a suffix that only differs by whitespace the browser collapses", () => {
+    const labels = tabLabels([desktop, { ...desktop, id: "second" }, { ...phone, label: "Desktop · 1440×900  (2)" }]);
+    expect(labels).toEqual(["Desktop · 1440×900", "Desktop · 1440×900 (3)", "Desktop · 1440×900  (2)"]);
   });
 });
 
