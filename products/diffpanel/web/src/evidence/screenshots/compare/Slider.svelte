@@ -5,15 +5,15 @@
   import SideTag from "./SideTag.svelte";
   import { isChanged, type ScreenshotPair, type ScreenshotsEvidence } from "./pair";
 
-  let { pair, threshold, marked = $bindable(false) }: {
+  let { pair, threshold, marked = $bindable(false), position = $bindable(50) }: {
     pair: ScreenshotPair;
     threshold?: ScreenshotsEvidence["threshold"];
     /** Mark changes: boxes around the changed areas on both images. */
     marked?: boolean;
+    /** Percent of the width that shows the before image. */
+    position?: number;
   } = $props();
   const boxes = $derived(marked && isChanged(pair.diff, threshold));
-  /** Percent of the width that shows the before image. */
-  let position = $state(50);
 </script>
 
 <div class="compare" data-compare="slider">

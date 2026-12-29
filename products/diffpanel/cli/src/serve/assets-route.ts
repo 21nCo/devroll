@@ -38,7 +38,7 @@ export async function handleAssetRoute(
     }
     const compared = await library.compare(url.searchParams.get("before") ?? "", url.searchParams.get("after") ?? "");
     if (route === "library-diff-mask") return sendBytes(response, "image/png", compared.mask, cached);
-    return sendJson(response, 200, library.summary(compared), cached);
+    return sendJson(response, 200, library.summary(compared, await library.areas(compared)), cached);
   } catch (error) {
     if (isNotStored(error)) throw notFound();
     if (!(error instanceof AssetError)) throw error;

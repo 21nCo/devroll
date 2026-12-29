@@ -1,3 +1,4 @@
+import { pairKey } from "../../evidence/screenshots/compare/pair";
 import type { ImageProblem, LibraryDiff, ScreenshotLibrary, StoredImage } from "../../evidence/screenshots/library";
 import type { ScreenshotsEvidence } from "../../evidence/screenshots/compare/pair";
 import type { ExportScope } from "../model";
@@ -8,7 +9,7 @@ import type { ExportScope } from "../model";
 export interface InlineScreenshots {
   /** By ref. A ref the library could not give is left out. */
   images: Record<string, string>;
-  /** By `pairKey`. A pair that has no comparison is left out. */
+  /** By `pairKey` (evidence/screenshots/compare/pair.ts). A pair that has no comparison is left out. */
   diffs: Record<string, { diff: LibraryDiff; mask: string }>;
   /** The size and the turn of each image, by ref, as the library stores it. */
   stored?: Record<string, StoredImage>;
@@ -32,7 +33,7 @@ export interface PageImages {
   carriers: Map<string, string>;
 }
 
-export const pairKey = (before: string, after: string): string => `${before} ${after}`;
+export { pairKey };
 
 /** The widest an exported image is, in pixels. A narrower one keeps its size. */
 export const MAX_WIDTH = 1600;

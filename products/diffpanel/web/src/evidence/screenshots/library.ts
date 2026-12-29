@@ -26,7 +26,7 @@ export interface ImageFile {
 
 /** What the viewer reads images and comparisons from: the local daemon, or the data an HTML export carries. */
 export interface ScreenshotLibrary extends ScreenshotLinks {
-  /** The stored comparison of a pair, or null when there is none. */
+  /** The comparison of a pair, or null when the pair has none. It rejects when asking again can still bring one. */
   diff: (before: string, after: string, signal: AbortSignal) => Promise<LibraryDiff | null>;
   /** The stored form of an image that does not turn itself upright, as the images of an export do not. */
   turned?: (ref: string) => StoredImage | undefined;
@@ -72,25 +72,40 @@ export function fileDetails(ref: string, file: ImageFile | undefined): string {
   return [file?.type.replace(/^image\//, "").toUpperCase(), size, ref.slice(0, "sha256:".length + 12)].filter(Boolean).join(" · ");
 }
 
-/** One tab label per shot. Shots that share a label are told apart by their state alone, or by theme, state or size. */
+/**
+ * One tab label per shot, no two the same. Shots that share a label are told apart by their state alone, or by theme,
+ * state or size. Labels that still collide end in a number.
+ */
 export function tabLabels(shots: readonly Shot[]): string[] {
   const details: ((shot: Shot) => string | undefined)[] = [
     ({ theme }) => theme, ({ state }) => state, ({ viewport }) => `${viewport.width}×${viewport.height}`,
   ];
   const isOwnState = ({ state }: Shot) => !!state && shots.filter((other) => other.state === state || other.label === state).length === 1;
-  return shots.map((shot) => {
+  const labels = shots.map((shot) => {
     const twins = shots.filter(({ label }) => label === shot.label);
     if (twins.length === 1) return shot.label;
     if (twins.every(isOwnState)) return shot.state!;
     const tell = details.find((detail) => twins.every(detail) && new Set(twins.map(detail)).size === twins.length);
     return `${shot.label} · ${(tell ?? shotDetails)(shot)}`;
   });
+  const taken = new Set(labels);
+  return labels.map((label, index) => {
+    // The first shot whose own label this is keeps it, wherever it stands among the shots that were given an ending.
+    const own = shots.findIndex((shot) => shot.label === label);
+    if (index === (labels[own] === label ? own : labels.indexOf(label))) return label;
+    let number = 2;
+    while (taken.has(`${label} (${number})`)) number += 1;
+    const distinct = `${label} (${number})`;
+    taken.add(distinct);
+    return distinct;
+  });
 }
 
-/** Fetch one comparison. A missing diff still leaves the individual sides to show. */
+/** Fetch one comparison. Without one, the individual sides still show. */
 export async function loadDiff(before: string, after: string, signal: AbortSignal): Promise<LibraryDiff | null> {
   const response = await fetch(`/api/assets/diff.json?${new URLSearchParams({ before, after })}`, { signal });
-  if (response.status === 404) return null;
+  // Not in the library, or a pair it cannot compare: stored images never change, so neither does a 422.
+  if (response.status === 404 || response.status === 422) return null;
   if (!response.ok) throw new Error("Screenshot comparison unavailable");
   return response.json();
 }

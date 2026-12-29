@@ -1,8 +1,9 @@
+import { pairKey } from "../../evidence/screenshots/compare/pair";
 import type { ImageProblem, LibraryDiff } from "../../evidence/screenshots/library";
 import { exportScope, type ExportInput } from "../model";
 import { dataUri, type Pixels } from "./encode";
 import { EncodeThread } from "./encode-thread";
-import { pairKey, screenshotBlocks, type InlineScreenshots } from "./model";
+import { screenshotBlocks, type InlineScreenshots } from "./model";
 
 /** An image as the library stores it: its pixels are not turned, and `orientation` is the turn its EXIF data asks for. */
 export interface SourceImage extends Pixels {

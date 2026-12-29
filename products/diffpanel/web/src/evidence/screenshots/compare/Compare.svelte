@@ -8,13 +8,15 @@
   import Slider from "./Slider.svelte";
   import Toggle from "./Toggle.svelte";
 
-  let { pair, threshold, mode = $bindable(), marked = $bindable(false), onopen, canopen, children }: {
+  let { pair, threshold, mode = $bindable(), marked = $bindable(false), divider = $bindable(50), onopen, canopen, children }: {
     pair: ScreenshotPair;
     threshold?: ScreenshotsEvidence["threshold"];
     /** The mode the viewer picked or the block asks for. Without one, the width of the place decides. */
     mode?: CompareMode;
     /** Mark changes, kept while the mode changes. */
     marked?: boolean;
+    /** Where Slider's divider stands, in percent of the width. */
+    divider?: number;
     /** Opens one side at full size. Slider and Onion skin, where a drag compares, leave it to a button in `children`. */
     onopen?: (side: CompareSide) => void;
     /** The sides whose image has loaded, so it can open. All of them when left out. */
@@ -41,7 +43,7 @@
   {#if shown === "side"}
     <SideBySide {pair} {threshold} bind:marked {onopen} {canopen} />
   {:else if shown === "slider"}
-    <Slider {pair} {threshold} bind:marked />
+    <Slider {pair} {threshold} bind:marked bind:position={divider} />
   {:else if shown === "toggle"}
     <Toggle {pair} {threshold} bind:marked bind:side={toggled} {onopen} {canopen} />
   {:else if shown === "onion"}

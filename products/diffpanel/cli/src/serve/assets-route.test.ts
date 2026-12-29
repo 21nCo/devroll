@@ -3,6 +3,8 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, utimes, 
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Worker } from "node:worker_threads";
+import { crc32 } from "node:zlib";
 import { AssetStore } from "@diffpanel/storage";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { TINY_PNGS } from "../testing/tiny-pngs.js";
@@ -134,6 +136,36 @@ describe("library image routes", () => {
     expect(response.status).toBe(422);
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toMatchObject({ error: { code: "diff_too_large" } });
+  });
+
+  it("compares a pair in worker threads, so other requests are answered meanwhile", async () => {
+    const started: Promise<unknown>[] = [];
+    const onWorker = (worker: Worker) => started.push(new Promise((resolve) => worker.once("exit", resolve)));
+    process.on("worker", onWorker);
+    try {
+      expect(await (await pair("/api/assets/diff.json")).json()).toMatchObject({ changedPixels: 1, areas: [{ x: 0, y: 0, width: 1, height: 1 }] });
+      // One compares the images, one finds the boxes. A stored pair needs the boxes only.
+      expect(started).toHaveLength(2);
+      expect(await (await pair("/api/assets/diff.json")).json()).toMatchObject({ changedPixels: 1 });
+      expect(started).toHaveLength(3);
+      await Promise.all(started);
+    } finally {
+      process.off("worker", onWorker);
+    }
+  });
+
+  it("answers 422 with the reason when a worker finds damaged pixel data", async () => {
+    // The same small PNG with a header that says 100 x 100, which its pixel data does not fill.
+    const damaged = Buffer.from(TINY_PNGS[0]!);
+    damaged.writeUInt32BE(100, 16);
+    damaged.writeUInt32BE(100, 20);
+    damaged.writeUInt32BE(crc32(damaged.subarray(12, 29)), 29);
+    const { ref } = (await store.addBytes(damaged)).asset;
+    const response = await pair("/api/assets/diff.json", ref, after);
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ error: { code: "corrupt_image" } });
+    // The next pair is still compared.
+    expect((await pair("/api/assets/diff.json")).status).toBe(200);
   });
 
   it("answers 404 when the file of a record is gone", async () => {
