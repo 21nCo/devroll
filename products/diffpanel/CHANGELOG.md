@@ -43,7 +43,8 @@ Changes to the Diffpanel packages on npm: `diffpanel`, `@diffpanel/cli`, `@diffp
 
 - Diffpanel keeps to the folders of its own account. If its data folder belongs to another account, it stops and names
   the folder. Give each account its own folder, or set `DIFFPANEL_HOME` to a folder you own. On macOS and Linux only
-  that account can read the folders Diffpanel creates there.
+  that account can read its `blobs` and `runs` folders, which hold the captured code. A linked folder keeps its own
+  permissions.
 - A ZIP export never replaces an earlier file. Each one and its source get a number of their own.
 - When Git is missing, saving a folder in Settings keeps the repositories found before and shows a warning.
 
