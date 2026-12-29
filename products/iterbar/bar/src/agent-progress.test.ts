@@ -84,17 +84,25 @@ class FeedbackSocket extends EventTarget {
   }
 }
 
-function mount(items: Feedback[], supportsDelivery: boolean) {
+function mount(items: Feedback[], supportsDelivery: boolean, failedInfoReads = 0) {
   const clock = vi.spyOn(Date, "now").mockReturnValue(now);
   vi.stubGlobal("WebSocket", FeedbackSocket);
   const fetch = vi.fn((url: string) => {
     const path = new URL(url).pathname;
     if (path === "/feedback") return Promise.resolve(Response.json({ schemaVersion: SCHEMA_VERSION, items }));
-    if (path === "/info") return Promise.resolve(Response.json({
-      schemaVersion: SCHEMA_VERSION, pid: 1, startedAt: createdAt,
-      projectRoot: "/project", feedbackDirectory: "/project/.iterbar/feedback",
-      ...(supportsDelivery ? { features: ["delivery"] } : {}),
-    }));
+    if (path === "/info") {
+      if (failedInfoReads > 0) {
+        failedInfoReads -= 1;
+        return Promise.resolve(Response.json({
+          schemaVersion: SCHEMA_VERSION, error: { code: "internal", message: "Transient error" },
+        }, { status: 503 }));
+      }
+      return Promise.resolve(Response.json({
+        schemaVersion: SCHEMA_VERSION, pid: 1, startedAt: createdAt,
+        projectRoot: "/project", feedbackDirectory: "/project/.iterbar/feedback",
+        ...(supportsDelivery ? { features: ["delivery"] } : {}),
+      }));
+    }
     if (path === "/announcement") return Promise.resolve(Response.json({ schemaVersion: SCHEMA_VERSION, announcement: null }));
     return Promise.resolve(new Response(null, { status: 404 }));
   });
@@ -237,6 +245,43 @@ describe("agent progress in the mounted bar", () => {
     vi.advanceTimersByTime(1000);
     expect(bar.inbox()).toContain("sent 8 min ago");
     expect(bar.tooltip()?.textContent).toContain("sent 8 min ago");
+  });
+
+  it("retries transient delivery discovery on the same socket", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const bar = mount([thread()], true, 1);
+    await vi.waitFor(() => expect(bar.badge()).toBe("Open"));
+    const socket = FeedbackSocket.current;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(bar.badge()).toBe("Sent");
+    expect(bar.pin()?.getAttribute("aria-label")).toBe("Open comment: Sent");
+    expect(FeedbackSocket.current).toBe(socket);
+  });
+
+  it("dismisses a hovered pin tooltip on Escape with focus outside the bar", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const bar = mount([thread()], true);
+    await vi.waitFor(() => expect(bar.badge()).toBe("Sent"));
+    const pageField = document.body.appendChild(document.createElement("input"));
+    pageField.focus();
+    bar.pin()!.dispatchEvent(new Event("pointerover", { bubbles: true, composed: true }));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(bar.tooltip()?.hidden).toBe(false);
+    pageField.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }));
+    expect(bar.tooltip()?.hidden).toBe(true);
+    expect(document.activeElement).toBe(pageField);
+  });
+
+  it("does not open a tooltip when focus leaves the composer after a pointer click", async () => {
+    const bar = mount([thread()], true);
+    await vi.waitFor(() => expect(bar.badge()).toBe("Sent"));
+    const pin = bar.pin()!;
+    focusPin(pin);
+    pin.dispatchEvent(new Event("pointerdown", { bubbles: true, composed: true }));
+    bar.root.querySelector("[data-role=composer-text]")!.dispatchEvent(new FocusEvent("focusout", {
+      bubbles: true, composed: true, relatedTarget: pin,
+    }));
+    expect(bar.tooltip()?.hidden).toBe(true);
   });
 
   it("keeps the old inbox status and pin label when the daemon lacks delivery support", async () => {

@@ -715,9 +715,6 @@ export class IterbarBarElement extends ElementBase {
     this.#root.addEventListener("focusin", (event) => this.#onTipEnter(event, true));
     this.#root.addEventListener("focusout", (event) => this.#onTipLeave(event));
     this.#root.addEventListener("pointerdown", () => this.#hideTooltip(), true);
-    this.#root.addEventListener("keydown", (event) => {
-      if ((event as KeyboardEvent).key === "Escape" && this.#tooltipFor?.dataset.role === "pin") this.#hideTooltip();
-    });
     this.#comment.addEventListener("click", () => {
       this.commentMode = !this.#commentMode;
     });
@@ -1062,6 +1059,7 @@ export class IterbarBarElement extends ElementBase {
 
   readonly #onKeydown = (event: KeyboardEvent): void => {
     if (event.defaultPrevented) return;
+    if (event.key === "Escape" && !event.isComposing && this.#tooltipFor?.dataset.role === "pin") this.#hideTooltip();
     // Before the repeat check: a held Dev shortcut keeps its key from the bar's other handlers.
     if (this.#onDevShortcut(event)) return;
     if (event.repeat) return;
@@ -2880,7 +2878,9 @@ export class IterbarBarElement extends ElementBase {
     this.#tooltipTimer = null;
     // Leaving for another control keeps the tooltip until that one's own enter replaces it.
     const nextTip = next instanceof Element ? next.closest("[data-tip]") : null;
-    if (nextTip instanceof HTMLElement && (this.#dock.contains(nextTip) || nextTip.dataset.role === "pin")) {
+    if (this.#tooltipFor && this.#tooltipFor === target && nextTip instanceof HTMLElement
+      && (this.#dock.contains(nextTip) || nextTip.dataset.role === "pin")
+      && (event.type !== "focusout" || nextTip.matches(":focus-visible"))) {
       this.#showTooltip(nextTip);
       return;
     }

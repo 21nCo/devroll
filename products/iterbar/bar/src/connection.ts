@@ -182,6 +182,7 @@ export class DaemonConnection {
   #attempt = 0;
   /** Requests a fresh listing after incomplete ones, while the socket it was set for stays open. */
   #relistTimer: ReturnType<typeof setTimeout> | null = null;
+  #deliveryRetry: ReturnType<typeof setTimeout> | undefined;
   /** Resends the latest slot report after a transient failure, independently of the socket. */
   #reportRetryTimer: ReturnType<typeof setTimeout> | null = null;
   #reportAttempt = 0;
@@ -217,6 +218,7 @@ export class DaemonConnection {
     if (this.#retryTimer) clearTimeout(this.#retryTimer);
     this.#retryTimer = null;
     this.#cancelRelist();
+    this.#cancelDeliveryRetry();
     this.#cancelReportRetry();
     const socket = this.#socket;
     this.#socket = null;
@@ -513,6 +515,7 @@ export class DaemonConnection {
       this.#connected = false;
       // The next open lists again.
       this.#cancelRelist();
+      this.#cancelDeliveryRetry();
       if (opened) this.#retry("The connection to the daemon was lost.");
       // A refused upgrade looks like any other failure to a page, so ask over HTTP why.
       else void this.#diagnose();
@@ -520,11 +523,25 @@ export class DaemonConnection {
   }
 
   /** Older daemons answer the same info request without a features list. */
-  async #readDeliverySupport(socket: WebSocket): Promise<void> {
-    const body = await this.#request("getInfo", undefined, {}, false, { features: "1" }).catch(() => null);
-    const parsed = safeParseMessage(daemonStatusSchema, body, "daemon info");
-    if (!parsed.success || this.#socket !== socket) return;
-    this.#callbacks.onDeliverySupport?.(parsed.data.features?.includes("delivery") ?? false);
+  async #readDeliverySupport(socket: WebSocket, retry = true): Promise<void> {
+    try {
+      const body = await this.#request("getInfo", undefined, {}, false, { features: "1" });
+      const parsed = safeParseMessage(daemonStatusSchema, body, "daemon info");
+      if (!parsed.success || this.#socket !== socket) return;
+      this.#callbacks.onDeliverySupport?.(parsed.data.features?.includes("delivery") ?? false);
+    } catch (error) {
+      if (!retry || this.#socket !== socket || error instanceof UnauthorizedError) return;
+      if (error instanceof DaemonRequestError && error.status !== null && error.status < 500) return;
+      this.#deliveryRetry = setTimeout(() => {
+        this.#deliveryRetry = undefined;
+        if (this.#socket === socket) void this.#readDeliverySupport(socket, false);
+      }, RETRY_DELAYS_MS[0]);
+    }
+  }
+
+  #cancelDeliveryRetry(): void {
+    clearTimeout(this.#deliveryRetry);
+    this.#deliveryRetry = undefined;
   }
 
   /**
