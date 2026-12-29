@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { SCHEMA_VERSION, type Feedback } from "@iterbar/core";
+import { idSchema, SCHEMA_VERSION, type Feedback } from "@iterbar/core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { DaemonConnection } from "./connection.js";
-import { DRAFTS_STORAGE_KEY, DraftStore, draftsStorageKey, inDraftsTurn, localId, MAX_DRAFT_AGE_MS, MAX_STORED_DRAFTS_LENGTH, type StoredDraft } from "./draft-persistence.js";
+import { DaemonConnection, DaemonRequestError } from "./connection.js";
+import { attemptWithoutEvidence, DRAFTS_STORAGE_KEY, DraftStore, draftsStorageKey, inDraftsTurn, localId, MAX_DRAFT_AGE_MS, MAX_STORED_DRAFTS_LENGTH, wasSent, withSentAttempts, type StoredDraft } from "./draft-persistence.js";
 import { mountIterbarBar, type IterbarBarElement } from "./element.js";
 
 const PROJECT = "/fake/project";
@@ -18,6 +18,15 @@ function stored(id: string, overrides: Partial<StoredDraft> = {}): StoredDraft {
 
 const entries = () => JSON.parse(localStorage.getItem(KEY) ?? "[]") as StoredDraft[];
 const storedTexts = () => entries().map((entry) => entry.text);
+/** Whether this is a removal mark, with exactly the stored mark fields. */
+const isMark = (item: object) => {
+  const { id, goneAt, revision } = item as { id?: unknown; goneAt?: unknown; revision?: unknown };
+  return Object.keys(item).sort().join() === "goneAt,id,revision" && idSchema.safeParse(id).success &&
+    Number.isFinite(goneAt) && typeof revision === "string" && /^[a-z0-9_-]{0,128}$/.test(revision);
+};
+/** The stored drafts, and the ids of the ones that left a mark. */
+const drafts = () => entries().filter((item) => !isMark(item));
+const marked = () => entries().filter(isMark).map(({ id }) => id);
 const seed = (...drafts: StoredDraft[]) => new DraftStore(PROJECT).save(drafts);
 
 /** Another tab, in a turn of its own that is running now, loads the stored drafts and stores what `change` makes of them. */
@@ -72,6 +81,19 @@ class FakeLocks {
   async idle(): Promise<void> {
     await this.request("test", () => {});
   }
+}
+
+/** Locks that can also be asked for, as a browser's can: one a tab holds to say that it sent a draft is not in line with the turns. */
+class QueriedLocks extends FakeLocks {
+  readonly sent = new Set<string>();
+
+  override request(name: string, ...rest: [work: () => unknown] | [options: { ifAvailable: true }, work: (lock: object | null) => unknown]): Promise<unknown> {
+    if (!name.startsWith("iterbar:sent:")) return super.request(name, ...rest);
+    this.sent.add(name);
+    return Promise.resolve(rest.at(-1) as () => unknown).then((work) => work()).finally(() => this.sent.delete(name));
+  }
+
+  query = (): Promise<LockManagerSnapshot> => Promise.resolve({ held: [...this.sent].map((name) => ({ name })), pending: [] });
 }
 
 function useLocks(value: unknown): void {
@@ -309,7 +331,8 @@ describe("the bar's tray", () => {
     click(bar, "[data-role=draft-cancel]");
     await release();
     expect(texts(bar)).toEqual(["Edited elsewhere", "Edited here"]);
-    expect(storedTexts()).toEqual(["Edited elsewhere", "Edited here"]);
+    expect(marked()).toEqual([]);
+    expect(drafts().map((entry) => entry.text)).toEqual(["Edited elsewhere", "Edited here"]);
   });
 
   it.each([
@@ -366,11 +389,13 @@ describe("the bar's tray", () => {
     leave(bar);
     await release();
     expect(storedTexts()).toEqual(["Edited elsewhere", "Edited here"]);
+    const { id: sent } = entries()[1]!;
     answer();
     await vi.waitFor(() => expect(bar.draftCount).toBe(1));
     await locks.idle();
     expect(posts).toEqual(["Edited here"]);
-    expect(storedTexts()).toEqual(["Edited elsewhere"]);
+    expect(marked()).toEqual([sent]);
+    expect(drafts().map((entry) => entry.text)).toEqual(["Edited elsewhere"]);
   });
 
   it.each([
@@ -749,9 +774,12 @@ describe("the bar's tray", () => {
       await locks.idle();
       // The edit starts its seven days again.
       expect(new DraftStore(PROJECT).load(9)).toMatchObject([{ text: "Added here" }, { text: "Edited here", evidence: true }]);
+      const edited = attemptWithoutEvidence(entries().find(({ id }) => id === "save")!.attemptId);
       click(bar, "[data-role=draft-remove]");
       await locks.idle();
-      expect(storedTexts()).toEqual(["Added here"]);
+      expect(drafts().map((entry) => entry.text)).toEqual(["Added here"]);
+      // The edited revision, and the one the edit replaced.
+      expect(entries().filter(isMark)).toEqual([edited, "attempt-sav"].map((revision) => ({ id: "save", goneAt: Date.now(), revision })));
     } finally {
       vi.useRealTimers();
     }
@@ -997,7 +1025,8 @@ describe("the bar's tray", () => {
       settle();
       await release();
       expect(bar.draftCount).toBe(0);
-      expectOff(entries(), "Edited elsewhere");
+      expectOff(drafts(), "Edited elsewhere");
+      expect(marked()).toEqual(["save"]);
     });
 
     it("stays off once there is room to store it", async () => {
@@ -1014,7 +1043,8 @@ describe("the bar's tray", () => {
       full.mockRestore();
       expect(entries()).toMatchObject([{ evidence: true }]);
       leavePage();
-      expectOff(entries(), "Edited elsewhere");
+      expectOff(drafts(), "Edited elsewhere");
+      expect(marked()).toEqual(["save"]);
     });
 
     it("stays off in the project the bar is leaving", async () => {
@@ -1026,12 +1056,13 @@ describe("the bar's tray", () => {
       bar.project = "/fake/other";
       removeDraft(bar);
       await release();
-      expectOff(entries(), "Edited elsewhere");
+      expectOff(drafts(), "Edited elsewhere");
+      expect(marked()).toEqual(["save"]);
     });
 
     it("stays off another text in the project the bar moves to", async () => {
       seed(stored("save", { evidence: true }));
-      new DraftStore("/fake/other").save([stored("save", { evidence: true, text: "Edited in the other project" })]);
+      new DraftStore("/fake/other").save([stored("save", { evidence: true, text: "Edited in the other project", attemptId: "attempt-elsewhere" })]);
       const bar = await mounted(true);
       const release = await locks.hold();
       bar.project = "/fake/other";
@@ -1059,8 +1090,9 @@ describe("the bar's tray", () => {
     }
 
     /** The draft "save" is without evidence in the list of `project`, as a new attempt, and the draft next to it is as it was. */
-    function expectOff(project: string | null = OTHER): void {
-      expect(entries()).toEqual([]);
+    function expectOff(project: string | null = OTHER, left: string[] = []): void {
+      expect(drafts()).toEqual([]);
+      expect(marked()).toEqual(left);
       expect(listOf(project)).toMatchObject([
         { id: "other", evidence: true, attemptId: "attempt-other" }, { id: "save", text: "Fake text of save", evidence: false },
       ]);
@@ -1083,7 +1115,7 @@ describe("the bar's tray", () => {
         inDraftsTurn(told);
         bar.evidence = false;
       }],
-    ])("goes off in that project too: %s", async (_where, turnOff) => {
+    ])("goes off in that project too: %s", async (where, turnOff) => {
       seedBoth();
       const bar = await mounted(true);
       const release = await locks.hold();
@@ -1091,7 +1123,14 @@ describe("the bar's tray", () => {
       turnOff(bar);
       await release();
       await locks.idle();
-      expectOff();
+      if (where.endsWith("removed")) {
+        expect(drafts()).toEqual([]);
+        expect(marked()).toEqual(["save"]);
+        expect(listOf(OTHER).filter((entry) => !isMark(entry))).toMatchObject([
+          { id: "other", evidence: true, attemptId: "attempt-other" },
+        ]);
+        expect(listOf(OTHER).filter(isMark).map(({ id }) => id)).toEqual(["save"]);
+      } else expectOff();
     });
 
     it.each([["a project after several moves", "/fake/third"], ["no project", null]])("goes off in %s", async (_name, last) => {
@@ -1266,6 +1305,96 @@ describe("the bar's tray", () => {
     expect(entries()[1]).toMatchObject({ evidence: false, attemptId: "attempt-kept" });
   });
 
+  /** Every write is refused, until what this returns is called. */
+  function refuseWrites(): () => void {
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Fake full storage", "QuotaExceededError");
+    });
+    return () => full.mockRestore();
+  }
+
+  const errors = (bar: IterbarBarElement) => all(bar, ".draft .composer-error").map((line) => line.textContent);
+  const evidenceLines = (bar: IterbarBarElement) => all(bar, "[data-role=draft-evidence]").map((line) => line.textContent);
+  const stuck = [expect.stringMatching(/^Evidence not removed everywhere: .* Press Remove evidence to try again\.$/)];
+
+  it("says so when evidence turned off while the restore waits stays stored, and removes it at a second click", async () => {
+    seed(stored("save", { evidence: true }));
+    const release = await locks.hold();
+    const bar = mount(true);
+    bar.evidence = false;
+    const room = refuseWrites();
+    await release();
+    expect(errors(bar)).toEqual(stuck);
+    expect(evidenceShown(bar)).toBe(1);
+    // What this tab sends.
+    expect(evidenceLines(bar)).toEqual(["No evidence attached"]);
+    expect(entries()).toMatchObject([{ evidence: true }]);
+    room();
+    click(bar, "[data-role=draft-evidence-remove]");
+    await locks.idle();
+    expect(entries()).toMatchObject([{ id: "save", evidence: false, attemptId: attemptWithoutEvidence("attempt-save") }]);
+    expect(errors(bar)).toEqual([]);
+    expect(evidenceShown(bar)).toBe(0);
+  });
+
+  it("says that evidence is not removed rather than why the draft was not sent", async () => {
+    seed(stored("save", { evidence: true }));
+    const bar = await mounted(true);
+    post().mockImplementationOnce(() => Promise.reject(new Error("Fake refusal")));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      click(bar, "[data-role=drafts-send]");
+      await vi.advanceTimersByTimeAsync(10_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await vi.waitFor(() => expect(errors(bar)).toEqual(["Fake refusal"]));
+    const room = refuseWrites();
+    click(bar, "[data-role=draft-evidence-remove]");
+    await locks.idle();
+    expect(errors(bar)).toEqual(stuck);
+    room();
+    click(bar, "[data-role=draft-evidence-remove]");
+    await locks.idle();
+    expect(errors(bar)).toEqual(["Fake refusal"]);
+  });
+
+  it("does not start the seven days of a draft again when its evidence is removed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      seed(stored("save", { evidence: true }));
+      const bar = await mounted(true);
+      vi.setSystemTime(Date.now() + MAX_DRAFT_AGE_MS + 1000);
+      click(bar, "[data-role=draft-evidence-remove]");
+      await locks.idle();
+      expect(entries()).toMatchObject([{ id: "save", evidence: false }]);
+      expect(texts(bar)).toEqual(["Fake text of save"]);
+      bar.remove();
+      await locks.idle();
+      expect(texts(await mounted(true))).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends a draft that another tab's save dropped as too old, without evidence and as a new attempt", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      seed(stored("save", { evidence: true }));
+      const bar = await mounted(true);
+      vi.setSystemTime(Date.now() + MAX_DRAFT_AGE_MS + 1000);
+      otherTab((stillStored) => [...stillStored, stored("lead")]);
+      expect(entries()).toMatchObject([{ id: "lead" }]);
+      click(bar, "[data-role=drafts-send]");
+      await vi.waitFor(() => expect(bar.draftCount).toBe(0));
+      expect(post().mock.calls.map(([draft, , file]) => [draft.text, draft.attemptId, file])).toEqual([
+        ["Fake text of save", attemptWithoutEvidence("attempt-save"), null],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says that a draft's evidence is removed once that is stored", async () => {
     seed(stored("save", { evidence: true }));
     const bar = await mounted(true);
@@ -1314,6 +1443,33 @@ describe("the bar's tray", () => {
       expect(entries()).toMatchObject([{ text: "Edited elsewhere" }, { text: "Typed here", evidence: false, attemptId: "attempt-kept" }]);
     });
 
+    it.each([true, false])("keeps the moved draft after another tab cancels, removing evidence: %s", async (removeEvidence) => {
+      const a = await keptAndStored();
+      const destination = "/fake/cancel-destination";
+      const open = (project: string) => {
+        const bar = document.createElement("iterbar-bar");
+        Object.assign(bar, { project, evidence: true, daemonUrl: "http://127.0.0.1:4555", token: "0".repeat(64) });
+        document.body.append(bar);
+        return bar;
+      };
+      const b = open(PROJECT);
+      await locks.idle();
+      expect(texts(b)).toContain("Typed here");
+      if (removeEvidence) all(b, "[data-role=draft-evidence-remove]").at(-1)!.click();
+      b.project = destination;
+      await locks.idle();
+      expect(new DraftStore(destination).load(100).find(({ text }) => text === "Typed here")?.evidence).toBe(!removeEvidence);
+      cancel(a);
+      await locks.idle();
+      told();
+      await locks.idle();
+      expect(texts(b)).toContain("Typed here");
+      b.remove();
+      const reloaded = open(destination);
+      await locks.idle();
+      expect(texts(reloaded)).toContain("Typed here");
+    });
+
     it("shows it as another tab changed it when the bar changes project and back meanwhile", async () => {
       const bar = await keptAndStored();
       const release = await locks.hold();
@@ -1331,7 +1487,49 @@ describe("the bar's tray", () => {
       const release = await locks.hold();
       cancel(bar);
       await release();
-      expect(storedTexts()).toEqual(["Edited elsewhere"]);
+      expect(drafts().map((entry) => entry.text)).toEqual(["Edited elsewhere"]);
+      expect(marked()).toEqual([]);
+    });
+
+    it("drops it when the evidence was turned off here first", async () => {
+      const bar = await keptAndStored();
+      const release = await locks.hold();
+      bar.evidence = false;
+      cancel(bar);
+      await release();
+      expect(drafts().map(({ text }) => text)).toEqual(["Edited elsewhere"]);
+      expect(marked()).toEqual([]);
+      bar.remove();
+      await locks.idle();
+      expect(texts(await mounted())).toEqual(["Edited elsewhere"]);
+    });
+
+    it("leaves it stored when another tab had turned its evidence off before this one did", async () => {
+      const bar = await keptAndStored();
+      const release = await locks.hold();
+      otherTab(([theirs, kept]) => [theirs!, { ...kept!, evidence: false, attemptId: attemptWithoutEvidence(kept!.attemptId) }]);
+      bar.evidence = false;
+      cancel(bar);
+      await release();
+      expect(storedTexts()).toEqual(["Edited elsewhere", "Typed here"]);
+    });
+
+    it("does not come back when storage refused to drop it, after a change of project and back", async () => {
+      const bar = await keptAndStored();
+      const room = refuseWrites();
+      cancel(bar);
+      await locks.idle();
+      bar.project = "/fake/other";
+      await locks.idle();
+      bar.project = PROJECT;
+      await locks.idle();
+      expect(storedTexts()).toEqual(["Edited elsewhere", "Typed here"]);
+      expect(texts(bar)).toEqual(["Edited elsewhere"]);
+      room();
+      leavePage();
+      expect(texts(bar)).toEqual(["Edited elsewhere"]);
+      expect(drafts().map(({ text }) => text)).toEqual(["Edited elsewhere"]);
+      expect(marked()).toEqual([]);
     });
 
     it("is not Remove, which drops it with its evidence removed elsewhere too", async () => {
@@ -1339,11 +1537,13 @@ describe("the bar's tray", () => {
       // Saved, so its row has Remove again.
       click(bar, "[data-role=draft-save]");
       await locks.idle();
+      const { id: kept } = entries()[1]!;
       const release = await locks.hold();
       removeKept(bar);
       evidenceOffKept();
       await release();
-      expect(storedTexts()).toEqual(["Edited elsewhere"]);
+      expect(drafts().map((entry) => entry.text)).toEqual(["Edited elsewhere"]);
+      expect(marked()).toEqual([kept]);
     });
   });
 
@@ -1474,12 +1674,14 @@ describe("the bar's tray", () => {
       expect(entries()).toMatchObject([{ id: "save" }]);
       expect(stopped()).toBe(0);
       leavePage();
-      expect(entries()).toEqual([]);
+      expect(drafts()).toEqual([]);
+      expect(marked()).toEqual(["save"]);
       expect(stopped()).toBe(1);
     } finally {
       await release();
     }
-    expect(entries()).toEqual([]);
+    expect(drafts()).toEqual([]);
+    expect(marked()).toEqual(["save"]);
   });
 
   it("stops listening again once a late save on a removed bar finishes its turn without pagehide", async () => {
@@ -1530,7 +1732,8 @@ describe("the bar's tray", () => {
     }
     await release();
     expect(bar.draftCount).toBe(0);
-    expect(entries()).toEqual([]);
+    expect(drafts()).toEqual([]);
+    expect(marked()).toEqual(["save"]);
   });
 
   it.each([
@@ -1538,7 +1741,7 @@ describe("the bar's tray", () => {
     ["keep another text of a removed draft", "Edited in the other project", ["Edited in the other project"]],
   ])("a project the bar waits to change to does %s", async (_name, text, left) => {
     seed(stored("save"));
-    new DraftStore("/fake/other").save([stored("save", { text })]);
+    new DraftStore("/fake/other").save([stored("save", { text, ...(left.length > 0 ? { attemptId: "attempt-elsewhere" } : {}) })]);
     const bar = await mounted();
     const release = await locks.hold();
     bar.project = "/fake/other";
@@ -1546,7 +1749,8 @@ describe("the bar's tray", () => {
     await release();
     expect(texts(bar)).toEqual(left);
     expect(new DraftStore("/fake/other").load(9).map((draft) => draft.text)).toEqual(left);
-    expect(entries()).toEqual([]);
+    expect(drafts()).toEqual([]);
+    expect(marked()).toEqual(["save"]);
   });
 
   it.each([
@@ -1593,7 +1797,8 @@ describe("the bar's tray", () => {
     click(bar, "[data-role=draft-remove]");
     await release();
     expect(bar.draftCount).toBe(0);
-    expect(entries()).toEqual([]);
+    expect(drafts()).toEqual([]);
+    expect(marked()).toEqual(["save"]);
   });
 
   it("keeps evidence off that another tab removed while an edit of the draft waits here", async () => {
@@ -1623,9 +1828,17 @@ describe("the bar's tray", () => {
       readonly run: (step: string) => Promise<void>;
     }
 
+    /** A bar next to the ones that are there, which mounting would return instead. */
+    function anotherBar(): IterbarBarElement {
+      const bar = document.createElement("iterbar-bar");
+      Object.assign(bar, { project: P, evidence: true, daemonUrl: "http://127.0.0.1:4555", token: "0".repeat(64) });
+      document.body.append(bar);
+      return bar;
+    }
+
     /**
      * Two bars on one origin, as two tabs, and what a user or the browser can do to them, by step:
-     * `edit`, `evidence` (removes it), `remove`, `send` (Send all, which collects evidence for 5 s), `to P|R|Q` (project);
+     * `edit`, `evidence` (removes it), `remove`, `send` (Send all, which collects evidence for 5 s), `to P|R|Q` (project), `reload`;
      * `hold` and `free` another tab's lock; `full R` (its list refuses writes), `quota` (every list does), `blocked` (no
      * storage at all) and `room`; `tell` (both get their storage events); `wait` (4.5 s), `finish` (a send ends) and `week`.
      *
@@ -1660,9 +1873,7 @@ describe("the bar's tray", () => {
         set.call(this, key, value);
       });
       seed(stored("save", { evidence }));
-      const bars = { A: mount(true), B: document.createElement("iterbar-bar") };
-      Object.assign(bars.B, { project: P, evidence: true, daemonUrl: "http://127.0.0.1:4555", token: "0".repeat(64) });
-      document.body.append(bars.B);
+      const bars = { A: mount(true), B: anotherBar() };
       /** What lets go of the lock, for each time another tab took it or asked for it. */
       const holds: (() => void)[] = [];
       const idle = async () => {
@@ -1688,7 +1899,10 @@ describe("the bar's tray", () => {
             if (button && !button.disabled) edit(bar, `Edited in ${first}`);
           } else if (action === "evidence") press(bar, "[data-role=draft-evidence-remove]");
           else if (action === "remove") press(bar, "[data-role=draft-remove]");
-          else if (action === "to") bar.project = { P, R, Q }[project!]!;
+          else if (action === "reload") {
+            bar.remove();
+            bars[first as Tab] = anotherBar();
+          } else if (action === "to") bar.project = { P, R, Q }[project!]!;
           else {
             press(bar, "[data-role=drafts-send]");
             await vi.advanceTimersByTimeAsync(400);
@@ -1731,8 +1945,8 @@ describe("the bar's tray", () => {
      * What tab B does, with `A` where the other tab acts, and what is filed in the end for each thing A may do there: `T` is the
      * draft's first text, `A` and `B` the texts typed in those tabs, `+` that evidence came with it, `-` that nothing is filed.
      *
-     * In the orders with a `week` only B sends what is left. A draft that is only too old stays in a tab whose list lost it, and
-     * goes without evidence as a new attempt: after `send`, `T+ T` is that rule, as whether it was sent can no longer be told.
+     * In the orders with a `week` only B sends what is left. A draft that A sent or removed left a mark, so B lets go of it
+     * however old it is; one that is only too old stays in a tab whose list lost it, and goes without evidence as a new attempt.
      */
     const ACTS = [[], ["A evidence"], ["A evidence", "A remove"], ["A remove"], ["A send"], ["A edit"]];
     const TABLE = `
@@ -1752,9 +1966,9 @@ describe("the bar's tray", () => {
       B edit, A, B send, wait, B to R                 | B+    | B     | B     | B+    | B+    | B+ A+
       A, B to R                                       | T+    | T     | -     | -     | T+    | A+
       A, B to R, B to P, B to R, B to P               | T+    | T     | -     | -     | T+    | A+
-      B to R, A                                       | T+    | T     | T     | T+    | T+    | T+ A
-      B to R, A, B to P                               | T+    | T     | T     | T+    | T+    | A T+
-      hold, B to R, A, free                           | T+    | T     | T     | T+    | T+    | T A
+      B to R, A                                       | T+    | T     | T     | -     | T+    | T+ A
+      B to R, A, B to P                               | T+    | T     | T     | -     | T+    | A T+
+      hold, B to R, A, free                           | T+    | T     | -     | -     | T+    | T A
       full R, B to R, A, room                         | T+    | T     | -     | -     | T+    | T+ A+
       full R, B to R, A, room, B to P                 | T+    | T     | -     | -     | T+    | A+ T+
       full R, B to R, A, B to Q, room                 | T+    | T     | -     | -     | T+    | T+ A+
@@ -1768,13 +1982,13 @@ describe("the bar's tray", () => {
       blocked, A, B edit, room                        | B+    | B     | B+    | B+    | T+ B  | A+ B+
       blocked, A, B to R, room                        | T+    | T     | T+    | T+    | T+    | T+ A+
       hold, A, hold, B edit, free, week, free         | B+    | B     | B     | B     | B+    | A+ B+
-      hold, A, hold, B to R, free, week, free         | T     | T     | T     | T     | T     | A
-      hold, A, hold, B evidence, free, week, free     | T     | T     | T     | T     | T     | A
+      hold, A, hold, B to R, free, week, free         | T     | T     | -     | -     | T     | A
+      hold, A, hold, B evidence, free, week, free     | T     | T     | -     | -     | T     | A
       A, week, B edit                                 | B+    | B     | B     | B     | B+    | A+ B+
-      A, week, B send                                 | T+    | T     | T     | T     | T+ T  | A+
-      A, week, B to R                                 | T     | T     | T     | T     | T     | A
+      A, week, B send                                 | T+    | T     | -     | -     | T+    | A+
+      A, week, B to R                                 | T     | T     | -     | -     | T     | A
       week, A, B edit                                 | B+    | B     | B     | B     | B+    | A+ B+
-      week, A, B send                                 | T+    | T     | T     | T     | T+ T  | A+
+      week, A, B send                                 | T+    | T     | -     | -     | T+    | A+
     `;
     const orders = TABLE.trim().split("\n").slice(1).flatMap((row) => {
       const [order, ...results] = row.split("|").map((cell) => cell.trim());
@@ -1802,8 +2016,402 @@ describe("the bar's tray", () => {
       ["B edit, week, B evidence, A edit", "B A"],
       // Sent without evidence from the start, it is the same attempt in every tab, also after a week.
       ["A send, week, B send", "T", false],
+      // Sent and answered, with and without the storage event, before the draft is too old and after.
+      ["A send, finish, week, B send", "T+"],
+      ["A send, finish, tell, week, B send", "T+"],
+      ["week, A send, finish, B send", "T+"],
+      ["week, A send, finish, tell, B send", "T+"],
+      // Sent from another project than the one B knows it in.
+      ["A to R, A send, finish, week, B send", "T+"],
+      // The text B typed stays, without evidence, though the draft it came from was sent.
+      ["A send, finish, B edit", "T+ B"],
     ])("%s files %s", async (order, filed, evidence = true) => {
       expect((await play(order.split(", "), { evidence })).filed).toBe(filed);
+    });
+
+    it.each(["week, B send", "A remove, B send", "A remove, week, B send"])("only B sends what is left: %s", async (order) => {
+      const { filed } = await play(order.split(", "), { last: ["B"] });
+      expect(filed).toBe(order.startsWith("A") ? "-" : "T+");
+    });
+
+    it.each([
+      // A's edit replaced the text B holds, so what A then does with the edit is about B's text too.
+      ["A edit, A send, finish, week, B send", "A+"],
+      ["week, A edit, A send, finish, B send", "A+"],
+      ["A edit, A remove, week, B send", "-"],
+      ["A edit, A to R, A send, finish, week, B send", "A+"],
+      // Removed, or sent, before storage had the edit.
+      ["week, hold, A edit, A remove, free, B send", "-"],
+      ["quota, A edit, A send, finish, room, A to Q, week, B send", "A+"],
+      // The page that made the edit was reloaded before it sent or removed it.
+      ["A edit, A reload, A send, finish, week, B send", "A+"],
+      ["A edit, A reload, A remove, week, B send", "-"],
+      // The project A left refused to let go of the text, and got room again before A's edit, after it, or not at all.
+      ["full P, A to R, room, A edit, A send, finish, B send", "A+"],
+      ["full P, A to R, room, A edit, A remove, B send", "-"],
+      ["full P, A to R, A edit, room, A send, finish, B send", "A+"],
+      ["full P, A to R, A edit, A send, finish, B send", "A+"],
+      // Moved back there by B, it is B's: A does not take it out any more.
+      ["full P, A to R, room, B to R, B to P, tell, B send", "T+"],
+      // A text B typed is not what A's edit replaced.
+      ["A edit, A send, finish, B edit, B send", "A+ B"],
+      // B's edit has no room, and neither has the change that takes the sent draft out of B's list.
+      ["full P, A to R, B edit, A send, finish, B send", "T+ B"],
+    ])("lets go of the text that left, and keeps one that did not: %s", async (order, filed) => {
+      expect((await play(order.split(", "), { last: [] })).filed).toBe(filed);
+    });
+
+    it("lets go of the text that left when a third tab sent the edit that replaced it", async () => {
+      const { filed } = await play([], { last: [], async look({ run }) {
+        const third = anotherBar();
+        for (const step of ["wait", "A edit"]) await run(step);
+        click(third, "[data-role=drafts-send]");
+        for (const step of ["finish", "week", "B send"]) await run(step);
+      } });
+      expect(filed).toBe("A+");
+    });
+
+    it("keeps a later revision with the same text when a refused move cleanup can run", async () => {
+      await play(["full P", "A to R", "room", "B edit"], { last: [], async look({ bars, lists, run }) {
+        edit(bars.B, "Fake text of save");
+        await locks.idle();
+        const [newer] = lists().P;
+        expect(newer).toMatchObject({ text: "Fake text of save", evidence: true });
+        expect(newer!.attemptId).not.toBe("attempt-save");
+        add(bars.A, "lead", "Added after the move");
+        await locks.idle();
+        expect(lists().R.map(({ text }) => text)).toEqual(["Fake text of save", "Added after the move"]);
+        expect(lists().P).toEqual([newer]);
+        await run("tell");
+        expect(texts(bars.B)).toEqual(["Fake text of save"]);
+      } });
+    });
+
+    describe("a send whose answer was lost, found in the store by the next Send all", () => {
+      /** B posts the draft and gets no answer; `change` runs; B presses Send all again. */
+      async function retryAfter(run: Tabs["run"], change: () => Promise<void>): Promise<void> {
+        const send = vi.mocked(DaemonConnection.prototype.sendFeedback);
+        const lookup = vi.mocked(DaemonConnection.prototype.batchFeedback);
+        const file = send.getMockImplementation()!;
+        send.mockImplementationOnce(async function (this: DaemonConnection, ...args) {
+          const feedback = await file.apply(this, args);
+          lookup.mockRejectedValueOnce(new Error("Fake lost lookup")).mockResolvedValueOnce([feedback]);
+          throw new DaemonRequestError("Fake lost answer", null, null, true);
+        });
+        for (const step of ["B send", "finish"]) await run(step);
+        await change();
+        for (const step of ["B send", "finish"]) await run(step);
+      }
+
+      it("keeps the later revision when a lost send is recovered after an unchanged Save", async () => {
+        useLocks(locks = new QueriedLocks());
+        const { filed } = await play([], { evidence: false, last: [], async look({ bars, lists, run }) {
+          let newer: StoredDraft | undefined;
+          await retryAfter(run, async () => {
+            await run("A edit");
+            await run("tell");
+            edit(bars.A, "Fake text of save");
+            await locks.idle();
+            await run("tell");
+            newer = lists().P.find((item) => !isMark(item));
+            expect(newer).toMatchObject({ text: "Fake text of save", evidence: false });
+            expect(newer!.attemptId).not.toBe("attempt-save");
+            expect(texts(bars.B)).toEqual([newer!.text]);
+            edit(bars.B, newer!.text);
+            await run("hold");
+          });
+          expect(post()).toHaveBeenCalledTimes(1);
+          await run("free");
+          expect(lists().P.filter((item) => !isMark(item))).toEqual([newer]);
+        } });
+        expect(filed).toBe("T");
+      });
+
+      it("keeps the later revision with the same wording that another tab stored meanwhile", async () => {
+        const asked = new QueriedLocks();
+        useLocks(locks = asked);
+        const { filed } = await play([], { evidence: false, last: ["A"], async look({ bars, lists, run }) {
+          let newer: StoredDraft | undefined;
+          await retryAfter(run, async () => {
+            await run("A edit");
+            edit(bars.A, "Fake text of save");
+            await run("tell");
+            newer = lists().P.find((item) => !isMark(item));
+            expect(newer).toMatchObject({ text: "Fake text of save" });
+            expect(newer!.attemptId).not.toBe("attempt-save");
+            await run("hold");
+          });
+          expect(bars.B.draftCount).toBe(0);
+          expect(asked.sent).toEqual(new Set(["iterbar:sent:save:attempt-save"]));
+          await run("free");
+          expect(lists().P.filter((item) => !isMark(item))).toEqual([newer]);
+          const revisions = lists().P.filter(isMark).map((mark) => (mark as object as { revision: string }).revision);
+          expect(revisions).toContain("attempt-save");
+          expect(revisions).not.toContain(newer!.attemptId);
+        } });
+        expect(filed).toBe("T T");
+      });
+
+      it("takes this tab's own edit back to the same wording for that send", async () => {
+        const { filed } = await play([], { evidence: false, last: ["A"], async look({ bars, lists, run }) {
+          await retryAfter(run, async () => {
+            await run("B edit");
+            edit(bars.B, "Fake text of save");
+            await run("wait");
+          });
+          expect(bars.B.draftCount).toBe(0);
+          // The text that was posted, the edit, and the edit back: each has its mark.
+          expect(lists().P.map(isMark)).toEqual([true, true, true]);
+        } });
+        expect(filed).toBe("T");
+      });
+    });
+
+    describe("a draft sent after its evidence was removed, while storage refuses every write", () => {
+      const sent = ["quota", "B evidence", "B send", "finish"];
+
+      it("is filed once, without evidence, though the other tab sends it once there is room", async () => {
+        expect((await play(sent, { last: ["A"] })).filed).toBe("T");
+      });
+
+      it.each([
+        ["within seconds of there being room", () => vi.advanceTimersByTimeAsync(3000)],
+        ["when the page closes", async () => leavePage()],
+      ])("is marked %s", async (_name, settle) => {
+        await play(sent, { last: [], async look({ bars, lists, run }) {
+          expect(lists().P).toMatchObject([{ id: "save", evidence: true }]);
+          await run("room");
+          await settle();
+          await locks.idle();
+          expect(lists().P).toEqual([{ id: "save", goneAt: expect.any(Number), revision: attemptWithoutEvidence("attempt-save") }]);
+          await run("tell");
+          expect(bars.A.draftCount).toBe(0);
+        } });
+      });
+    });
+
+    describe("a draft sent after its evidence was removed, when storage takes writes again before the tab that sent it does", () => {
+      it.each([
+        ["with evidence", false],
+        ["whose evidence is turned off meanwhile", true],
+      ])("is not sent by another tab %s", async (_name, turnedOff) => {
+        const asked = new QueriedLocks();
+        useLocks(asked);
+        const { filed } = await play([], { last: [], async look({ bars, lists, run }) {
+          // B's own evidence is off, so it posts at once, while A still collects.
+          await run("A send");
+          await vi.advanceTimersByTimeAsync(3000);
+          for (const step of ["quota", "B evidence", "B send"]) await run(step);
+          expect(asked.sent).toEqual(new Set([`iterbar:sent:save:${attemptWithoutEvidence("attempt-save")}`]));
+          expect(await withSentAttempts((sent) => wasSent("attempt-savx", sent, "lead"))).toBe(false);
+          expect(bars.B.draftCount).toBe(0);
+          await run("room");
+          expect(evidenceLines(bars.A)).not.toEqual(["No evidence attached"]);
+          // Its button is not there while A sends.
+          if (turnedOff) bars.A.evidence = false;
+          // A has the draft still, so its last read is yet to come.
+          expect(bars.A.draftCount).toBe(1);
+          expect(evidenceLines(bars.A)).toEqual([turnedOff ? "No evidence attached" : expect.stringMatching(/^(?!No evidence)/)]);
+          // It comes before B tries again.
+          await vi.advanceTimersByTimeAsync(1500);
+          expect(bars.A.draftCount).toBe(0);
+          expect(lists().P).toMatchObject([{ id: "save", evidence: !turnedOff }]);
+          await vi.advanceTimersByTimeAsync(3000);
+          expect(lists().P).toEqual([{ id: "save", goneAt: expect.any(Number), revision: attemptWithoutEvidence("attempt-save") }]);
+          expect(asked.sent.size).toBe(0);
+        } });
+        expect(filed).toBe("T");
+      });
+
+      it("does not keep another tab's edited text from being sent", async () => {
+        useLocks(new QueriedLocks());
+        const { filed } = await play(["quota", "B evidence", "B send", "room", "A edit", "A send", "finish"], { last: [] });
+        expect(filed.split(" ").map((text) => text.replace("+", "")).sort()).toEqual(["A", "T"]);
+      });
+    });
+
+    describe("while the daemon has yet to answer the tab that sent a draft", () => {
+      /** B posts the draft, `steps` run, and the daemon's answer reaches B. */
+      async function answerAfter(run: Tabs["run"], ...steps: string[]): Promise<void> {
+        const send = vi.mocked(DaemonConnection.prototype.sendFeedback);
+        const file = send.getMockImplementation()!;
+        let answer = () => {};
+        const answered = new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        send.mockImplementationOnce(async function (this: DaemonConnection, ...args) {
+          const feedback = await file.apply(this, args);
+          await answered;
+          return feedback;
+        });
+        for (const step of ["B send", "finish", ...steps]) await run(step);
+        answer();
+        await run("finish");
+      }
+      /** The same, with the draft moved to R by A first. */
+      const answerAfterMove = (run: Tabs["run"], ...then: string[]) => answerAfter(run, "A to R", ...then);
+
+      it("is filed once when its evidence is removed first, though the turn that marks it has to wait", async () => {
+        const asked = new QueriedLocks();
+        useLocks(locks = asked);
+        const { filed } = await play([], { last: [], async look({ bars, run }) {
+          await answerAfter(run, "A evidence", "hold");
+          expect(asked.sent).toEqual(new Set(["iterbar:sent:save:attempt-save"]));
+          expect(bars.A.draftCount).toBe(1);
+          await run("A send");
+          expect(bars.A.draftCount).toBe(0);
+          await run("free");
+          expect(asked.sent.size).toBe(0);
+        } });
+        expect(filed).toBe("T+");
+      });
+
+      it("keeps the first text where another tab moved it when what was sent is an edit storage never took", async () => {
+        const { filed } = await play(["full P", "B edit"], { last: ["A"], async look({ lists, run }) {
+          await answerAfterMove(run);
+          expect(lists().R).toMatchObject([{ text: "Fake text of save", evidence: true }]);
+          await run("room");
+          await vi.advanceTimersByTimeAsync(3000);
+          expect(lists().R).toMatchObject([{ text: "Fake text of save", evidence: true }]);
+        } });
+        expect(filed).toBe("B+ T+");
+      });
+
+      it.each([
+        ["is filed once", [], [], "T+"],
+        ["is filed once when its evidence is then removed", [], ["A evidence", "A send"], "T+"],
+        ["is filed once when the evidence is removed first", ["A evidence"], ["A send"], "T+"],
+        ["keeps a text edited there first", ["A edit"], [], "T+ A+"],
+        ["keeps a text edited there, also once it is too old", ["A edit"], ["week", "tell"], "T+ A+"],
+      ])("%s", async (_name, first, after, filed) => {
+        const edited = first.includes("A edit");
+        const result = await play([], { last: ["A"], async look({ lists, run }) {
+          await answerAfterMove(run, ...first);
+          expect(lists().R).toMatchObject(edited ? [{ text: "Edited in A" }] : [{ goneAt: expect.any(Number) }]);
+          expect(lists().P).toEqual([{ id: "save", goneAt: expect.any(Number), revision: attemptWithoutEvidence("attempt-save") }]);
+          for (const step of after) await run(step);
+        } });
+        expect(result.filed).toBe(filed);
+      });
+
+      it.each([
+        ["", []],
+        [", also when this tab stores another draft meanwhile", ["add"]],
+      ])("keeps the later revision with the same wording that another tab took the evidence off%s", async (_name, meanwhile) => {
+        const { filed } = await play([], { last: ["A"], async look({ bars, lists, run }) {
+          let newer: StoredDraft | undefined;
+          await answerAfter(async (step) => {
+            if (step !== "change") return run(step);
+            await run("A edit");
+            edit(bars.A, "Fake text of save");
+            for (const each of ["A evidence", "tell"]) await run(each);
+            if (meanwhile.length > 0) add(bars.B, "lead", "Added here");
+            await run("tell");
+            newer = lists().P.find(({ id }) => id === "save");
+            expect(newer).toMatchObject({ text: "Fake text of save", evidence: false });
+          }, "change");
+          expect(lists().P.filter(isMark)).toEqual([{ id: "save", goneAt: expect.any(Number), revision: "attempt-sav" }]);
+          expect(lists().P.find((item) => item.id === "save" && !isMark(item))).toEqual(newer);
+          await run("tell");
+          expect(texts(bars.A)[0]).toBe("Fake text of save");
+        } });
+        expect(filed.split(" ").slice(0, 2)).toEqual(["T+", "T"]);
+      });
+
+      it("keeps the revision that returns to the original wording after moving", async () => {
+        const { filed } = await play([], { last: ["A"], async look({ bars, lists, run }) {
+          const send = vi.mocked(DaemonConnection.prototype.sendFeedback);
+          const file = send.getMockImplementation()!;
+          let answer = () => {};
+          const reply = new Promise<void>((resolve) => { answer = resolve; });
+          send.mockImplementationOnce(async function (this: DaemonConnection, ...args) {
+            const feedback = await file.apply(this, args);
+            await reply;
+            return feedback;
+          });
+          await run("B send");
+          await run("finish");
+          await run("A to R");
+          await run("A edit");
+          edit(bars.A, "Fake text of save");
+          await locks.idle();
+          answer();
+          await run("finish");
+          expect(lists().R).toMatchObject([{ id: "save", text: "Fake text of save" }]);
+          expect(lists().R[0]!.attemptId).not.toBe("attempt-save");
+        } });
+        expect(filed).toBe("T+ T+");
+      });
+
+      it("is tried again when that project's list refuses the change", async () => {
+        await play([], { last: [], async look({ lists, run }) {
+          await answerAfterMove(run, "full R");
+          expect(lists().R).toMatchObject([{ text: "Fake text of save" }]);
+          await run("room");
+          await vi.advanceTimersByTimeAsync(3000);
+          expect(lists().R).toEqual([{ id: "save", goneAt: expect.any(Number), revision: attemptWithoutEvidence("attempt-save") }]);
+        } });
+      });
+    });
+
+    it("keeps an unsent edit after the stored version was pruned", async () => {
+      const { filed } = await play(["B edit", "week"], { last: ["B"], async look({ bars, lists, run }) {
+        const pruner = new DraftStore(P);
+        pruner.save([]);
+        expect(lists().P).toEqual([]);
+        await run("A send");
+        await run("finish");
+        await run("tell");
+        expect(texts(bars.B)).toEqual(["Edited in B"]);
+      } });
+      expect(filed).toBe("T B");
+    });
+
+    it("lets go of a draft that is too old when it is sent from another project", async () => {
+      await play(["A to R", "week", "tell", "A send", "finish"], { last: [], async look({ bars }) {
+        expect(bars.B.draftCount).toBe(1);
+        // Only that project's list has changed.
+        window.dispatchEvent(new StorageEvent("storage", { key: draftsStorageKey(R) }));
+        await locks.idle();
+        expect(bars.B.draftCount).toBe(0);
+      } });
+    });
+
+    it.each([["sent", ["B send", "finish"]], ["removed", ["B remove"]]])("marks a draft %s while storage refused, after a change of project", async (_name, leave) => {
+      await play(["quota", ...leave, "B to Q"], { last: [], async look({ bars, lists, run }) {
+        expect(lists().P).toMatchObject([{ text: "Fake text of save" }]);
+        await run("B to P");
+        expect(bars.B.draftCount).toBe(0);
+        await run("B to Q");
+        await run("room");
+        leavePage();
+        await locks.idle();
+        expect(lists().P).toEqual([{ id: "save", goneAt: expect.any(Number), revision: attemptWithoutEvidence("attempt-save") }]);
+      } });
+    });
+
+    it("still marks a draft sent while storage refused once another tab's text of it is in the tray", async () => {
+      const asked = new QueriedLocks();
+      useLocks(asked);
+      const held = new Set(["iterbar:sent:save:attempt-save"]);
+      await play(["quota", "A send", "finish", "A to Q", "room", "B edit", "quota", "A to P"], { last: [], async look({ bars, lists, run }) {
+        expect(texts(bars.A)).toEqual(["Edited in B"]);
+        expect(lists().P).toMatchObject([{ id: "save", text: "Edited in B" }]);
+        expect(lists().P).toHaveLength(1);
+        expect(asked.sent).toEqual(held);
+        await run("room");
+        await vi.advanceTimersByTimeAsync(3000);
+        const [theirs, mark] = lists().P;
+        expect(theirs).toMatchObject({ text: "Edited in B" });
+        expect(theirs!.attemptId).not.toBe("attempt-save");
+        expect(mark).toEqual({ id: "save", goneAt: expect.any(Number), revision: attemptWithoutEvidence("attempt-save") });
+        expect(asked.sent.size).toBe(0);
+        // Marked, it is not tried again.
+        const asks = vi.spyOn(asked, "request");
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(asks).not.toHaveBeenCalled();
+        expect(texts(bars.A)).toEqual(["Edited in B"]);
+      } });
     });
 
     describe("evidence removed here that a stored list does not let go of", () => {
@@ -1867,9 +2475,11 @@ describe("the bar's tray", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(storedTexts()).toEqual(["Stored at once"]);
+    const { id: added } = entries()[0]!;
     click(bar, "[data-role=draft-remove]");
     await Promise.resolve();
     await Promise.resolve();
-    expect(entries()).toEqual([]);
+    expect(drafts()).toEqual([]);
+    expect(marked()).toEqual([added]);
   });
 });
