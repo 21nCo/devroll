@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { manifestDigest } from "@runfn/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { compareRemoteSource, readRemoteSource, remoteWatchFilter, type RemoteSourceGit } from "../../src/remote/source.js";
+import { compareRemoteSource, excludedRemoteReplayPaths, readRemoteSource, remoteWatchFilter, type RemoteSourceGit } from "../../src/remote/source.js";
+import { createRemoteSourceSync } from "../../src/remote/sync.js";
 
 function nul(paths: readonly string[]): Buffer {
   return Buffer.from(paths.length ? `${paths.join("\0")}\0` : "");
@@ -27,6 +28,15 @@ function gitView(view: { tracked?: string[]; untracked?: string[]; ignored?: str
 let root: string;
 beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), "devroll-remote-source-")); });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
+
+it("checks the current Git ignores for replay even after a path is deleted or remains tracked", async () => {
+  execFileSync("git", ["init", "--quiet", root]);
+  await put("notes.txt", "test notes");
+  execFileSync("git", ["-C", root, "add", "notes.txt"]);
+  await put(".gitignore", "notes.txt\nmissing.txt\n");
+  await expect(excludedRemoteReplayPaths(root, ["notes.txt", "missing.txt", "app.js"]))
+    .resolves.toEqual(["notes.txt", "missing.txt"]);
+});
 
 async function put(relative: string, text: string | Buffer): Promise<void> {
   const dest = path.join(root, relative);
@@ -167,6 +177,25 @@ describe("readRemoteSource", () => {
       return listing(cwd, args, signal);
     };
     await expect(readRemoteSource(root, { git })).rejects.toThrow("changed during the scan");
+  });
+
+  it("marks a scan racing a save as pending and schedules another scan without disconnecting", async () => {
+    await put("tracked.txt", "before");
+    const listing = gitView({ tracked: ["tracked.txt"] });
+    let rounds = 0;
+    const git: RemoteSourceGit = async (cwd, args, signal) => {
+      if (args.includes("--cached") && !args.includes("--ignored") && ++rounds === 2) await put("tracked.txt", "after");
+      return listing(cwd, args, signal);
+    };
+    const events: string[] = [];
+    const sync = createRemoteSourceSync({
+      workspace: { status: async () => { throw new Error("Unexpected source status"); }, apply: async () => { throw new Error("Unexpected apply"); } },
+      readSource: () => readRemoteSource(root, { git }), loadState: async () => undefined, saveState: async () => {},
+      onInvalidated: (event) => events.push(event), onError: () => events.push("disconnected"),
+    });
+    await expect(sync.sync()).rejects.toThrow("changed during the scan");
+    expect(events).toEqual(["change"]);
+    await sync.close();
   });
 
   it("rejects a candidate set that changes during the scan and invalid UTF-8 path data", async () => {

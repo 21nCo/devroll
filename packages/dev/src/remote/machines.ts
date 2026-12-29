@@ -61,7 +61,8 @@ const matches = (value: unknown, pattern: RegExp): value is string => typeof val
 const validHost = (value: unknown): value is string =>
   matches(value, hostname) || (typeof value === "string" && !value.includes("%") && isIP(value) === 6);
 const literalPath = (value: unknown): value is string =>
-  typeof value === "string" && path.isAbsolute(value) && !/[%$\x00-\x1f\x7f]/.test(value);
+  typeof value === "string" && path.isAbsolute(value) && !/[%$]/.test(value) &&
+  [...value].every((character) => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127);
 const bounded = (value: unknown, limit: number): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= limit;
 const missing = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";

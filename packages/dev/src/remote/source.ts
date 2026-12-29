@@ -27,7 +27,7 @@ export interface RemoteSourceDelta {
 }
 
 export type RemoteSourceGit = (
-  root: string, args: readonly string[], signal?: AbortSignal,
+  root: string, args: readonly string[], signal?: AbortSignal, input?: string,
 ) => Promise<Uint8Array>;
 
 export interface RemoteSourceOptions {
@@ -62,6 +62,10 @@ const SECRET_FORMS = [
 
 function failed(reason: string): Error {
   return new Error(`Remote source ${reason}. Run devroll up to start locally.`);
+}
+
+export class SourceEdited extends Error {
+  constructor(reason: string) { super(`Remote source ${reason}.`); }
 }
 
 function privateSourcePath(relative: string, runtimeDir?: string): boolean {
@@ -118,16 +122,24 @@ async function sourceGitProgram(root: string) {
 
 async function checkoutGit(root: string): Promise<RemoteSourceGit> {
   const git = await sourceGitProgram(root);
-  return (cwd, args, signal) => new Promise((resolve, reject) => {
+  return (cwd, args, signal, input) => new Promise((resolve, reject) => {
     const child = execFile(git.file, ["-c", "core.fsmonitor=false", ...args], {
       cwd, env: git.env, encoding: "buffer", maxBuffer: 16 * 1024 * 1024, timeout: 15_000, signal,
     }, (error, stdout) => {
-      if (!error) resolve(stdout);
+      if (!error || args[0] === "check-ignore" && error.code === 1) resolve(stdout);
       else reject(failed("could not be enumerated by Git"));
     });
     child.stdin?.on("error", () => { /* The exit callback reports process failures. */ });
-    child.stdin?.end();
+    child.stdin?.end(input);
   });
+}
+
+export async function excludedRemoteReplayPaths(root: string, paths: readonly string[], configured?: string, signal?: AbortSignal) {
+  if (!paths.length) return [];
+  const runtimeDir = configuredRuntimePath(configured);
+  const git = await checkoutGit(root);
+  const ignored = await git(root, ["check-ignore", "--no-index", "-z", "--stdin"], signal, `${paths.join("\0")}\0`);
+  return [...paths.filter((file) => excludedRemoteSourcePath(file, runtimeDir)), ...splitGitPaths(ignored)];
 }
 
 /** Classify events before allowing a pending source generation to publish. */
@@ -214,7 +226,7 @@ const sameFile = (left: BigIntStats, right: BigIntStats) => sameNode(left, right
   left.mode === right.mode && left.nlink === right.nlink && left.size === right.size &&
   left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
 
-async function inspectPath(root: string, relative: string): Promise<FileStamp> {
+async function inspectPath(root: string, relative: string, names: Set<string>, directories: Set<string>): Promise<FileStamp> {
   const segments = relative.split("/");
   const parents: BigIntStats[] = [];
   let target = root;
@@ -225,9 +237,11 @@ async function inspectPath(root: string, relative: string): Promise<FileStamp> {
     });
     if (!entry) return { parents };
     if (i === segments.length) {
+      if (entry.isDirectory() && directories.has(relative)) return { parents };
       if (!entry.isFile() || entry.nlink !== 1n) throw failed("contains a link or a non-regular file");
       return { parents, file: entry };
     }
+    if (i > 0 && entry.isFile() && names.has(segments.slice(0, i).join("/"))) return { parents };
     if (!entry.isDirectory()) throw failed("contains a link or a non-directory parent");
     parents.push(entry);
     target = path.join(target, segments[i]);
@@ -247,18 +261,21 @@ Promise<RemoteSourceFile | undefined> {
   const before = stamp.file;
   if (before.size > BigInt(MAX_FILE_BYTES)) throw failed("has a file larger than the transfer limit");
   const handle = await open(path.join(root, relative), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    .catch(() => { throw failed("changed while being opened"); });
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP") throw new SourceEdited("changed while being opened");
+      throw error;
+    });
   try {
-    if (!sameFile(before, await handle.stat({ bigint: true }))) throw failed("changed while being opened");
+    if (!sameFile(before, await handle.stat({ bigint: true }))) throw new SourceEdited("changed while being opened");
     const bytes = Buffer.alloc(Number(before.size));
     let offset = 0;
     while (offset < bytes.length) {
       signal?.throwIfAborted();
       const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
-      if (!bytesRead) throw failed("changed while being read");
+      if (!bytesRead) throw new SourceEdited("changed while being read");
       offset += bytesRead;
     }
-    if (!sameFile(before, await handle.stat({ bigint: true }))) throw failed("changed while being read");
+    if (!sameFile(before, await handle.stat({ bigint: true }))) throw new SourceEdited("changed while being read");
     const file = { path: relative, bytes, executable: (before.mode & 0o100n) !== 0n };
     assertRemoteSourceUpload(file);
     return { ...file, ...describeWorkspaceFile(file) };
@@ -278,22 +295,29 @@ export async function readRemoteSource(root: string, options: RemoteSourceOption
   const runtimeDir = configuredRuntimePath(options.runtimeDir);
   const git = options.git ?? await checkoutGit(checkout);
   const names = await listFiles(checkout, git, runtimeDir, signal);
+  const nameSet = new Set(names);
+  const directories = new Set<string>();
+  for (const name of names) {
+    for (let slash = name.lastIndexOf("/"); slash !== -1; slash = name.lastIndexOf("/", slash - 1)) {
+      directories.add(name.slice(0, slash));
+    }
+  }
   const files = new Map<string, RemoteSourceFile>();
   const stamps = new Map<string, FileStamp>();
   for (const relative of names) {
     signal?.throwIfAborted();
-    const stamp = await inspectPath(checkout, relative);
+    const stamp = await inspectPath(checkout, relative, nameSet, directories);
     stamps.set(relative, stamp);
     const file = await readFile(checkout, relative, stamp, signal);
     if (file) files.set(relative, file);
   }
   const again = await listFiles(checkout, git, runtimeDir, signal);
   if (again.length !== names.length || again.some((name, index) => name !== names[index])) {
-    throw failed("Git file selection changed during the scan");
+    throw new SourceEdited("Git file selection changed during the scan");
   }
   for (const [relative, stamp] of stamps) {
     signal?.throwIfAborted();
-    if (!sameStamp(stamp, await inspectPath(checkout, relative))) throw failed("changed during the scan");
+    if (!sameStamp(stamp, await inspectPath(checkout, relative, nameSet, directories))) throw new SourceEdited("changed during the scan");
   }
   const currentRoot = await lstat(checkout, { bigint: true }).catch(() => undefined);
   const currentSupplied = await lstat(path.resolve(root), { bigint: true }).catch(() => undefined);

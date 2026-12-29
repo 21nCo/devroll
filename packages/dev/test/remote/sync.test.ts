@@ -59,6 +59,68 @@ function fixture() {
 }
 
 describe("remote source sync", () => {
+  it("replays a previously checked batch before validating and publishing the new manifest", async () => {
+    const fake = fixture();
+    const before = { "manifest.json": "old" };
+    const after = { "manifest.json": "new" };
+    let trusted = snapshot(before).files.get("manifest.json")!.digest;
+    const validateApply = vi.fn((entries) => {
+      if (entries[0].digest !== trusted) throw new Error("The manifest is untrusted");
+    });
+    const sync = createRemoteSourceSync({ ...fake.options, validateApply });
+    fake.setSource(before);
+    fake.options.workspace.apply.mockRejectedValueOnce(new Error("Connection lost"));
+    await expect(sync.sync()).rejects.toThrow("Connection lost");
+    fake.setSource(after);
+    trusted = snapshot(after).files.get("manifest.json")!.digest;
+    await expect(sync.sync()).resolves.toMatchObject({ digest: snapshot(after).digest });
+    expect(validateApply.mock.calls.map(([entries]) => entries[0].digest)).toEqual([snapshot(before).files.get("manifest.json")!.digest, trusted]);
+    expect(fake.options.onVerified).toHaveBeenCalledTimes(1);
+    expect(fake.options.onVerified.mock.calls[0][0].digest).toBe(snapshot(after).digest);
+  });
+
+  it.each([false, true])("never retransmits a newly excluded update (host staged: %s)", async (staged) => {
+    const fake = fixture();
+    fake.setSource({ "notes.txt": "old draft" });
+    const options = { ...fake.options, excludedReplayPaths: vi.fn(async () => ["notes.txt"]) };
+    const sync = createRemoteSourceSync(options);
+    fake.options.workspace.apply.mockImplementationOnce(async (input) => {
+      if (staged) fake.setStatus({ pendingOperationId: input.operationId });
+      throw new Error("Connection lost");
+    });
+    await expect(sync.sync()).rejects.toThrow("Connection lost");
+    fake.setSource({});
+    if (staged) {
+      await expect(sync.sync()).rejects.toThrow("Run devroll down");
+      expect(fake.state?.pending).toBeDefined();
+      expect(fake.options.onVerified).not.toHaveBeenCalled();
+    } else {
+      await expect(sync.sync()).resolves.toMatchObject({ digest: manifestDigest([]) });
+      expect(fake.state?.pending).toBeUndefined();
+    }
+    expect(fake.options.workspace.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["config", "config/index.js"], ["config/index.js", "config"]])("removes %s before adding %s and verifies once", async (oldPath, newPath) => {
+    const fake = fixture();
+    const clearReplacedDirectories = vi.fn(async () => {
+      expect(fake.state?.pending?.updates[0].path).toBe(newPath);
+      expect(fake.options.workspace.apply).toHaveBeenCalledTimes(2);
+    });
+    const sync = createRemoteSourceSync({ ...fake.options, clearReplacedDirectories });
+    fake.setSource({ [oldPath]: "before" });
+    await sync.sync();
+    fake.options.onVerified.mockClear();
+    fake.setSource({ [newPath]: "after" });
+    await sync.sync();
+    const [, [removal], [addition]] = fake.options.workspace.apply.mock.calls;
+    expect(removal).toMatchObject({ deletes: [oldPath], updates: [], digest: manifestDigest([]) });
+    expect(addition).toMatchObject({ deletes: [], updates: [{ path: newPath }], baseDigest: removal.digest });
+    if (newPath === "config") expect(clearReplacedDirectories).toHaveBeenCalledWith(["config"], expect.any(AbortSignal));
+    else expect(clearReplacedDirectories).not.toHaveBeenCalled();
+    expect(fake.options.onVerified).toHaveBeenCalledTimes(1);
+  });
+
   it("stages before upload and serializes a second scan while an edit transfers", async () => {
     const fake = fixture();
     const realApply = fake.options.workspace.apply.getMockImplementation()!;

@@ -4,7 +4,6 @@ import path from "node:path";
 import type { MachineRef } from "@runfn/core";
 import type { LifecycleReceipt } from "../core/types.js";
 import { DevFnError } from "../core/types.js";
-import { writeRuntimeEnvFile } from "../core/runtime.js";
 import { LIFECYCLE_LOCK, withInstanceLifecycleLock } from "../core/outputs.js";
 import { withFileLock } from "../ports/lock.js";
 import { writePrivateJson } from "../proxy/tunnel/state.js";
@@ -142,5 +141,5 @@ export async function withRemoteLock<T>(root: string, instance: string, action: 
 }
 
 export async function writeRemoteInput(file: string, input: unknown) {
-  await writeRuntimeEnvFile(file, JSON.stringify(input), 0o600);
+  await writePrivateJson(file, input, { requireDirectorySync: true });
 }

@@ -396,7 +396,7 @@ export class InstalledWriteError extends Error {
  * directory. A failure before the rename keeps the previous file; one after
  * it is an InstalledWriteError.
  */
-export async function writePrivateFile(file: string, text: string): Promise<void> {
+export async function writePrivateFile(file: string, text: string, { requireDirectorySync = false } = {}): Promise<void> {
   const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   try {
     const handle = await open(temp, "wx", 0o600);
@@ -410,13 +410,13 @@ export async function writePrivateFile(file: string, text: string): Promise<void
   let directory: FileHandle | undefined;
   try {
     try { directory = await open(path.dirname(file), "r"); await directory.sync(); }
-    catch (error) { if (!UNSYNCABLE_DIRECTORY.has((error as NodeJS.ErrnoException).code ?? "")) throw error; }
+    catch (error) { if (requireDirectorySync || !UNSYNCABLE_DIRECTORY.has((error as NodeJS.ErrnoException).code ?? "")) throw error; }
     finally { await directory?.close(); }
   } catch (error) { throw new InstalledWriteError(file, error); }
 }
 
-export async function writePrivateJson(file: string, value: unknown): Promise<void> {
-  await writePrivateFile(file, `${JSON.stringify(value, null, 2)}\n`);
+export async function writePrivateJson(file: string, value: unknown, options?: Parameters<typeof writePrivateFile>[2]): Promise<void> {
+  await writePrivateFile(file, `${JSON.stringify(value, null, 2)}\n`, options);
 }
 
 /**

@@ -3,8 +3,9 @@ import {
   describeWorkspaceFile, manifestDigest, prepareWorkspaceApply, RunFnError,
   type WorkspaceApplyOptions, type WorkspaceEntry, type WorkspaceStatus,
 } from "@runfn/core";
+import { DevFnError } from "../core/types.js";
 import {
-  assertRemoteSourceUpload, compareRemoteSource,
+  assertRemoteSourceUpload, compareRemoteSource, SourceEdited,
   type RemoteSource, type RemoteSourceDelta, type RemoteSourceManifest,
 } from "./source.js";
 
@@ -15,6 +16,7 @@ export interface RemoteSourcePending {
   digest: string;
   updates: readonly { path: string; executable: boolean; bytesBase64: string }[];
   deletes: readonly string[];
+  validated?: true;
 }
 
 export interface RemoteSourceSyncState {
@@ -50,8 +52,10 @@ export interface RemoteSourceSyncOptions {
   loadState(): Promise<RemoteSourceSyncState | undefined>;
   /** Atomically persist the state and any receipt work implied by a new acknowledgement. */
   saveState(state: RemoteSourceSyncState, acknowledgement?: RemoteSourceAcknowledgement): Promise<void>;
-  /** Validate the exact destination manifest, including when replaying a staged batch. */
+  /** Validate the current destination manifest before staging or publishing it. */
   validateApply?(entries: readonly WorkspaceEntry[]): void | Promise<void>;
+  excludedReplayPaths?(paths: readonly string[], signal: AbortSignal): Promise<readonly string[]>;
+  clearReplacedDirectories?(paths: readonly string[], signal: AbortSignal): Promise<void>;
   /** Runs after durable staging and before the host can change any live file. */
   onApplying?(event: { digest: string; changedPaths: readonly string[]; recovering: boolean }): void | Promise<void>;
   /** Runs in the same serial queue after the final verified scan, including unchanged scans. */
@@ -156,8 +160,16 @@ function stageDelta(
   };
 }
 
-class SourceEdited extends Error {
-  constructor() { super("The source changed during verification."); }
+function hasShapeChange({ updates, deletes }: RemoteSourceDelta): boolean {
+  const added = new Set(updates.map(({ path }) => path));
+  const removed = new Set(deletes);
+  const ancestorIn = (path: string, paths: Set<string>) => {
+    for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
+      if (paths.has(path.slice(0, slash))) return true;
+    }
+    return false;
+  };
+  return updates.some(({ path }) => ancestorIn(path, removed)) || deletes.some((path) => ancestorIn(path, added));
 }
 
 const timer: RemoteSourceSchedule = (callback, ms) => {
@@ -184,7 +196,7 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
   async function replay(
     state: RemoteSourceSyncState, previous: RemoteSourceManifest, pending: RemoteSourcePending,
     before: WorkspaceStatus | undefined, recovering: boolean,
-  ): Promise<{ state: RemoteSourceSyncState; acknowledgement: RemoteSourceAcknowledgement }> {
+  ): Promise<RemoteSourceSyncState> {
     const generation = state.acknowledged.generation + 1;
     if (!Number.isSafeInteger(generation)) throw refused("has exhausted its source generations");
     const { request, entries, changedPaths } = staged(pending, previous, signal);
@@ -193,13 +205,42 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
       (before.pendingOperationId === undefined || before.pendingOperationId === pending.operationId);
     if (before && !atBase && !(recovering && alreadyCommitted)) throw refused("disagrees with the workspace journal");
 
-    await options.validateApply?.(entries);
+    const excluded = recovering && await options.excludedReplayPaths?.(request.updates.map(({ path }) => path), signal);
+    if (excluded && excluded.length && !alreadyCommitted) {
+      if (before?.pendingOperationId !== undefined) {
+        throw new DevFnError("DEVFN_REMOTE_UNAVAILABLE", "The remote source has a partial transfer with excluded files. Run devroll down before retrying.");
+      }
+      const unchanged = { acknowledged: state.acknowledged };
+      await options.saveState(unchanged);
+      return unchanged;
+    }
+    if (recovering && pending.validated !== true) await options.validateApply?.(entries);
     signal.throwIfAborted();
-    if (!recovering) await options.saveState({ acknowledged: state.acknowledged, pending });
+    await options.saveState({ acknowledged: state.acknowledged, pending });
     await options.onApplying?.({ digest: pending.digest, changedPaths: [...changedPaths], recovering });
     signal.throwIfAborted();
     if (!watcherHealthy) throw refused("watcher is unhealthy");
-    const applied = checkedStatus(await options.workspace.apply(request).catch(async (error: unknown) => {
+    if (!alreadyCommitted && options.clearReplacedDirectories) {
+      const files = new Set(request.updates.map(({ path }) => path));
+      const directories = new Set<string>();
+      for (const path of state.acknowledged.unverifiedPaths ?? []) {
+        if (previous.files.has(path)) continue;
+        const parents: string[] = [];
+        for (let slash = path.lastIndexOf("/"); slash !== -1; slash = path.lastIndexOf("/", slash - 1)) {
+          const parent = path.slice(0, slash);
+          parents.push(parent);
+          if (files.has(parent)) for (const directory of parents) directories.add(directory);
+        }
+      }
+      if (directories.size) {
+        const live = checkedStatus(await options.workspace.status());
+        if (live.digest !== pending.baseDigest || live.pendingOperationId && live.pendingOperationId !== pending.operationId) {
+          throw refused("cannot confirm the base of a source directory replacement");
+        }
+        await options.clearReplacedDirectories(sortPaths(directories).reverse(), signal);
+      }
+    }
+    const applied = alreadyCommitted && excluded && excluded.length ? before : checkedStatus(await options.workspace.apply(request).catch(async (error: unknown) => {
       if (error instanceof RunFnError && !error.mayHaveRun &&
           (error.code === "INVALID_INPUT" || error.code === "PATH_OUTSIDE" || error.code === "TRANSFER_FAILED")) {
         // A definite refusal can still leave a staged operation on the host. Keep our batch
@@ -230,7 +271,7 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
       },
     };
     await options.saveState(next, acknowledgement);
-    return { state: next, acknowledgement };
+    return next;
   }
 
   async function reconcile(): Promise<RemoteSourceAcknowledgement> {
@@ -241,20 +282,24 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
     function checkCurrent() {
       signal.throwIfAborted();
       if (!watcherHealthy || observedInvalidations !== invalidations) throw refused("was invalidated during verification");
-      if (observedEdits !== edits) throw new SourceEdited();
+      if (observedEdits !== edits) throw new SourceEdited("changed during verification");
     }
     let state: RemoteSourceSyncState = await options.loadState() ??
       { acknowledged: { generation: 0, digest: manifestDigest([]), entries: [] } };
+    const loaded = state;
     let previous = sourceManifest(state);
     if (state.pending) {
       const before = checkedStatus(await options.workspace.status());
-      const recovered = await replay(state, previous, state.pending, before, true);
-      state = recovered.state;
+      state = await replay(state, previous, state.pending, before, true);
       previous = sourceManifest(state);
     }
 
-    const next = await options.readSource(signal).catch((error: unknown) => { checkCurrent(); throw error; });
-    const delta = compareRemoteSource(previous, next);
+    const next = await options.readSource(signal).catch((error: unknown) => {
+      checkCurrent();
+      if (error instanceof SourceEdited) notify("change");
+      throw error;
+    });
+    let delta = compareRemoteSource(previous, next);
     const changing = delta.changedPaths.length > 0;
     const before = changing && state.acknowledged.bootId ? undefined : checkedStatus(await options.workspace.status());
     if (before && (before.digest !== previous.digest || before.pendingOperationId !== undefined)) {
@@ -262,19 +307,35 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
     }
     checkCurrent();
 
-    const bootId = before?.bootId ?? state.acknowledged.bootId!;
-    let acknowledgement: RemoteSourceAcknowledgement = {
-      generation: state.acknowledged.generation, digest: previous.digest, bootId, changedPaths: [],
-    };
+    await options.validateApply?.([...next.files.values()]);
+    checkCurrent();
+    let bootId = before?.bootId ?? state.acknowledged.bootId!;
     if (changing) {
-      const pending = stageDelta(delta, previous.digest, next.digest, bootId, signal);
-      ({ state, acknowledgement } = await replay(state, previous, pending, before, false));
+      async function apply(delta: RemoteSourceDelta, digest: string, observed?: WorkspaceStatus) {
+        const pending = stageDelta(delta, previous.digest, digest, bootId, signal);
+        if (options.validateApply) pending.validated = true;
+        state = await replay(state, previous, pending, observed, false);
+        previous = sourceManifest(state);
+        bootId = state.acknowledged.bootId!;
+      }
+      if (hasShapeChange(delta)) {
+        const deletes = new Set(delta.deletes);
+        const digest = manifestDigest([...previous.files.values()].filter(({ path }) => !deletes.has(path)));
+        await apply({ updates: [], deletes: delta.deletes, changedPaths: delta.deletes }, digest, before);
+        checkCurrent();
+        delta = compareRemoteSource(previous, next);
+        await apply(delta, next.digest);
+      } else {
+        await apply(delta, next.digest, before);
+      }
     } else if (next.digest !== previous.digest) {
       throw refused("has a source digest that disagrees with its file set");
     }
 
     checkCurrent();
-    const verified = { ...acknowledgement, changedPaths: [...(state.acknowledged.unverifiedPaths ?? [])] };
+    if (state === loaded && state.acknowledged.unverifiedPaths !== undefined) await options.saveState(state);
+    const verified = { generation: state.acknowledged.generation, digest: next.digest, bootId,
+      changedPaths: [...(state.acknowledged.unverifiedPaths ?? [])] };
     if (options.onVerified) {
       const verification = new AbortController();
       verifying = verification;
@@ -287,8 +348,7 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
       }
     }
     if (state.acknowledged.unverifiedPaths !== undefined) {
-      const { unverifiedPaths: _delivered, ...acknowledged } = state.acknowledged;
-      await options.saveState({ acknowledged });
+      await options.saveState({ acknowledged: { ...state.acknowledged, unverifiedPaths: undefined } });
     }
     checkCurrent();
     return verified;
@@ -332,7 +392,7 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
     if (event === "healthy") watcherHealthy = true;
     if (event === "change") {
       edits += 1;
-      verifying?.abort(new SourceEdited());
+      verifying?.abort(new SourceEdited("changed during verification"));
       options.onInvalidated?.(event);
     } else if (event === "overflow" || event === "wake" || event === "unhealthy") {
       invalidations += 1;
