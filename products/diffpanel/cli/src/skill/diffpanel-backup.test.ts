@@ -100,15 +100,24 @@ async function readRunbook() {
 }
 
 type ExportReadyEvent = Extract<ReviewEvent, { kind: "export_ready" }>;
+type HandoffEvent = Pick<ExportReadyEvent, "reviewId" | "revision" | "sequence" | "paths">;
+type HandoffOutcome = "success" | "attach_files" | "write_summary" | "resume";
+type Runbook = Awaited<ReturnType<typeof readRunbook>>;
+
+interface PreparedBackup {
+  paths: HandoffEvent["paths"];
+  files: ReadonlyMap<string, string | Buffer>;
+  summary: string;
+  footerTime?: string;
+}
 
 // Exercise the runbook with a private copy, using only the archive's page for verification.
-async function dryRunBackup(
-  event: ExportReadyEvent, staging: string, attach: (path: string) => Promise<void>, runbook: Awaited<ReturnType<typeof readRunbook>>,
-) {
+async function stageBackup(event: ExportReadyEvent, staging: string, runbook: Runbook): Promise<PreparedBackup> {
   const pagePath = join(staging, basename(event.paths.html));
   const jsonPath = join(staging, basename(event.paths.json));
   await Promise.all([copyFile(event.paths.html, pagePath), copyFile(event.paths.json, jsonPath)]);
-  const source = JSON.parse(await readFile(jsonPath, "utf8"));
+  const jsonBytes = await readFile(jsonPath);
+  const source = JSON.parse(jsonBytes.toString("utf8"));
   const archive = pagePath.endsWith(".zip");
   const pageBytes = await readFile(pagePath);
   const pageEntry = archive ? unzipSync(pageBytes, { filter: ({ name }) => name === "review.html" })["review.html"] : pageBytes;
@@ -122,9 +131,93 @@ async function dryRunBackup(
 
   const countArg = event.screenshots === undefined ? [] : ["--screenshots", String(event.screenshots)];
   const { stdout } = await exec(process.execPath, [script, jsonPath, runbook.example.diffpanelOrigin, ...countArg], { timeout: 5_000 });
-  await attach(pagePath);
-  await attach(jsonPath);
-  return { summary: stdout, footerTime };
+  return {
+    paths: { html: pagePath, json: jsonPath },
+    files: new Map([[pagePath, pageBytes], [jsonPath, jsonBytes]]),
+    summary: stdout,
+    footerTime,
+  };
+}
+
+async function runNotionHandoff<Event extends HandoffEvent>(
+  event: Event,
+  eventBatch: readonly Event[],
+  workflow: Runbook["workflow"],
+  prepare: (selected: Event) => Promise<PreparedBackup>,
+  { outcome = "success", onAttach }: { outcome?: HandoffOutcome; onAttach?: (path: string) => void } = {},
+) {
+  const selected = eventBatch.find((entry) => entry.sequence === event.sequence);
+  if (!selected) throw new Error("Expected a saved export event");
+  const { reviewId } = selected;
+  const statusArgs = Object.fromEntries(
+    Object.entries(workflow.statusFromEvent).map(([arg, field]) => [arg, selected[field]]),
+  );
+  const { paths, files, summary, footerTime } = await prepare(selected);
+  const row = { url: rowUrl, files: new Map<string, string | Buffer>(outcome === "resume" ? files : []), body: "" };
+  const calls: unknown[] = [];
+  const notion = {
+    attach(path: string) {
+      calls.push(path);
+      if (outcome === "attach_files" && path === paths.json) throw new Error("Fake upload failure");
+      row.files.set(path, files.get(path)!);
+      onAttach?.(path);
+    },
+    write(body: string) {
+      calls.push("Write summary");
+      if (outcome === "write_summary") throw new Error("Fake append failure");
+      row.body = body;
+    },
+  };
+  const server = new McpServer({ name: "backup-server-test", version: "1.0.0" });
+  const client = new Client({ name: "backup-skill-test", version: "1.0.0" });
+  const daemon = new DaemonClient({ home: tmpdir() });
+  const request = vi.spyOn(daemon, "request").mockImplementation(async (_method, _path, body) => {
+    calls.push(body);
+    return { reviewId };
+  });
+  registerBackupTool({ server, client: daemon, onError: vi.fn() }, {
+    async run(body) { return { content: [], structuredContent: await body() }; },
+  });
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  const postStatus = async (step: string, url?: string, note?: string) => {
+    const result = await client.callTool({
+      name: "backup_status", arguments: { ...statusArgs, step, ...(url && { url }), ...(note && { note }) },
+    });
+    expect(result.isError).toBeFalsy();
+  };
+
+  let url: string | undefined = outcome === "resume" ? row.url : undefined;
+  try {
+    await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+    const steps = outcome === "resume"
+      ? workflow.steps.slice(workflow.steps.findIndex(({ action }) => action === workflow.resumeAfterUpload))
+      : workflow.steps;
+    for (const action of steps) {
+      try {
+        if (action.action === "attach_files") {
+          url = row.url;
+          notion.attach(paths.html);
+          notion.attach(paths.json);
+        } else if (action.action === "write_summary") {
+          notion.write(summary);
+        } else {
+          await postStatus(action.step, url);
+        }
+      } catch (error) {
+        if (action.action === "report_status") throw error;
+        await postStatus(workflow.onFailure.step, url, workflow.onFailure.notes[action.action]);
+        break;
+      }
+    }
+  } finally {
+    await client.close();
+    await server.close();
+  }
+  for (const [method, path] of request.mock.calls) {
+    expect(method).toBe("POST");
+    expect(path).toBe(`/api/reviews/${reviewId}/backup-status`);
+  }
+  return { calls, row, footerTime };
 }
 
 describe("diffpanel-backup skill", () => {
@@ -213,77 +306,13 @@ describe("diffpanel-backup skill", () => {
     const { example, workflow } = await readRunbook();
     const { json, html } = await buildExample("monday");
     const summary = (await runSummary(json, example.diffpanelOrigin)).stdout;
-    const { reviewId, revision, sequence: exportSequence, paths } = example.event;
+    const { revision, sequence: exportSequence, paths } = example.event;
     const eventBatch = [example.event, { ...example.event, sequence: exportSequence + 1 }];
-    const selected = eventBatch.find((event) => event.sequence === exportSequence)!;
-    const statusArgs = Object.fromEntries(
-      Object.entries(workflow.statusFromEvent).map(([arg, field]) => [arg, selected[field]]),
-    );
     const source = { revision, exportSequence };
     const files = new Map([[paths.html, html], [paths.json, json]]);
-    const row = { url: rowUrl, files: outcome === "resume" ? new Map(files) : new Map<string, string>(), body: "" };
-    const calls: unknown[] = [];
-    const notion = {
-      attach(path: string) {
-        calls.push(path);
-        if (outcome === "attach_files" && path === paths.json) throw new Error("Fake upload failure");
-        row.files.set(path, files.get(path)!);
-      },
-      write(body: string) {
-        calls.push("Write summary");
-        if (outcome === "write_summary") throw new Error("Fake append failure");
-        row.body = body;
-      },
-    };
-    const server = new McpServer({ name: "backup-server-test", version: "1.0.0" });
-    const client = new Client({ name: "backup-skill-test", version: "1.0.0" });
-    const daemon = new DaemonClient({ home: tmpdir() });
-    const request = vi.spyOn(daemon, "request").mockImplementation(async (_method, _path, body) => {
-      calls.push(body);
-      return { reviewId };
-    });
-    registerBackupTool({ server, client: daemon, onError: vi.fn() }, {
-      async run(body) { return { content: [], structuredContent: await body() }; },
-    });
-    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-    const postStatus = async (step: string, url?: string, note?: string) => {
-      const result = await client.callTool({
-        name: "backup_status", arguments: { ...statusArgs, step, ...(url && { url }), ...(note && { note }) },
-      });
-      expect(result.isError).toBeFalsy();
-    };
-
-    let url: string | undefined = outcome === "resume" ? row.url : undefined;
-    try {
-      await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
-      const steps = outcome === "resume"
-        ? workflow.steps.slice(workflow.steps.findIndex(({ action }) => action === workflow.resumeAfterUpload))
-        : workflow.steps;
-      for (const action of steps) {
-        try {
-          if (action.action === "attach_files") {
-            url = row.url;
-            notion.attach(paths.html);
-            notion.attach(paths.json);
-          } else if (action.action === "write_summary") {
-            notion.write(summary);
-          } else {
-            await postStatus(action.step, url);
-          }
-        } catch (error) {
-          if (action.action === "report_status") throw error;
-          await postStatus(workflow.onFailure.step, url, workflow.onFailure.notes[action.action]);
-          break;
-        }
-      }
-    } finally {
-      await client.close();
-      await server.close();
-    }
-    for (const [method, path] of request.mock.calls) {
-      expect(method).toBe("POST");
-      expect(path).toBe(`/api/reviews/${reviewId}/backup-status`);
-    }
+    const { calls, row } = await runNotionHandoff(
+      example.event, eventBatch, workflow, async (event) => ({ paths: event.paths, files, summary }), { outcome },
+    );
     const uploaded = { ...source, step: "uploaded", url: rowUrl };
     const expected: unknown[] = outcome === "resume" ? [] : [{ ...source, step: "uploading" }, paths.html, paths.json];
     if (outcome === "attach_files") {
@@ -341,10 +370,10 @@ describe("diffpanel-backup skill", () => {
         const legacySequence = await store.recordExportReady(request.reviewId, later!.revision, { kind: "review" }, later!.paths);
         expect((await store.getReview(request.reviewId))?.lastExport).not.toHaveProperty("screenshots");
 
-        const events = await store.listEvents(request.reviewId);
+        const events = (await store.listEvents(request.reviewId)).filter((entry) => entry.kind === "export_ready");
         const select = (sequence: number | undefined): ExportReadyEvent => {
           const event = events.find((entry) => entry.sequence === sequence);
-          if (event?.kind !== "export_ready") throw new Error("Expected a saved export event");
+          if (!event) throw new Error("Expected a saved export event");
           return event;
         };
         const zipEvent = select(zip!.cursor);
@@ -354,25 +383,36 @@ describe("diffpanel-backup skill", () => {
         expect(zeroEvent).toMatchObject({ paths: later!.paths, screenshots: later!.screenshots });
         expect(legacyEvent).not.toHaveProperty("screenshots");
 
-        const attach = vi.fn(async (path: string) => { await readFile(path); });
+        const attach = vi.fn<(path: string) => void>();
         const stage = await mkdtemp(join(home, "stage-"));
-        const backedUp = await dryRunBackup(zipEvent, stage, attach, runbook);
+        const prepare = (event: ExportReadyEvent) => stageBackup(event, stage, runbook);
+        const backedUp = await runNotionHandoff(zipEvent, events, runbook.workflow, prepare, { onAttach: attach });
         expect(backedUp.footerTime).toBe(EXPORT_TIME);
         const originalPaths = [zip!.paths.html, zip!.paths.json];
         const stagedPaths = originalPaths.map((path) => join(stage, basename(path)));
         expect(attach.mock.calls.flat()).toEqual(stagedPaths);
         for (const original of originalPaths) {
-          expect((await readFile(join(stage, basename(original)))).equals(await readFile(original))).toBe(true);
+          const staged = join(stage, basename(original));
+          const originalBytes = await readFile(original);
+          expect((await readFile(staged)).equals(originalBytes)).toBe(true);
+          const attached = backedUp.row.files.get(staged);
+          expect(Buffer.isBuffer(attached) && attached.equals(originalBytes)).toBe(true);
         }
-        expect(backedUp.summary.match(/^Screenshots: .*$/gm)).toEqual([`Screenshots: ${zip!.screenshots}`]);
+        expect(backedUp.row.body.match(/^Screenshots: .*$/gm)).toEqual([`Screenshots: ${zip!.screenshots}`]);
 
-        const zero = await dryRunBackup(zeroEvent, stage, attach, runbook);
-        const legacy = await dryRunBackup(legacyEvent, stage, attach, runbook);
-        expect(zero.summary.match(/^Screenshots: .*$/gm)).toEqual([`Screenshots: ${later!.screenshots}`]);
-        expect(legacy.summary).toBe(zero.summary.replace(/^Screenshots: 0\n/m, ""));
+        const zero = await runNotionHandoff(zeroEvent, events, runbook.workflow, prepare);
+        const legacy = await runNotionHandoff(legacyEvent, events, runbook.workflow, prepare);
+        for (const [event, backup] of [[zipEvent, backedUp], [zeroEvent, zero], [legacyEvent, legacy]] as const) {
+          expect(backup.calls).toContainEqual({
+            revision: event.revision, exportSequence: event.sequence, step: "summary_written", url: rowUrl,
+          });
+        }
+        expect(zero.row.body.match(/^Screenshots: .*$/gm)).toEqual([`Screenshots: ${later!.screenshots}`]);
+        expect(legacy.row.body).toBe(zero.row.body.replace(/^Screenshots: 0\n/m, ""));
 
         attach.mockClear();
-        await expect(dryRunBackup({ ...zipEvent, paths: { ...zipEvent.paths, json: later!.paths.json } }, stage, attach, runbook))
+        const mismatched = { ...zipEvent, paths: { ...zipEvent.paths, json: later!.paths.json } };
+        await expect(runNotionHandoff(mismatched, [mismatched], runbook.workflow, prepare, { onAttach: attach }))
           .rejects.toThrow("Could not verify the export for backup.");
         expect(attach).not.toHaveBeenCalled();
       } finally {
