@@ -1,10 +1,11 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { access, link, mkdir, mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import fs, { mkdirSync, writeFileSync } from "node:fs";
+import { access, link, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { request as httpRequest, Server, type OutgoingHttpHeaders } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { AssetStore } from "@diffpanel/storage";
@@ -61,6 +62,64 @@ function fixture(revision = 1, id = reviewId): ReviewRequest & { items: ReviewDe
     })),
   };
 }
+
+describe("Diffpanel daemon home ownership", () => {
+  let root: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "diffpanel-serve-home-"));
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it.skipIf(process.platform === "win32")("refuses another account's exports folder before writing", async () => {
+    const exports = join(root, "exports");
+    const existing = join(exports, "keep.html");
+    await mkdir(exports, { mode: 0o770 });
+    await writeFile(existing, "Keep this export.");
+    const { mode, uid } = await stat(exports);
+    const statSync = fs.statSync;
+    const owner = vi.spyOn(fs, "statSync").mockImplementation((path, options) => {
+      const entry = statSync(path, options);
+      if (path === exports && entry) entry.uid = uid + 1;
+      return entry;
+    });
+    syncBuiltinESMExports();
+    try {
+      await expect(startReviewDaemon({ home: root, port: 0 }).then((daemon) => daemon.close())).rejects.toThrow(
+        `${exports} belongs to another account. Set DIFFPANEL_HOME to a folder you own.`,
+      );
+    } finally {
+      owner.mockRestore();
+      syncBuiltinESMExports();
+    }
+    expect(await readdir(root)).toEqual(["exports"]);
+    expect(await readdir(exports)).toEqual(["keep.html"]);
+    expect((await stat(exports)).mode).toBe(mode);
+    expect(await readFile(existing, "utf8")).toBe("Keep this export.");
+  });
+
+  it.skipIf(process.platform === "win32")("finds the daemon with serve --stop when started using linked/../library", async () => {
+    const target = join(root, "physical", "target");
+    await mkdir(target, { recursive: true });
+    await symlink(target, join(root, "linked"));
+    const home = [root, "linked", "..", "library"].join(sep);
+    vi.stubEnv("DIFFPANEL_HOME", home);
+    const daemon = await startReviewDaemon({ home, port: 0 });
+    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      await serve({ stop: true });
+      expect(stdout).toHaveBeenCalledWith("Diffpanel daemon stopped.\n");
+      await expectLifetimeLockReleased(home);
+    } finally {
+      stdout.mockRestore();
+      await daemon.close();
+    }
+  });
+});
 
 describe("Diffpanel review HTTP contract", () => {
   let home: string;

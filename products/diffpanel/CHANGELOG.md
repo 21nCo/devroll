@@ -2,6 +2,10 @@
 
 Changes to the Diffpanel packages on npm: `diffpanel`, `@diffpanel/cli` and `@diffpanel/storage`.
 
+## Unreleased
+
+- Diffpanel's storage folders belong to one account, and Diffpanel shows a clear error when another account tries to open them.
+
 ## 0.0.7
 
 `diffpanel` 0.0.7 and `@diffpanel/cli` 0.0.7. `@diffpanel/storage` stays at 0.0.3.

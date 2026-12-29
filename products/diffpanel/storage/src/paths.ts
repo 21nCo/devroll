@@ -1,6 +1,22 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+
+export function assertDiffpanelStorageOwner(home: string): string {
+  home = resolve(join(home, "."));
+  if (process.platform === "win32") return home;
+  for (const path of [home, join(home, "blobs"), join(home, "runs"), join(home, "exports"), ...[join(home, "assets")].filter(existsSync)]) {
+    const folder = statSync(path, { throwIfNoEntry: false });
+    if (folder?.isDirectory()) assertDiffpanelFolderOwner(path, folder.uid);
+  }
+  return home;
+}
+
+export function assertDiffpanelFolderOwner(path: string, uid: number): void {
+  if (uid !== process.geteuid?.()) {
+    throw new Error(`${path} belongs to another account. Set DIFFPANEL_HOME to a folder you own.`);
+  }
+}
 
 export function defaultDiffpanelHome(
   environment = process.env,

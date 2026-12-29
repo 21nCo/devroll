@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, readdir, lstat, rename, rm, stat, utimes } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { dirname, join } from "node:path";
-import { defaultDiffpanelHome } from "../paths.js";
+import { assertDiffpanelStorageOwner, defaultDiffpanelHome } from "../paths.js";
 import { canonicalPath, requireInLibrary } from "./contained.js";
 import { assertDiffable, changedAreas, decodeImage, diffImages, type DiffArea } from "./diff.js";
 import { AssetError } from "./errors.js";
@@ -91,6 +91,7 @@ export class AssetStore {
   }
 
   static async open(home = defaultDiffpanelHome(), hooks: AssetStoreHooks = {}): Promise<AssetStore> {
+    home = assertDiffpanelStorageOwner(home);
     await mkdir(home, { recursive: true, mode: 0o700 });
     const resolved = await canonicalPath(home);
     if (!resolved) throw new AssetError("outside-library", `The real path of ${home} is not valid UTF-8.`);

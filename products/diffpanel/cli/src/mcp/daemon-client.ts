@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { assertDiffpanelStorageOwner } from "@diffpanel/storage";
 import { DiffpanelToolError } from "./errors.js";
 
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -168,6 +169,9 @@ export class DaemonClient {
   }
 
   async #spawnAndWait(): Promise<Discovery> {
+    try { assertDiffpanelStorageOwner(this.#home); } catch (error) {
+      throw new DiffpanelToolError("daemon_unavailable", error instanceof Error ? error.message : String(error), {}, { cause: error });
+    }
     const { command, args } = this.#command;
     let spawnError: Error | undefined;
     let running: ChildProcess | undefined;
