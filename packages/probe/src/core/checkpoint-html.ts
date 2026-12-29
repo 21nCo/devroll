@@ -1,7 +1,7 @@
 import { ErrorCodes, foreignContent, html as htmlNames, Token, Tokenizer, TokenizerMode } from 'parse5';
 import {
   appendRedaction, applyRedactions, decodeBasicPair, isSensitiveAttributeName, snapshotAttributeRedactions, snapshotTextRedactions,
-  type RedactionRange, type SnapshotCredentialSpan,
+  spanKey, type RedactionRange, type SnapshotCredentialSpan,
 } from '../storage/index.js';
 
 const REDACTED = '[REDACTED]';
@@ -678,11 +678,8 @@ function scanCheckpointCredentials(
   if (!spans.length) return ranges;
   spans.sort((left, right) => left.start - right.start);
   if (credentials) {
-    const found = new Map(credentials.map(span => [span.start, span]));
-    for (const { prefixStart, start, end } of spans) {
-      const same = found.get(start);
-      if (same?.end !== end || same.prefixStart !== prefixStart) credentials.push({ prefixStart, start, end, added: true });
-    }
+    const found = new Set(credentials.map(spanKey));
+    for (const span of spans) if (!found.has(spanKey(span))) credentials.push({ ...span, added: true });
     credentials.sort((left, right) => left.start - right.start);
   }
   const merged: RedactionRange[] = [];

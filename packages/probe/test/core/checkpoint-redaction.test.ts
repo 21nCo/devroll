@@ -605,6 +605,23 @@ describe('checkpoint redaction', () => {
     }
   });
 
+  describe.each(['=', '==', '~', '-', '+', '/'])('a Bearer token that ends in %s', filling => {
+    it.each([
+      ['whole', (token: string) => `<p>Bearer ${token} ready</p>`],
+      ['split across elements', (token: string) => `<p>Bearer <b>${token.slice(0, 5)}</b><i>${token.slice(5)}</i> ready</p>`],
+      ['split again before it is filled up', (token: string) => `<p>Bearer <b>${token.slice(0, 5)}</b>${token.slice(5, 16)}<i>${token.slice(16)}</i> ready</p>`],
+      ['in an attribute', (token: string) => `<i title="Bearer ${token}">ready</i>`],
+    ])('is masked with its copies when it is %s', (_, markup) => {
+      const word = 'test-token-value';
+      const { result, redact } = scanCheckpointHtml(markup(word + filling));
+      expect(result.value.replace(/<[^>]*>/g, '')).not.toMatch(/test-|token|value/);
+      for (const copy of [word, word + filling]) {
+        expect(redact(`Copy ${copy} ready`).value).toBe('Copy [REDACTED] ready');
+        expect(redact(`/next?id=${encodeURIComponent(copy)}&view=public`).value).toBe('/next?id=[REDACTED]&view=public');
+      }
+    });
+  });
+
   it.each(['<button>Copy</button>', '<div>Copy</div>'])('masks an assigned value after %s', async element => {
     const value = 'test-value-after-element';
     for (const file of await writtenFiles(`<code>TOKEN=${element}${value}</code>`, [value])) expect(file).not.toContain(value);

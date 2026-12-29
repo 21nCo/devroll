@@ -5,7 +5,7 @@ const REDACTED = '[REDACTED]';
 const SENSITIVE_KEY_PATTERN = /(authorization|cookie|set-cookie|token|secret|password|api[_-]?key|session)/i;
 const PROBEFN_ID_KEYS = new Set(['sessionId', 'runId', 'checkpointId', 'sinkId', 'profileId']);
 // The value ends at a word; padding and other filling characters after that word belong to it.
-const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]+\b[~+/=-]*/gi;
+const BEARER_PATTERN = /\b(Bearer\s+)([A-Za-z0-9._~+/=-]+\b)[~+/=-]*/gi;
 const KNOWN_ASSIGNMENT_KEY = /KEY|TOKEN|SECRET|PASSWORD|COOKIE|SESSION/i;
 const AUTHORIZATION_KEY = /AUTHORIZATION/i;
 const SENSITIVE_ASSIGNMENT_KEY = /AUTHORIZATION|KEY|TOKEN|SECRET|PASSWORD|COOKIE|SESSION/i;
@@ -233,6 +233,8 @@ export interface RedactionRange {
 interface CredentialRange extends RedactionRange {
   prefixStart?: number;
   payloadStart?: number;
+  /** Where a token ends without the characters that fill it up. */
+  wordEnd?: number;
 }
 
 export interface SnapshotCredentialSpan extends RedactionRange {
@@ -314,6 +316,7 @@ function* credentialRangesAtSpanEdges(
   bearer = false,
 ): Iterable<CredentialRange> {
   let runEnd = 0;
+  let wordEnd = 0;
   let end = 0;
   for (const match of value.matchAll(prefix)) {
     const index = match.index;
@@ -330,9 +333,10 @@ function* credentialRangesAtSpanEdges(
         && WORD_CHARACTER.test(value.charAt(end - 1)) === WORD_CHARACTER.test(value.charAt(end))) {
         end--;
       }
+      wordEnd = end;
       if (bearer && end > start) while (end < runEnd && BEARER_FILLING.test(value.charAt(end))) end++;
     }
-    if (end > start) yield { start: bearer ? start : index, end, prefixStart: index, payloadStart: start };
+    if (end > start) yield { start: bearer ? start : index, end, wordEnd, prefixStart: index, payloadStart: start };
   }
 }
 
@@ -345,9 +349,11 @@ export function appendRedaction<T extends RedactionRange>(ranges: T[], range: T)
 
 function* bearerRanges(value: string): Iterable<CredentialRange> {
   for (const match of value.matchAll(BEARER_PATTERN)) {
+    const start = match.index + match[1]!.length;
     yield {
-      start: match.index + match[1]!.length,
+      start,
       end: match.index + match[0].length,
+      wordEnd: start + match[2]!.length,
       prefixStart: match.index,
     };
   }
@@ -362,6 +368,32 @@ function* secretRanges(value: string): Iterable<CredentialRange> {
       payloadStart: match.index + (match[1] ?? match[2])!.length,
     };
   }
+}
+
+/** Identifies a credential by its place in the text. */
+export const spanKey = ({ prefixStart, start, end }: SnapshotCredentialSpan) => `${prefixStart} ${start} ${end}`;
+
+/** Collects the credentials of a text, which are added in the order in which they start. */
+function credentialSpans(value: string) {
+  const spans: SnapshotCredentialSpan[] = [];
+  let bearer: { end: number; later?: SnapshotCredentialSpan } | undefined;
+  const add = (span: SnapshotCredentialSpan) => {
+    const { start, end, prefixStart } = span;
+    if (end <= start || (end - start === REDACTED.length && value.startsWith(REDACTED, start))) return;
+    // Source edits are merged, but a copy can repeat any one of the overlapping matches.
+    const last = spans.at(-1);
+    if (last?.start === start && last.end === end) return;
+    if (/^bearer\s*$/i.test(value.slice(prefixStart, start))) {
+      // Only the first match keeps an end that several share. A later one ends at the next prefix.
+      if (bearer?.end !== end) bearer = { end };
+      else {
+        if (bearer.later) bearer.later.end = prefixStart;
+        bearer.later = span;
+      }
+    }
+    spans.push(span);
+  };
+  return { spans, add };
 }
 
 /** Merge secret ranges before replacing so overlapping rules cannot hide one another. */
@@ -387,7 +419,9 @@ export function snapshotTextRedactions(
   const ranges = sources.map(source => source[Symbol.iterator]());
   const next = ranges.map(range => range.next().value as CredentialRange | undefined);
   const merged: RedactionRange[] = [];
-  let bearer: { end: number; later?: SnapshotCredentialSpan } | undefined;
+  // A copy can leave out the characters that fill up a token, so its span is collected with and without them.
+  const words = credentialSpans(value);
+  const filled = credentialSpans(value);
   while (true) {
     let index = -1;
     let earliest = Infinity;
@@ -400,30 +434,22 @@ export function snapshotTextRedactions(
     }
     if (index < 0) break;
     const range = next[index]!;
-    const { start, prefixStart, payloadStart = start } = range;
+    const { start, prefixStart, payloadStart = start, wordEnd = range.end } = range;
     const end = prefixStart === undefined
       ? range.end : Math.min(range.end, collector?.limit?.(prefixStart, payloadStart) ?? range.end);
     if (end > start) {
       appendRedaction(merged, { start, end });
-      if (prefixStart !== undefined && collector?.ranges
-        && (end - start !== REDACTED.length || !value.startsWith(REDACTED, start))) {
-        // Source edits are merged, but a copy can repeat any one of the overlapping matches.
-        const last = collector.ranges.at(-1);
-        if (last?.start !== start || last.end !== end) {
-          const span = { start, end, prefixStart };
-          if (/^bearer\s*$/i.test(value.slice(prefixStart, start))) {
-            // Only the first match keeps an end that several share. A later one ends at the next prefix.
-            if (bearer?.end !== end) bearer = { end };
-            else {
-              if (bearer.later) bearer.later.end = prefixStart;
-              bearer.later = span;
-            }
-          }
-          collector.ranges.push(span);
-        }
+      if (prefixStart !== undefined && collector?.ranges) {
+        words.add({ start, end: Math.min(wordEnd, end), prefixStart });
+        filled.add({ start, end, prefixStart });
       }
     }
     next[index] = ranges[index]!.next().value;
+  }
+  if (collector?.ranges) {
+    const collected = new Set(words.spans.map(spanKey));
+    const spans = [...words.spans, ...filled.spans.filter(span => !collected.has(spanKey(span)))];
+    for (const span of spans.sort((left, right) => left.start - right.start)) collector.ranges.push(span);
   }
   return merged.filter(({ start, end }) => value.slice(start, end) !== REDACTED);
 }
