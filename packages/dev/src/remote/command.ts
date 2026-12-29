@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { resolveInstanceIdentity, selectRuntime } from "../core/identity.js";
+import { claimLocalNamesLocked, selectedProxyRoutes } from "../core/orchestrator.js";
 import { readReceipt, readStableRemoteReceipt, secureRuntimeDirectory, writeReceipt } from "../core/runtime.js";
 import { DevFnError, type LifecycleReceipt } from "../core/types.js";
 import type { RouteHealthReport } from "../core/route-health.js";
@@ -13,7 +14,8 @@ import type { DevFnConfig } from "../config/index.js";
 import { readRegisteredMachine, withMachineRegistryLock, type RegisteredMachine } from "./machines.js";
 import { remoteProfile } from "./profile.js";
 import { readRecoveryClaim, recordMachineClaim, releaseClaim, releaseMachineClaim, withMachineClaimLock, withRemoteLock, writeRemoteInput } from "./receipt.js";
-import { CaddyProxyController } from "../proxy/index.js";
+import { FilePortRegistry, withRoutingLock } from "../ports/index.js";
+import { CaddyProxyController, ProxyError } from "../proxy/index.js";
 
 type StartOptions = {
   cwd: string;
@@ -59,6 +61,25 @@ async function controllerLive(receipt: LifecycleReceipt) {
   return identity && await processIdentityStatus(identity.pid, identity.birthSignature, identity.startedAt) === "running";
 }
 
+/** Check both in-progress name reservations and the routes already published by Caddy under the routing lock. */
+export async function assertRemoteRouteOwnership(
+  proxy: CaddyProxyController, registry: FilePortRegistry, stateDir: string,
+  routes: Awaited<ReturnType<typeof selectedProxyRoutes>>, instanceId: string, invocationId: string,
+) {
+  try {
+    const commitClaims = await claimLocalNamesLocked(registry, stateDir, routes, instanceId, invocationId);
+    await proxy.assertRouteOwnershipAvailable(routes, instanceId);
+    return commitClaims;
+  } catch (error) {
+    if (error instanceof ProxyError && error.code === "DEVFN_PROXY_OWNERSHIP_CONFLICT" ||
+        error instanceof DevFnError && error.code === "DEVFN_LOCAL_NAME_HELD") {
+      const message = error.message.replace(/, or start this one with another --name\.$/, ".");
+      throw new DevFnError("DEVFN_LOCAL_NAME_HELD", `${message} To change this remote preview's address, set remote.name in the profile.`);
+    }
+    throw error;
+  }
+}
+
 export async function startRemote(options: StartOptions) {
   const { config, cwd, stateDir, runtime, machine, profile } = options;
   const startupLimit = options.explicitTimeout ? undefined : AbortSignal.timeout(180_000);
@@ -81,6 +102,8 @@ export async function startRemote(options: StartOptions) {
       throw new DevFnError("DEVFN_RUNTIME_INVALID", "This runtime has an active remote preview under its previous project ID. Run devroll down before starting it again.");
     }
     let previous = await readReceipt(config, root, instanceId, selectRuntime(runtime));
+    const names = Object.keys(options.localNames).length ? options.localNames
+      : previous?.remote ? previous.localNames ?? {} : {};
     if (previous?.state === "stopped") {
       if (previous.remote) await clearPreviousRemote(previous);
       previous = null;
@@ -104,15 +127,19 @@ export async function startRemote(options: StartOptions) {
       await clearPreviousRemote(previous);
       previous = null;
     }
-    const names = Object.keys(options.localNames).length ? options.localNames : previous?.localNames ?? {};
     const preview = await remoteProfile(config, root, manifest, profile ?? previous?.profile, names, identity);
-    if (previous?.remote && JSON.stringify(previous.localNames ?? {}) !== JSON.stringify(preview.names)) {
+    if (previous?.remote && (JSON.stringify(previous.localNames ?? {}) !== JSON.stringify(preview.names) ||
+        previous.routes.some((route) => route.hostname.toLowerCase() !== preview.hostname))) {
       throw new DevFnError("DEVFN_RUNTIME_INVALID", "A live remote runtime already owns a local address. Run devroll down before renaming it.");
     }
+    const authorization = randomUUID();
+    const routes = await selectedProxyRoutes(preview.config, preview.plan, identity, root, { [preview.portName]: 49152 }, ".localhost", stateDir);
+    const proxy = new CaddyProxyController(stateDir, { env: options.env });
+    const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
+    await withRoutingLock(stateDir, () => assertRemoteRouteOwnership(proxy, registry, stateDir, routes, instanceId, authorization), { signal });
     const { readRemoteSource } = await import("./source.js");
     await readRemoteSource(root, { runtimeDir: config.runtimeDir, signal });
     signal?.throwIfAborted();
-    const authorization = randomUUID();
     if (previous?.remote && await controllerLive(previous)) {
       await writeRemoteInput(path.join(previous.runtimeDir, "remote-refresh.json"), { operationId: authorization });
       return waitForRemote(config, previous, authorization, signal);

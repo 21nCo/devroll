@@ -296,11 +296,14 @@ function profileSpec(value: unknown, field: string): ProfileSpec {
     .map(([name, target]) => [name, string(target, `${field}.resources.${name}`)]));
   const remoteInput = input.remote === undefined ? undefined : record(input.remote, `${field}.remote`);
   if (remoteInput && remoteInput.install !== "frozen-lockfile") fail(`${field}.remote.install must be frozen-lockfile.`, `${field}.remote.install`);
+  const remoteName = remoteInput?.name === undefined ? undefined
+    : exactLocalName(string(remoteInput.name, `${field}.remote.name`), `${field}.remote.name`);
   const remote: ProfileSpec["remote"] = remoteInput && {
     process: string(remoteInput.process, `${field}.remote.process`),
     port: string(remoteInput.port, `${field}.remote.port`),
     install: "frozen-lockfile",
     restartOn: stringArray(remoteInput.restartOn, `${field}.remote.restartOn`),
+    ...(remoteName === undefined ? {} : { name: remoteName }),
   };
   return {
     ...(stringArray(input.processes, `${field}.processes`) ? { processes: stringArray(input.processes, `${field}.processes`) } : {}),
@@ -356,6 +359,17 @@ export function exactLocalName(value: string, field = "name"): string {
     fail(`${field} must be lowercase DNS labels such as rhombus or api.rhombus, served as <name>.localhost.`, field);
   }
   return name;
+}
+
+export function defaultRemoteHostname(localHostname: string): string {
+  return localHostname.replace(/\.localhost$/i, "-remote.localhost").toLowerCase();
+}
+
+export function remoteNameConflict(hostname: string, localHostnames: readonly string[]): string | undefined {
+  const remote = hostname.toLowerCase();
+  const local = localHostnames.map((name) => name.toLowerCase()).find((name) =>
+    remote === name || remote.endsWith(`.${name}`) || name.endsWith(`.${remote}`));
+  if (local) return `${remote} cannot be used for a remote preview because ${local} is a local address for this project. Choose a separate name in the profile's remote.name setting.`;
 }
 
 function hostnameSpec(value: unknown, field: string): HostnameSpec {
@@ -837,6 +851,23 @@ export function validateDevFnConfig(value: unknown): DevFnConfig {
     fail("profiles.default is required when defaultProfile is omitted.", "profiles.default");
   }
   validateReferences(config);
+  return config;
+}
+
+/** Check the names known from the manifest before runtime overrides or templates are applied. */
+export function validateDevFnManifest(value: unknown): DevFnConfig {
+  const config = validateDevFnConfig(value);
+  const localRoutes = Object.values(config.hostnames ?? {}).filter((route) => route.name !== undefined);
+  const localHostnames = localRoutes.map((route) => `${route.name}.localhost`);
+  for (const [profile, spec] of Object.entries(config.profiles)) {
+    if (!spec.remote) continue;
+    const routes = Object.values(config.hostnames ?? {}).filter((route) => !route.profiles || route.profiles.includes(profile));
+    const localRoute = routes.length === 1 ? routes[0] : undefined;
+    const hostname = spec.remote.name ? `${spec.remote.name}.localhost`
+      : localRoute?.name && defaultRemoteHostname(`${localRoute.name}.localhost`);
+    const conflict = hostname && remoteNameConflict(hostname, localHostnames);
+    if (conflict) fail(conflict, `profiles.${profile}.remote.name`);
+  }
   return config;
 }
 

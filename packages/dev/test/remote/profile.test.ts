@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { validateDevFnConfig, type DevFnConfig } from "../../src/config/index.js";
+import { loadDevFnConfig, validateDevFnConfig, type DevFnConfig } from "../../src/config/index.js";
 import { localRouteHostname } from "../../src/core/endpoints.js";
 import { resolveInstanceIdentity } from "../../src/core/identity.js";
 import { findRemoteRuntime } from "../../src/core/runtime.js";
@@ -82,11 +82,12 @@ describe("remote profile preflight", () => {
     })).toThrow("profiles.default.remote.name must be lowercase DNS labels");
   });
 
-  it.each(["shop", "api.shop.localhost"])("refuses a remote name that overlaps a manifest local name (%s)", (name) => {
-    expect(() => validateDevFnConfig({
+  it.each(["shop", "api.shop.localhost"])("refuses a remote name that overlaps a manifest local name (%s)", async (name) => {
+    await writeFile(path.join(root, "devroll.config.json"), JSON.stringify({
       ...config, hostnames: { web: { target: "app", name: "shop", tls: "internal" } },
       profiles: { default: { ...config.profiles.default, remote: { ...config.profiles.default!.remote, name } } },
-    })).toThrow("shop.localhost is a local address for this project");
+    }));
+    await expect(loadDevFnConfig({ cwd: root })).rejects.toThrow("shop.localhost is a local address for this project");
   });
 
   it("checks the resolved name against the local override again at start", async () => {
@@ -95,6 +96,7 @@ describe("remote profile preflight", () => {
   });
 
   it("refuses even a default remote name when the project uses it locally", async () => {
+    config.profiles.other = { processes: ["web"], proxy: true };
     config.hostnames!.other = { target: "app", name: "example-remote", profiles: ["other"] };
     await expect(preflight()).rejects.toThrow("example-remote.localhost is a local address for this project");
   });

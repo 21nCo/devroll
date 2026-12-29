@@ -7,7 +7,7 @@ import type TypeScript from "typescript";
 import { DevFnConfigError } from "./errors.js";
 import { noteProjectFolder } from "./host-programs.js";
 import { resolveContainedPath } from "./paths.js";
-import { validateDevFnConfig, validateDevFnPolicy } from "./schema.js";
+import { validateDevFnManifest, validateDevFnPolicy } from "./schema.js";
 import { defaultStateDir, readTrustedManifest } from "./trust.js";
 import type { DevFnConfig, DevFnPolicy } from "./types.js";
 
@@ -95,7 +95,7 @@ export async function loadDevFnConfig(options: ManifestPathOptions = {}): Promis
       configPath: resolved.path,
       candidates: DEVFN_CONFIG_CANDIDATES,
       exportNames: ["config", "devfnConfig"],
-      validate: validateDevFnConfig,
+      validate: validateDevFnManifest,
     });
     noteProjectFolder(root);
     return { ...loaded, root };
@@ -128,7 +128,7 @@ async function readTrustedDevFnConfig(options: ManifestPathOptions & { stateDir?
   }
   const source = snapshot.bytes.toString("utf8");
   if (resolved.path.endsWith(".json")) {
-    try { return { config: validateDevFnConfig(JSON.parse(source)), path: resolved.path, root: resolved.root }; }
+    try { return { config: validateDevFnManifest(JSON.parse(source)), path: resolved.path, root: resolved.root }; }
     catch (error) {
       if (error instanceof DevFnConfigError) throw error;
       throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `Unable to parse trusted JSON manifest ${resolved.path}.`);
@@ -142,7 +142,7 @@ async function readTrustedDevFnConfig(options: ManifestPathOptions & { stateDir?
     throw new DevFnConfigError("DEVFN_CONFIG_INVALID", "Executable DevFn manifests must be self-contained; imports and require() are not permitted.");
   }
   try {
-    return { config: validateDevFnConfig(evaluateTrustedManifest(ts, source, resolved.path)), path: resolved.path, root: resolved.root };
+    return { config: validateDevFnManifest(evaluateTrustedManifest(ts, source, resolved.path)), path: resolved.path, root: resolved.root };
   } catch (error) {
     if (error instanceof DevFnConfigError) throw error;
     throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `Unable to evaluate trusted manifest ${resolved.path} in the restricted context.`);

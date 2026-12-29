@@ -1,7 +1,8 @@
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
-import { isCredentialKey, resolveContainedPath, type DevFnConfig } from "../config/index.js";
-import { resolveEndpointTemplates } from "../core/endpoints.js";
+import { exactLocalName, isCredentialKey, loadDevFnPolicy, resolveContainedPath, type DevFnConfig } from "../config/index.js";
+import { defaultRemoteHostname, remoteNameConflict } from "../config/schema.js";
+import { localRouteHostname, resolveEndpointTemplates } from "../core/endpoints.js";
 import { withLocalNames } from "../core/orchestrator.js";
 import { createPlan } from "../core/planner.js";
 import { DevFnError, type RoutingIdentity } from "../core/types.js";
@@ -83,6 +84,17 @@ export async function remoteProfile(
     (spec.health?.type === "http" && spec.health.url)) {
     unsupported("Remote preview requires a readiness check on its local HTTP port.");
   }
+  const routeName = routes[0]![0];
+  const suffix = (await loadDevFnPolicy(root, config.policy))?.policy.hostnameSuffix;
+  const localHostname = localRouteHostname(route, routeName, config.project.id, identity.instanceId, suffix);
+  const remoteNameField = `profiles.${requested}.remote.name`;
+  const remoteName = exactLocalName(selected.remote.name ?? defaultRemoteHostname(localHostname), remoteNameField);
+  const hostname = `${remoteName}.localhost`;
+  const conflict = remoteNameConflict(hostname, [localHostname, ...Object.entries(config.hostnames ?? {})
+    .filter(([, local]) => !local.domain)
+    .map(([key, local]) => localRouteHostname(local, key, config.project.id, identity.instanceId, suffix))]);
+  if (conflict) throw new DevFnError("DEVFN_RUNTIME_INVALID", conflict);
+  const remoteConfig = withLocalNames(config, requested, { [routeName]: remoteName }, true).config;
   await resolveContainedPath(root, manifestRelative, "manifest");
   const effectiveManifest = manifestRelative.split(path.sep).join("/");
   const cwd = path.relative(root, await resolveContainedPath(root, spec.cwd ?? ".", "remote process cwd")).split(path.sep).join("/") || ".";
@@ -90,7 +102,7 @@ export async function remoteProfile(
     path.relative(root, await resolveContainedPath(root, file, "remote restart file")).split(path.sep).join("/")));
   const install = await frozenInstall(root);
   const build = (remotePort: number) => {
-    const resolved = resolveEndpointTemplates({ config: named.config, plan, ownerId: identity.instanceId,
+    const resolved = resolveEndpointTemplates({ config: remoteConfig, plan, ownerId: identity.instanceId,
       ports: { [port]: remotePort }, routingIdentity: identity });
     const node = resolved.nodes[process]!;
     const argv = resolveAdapterCommand({ ...spec, command: node.command, script: node.script });
@@ -107,7 +119,7 @@ export async function remoteProfile(
   build(49152);
   const readiness = route.health ?? (spec.health?.type === "http" ? spec.health : undefined);
   return {
-    plan, config: named.config, names: named.names, install,
+    plan, config: remoteConfig, names: named.names, hostname, install,
     manifest: effectiveManifest,
     restartOn: new Set([effectiveManifest, install.lock, "package.json", ...refresh]),
     readinessPath: readiness?.path ?? "/",

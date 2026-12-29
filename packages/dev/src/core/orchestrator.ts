@@ -1084,7 +1084,7 @@ async function stateDirFlag(stateDir: string): Promise<string> {
  * ended or vanished invocations lapse. The returned commit records this
  * start's claims once its reservation exists.
  */
-async function claimLocalNamesLocked(registry: FilePortRegistry, stateDir: string, routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId: string, invocationId: string): Promise<() => Promise<void>> {
+export async function claimLocalNamesLocked(registry: FilePortRegistry, stateDir: string, routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId: string, invocationId: string): Promise<() => Promise<void>> {
   const file = localNamesFile(stateDir);
   const wanted = [...new Map(routes.filter((route) => route.holder !== undefined).map((route) => [route.hostname.toLowerCase(), route])).values()];
   if (!wanted.length) {

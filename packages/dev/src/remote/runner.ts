@@ -3,17 +3,17 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Machine, PortForward, ServiceStatus } from "@runfn/core";
-import { loadDevFnPolicy, loadTrustedDevFnConfig } from "../config/index.js";
+import { loadTrustedDevFnConfig } from "../config/index.js";
 import { isProjectDigestTrusted } from "../config/trust.js";
 import { resolveInstanceIdentity } from "../core/identity.js";
 import { resolveAllocationUrls, selectedProxyRoutes } from "../core/orchestrator.js";
 import { readStableRemoteReceipt, writeReceipt } from "../core/runtime.js";
 import { DevFnError, type LifecycleReceipt } from "../core/types.js";
-import { FilePortRegistry, readLocalNameClaims, withRoutingLock } from "../ports/index.js";
+import { FilePortRegistry, withRoutingLock } from "../ports/index.js";
 import { processBirthSignature } from "../processes/index.js";
 import { resolveHttpReadinessUrl } from "../processes/readiness.js";
 import { CaddyProxyController, ProxyError, resolveProxySettings } from "../proxy/index.js";
-import { remoteProvider } from "./command.js";
+import { assertRemoteRouteOwnership, remoteProvider } from "./command.js";
 import { createFreshnessGate, type FreshnessFailure } from "./freshness.js";
 import { readRegisteredMachine } from "./machines.js";
 import { frozenInstall, remoteProfile, REMOTE_HEARTBEAT_TIMEOUT_MS } from "./profile.js";
@@ -130,17 +130,10 @@ async function run() {
     return machine;
   };
   try {
-    const suffix = (await loadDevFnPolicy(root, loaded.config.policy))?.policy.hostnameSuffix ?? ".localhost";
     const routes = await selectedProxyRoutes(profile.config, profile.plan, identity, root,
-      { [profile.portName]: gate.port }, suffix, stateDir);
+      { [profile.portName]: gate.port }, ".localhost", stateDir);
     await withRoutingLock(stateDir, async () => {
-      const { claims } = await readLocalNameClaims(stateDir);
-      for (const claim of claims) {
-        if (claim.instanceId === instanceId || !routes.some((item) => item.hostname === claim.hostname) ||
-          !await registry.instanceMayRun(claim.instanceId)) continue;
-        throw new DevFnError("DEVFN_RUNTIME_INVALID", `${claim.hostname} is held by ${claim.holder}. Run devroll down there or choose another --name.`);
-      }
-      await proxy.assertRouteOwnershipAvailable(routes, instanceId);
+      const commitClaims = await assertRemoteRouteOwnership(proxy, registry, stateDir, routes, instanceId, invocation);
       await registry.reserve({
         projectId: receipt.projectId, instanceId, invocationId: invocation, profile: receipt.profile,
         requests: [], initialState: "ready", owners: [{ node: profile.processName, process: {
@@ -148,6 +141,7 @@ async function run() {
         } }],
       });
       registeredController = true;
+      await commitClaims();
       receipt.routes = await proxy.upsert(routes.map((route) => ({ ...route,
         remotePreview: true,
         serviceProcess: { pid: process.pid, birthSignature: processIdentity } })), instanceId);
@@ -259,7 +253,7 @@ async function run() {
         const trusted = await loadTrustedDevFnConfig({ cwd: root, configPath: manifest, stateDir, signal, expectedDigest: digest });
         const updated = await remoteProfile(trusted.config, root, manifest, receipt.profile, receipt.localNames ?? {}, identity);
         const changedRoutes = await selectedProxyRoutes(updated.config, updated.plan, identity, root,
-          { [updated.portName]: gate.port }, suffix, stateDir);
+          { [updated.portName]: gate.port }, ".localhost", stateDir);
         if (trusted.config.project.id !== receipt.projectId || trusted.config.runtimeDir !== loaded.config.runtimeDir ||
           updated.portName !== profile.portName || updated.processName !== profile.processName || JSON.stringify(changedRoutes) !== JSON.stringify(routes)) {
           throw new Error("The manifest changed runtime identity or routing. Run devroll down before starting it again.");
@@ -323,7 +317,7 @@ async function run() {
         if (!remote.cleanupPending) await releaseMachineClaim(stateDir, receipt).catch(() => {});
       }
       await persist("failed", error instanceof DevFnError ? error.message :
-        error instanceof ProxyError && error.code === "DEVFN_PROXY_OWNERSHIP_CONFLICT" ? `${error.message} Choose another --name or stop its owner.` :
+        error instanceof ProxyError && error.code === "DEVFN_PROXY_OWNERSHIP_CONFLICT" ? `${error.message} Stop its owner or choose a different remote.name.` :
         "The remote preview could not start. Check the machine registration and view the runtime status.");
     }
   } finally {
