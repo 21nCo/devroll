@@ -6,7 +6,7 @@ const SENSITIVE_KEY_PATTERN = /(authorization|cookie|set-cookie|token|secret|pas
 const PROBEFN_ID_KEYS = new Set(['sessionId', 'runId', 'checkpointId', 'sinkId', 'profileId']);
 // The value ends at a word; padding and other filling characters after that word belong to it.
 const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]+\b[~+/=-]*/gi;
-const BASIC_PATTERN = /\b((?:Basic\s+)+)([\da-z+/]+={0,2})/gi;
+const KNOWN_ASSIGNMENT_KEY = /KEY|TOKEN|SECRET|PASSWORD|COOKIE|SESSION/i;
 const SENSITIVE_ASSIGNMENT_KEY = /AUTHORIZATION|KEY|TOKEN|SECRET|PASSWORD|COOKIE|SESSION/i;
 const SECRET_VALUE_PATTERN =
   /\b(?:(sk_(?:live|test)_|ghp_)[A-Za-z0-9]+|(xox[baprs]-)[A-Za-z0-9-]+)\b/g;
@@ -112,133 +112,116 @@ export function decodeBasicPair(payload: string): string | undefined {
   return pair.includes(':') && /[^\s:]/.test(pair) && !/[\x00-\x1f\x7f]/.test(pair) ? pair : undefined;
 }
 
-const AUTHORIZATION_NAME = /authorization[\w-]*/gi;
-const NAME_SEPARATOR = /\\*["'`]?\s*[:=]+>?/y;
-const PROXY_NAME = /proxy[-_]/iy;
-const AUTHORIZATION_SCHEMES = /\s*(?:(?:Basic|Bearer|Digest|DPoP|Hawk|Negotiate|NTLM|OAuth|ApiKey|Token|AWS4-HMAC-SHA256)\s+)+/iy;
-// The payload of these is one word. Its padding before a quote is not the start of a parameter.
-const ONE_WORD_SCHEME = /(?:Basic|Bearer|DPoP|Negotiate|NTLM)\s+$/i;
-const BLANKS = /[ \t]*/y;
-// The name of a parameter of a scheme such as Digest, after the comma that separates it from the one before.
-const PARAMETER_NAME = /[ \t]*(?:[,;]\s*)*[\w-]+(\*?)[ \t]*=[ \t]*/y;
-const PARAMETER_VALUE = /[^\s"'`,]*[^\s"'`,;]/y;
-const EXTENDED_PARAMETER_VALUE = /[^\s"`,]*[^\s"`,;]/y;
-// One word, without the punctuation of the sentence or list after it.
-const AUTHORIZATION_WORD = /[^\s"'`]*[^\s"'`,;]/y;
+// A lookahead keeps the word after each prefix available to the next prefix, as in "Basic Basic".
+const BEARER_WORD = /\bBearer\s+(?=[A-Za-z0-9._~+/=-]+\b)/gi;
+const BASIC_WORD = /\bBasic\s+(?=([\w+/-]+={0,2}))/gi;
+const REST_OF_WORD = /[^\s"'`]*/y;
 
-const readAt = (pattern: RegExp, value: string, start: number): RegExpExecArray | null => {
-  pattern.lastIndex = start;
-  return pattern.exec(value);
-};
-
-/** Read the string that opens at `start`. Without a closing quote it goes on up to the end of the line. */
-function readQuoted(value: string, start: number): { start: number; end: number; next: number } | undefined {
-  const opening = readAt(/(\\*)(["'`])/y, value, start);
-  if (!opening) return undefined;
-  const depth = opening[1]!.length;
-  const inner = start + opening[0].length;
-  const marks = /(\\*)(["'`])|\r?\n([ \t]?)/g;
-  marks.lastIndex = inner;
-  let lineEnd: number | undefined;
-  for (let mark = marks.exec(value); mark; mark = marks.exec(value)) {
-    if (mark[2] === opening[2]) {
-      // Each level of quoting doubles the backslashes, and fewer than the opening ones close a string around this one.
-      const escapes = mark[1]!.length;
-      if (escapes < depth) return { start: inner, end: mark.index, next: mark.index };
-      if (escapes % (2 * (depth + 1)) === depth) {
-        return { start: inner, end: mark.index + escapes - depth, next: mark.index + mark[0].length };
-      }
-    } else if (mark[2] === undefined) {
-      lineEnd ??= mark.index;
-      // Only an indented line can go on with the value.
-      if (!mark[3]) break;
-    }
+/** Find each word after `Bearer`, and each word after `Basic` that starts with an encoded user name and password. */
+function* credentialWordRanges(value: string): Iterable<RedactionRange> {
+  const isPair = (word: string) => decodeBasicPair(word.replace(/-/g, '+').replace(/_/g, '/'))
+    ?? decodeBasicPair(/^[\da-z+/]*={0,2}/i.exec(word)![0]);
+  const matches = [...value.matchAll(BEARER_WORD), ...[...value.matchAll(BASIC_WORD)].filter(match => isPair(match[1]!))];
+  for (const match of matches) {
+    const start = match.index + match[0].length;
+    REST_OF_WORD.lastIndex = start;
+    let end = start + REST_OF_WORD.exec(value)![0].length;
+    // A backslash before a quote belongs to the quote.
+    if (/["'`]/.test(value.charAt(end))) while (value[end - 1] === '\\') end--;
+    yield { start, end };
   }
-  lineEnd ??= value.length;
-  return { start: inner, end: lineEnd, next: lineEnd };
 }
 
-/** The end of the list or object that opens at `start`, or of the line when it does not close there. */
-function bracketEnd(value: string, start: number): number {
-  const marks = /[[\]{}\r\n]|\\*["'`]/g;
+const AUTHORIZATION_NAME = /authorization[\w-]*/gi;
+const NAME_SEPARATOR = /\\*["'`]?\]?\s*(?:=>|:=|[:=])\s*/y;
+
+/**
+ * Find what follows a name with "authorization" and its `:` or `=`, up to the end of the line. The indented lines after
+ * it belong to it, as does the next line when the rest of this one is empty. An open quote or bracket goes on up to the
+ * line that closes it, or to the end of the text. So does a range of `others`, which are in order.
+ */
+function* authorizationRanges(value: string, others: readonly RedactionRange[]): Iterable<RedactionRange> {
+  let last = 0;
+  let other = 0;
+  for (const { index, 0: name } of value.matchAll(AUTHORIZATION_NAME)) {
+    if (index < last) continue;
+    NAME_SEPARATOR.lastIndex = index + name.length;
+    if (!NAME_SEPARATOR.test(value)) continue;
+    const start = NAME_SEPARATOR.lastIndex;
+    last = authorizationEnd(value, start);
+    for (; other < others.length && others[other]!.start <= last; other++) {
+      if (others[other]!.end > last) last = authorizationEnd(value, others[other]!.end);
+    }
+    if (last > start) yield { start, end: last };
+  }
+}
+
+function authorizationEnd(value: string, start: number): number {
+  const marks = /\\+|["'`[\]{}\n]/g;
   marks.lastIndex = start;
-  let depth = 0;
-  for (let mark = marks.exec(value); mark; mark = marks.exec(value)) {
-    if (/[\r\n]/.test(mark[0])) return mark.index;
-    if (/[[{]/.test(mark[0])) depth++;
-    else if (!/[\]}]/.test(mark[0])) marks.lastIndex = readQuoted(value, mark.index)!.next;
-    else if (--depth === 0) return marks.lastIndex;
+  let quote: { mark: string; escapes: number } | undefined;
+  let brackets = 0;
+  let escapes = 0;
+  let escapesEnd = -1;
+  for (let match = marks.exec(value); match; match = marks.exec(value)) {
+    const mark = match[0];
+    if (mark.startsWith('\\')) {
+      escapes = mark.length;
+      escapesEnd = marks.lastIndex;
+    } else if (/["'`]/.test(mark)) {
+      const count = escapesEnd === match.index ? escapes : 0;
+      if (!quote) quote = { mark, escapes: count };
+      // Each level of quoting doubles the backslashes, so an inner quote has more of them than the one it stands in.
+      else if (mark === quote.mark && count % (2 * (quote.escapes + 1)) === quote.escapes) quote = undefined;
+    } else if (mark === '\n') {
+      if (!quote && !brackets && !/[ \t]/.test(value.charAt(marks.lastIndex))) {
+        return value[match.index - 1] === '\r' ? match.index - 1 : match.index;
+      }
+    } else if (!quote) brackets = /[[{]/.test(mark) ? brackets + 1 : Math.max(0, brackets - 1);
   }
   return value.length;
 }
 
-/** The end of the parameters that start at `start`, or `start` when there are none. Text without quotes ends at `bound`. */
-function parametersEnd(value: string, start: number, bound: (from: number) => number): number {
-  let end = start;
-  for (let name = readAt(PARAMETER_NAME, value, end); name; name = readAt(PARAMETER_NAME, value, end)) {
-    const from = end + name[0].length;
-    if (from > bound(end)) break;
-    const pattern = name[1] ? EXTENDED_PARAMETER_VALUE : PARAMETER_VALUE;
-    end = readQuoted(value, from)?.next ?? from + (readAt(pattern, value.slice(from, bound(from)), 0)?.[0].length ?? 0);
-  }
-  return end;
-}
-
-/**
- * Find the values of names with "authorization" in event text. The name of a known scheme stays readable. Of any other
- * value both parts are masked, since either can be the credential. A mask from an earlier pass ends the value.
- */
-function* authorizationRanges(value: string): Iterable<RedactionRange> {
-  const names: Array<{ index: number; valueStart: number }> = [];
-  for (const { index, 0: name } of value.matchAll(AUTHORIZATION_NAME)) {
-    const separator = readAt(NAME_SEPARATOR, value, index + name.length);
-    if (separator) names.push({ index, valueStart: separator.index + separator[0].length });
-  }
-  let next = 0;
-  /** Where the next name starts. It is asked for ascending positions only. */
-  const bound = (from: number) => {
-    while (next < names.length && names[next]!.index < from) next++;
-    return names[next]?.index ?? value.length;
-  };
-  let last = 0;
-  for (const { index, valueStart } of names) {
-    if (index < last) continue;
-    let start = valueStart;
-    for (let part = 0; part < 2; part++) {
-      const schemes = readAt(AUTHORIZATION_SCHEMES, value, start)?.[0];
-      const gap = schemes ?? readAt(BLANKS, value, start)![0];
-      if (part && !gap) break;
-      start += gap.length;
-      if (value.startsWith(REDACTED, start) || start + (readAt(PROXY_NAME, value, start)?.[0].length ?? 0) === bound(start)) break;
-      const quoted = readQuoted(value, start);
-      if (quoted) {
-        const inner = quoted.start + (readAt(AUTHORIZATION_SCHEMES, value, quoted.start)?.[0].length ?? 0);
-        yield { start: inner < quoted.end ? inner : quoted.start, end: quoted.end };
-        last = quoted.next;
-        break;
-      }
-      if (/[[{]/.test(value.charAt(start))) {
-        yield { start, end: last = bracketEnd(value, start) };
-        break;
-      }
-      const parameters = schemes && ONE_WORD_SCHEME.test(schemes) ? start : parametersEnd(value, start, bound);
-      const end = parameters > start ? parameters
-        : start + (readAt(AUTHORIZATION_WORD, value.slice(start, bound(start)), 0)?.[0].length ?? 0);
-      if (end === start) break;
-      yield { start, end: last = end };
-      if (schemes || parameters > start) break;
-      start = end;
-    }
-  }
-}
-
-function redactString(value: string): string {
+/** Mask the credentials of known forms only: bearer tokens, assignments to a sensitive name, and known key prefixes. */
+export function redactKnownCredentials(value: string): string {
   const bearer = value.replace(BEARER_PATTERN, 'Bearer [REDACTED]');
-  const basic = bearer.replace(BASIC_PATTERN, (match, prefix: string, payload: string) => decodeBasicPair(payload) ? prefix + REDACTED : match);
-  const headers = applyRedactions(basic, authorizationRanges(basic)).value;
-  // The pass before this one has read the names with "authorization".
-  const assignments = applyRedactions(headers, assignmentRanges(headers, true, undefined, /authorization/i)).value;
+  const assignments = applyRedactions(bearer, assignmentRanges(bearer, true, undefined, KNOWN_ASSIGNMENT_KEY)).value;
   return assignments.replace(SECRET_VALUE_PATTERN, REDACTED);
+}
+
+/** The same ranges as `redactKnownCredentials` masks, one list for each rule. */
+function knownCredentialRanges(value: string): RedactionRange[] {
+  let text = value;
+  const read = (rule: (text: string) => Iterable<RedactionRange>) => {
+    const ranges = [...rule(text)];
+    // Each rule reads the text that the one before has masked. A filler of equal length keeps the positions.
+    text = replaceRanges(text, ranges, ({ start, end }) => '*'.repeat(end - start));
+    return ranges;
+  };
+  return [read(bearerRanges), read(masked => assignmentRanges(masked, true, undefined, KNOWN_ASSIGNMENT_KEY)), read(secretRanges)].flat();
+}
+
+function mergeRanges(ranges: RedactionRange[]): RedactionRange[] {
+  const merged: RedactionRange[] = [];
+  for (const { start, end } of ranges.sort((left, right) => left.start - right.start)) {
+    const previous = merged.at(-1);
+    if (previous && start <= previous.end) previous.end = Math.max(previous.end, end);
+    else merged.push({ start, end });
+  }
+  return merged;
+}
+
+function redactString(input: string): string {
+  const value = input.replace(BEARER_WORD, 'Bearer ');
+  const known = knownCredentialRanges(value);
+  const withQuotes = ({ start, end }: RedactionRange) => (
+    /^["']$/.test(value.charAt(start - 1)) && value[start - 1] === value[end] ? { start: start - 1, end: end + 1 } : { start, end });
+  const lines = authorizationRanges(value, mergeRanges(known.map(withQuotes)));
+  const merged = mergeRanges([...known, ...credentialWordRanges(value), ...lines]);
+  const ends = new Map(merged.map(({ start, end }) => [start, end]));
+  // A mask that goes past one quote of a quoted value takes both in, so that a second pass reads the same text.
+  const quoted = known.filter(({ start, end }) => ends.get(start) !== end).map(withQuotes);
+  return applyRedactions(value, mergeRanges([...merged, ...quoted])).value;
 }
 
 export interface RedactionRange {
@@ -274,7 +257,7 @@ export function snapshotAttributeRedactions(
 }
 
 function* assignmentRanges(
-  value: string, preserveQuotes = false, limit?: SnapshotCredentialCollector['limit'], except?: RegExp,
+  value: string, preserveQuotes = false, limit?: SnapshotCredentialCollector['limit'], names = SENSITIVE_ASSIGNMENT_KEY,
 ): Iterable<CredentialRange> {
   const assignmentKey = /\w+/g;
   const whitespace = /\s/;
@@ -286,7 +269,7 @@ function* assignmentRanges(
   for (let key = assignmentKey.exec(value); key; key = assignmentKey.exec(value)) {
     const valueStart = assignmentKey.lastIndex + 1;
     if (value[valueStart - 1] !== '=' || valueStart >= value.length || whitespace.test(value[valueStart]!)
-      || !SENSITIVE_ASSIGNMENT_KEY.test(key[0]) || except?.test(key[0])) continue;
+      || !names.test(key[0])) continue;
     const quote = value.charAt(valueStart);
     if (preserveQuotes && (quote === '"' || quote === "'")) {
       let end = valueStart + 1;
@@ -443,15 +426,20 @@ export function snapshotTextRedactions(
 }
 
 export function applyRedactions(value: string, ranges: Iterable<RedactionRange>): { value: string; redactionCount: number } {
+  let redactionCount = 0;
+  const masked = replaceRanges(value, ranges, () => { redactionCount++; return REDACTED; });
+  return { value: masked, redactionCount };
+}
+
+function replaceRanges(value: string, ranges: Iterable<RedactionRange>, replacement: (range: RedactionRange) => string): string {
   const chunks: string[] = [];
   let offset = 0;
-  let redactionCount = 0;
-  for (const { start, end } of ranges) {
+  for (const range of ranges) {
+    const { start, end } = range;
     if (start === end || value.slice(start, end) === REDACTED) continue;
     if (start < offset) throw new Error('Redaction ranges overlap');
-    chunks.push(value.slice(offset, start), REDACTED);
+    chunks.push(value.slice(offset, start), replacement(range));
     offset = end;
-    redactionCount += 1;
   }
-  return { value: chunks.length ? chunks.join('') + value.slice(offset) : value, redactionCount };
+  return chunks.length ? chunks.join('') + value.slice(offset) : value;
 }

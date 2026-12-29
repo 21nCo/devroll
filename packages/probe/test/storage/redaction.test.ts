@@ -1,13 +1,14 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { inspect } from 'node:util';
 
 import { describe, expect, it } from 'vitest';
 
 import { isProbefnError } from '../../src/contracts/errors.js';
 import { expectCpuTimeBelow } from '../checkpoints.js';
 import { ArtifactStore } from '../../src/storage/artifact-store.js';
-import { redactSensitiveData, redactSnapshotText, snapshotAttributeRedactions } from '../../src/storage/redaction.js';
+import { redactKnownCredentials, redactSensitiveData, redactSnapshotText, snapshotAttributeRedactions } from '../../src/storage/redaction.js';
 
 describe('redactSensitiveData', () => {
   it('redacts headers, cookies, bearer tokens, and env-like output', () => {
@@ -30,11 +31,15 @@ describe('redactSensitiveData', () => {
     ['password=synthetic-password token=synthetic-token', 'password=[REDACTED] token=[REDACTED]'],
     ['Db_PaSsWoRd=synthetic-password api_Key=synthetic-key', 'Db_PaSsWoRd=[REDACTED] api_Key=[REDACTED]'],
     ['cookie=synthetic-cookie app_session_id=synthetic-session client_secret=synthetic-secret', 'cookie=[REDACTED] app_session_id=[REDACTED] client_secret=[REDACTED]'],
-    ['authorization: bearer synthetic-token', 'authorization: Bearer [REDACTED]'],
-    ['authorization: bEaReR synthetic-token', 'authorization: Bearer [REDACTED]'],
-    ['authorization: Bearer synthetic-token==', 'authorization: Bearer [REDACTED]'],
-    ['authorization: Bearer synthetic-token-~, next', 'authorization: Bearer [REDACTED], next'],
-    ['Used Bearer synthetic-token.', 'Used Bearer [REDACTED].'],
+    ['Used bearer synthetic-token now', 'Used Bearer [REDACTED] now'],
+    ['Used bEaReR synthetic-token now', 'Used Bearer [REDACTED] now'],
+    ['Used Bearer synthetic-token== now', 'Used Bearer [REDACTED] now'],
+    ['Used Bearer synthetic-token-~, next', 'Used Bearer [REDACTED] next'],
+    ['Used Bearer 1|synthetic-token now', 'Used Bearer [REDACTED] now'],
+    ['Used Bearer id:synthetic-token now', 'Used Bearer [REDACTED] now'],
+    ['Used Bearer bearer synthetic-token now', 'Used Bearer [REDACTED] [REDACTED] now'],
+    ['{"header":"Bearer synthetic-token","ok":true}', '{"header":"Bearer [REDACTED]","ok":true}'],
+    ['Used Bearer synthetic-token.', 'Used Bearer [REDACTED]'],
   ])('redacts credential casing in unstructured event text: %s', (line, expected) => {
     const input = { line, message: 'PORT=3100 status=ready trace_id=abc' };
     const result = redactSensitiveData(input);
@@ -49,8 +54,6 @@ describe('redactSensitiveData', () => {
     ['password="synthetic one two" ready', 'password="[REDACTED]" ready'],
     ["token='synthetic one two' ready", "token='[REDACTED]' ready"],
     [String.raw`password="synthetic \"one\" two" ready`, 'password="[REDACTED]" ready'],
-    ['authorization="synthetic pair" ready', 'authorization="[REDACTED]" ready'],
-    ["proxy_Authorization='synthetic one' ready", "proxy_Authorization='[REDACTED]' ready"],
     ['password="synthetic one"two ready', 'password=[REDACTED] ready'],
     ['password="" ready', 'password=[REDACTED] ready'],
     ['password="synthetic one two', 'password=[REDACTED] one two'],
@@ -60,59 +63,114 @@ describe('redactSensitiveData', () => {
   });
 
   const basicPayload = Buffer.from('test-user:test-password').toString('base64');
+  const urlPayload = Buffer.from('test-user:pw>>>synthetic').toString('base64url');
   const digest = 'Digest username="synthetic-a", realm="synthetic b", response="synthetic-c"';
-  it.each([
-    [`Authorization: Basic ${basicPayload}, next`, 'Authorization: Basic [REDACTED], next'],
-    ['proxy-authorization:basic synthetic!pair next', 'proxy-authorization:basic [REDACTED] next'],
-    ['Authorization:\n  Basic synthetic-pair\nhost: test', 'Authorization:\n  Basic [REDACTED]\nhost: test'],
-    ['authorization = "Basic synthetic-pair" ready', 'authorization = "Basic [REDACTED]" ready'],
-    ['authorization=Basic synthetic-pair, status=200', 'authorization=Basic [REDACTED], status=200'],
-    ["-H 'Authorization: Basic synthetic=' https://test.local", "-H 'Authorization: Basic [REDACTED]' https://test.local"],
-    ["{ authorization: 'Basic synthetic-pair', ok: true }", "{ authorization: 'Basic [REDACTED]', ok: true }"],
-    [JSON.stringify({ authorization: 'Basic synthetic-pair', ok: true }), '{"authorization":"Basic [REDACTED]","ok":true}'],
-    [JSON.stringify(JSON.stringify({ authorization: digest, ok: true })), JSON.stringify(JSON.stringify({ authorization: 'Digest [REDACTED]', ok: true }))],
-    ['authorization: "Basic synthetic-one synthetic-two', 'authorization: "Basic [REDACTED]'],
-    [`Authorization: ${digest}, nc=01 ready`, 'Authorization: Digest [REDACTED] ready'],
-    [JSON.stringify({ line: `Authorization: ${digest}`, ok: true }), '{"line":"Authorization: Digest [REDACTED]","ok":true}'],
-    ['Authorization: AWS4-HMAC-SHA256 Credential=synthetic-a/b, SignedHeaders=host;date, Signature=synthetic-c', 'Authorization: AWS4-HMAC-SHA256 [REDACTED]'],
-    ['Authorization: Token token="synthetic-a", email="synthetic-b" ready', 'Authorization: Token [REDACTED] ready'],
-    ['Authorization: Negotiate synthetic-a== ready', 'Authorization: Negotiate [REDACTED] ready'],
-    ['authorization: SyntheticScheme synthetic-a ready', 'authorization: [REDACTED] [REDACTED] ready'],
-    ['authorization=SyntheticScheme key="synthetic a", sig=synthetic-b ready', 'authorization=[REDACTED] [REDACTED] ready'],
-    ['authorization: synthetic-key\nhost: test', 'authorization: [REDACTED]\nhost: test'],
-    [`Sent Basic ${basicPayload} now`, 'Sent Basic [REDACTED] now'],
-    [`Sent Basic Basic ${basicPayload} now`, 'Sent Basic Basic [REDACTED] now'],
-    [`authorization: got Basic Basic ${basicPayload}`, 'authorization: [REDACTED] Basic Basic [REDACTED]'],
-    ['authorization=synthetic-one, ready', 'authorization=[REDACTED], ready'],
-    ['authorization: synthetic-a Proxy-Authorization: Digest response="synthetic-b"', 'authorization: [REDACTED] Proxy-Authorization: Digest [REDACTED]'],
-    ['(authorization: synthetic-a)authorization=Digest a="synthetic-b"', '(authorization: [REDACTED]authorization=Digest [REDACTED]'],
-    [`Authorization${' '.repeat(100)}: synthetic-a`, `Authorization${' '.repeat(100)}: [REDACTED]`],
-    [JSON.stringify({ authorization: ['synthetic-a', digest], ok: true }), '{"authorization":[REDACTED],"ok":true}'],
-    [JSON.stringify({ authorization: { scheme: 'Basic', credentials: 'synthetic-a' }, ok: true }), '{"authorization":[REDACTED],"ok":true}'],
-    ['Authorization: Basic "synthetic a" ready', 'Authorization: Basic "[REDACTED]" ready'],
-    ['Authorization: SyntheticScheme "synthetic a" ready', 'Authorization: [REDACTED] "[REDACTED]" ready'],
-    [`{Authorization: ${digest}}`, '{Authorization: Digest [REDACTED]}'],
-    [`Authorization: Digest username*=UTF-8''synthetic-a, opaque=,response = "synthetic-b" ready`, 'Authorization: Digest [REDACTED] ready'],
-    [String.raw`Authorization: Digest username="synthetic-a\\", response="synthetic-b" ready`, 'Authorization: Digest [REDACTED] ready'],
-    ['authorization: "Digest username=synthetic-a,\n response=synthetic-b" ready', 'authorization: "Digest [REDACTED]" ready'],
-    ['authorization: "synthetic-a\nhost: "test"', 'authorization: "[REDACTED]\nhost: "test"'],
-  ])('redacts every part of an authorization value in event text: %s', (line, expected) => {
+  const expectMasked = (line: string, expected: string) => {
     const { value } = redactSensitiveData({ line });
     expect(value).toEqual({ line: expected });
-    expect(JSON.stringify(value)).not.toMatch(/synthetic|dGVz/i);
+    expect(value.line).not.toMatch(/synthetic|dGVz/i);
     expect(redactSensitiveData(value)).toEqual({ value, redactionCount: 0, redactedPaths: [] });
+  };
+
+  it.each([
+    'Authorization: Bearer 1|synthetic-a ready',
+    'authorization=Bearer id:synthetic-a ready',
+    `Authorization: Basic ${urlPayload} ready`,
+    `Authorization: Basic ${basicPayload}, next`,
+    'proxy-authorization:basic synthetic!pair next',
+    'authorization = "Basic synthetic-pair" ready',
+    "{ authorization: 'Basic synthetic-pair', ok: true }",
+    JSON.stringify({ authorization: 'Basic synthetic-pair', ok: true }),
+    JSON.stringify({ authorization: ['synthetic-a', digest], ok: true }),
+    'authorization="synthetic one"two ready',
+    "proxy_Authorization='synthetic one' ready",
+    'authorization="Basic "synthetic ready',
+    'authorization={a}synthetic ready',
+    'Authorization: synthetic-a "Proxy-Authorization": "synthetic-b"',
+    'Authorization: Digest realm="synthetic-a", x-authorization="synthetic-b", response="synthetic-c"',
+    'Authorization: Token id=synthetic-a;signature="synthetic-b"',
+    'Authorization: AWS4-HMAC-SHA256 Credential=synthetic-a/b, SignedHeaders=host;date, Signature=synthetic-c',
+    `Authorization: Digest username*=UTF-8''synthetic-a, opaque=,response = "synthetic-b" ready`,
+    'authorization: SyntheticScheme synthetic-a ready',
+    `authorization: got Basic Basic ${basicPayload}`,
+    "headers['Authorization'] = 'synthetic-a' ready",
+    'authorization => synthetic-a ready',
+    `Authorization${' '.repeat(100)}: synthetic-a`,
+  ])('masks an authorization value and the rest of its line in event text: %s', line => {
+    const name = /^.*?authorization["'\\\]]*\s*(?:=>|[:=])\s*/i.exec(line)![0];
+    expectMasked(`${line}\nhost: test`, `${name}[REDACTED]\nhost: test`);
+    expectMasked(`${line}\r\nhost: test`, `${name}[REDACTED]\r\nhost: test`);
   });
 
-  it.each(['The Basic plan costs 5', 'Basic Overview', 'Authorization is required', 'authorization: ""'])('keeps ordinary event text: %s', line => {
+  it.each([
+    ['Authorization:\n  Basic synthetic-pair\nhost: test', 'Authorization:\n  [REDACTED]\nhost: test'],
+    ['Authorization:\r\nsynthetic-a\r\nhost: test', 'Authorization:\r\n[REDACTED]\r\nhost: test'],
+    ['{"authorization":\n  "synthetic-a"}\nready', '{"authorization":\n  [REDACTED]\nready'],
+    ['Authorization: Digest username=synthetic-a,\r\n  realm=synthetic-b,\r\n\tresponse=synthetic-c\r\nhost: test', 'Authorization: [REDACTED]\r\nhost: test'],
+    [JSON.stringify({ authorization: [digest], ok: true }, null, 2), '{\n  "authorization": [REDACTED]\n}'],
+    [inspect({ authorization: { scheme: 'Digest', credentials: 'synthetic-'.repeat(12) } }), '{\n  authorization: [REDACTED]\n}'],
+    ['authorization: {\nscheme: synthetic-a,\nkey: "}synthetic-b"\n}\nready', 'authorization: [REDACTED]\nready'],
+    ['authorization: "Digest username=synthetic-a,\nresponse=synthetic-b" ready\nhost: test', 'authorization: [REDACTED]\nhost: test'],
+    [String.raw`authorization: "synthetic \"` + '\nsynthetic-b" ready\nhost: test', 'authorization: [REDACTED]\nhost: test'],
+    ['authorization: "synthetic-a\nhost: synthetic-b\n\nsynthetic-c', 'authorization: [REDACTED]'],
+    ['authorization: [synthetic-a\nhost: synthetic-b\n\nsynthetic-c', 'authorization: [REDACTED]'],
+    ['authorization: "\n authorization: synthetic\\" ready', 'authorization: [REDACTED]'],
+    ['password="synthetic-a authorization: synthetic-b" synthetic-c\nready', 'password=[REDACTED]'],
+    // The quote that ends the text around the header counts as one that opens.
+    ["-H 'Authorization: Basic synthetic=' https://test.local\nready", "-H 'Authorization: [REDACTED]"],
+    [`${JSON.stringify({ line: `Authorization: ${digest}`, ok: true })}\nready`, '{"line":"Authorization: [REDACTED]'],
+    [JSON.stringify(JSON.stringify({ authorization: digest, ok: true })), String.raw`"{\"authorization\":[REDACTED]`],
+    ['authorization: "password="\nsynthetic-a" synthetic-b\nready', 'authorization: [REDACTED]\nready'],
+  ])('masks an authorization value on more than one line in event text: %j', expectMasked);
+
+  it.each([
+    [`Sent Basic ${basicPayload} now`, 'Sent Basic [REDACTED] now'],
+    [`Sent Basic ${urlPayload} now`, 'Sent Basic [REDACTED] now'],
+    [`Sent Basic ${basicPayload}-synthetic now`, 'Sent Basic [REDACTED] now'],
+    [`Sent Basic Basic ${basicPayload} now`, 'Sent Basic Basic [REDACTED] now'],
+    [String.raw`{\"header\":\"Basic ${basicPayload}\"} now`, String.raw`{\"header\":\"Basic [REDACTED]\"} now`],
+  ])('masks the word after Basic in event text: %s', expectMasked);
+
+  it.each(['The Basic plan costs 5', 'Basic Overview', 'Authorization is required', 'authorization:'])('keeps ordinary event text: %s', line => {
     expect(redactSensitiveData({ line })).toEqual({ value: { line }, redactionCount: 0, redactedPaths: [] });
   });
 
-  it.each(['authorization', 'authorization:"', 'authorization:\\"', 'authorization: Digest a="b", ', "authorization: Digest a='b\", ", 'authorization: ,', 'authorization:\\', 'authorization: [', 'authorization: "\n ', 'Basic '])(
-    'redacts 1 MiB of repeated authorization text in under 500 ms of CPU time: %s', text => {
-      const line = text.repeat(Math.ceil(1024 * 1024 / text.length));
-      const started = process.cpuUsage();
-      redactSensitiveData({ line });
-      expectCpuTimeBelow(started, 500);
+  it('keeps each stored event one line of JSON', async () => {
+    const repoRoot = await mkdtemp(path.join(tmpdir(), 'probefn-event-lines-'));
+    try {
+      const sink = new ArtifactStore({ repoRoot }).createEventSink('run_example', 'console', 'events');
+      for (const text of ['authorization: "synthetic-a\nsynthetic-b', '{"authorization":["synthetic-a"', 'authorization: synthetic-a\\']) {
+        await sink.append({ text, status: 200 });
+      }
+      const lines = (await readFile(path.join(repoRoot, sink.getCurrentRelativePath()), 'utf8')).trimEnd().split('\n');
+      expect(lines.map(line => JSON.parse(line))).toEqual([
+        { text: 'authorization: [REDACTED]', status: 200 },
+        { text: '{"authorization":[REDACTED]', status: 200 },
+        { text: 'authorization: [REDACTED]', status: 200 },
+      ]);
+    } finally {
+      await rm(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    'token="a authorization: b" synthetic-a',
+    'Bearer secret=\'x"[secret=\'synthetic-a',
+    'bearer token=`x password="\n"synthetic-a secret=\'y ',
+  ])('masks at least what the known forms mask, also where quotes overlap: %j', line => {
+    const words = (text: string) => text.match(/\w+/g) ?? [];
+    const kept = words(redactKnownCredentials(line));
+    expect(words(redactSensitiveData(line).value).filter(word => !kept.includes(word))).toEqual([]);
+  });
+
+  it.each(['\\', '"', '\\"', '[', '{', ' ', '\n ', 'authorization', 'authorization: ', 'authorization: x\n', 'authorization:"', 'authorization\\', 'Bearer x ', 'Basic ', 'token="'])(
+    'reads 80,000 repeats in event text in under 500 ms of CPU time: %j', text => {
+      for (const start of ['', 'authorization: ', 'authorization: "', 'authorization: [']) {
+        const line = `${start}${text.repeat(80_000)}q\n`;
+        const started = process.cpuUsage();
+        redactSensitiveData({ line });
+        expectCpuTimeBelow(started, 500);
+      }
     });
 
   it('redacts mixed-case credentials throughout nested arrays without retaining regexp state', () => {
