@@ -1,18 +1,21 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Icon from "../../../shell/Icon.svelte";
   import CompareBar from "./CompareBar.svelte";
   import CompareStack from "./CompareStack.svelte";
   import SideTag from "./SideTag.svelte";
   import { isChanged, type ScreenshotPair, type ScreenshotsEvidence } from "./pair";
 
-  let { pair, threshold, marked = $bindable(false), position = $bindable(50) }: {
+  let { pair, threshold, marked = $bindable(false), startAt = 50, onmove }: {
     pair: ScreenshotPair;
     threshold?: ScreenshotsEvidence["threshold"];
     /** Mark changes: boxes around the changed areas on both images. */
     marked?: boolean;
-    /** Percent of the width that shows the before image. */
-    position?: number;
+    /** The saved divider position, as a percent of the image width. */
+    startAt?: number;
+    onmove?: (position: number) => void;
   } = $props();
+  let position = $state(untrack(() => startAt));
   const boxes = $derived(marked && isChanged(pair.diff, threshold));
 </script>
 
@@ -23,6 +26,7 @@
       <span class="line" style:left="{position}%" data-divider><span class="handle"><Icon name="arrowLeft" size={11} /><Icon name="arrowRight" size={11} /></span></span>
       <input
         type="range" min="0" max="100" step="0.5" bind:value={position}
+        oninput={(event) => onmove?.(event.currentTarget.valueAsNumber)}
         aria-label="Divider between before and after" aria-valuetext="{Math.round(position)}% before"
       />
     </div>

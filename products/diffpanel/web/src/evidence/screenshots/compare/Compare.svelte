@@ -43,7 +43,7 @@
   {#if shown === "side"}
     <SideBySide {pair} {threshold} bind:marked {onopen} {canopen} />
   {:else if shown === "slider"}
-    <Slider {pair} {threshold} bind:marked bind:position={divider} />
+    <Slider {pair} {threshold} bind:marked startAt={divider} onmove={(next) => (divider = next)} />
   {:else if shown === "toggle"}
     <Toggle {pair} {threshold} bind:marked bind:side={toggled} {onopen} {canopen} />
   {:else if shown === "onion"}
