@@ -19,9 +19,11 @@
 
 <style>
   .standalone { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  .in-series { min-width: 0; flex-wrap: nowrap; }
-  @media (max-width: 640px) {
-    .in-series { flex-wrap: wrap; }
-    .in-series strong { max-width: 100%; }
+  .in-series { min-width: 0; }
+  .in-series strong { max-width: 100%; }
+  @media (width > 640px) {
+    /* The receipt marks set the group's minimum width. The label can shrink to fit. */
+    .in-series { flex: 1 1 0; min-width: min-content; display: inline-grid; grid-template-columns: minmax(0, max-content) max-content max-content; }
+    .in-series + :global(.grow) { flex: none; }
   }
 </style>
