@@ -73,7 +73,7 @@ export async function reconcileRemoteService(options: {
     await options.save(intent);
     const result = await options.install();
     if (result.reason !== "exited" || result.exitCode !== 0) {
-      await options.save({ ...intent, installFailedFor });
+      if (result.reason === "exited") await options.save({ ...intent, installFailedFor });
       throw new RemoteStartupError("install");
     }
   }

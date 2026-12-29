@@ -14,15 +14,19 @@ describe("remote service reconciliation", () => {
       expect(settings?.installPending).toBe(true);
       return { reason: "exited", exitCode: 0 };
     }).mockRejectedValueOnce(new Error("Install interrupted"));
-    const apply = vi.fn(async () => ({ ...running, generation: 2 }));
+    let current = running;
+    const apply = vi.fn(async ({ generation }: { generation: number }) => {
+      current = { ...running, generation };
+      return current;
+    });
     const input = {
       revision: "new", installChanged: true, current: running, generation: 1, operationId: "test-operation",
-      spec, apply, status: async () => ({ ...running, generation: 2 }), install: exec,
+      spec, apply, status: async () => current, install: exec,
       begin: vi.fn(), save: async (next: service.RemoteSettings) => { settings = next; }, signal: new AbortController().signal,
     };
     await expect(service.reconcileRemoteService({ ...input, settings })).rejects.toThrow("Install interrupted");
     expect(settings).toMatchObject({ revision: "new", installPending: true });
-    await expect(service.reconcileRemoteService({ ...input, revision: "old", installChanged: false, settings })).resolves.toMatchObject({ generation: 2 });
+    await expect(service.reconcileRemoteService({ ...input, revision: "old", installChanged: false, settings })).resolves.toMatchObject({ generation: 3 });
     expect(exec).toHaveBeenCalledTimes(2);
     expect(apply).toHaveBeenCalledTimes(1);
     expect(settings).toEqual({ revision: "old" });
@@ -59,6 +63,21 @@ describe("remote service reconciliation", () => {
     await expect(service.reconcileRemoteService({ ...options, settings })).resolves.toMatchObject({ generation: 2 });
     expect(install).toHaveBeenCalledTimes(2);
     expect(settings).toEqual({ revision: "same-inputs" });
+  });
+
+  it.each(["timeout", "aborted"])("retries the same install after an %s result", async (reason) => {
+    let settings: service.RemoteSettings | undefined;
+    const install = vi.fn<Parameters<typeof service.reconcileRemoteService>[0]["install"]>(async () => ({ reason: "exited", exitCode: 0 }))
+      .mockResolvedValueOnce({ reason, exitCode: null });
+    const options = {
+      revision: "same-inputs", installChanged: true, current: running, generation: 1, operationId: "test-operation",
+      spec, apply: vi.fn(async () => ({ ...running, generation: 2 })), status: async () => ({ ...running, generation: 2 }),
+      install, begin: vi.fn(), save: async (next: service.RemoteSettings) => { settings = next; }, signal: new AbortController().signal,
+    };
+    await expect(service.reconcileRemoteService({ ...options, settings })).rejects.toThrow("The frozen dependency install failed.");
+    expect(settings).toMatchObject({ pending: true, installPending: true });
+    await expect(service.reconcileRemoteService({ ...options, settings })).resolves.toMatchObject({ generation: 2 });
+    expect(install).toHaveBeenCalledTimes(2);
   });
 
   it("waits for explicit up instead of repeating a failed install on the same inputs", async () => {
@@ -108,7 +127,7 @@ describe("remote service reconciliation", () => {
   });
 
   it("returns control when a pending generation keeps reporting starting", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ["Date"] });
     const shutdown = new AbortController();
     try {
       const starting = { ...running, state: "starting" as const };
@@ -118,11 +137,13 @@ describe("remote service reconciliation", () => {
         installChanged: false, generation: 0, operationId: "test-operation", spec, apply, status: async () => starting,
         install: vi.fn(), begin: vi.fn(), save: vi.fn(), signal: shutdown.signal,
       }).catch((error: Error) => error.message);
-      await vi.advanceTimersByTimeAsync(46_000);
-      shutdown.abort();
+      vi.setSystemTime(Date.now() + 46_000);
       expect(await result).toBe("The remote service is still starting.");
       expect(apply).not.toHaveBeenCalled();
-    } finally { vi.useRealTimers(); }
+    } finally {
+      shutdown.abort();
+      vi.useRealTimers();
+    }
   });
 
   it("opens the forward during a supervisor probe without requiring an HTTP reply", async () => {

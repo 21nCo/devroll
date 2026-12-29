@@ -59,6 +59,20 @@ function fixture() {
 }
 
 describe("remote source sync", () => {
+  it("refuses an oversized delta before staging or uploading it", async () => {
+    const fake = fixture();
+    const sync = createRemoteSourceSync(fake.options);
+    fake.setSource({ "old.txt": "remove" });
+    await sync.sync();
+    fake.options.saveState.mockClear();
+    fake.options.workspace.apply.mockClear();
+    fake.setSource(Object.fromEntries(Array.from({ length: 10_000 }, (_, index) => [`new-${index}.txt`, "add"])));
+    await expect(sync.sync()).rejects.toThrow("has 10001 files, exceeding the RunFn limit of 10000 entries per transfer");
+    expect(fake.options.saveState).not.toHaveBeenCalled();
+    expect(fake.options.workspace.apply).not.toHaveBeenCalled();
+    await sync.close();
+  });
+
   it("replaces a nested directory with a file after a separately verified deletion", async () => {
     const fake = fixture();
     const cleared = vi.fn(async () => {});
