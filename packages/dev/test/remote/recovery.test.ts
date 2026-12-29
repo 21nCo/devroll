@@ -14,7 +14,9 @@ import { machineInUse, readRecoveryClaim, recordMachineClaim } from "../../src/r
 
 const mocks = vi.hoisted(() => ({
   stopByOperation: vi.fn(), removeInstance: vi.fn(), stopGroup: vi.fn(), registration: vi.fn(), close: vi.fn(),
+  readSource: vi.fn(),
 }));
+vi.mock("../../src/remote/source.js", () => ({ readRemoteSource: mocks.readSource }));
 vi.mock("@runfn/ssh", () => ({ ssh: () => ({ close: mocks.close, stopByOperation: mocks.stopByOperation }) }));
 vi.mock("@runfn/core", () => ({ runfn: () => ({
   capabilities: () => ({ persistent: true, privateForward: true, supervisedService: true, workspaceApply: true, exec: true }),
@@ -74,7 +76,7 @@ it("stops an ambiguous create without consulting the active machine list", async
   expect(await machineInUse(stateDir, machine)).toBe(false);
 });
 
-it.each([false, true])("refuses a held remote address before launching a helper (after stop: %s)", async (stopped) => {
+it.each([false, true])("refuses a held remote address before reading source (after stop: %s)", async (stopped) => {
   const { root } = receipt;
   const config = validateDevFnConfig({
     version: 1,
@@ -108,9 +110,11 @@ it.each([false, true])("refuses a held remote address before launching a helper 
     } }],
   });
   await writeLocalNameClaims(stateDir, [{ hostname: "shop-remote.localhost", instanceId: "test-holder", invocationId: "test-owner", holder }]);
+  mocks.readSource.mockRejectedValue(new Error("Startup reached the source scan without checking ownership."));
   await expect(startRemote({ cwd: root, stateDir, config, manifest, machine, localNames: stopped ? {} : { "": "shop" },
     signal: AbortSignal.timeout(4_000) }))
     .rejects.toThrow(`shop-remote.localhost is held by the DevFn lifecycle in ${holder}`);
+  expect(mocks.readSource).not.toHaveBeenCalled();
 });
 
 it("announces checkout-loss recovery before it stops anything and keeps the claim until retry succeeds", async () => {
