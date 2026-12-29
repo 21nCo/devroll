@@ -457,6 +457,23 @@ describe("the daemon", () => {
     expect(reads).toBe(2);
   });
 
+  it("keeps the completed images for the sheet pair after the preview read expires", async () => {
+    const pair = "revision=1&pair=expiring-preview";
+    const preview = await call(`?format=form&${pair}`);
+    const expected = await preview.json();
+    expect(expected).toMatchObject({ form: "bundle", screenshots: 2 });
+
+    time = "2026-12-20T09:30:00.000Z";
+    const first = await call(`?format=form&download=1&${pair}&attempt=first`);
+    expect(await first.json()).toEqual(expected);
+    expect(reads).toBe(1);
+
+    time = "2026-12-20T09:32:00.000Z";
+    const second = await call(`?format=form&download=1&${pair}&attempt=second`);
+    expect(await second.json()).toEqual(expected);
+    expect(reads).toBe(1);
+  });
+
   it.each(["form", "html"])("retries an incomplete %s read after JSON was downloaded first", async (format) => {
     const pair = "revision=1&pair=json-first";
     await rename(imagePath, `${imagePath}.away`);
@@ -718,6 +735,44 @@ describe("closing a screenshot form preview", () => {
       expect(test.libraryClosed).toHaveBeenCalledTimes(1);
     } finally {
       preview.abort();
+      gets.mockRestore();
+      await test.close();
+    }
+  }, 20_000);
+
+  it("shares an incomplete read between overlapping paired downloads without an attempt ID", async () => {
+    await rename(imagePath, `${imagePath}.away`);
+    const test = await holdFirstImage();
+    const gets = vi.spyOn(DownloadPairs.prototype, "get");
+    try {
+      const page = test.call(`format=html&${pair}`);
+      void page.catch(() => undefined);
+      await vi.waitFor(() => expect(test.imagesRead).toHaveBeenCalledTimes(1));
+      const form = test.call(`format=form&download=1&${pair}`);
+      void form.catch(() => undefined);
+      await vi.waitFor(() => {
+        const signals = new Set(gets.mock.calls.map((args) => args[6]).filter(Boolean));
+        expect(signals.size).toBe(2);
+      });
+      test.unblock();
+
+      const downloaded = await page;
+      expect(downloaded.status).toBe(200);
+      expect(downloaded.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      const html = await downloaded.text();
+      expect(await (await form).json()).toEqual({ form: "file", screenshots: 1, imageBytes: expect.any(Number) });
+      expect(test.encoded).toHaveLength(1);
+      const [image] = Object.values(test.encoded[0]!);
+      expect(image).toBeDefined();
+      expect(html).toContain(`href="${image}"`);
+      expect(test.imagesRead).toHaveBeenCalledTimes(2);
+      expect(test.libraryClosed).toHaveBeenCalledTimes(1);
+
+      await rename(`${imagePath}.away`, imagePath);
+      const recovered = await test.call(`format=form&download=1&${pair}`);
+      expect(await recovered.json()).toEqual({ form: "file", screenshots: 2, imageBytes: expect.any(Number) });
+      expect(test.libraryClosed).toHaveBeenCalledTimes(2);
+    } finally {
       gets.mockRestore();
       await test.close();
     }

@@ -186,8 +186,11 @@ export async function buildExport(
     return { screenshots: opened ? screenshots : undefined, incomplete };
   };
   const readScreenshots = (retryIncomplete = false, signal?: AbortSignal): Promise<ExportScreenshotRead> => {
-    // Shared callers each join the cache so that one disconnect cannot release someone else's interest.
-    if (share) return share(loadScreenshots, retryIncomplete, signal);
+    // Shared callers join the cache until the export has a complete read of its own.
+    if (share) return read ?? share(loadScreenshots, retryIncomplete, signal).then((images) => {
+      if (!images.incomplete) read ??= Promise.resolve(images);
+      return images;
+    });
     // Refresh just the images. The review, its decisions and the export timestamp still belong to this pair.
     if (retryIncomplete && incompleteRead) {
       read = undefined;

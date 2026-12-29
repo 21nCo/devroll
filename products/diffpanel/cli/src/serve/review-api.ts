@@ -333,16 +333,19 @@ async function dispatch(
       ? (read, retryIncomplete, signal) =>
         pairScreenshots.get(pair.id, pair.wanted, exports.now, read, ({ incomplete }) => !incomplete, retryIncomplete, signal)
       : undefined);
-    // Keep the sheet pair while using it. The click cache also retains incomplete reads so the counterpart cannot retry them.
+    // Keep the sheet pair while using it and track each download response's interest in the image read.
     if (response.destroyed) return;
     const connection = new AbortController();
     const onClose = () => connection.abort();
     response.once("close", onClose);
     const rendered = async <T>(render: (download: Pick<BuiltExport, "page" | "form">) => Promise<T>) => {
-      const signal = pair ? connection.signal : undefined;
-      const use = (built: BuiltExport) => render(pair && attemptId !== null
-        ? built.downloadAttempt((read) => attemptScreenshots.get(`${pair.id}:${attemptId}`, pair.wanted, exports.now, read, undefined, false, signal))
-        : { page: () => built.page(true, signal), form: () => built.form(true, signal) });
+      const use = (built: BuiltExport) => render(pair
+        ? built.downloadAttempt((read) => attemptScreenshots.get(
+          attemptId === null ? pair.id : `${pair.id}:${attemptId}`, pair.wanted, exports.now, read,
+          // A click retains its answer for a late counterpart. Without a click ID, only overlapping requests share this entry.
+          () => attemptId !== null, false, connection.signal,
+        ))
+        : { page: () => built.page(true), form: () => built.form(true) });
       return pair ? downloadPairs.use(pair.id, pair.wanted, exports.now, build, use) : use(await build());
     };
     try {
@@ -532,7 +535,7 @@ interface StoreQueueState {
   readonly downloadPairs: DownloadPairs;
   /** The images of the exports that an open Export sheet asks for. */
   readonly pairScreenshots: DownloadPairs<ExportScreenshotRead>;
-  /** The result used by both requests for a click, including incomplete reads. */
+  /** Shares download reads and retains incomplete results for requests with the same click ID. */
   readonly attemptScreenshots: DownloadPairs<ExportScreenshotRead>;
 }
 
