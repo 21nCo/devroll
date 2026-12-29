@@ -134,7 +134,7 @@ export async function startRemote(options: StartOptions) {
     }
     const authorization = randomUUID();
     const routes = await selectedProxyRoutes(preview.config, preview.plan, identity, root, { [preview.portName]: 49152 }, ".localhost", stateDir);
-    const proxy = new CaddyProxyController(stateDir, { env: options.env });
+    const proxy = new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env: options.env });
     const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
     await withRoutingLock(stateDir, () => assertRemoteRouteOwnership(proxy, registry, stateDir, routes, instanceId, authorization), { signal });
     const { readRemoteSource } = await import("./source.js");
