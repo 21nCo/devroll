@@ -8,7 +8,7 @@
   import { isChanged, linkedPair, pairKey, type CompareMode, type CompareSide, type ScreenshotsEvidence } from "./compare/pair";
   import Sides from "./compare/Sides.svelte";
   import FullSize, { type FullSizePicture } from "./FullSize.svelte";
-  import { fileDetails, rememberMode, rememberedMode, shotDetails, shotKey, tabLabels, type ImageFile, type LibraryDiff, type ScreenshotLibrary, type Shot } from "./library";
+  import { fileDetails, rememberMode, rememberedMode, shotDetails, shotKey, shotLabels, tabLabels, type ImageFile, type LibraryDiff, type ScreenshotLibrary, type Shot } from "./library";
   import ScreenshotSide from "./ScreenshotSide.svelte";
   import StoredImage from "./StoredImage.svelte";
 
@@ -88,7 +88,16 @@
     if (!missingImages.delete(ref)) return;
     // The filmstrip renders a new visible image, which reports its own load.
     if (tabs) loadedImages.add(ref);
-    for (const view of requests.views) if (view.before === ref || view.after === ref) void requests.load(view, "recover");
+    const { views, load } = requests;
+    const retried = new Set<string>();
+    for (const view of views) {
+      const { before, after } = view;
+      if (!before || !after || (before !== ref && after !== ref)) continue;
+      const key = pairKey(before, after);
+      if (retried.has(key)) continue;
+      retried.add(key);
+      void load(view, "recover");
+    }
   }
 
   const requests = $derived.by(() => {
@@ -155,7 +164,7 @@
     return abort;
   });
 
-  const labels = $derived(tabLabels(block.shots));
+  const labels = $derived(tabs ? tabLabels(block.shots) : shotLabels(block.shots));
   // A tab's value is its position: UIfn builds element ids from it, and two shot ids can come out as the same element id.
   const tabValues = $derived(block.shots.map((_, index) => String(index)));
   /** The tabs start afresh when the shots change, because UIfn takes a new value before it knows the new tabs. */

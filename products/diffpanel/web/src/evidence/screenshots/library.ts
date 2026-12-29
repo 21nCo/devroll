@@ -72,22 +72,24 @@ export function fileDetails(ref: string, file: ImageFile | undefined): string {
   return [file?.type.replace(/^image\//, "").toUpperCase(), size, ref.slice(0, "sha256:".length + 12)].filter(Boolean).join(" · ");
 }
 
-/**
- * One tab label per shot, no two the same. Shots that share a label are told apart by their state alone, or by theme,
- * state or size. Labels that still collide end in a number.
- */
-export function tabLabels(shots: readonly Shot[]): string[] {
+/** Labels for the full-size filmstrip viewer. A shared label takes the shot's state, theme or dimensions into account. */
+export function shotLabels(shots: readonly Shot[]): string[] {
   const details: ((shot: Shot) => string | undefined)[] = [
     ({ theme }) => theme, ({ state }) => state, ({ viewport }) => `${viewport.width}×${viewport.height}`,
   ];
   const isOwnState = ({ state }: Shot) => !!state && shots.filter((other) => other.state === state || other.label === state).length === 1;
-  const labels = shots.map((shot) => {
+  return shots.map((shot) => {
     const twins = shots.filter(({ label }) => label === shot.label);
     if (twins.length === 1) return shot.label;
     if (twins.every(isOwnState)) return shot.state!;
     const tell = details.find((detail) => twins.every(detail) && new Set(twins.map(detail)).size === twins.length);
     return `${shot.label} · ${(tell ?? shotDetails)(shot)}`;
   });
+}
+
+/** Give labels that still collide a distinct trailing number in the tabbed viewer. */
+export function tabLabels(shots: readonly Shot[]): string[] {
+  const labels = shotLabels(shots);
   // HTML collapses ASCII whitespace in tab labels. Preserve the author's text but compare what is rendered.
   const display = (label: string) => label.replace(/[ \t\n\f\r]+/g, " ").replace(/^ | $/g, "");
   const rendered = labels.map(display);

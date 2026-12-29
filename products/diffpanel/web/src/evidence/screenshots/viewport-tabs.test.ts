@@ -222,6 +222,20 @@ it("centers the filmstrip divider when an uncached comparison replaces the slide
   }
 });
 
+it("keeps the filmstrip full-size heading when viewport labels collide", async () => {
+  const twin = { ...desktop, id: "twin" };
+  const { block, library } = props([desktop, twin]);
+  const { container } = render(Screenshots, { block: { ...block, mode: "side" }, library, switcher: "strip" });
+  const [, second] = await screen.findAllByRole("button", { name: /^Desktop/ });
+  await fireEvent.click(second!);
+  const fullSize = await screen.findByRole<HTMLButtonElement>("button", { name: "Full size" });
+  for (const image of checks(container, B)) await fireEvent.load(image);
+  expect(fullSize.disabled).toBe(false);
+  await fireEvent.click(fullSize);
+  expect(screen.getByRole("dialog", { name: "Screenshot: After · Desktop · 1440×900" })).toBeTruthy();
+  expect(screen.getByText("After · Desktop · 1440×900", { exact: true })).toBeTruthy();
+});
+
 it("checks a missing image again when its tab opens", async () => {
   const { container } = render(Screenshots, props([desktop, phone]));
   const [failed] = checks(container, C);
@@ -263,6 +277,22 @@ it.each([404, 503])("retries once when a comparison from before image recovery r
     unmount();
     release();
   }
+});
+
+it.each([404, 503])("sends one shared request when an image recovers but the comparison still answers %i", async (code) => {
+  answer = (_, after) => after === C ? status(code) : Response.json(diff());
+  const twin = { ...phone, id: "twin", label: "Twin" };
+  const { container } = render(Screenshots, props([desktop, phone, twin, tablet]));
+  // Tablet comes after both copies of the failed pair, so its status confirms the background request settled.
+  await waitFor(() => expect(tab("Tablet Changed")).toBeTruthy());
+  expect(timesAsked(A, C)).toBe(1);
+  const [failed] = checks(container, C);
+  await fireEvent.error(failed!);
+  await fireEvent.click(tab("Phone Missing"));
+  await fireEvent.load(checks(container, C).find((image) => image !== failed)!);
+  expect(await screen.findByText("Comparison unavailable")).toBeTruthy();
+  await settled();
+  expect(timesAsked(A, C)).toBe(2);
 });
 
 describe("a refresh that changes the shots", () => {
