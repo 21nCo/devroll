@@ -15,6 +15,7 @@ import { readRegisteredMachine, withMachineRegistryLock, type RegisteredMachine 
 import { remoteProfile } from "./profile.js";
 import { readRecoveryClaim, recordMachineClaim, releaseClaim, releaseMachineClaim, withMachineClaimLock, withRemoteLock, writeRemoteInput } from "./receipt.js";
 import { FilePortRegistry, withRoutingLock } from "../ports/index.js";
+import { REMOTE_LEGACY_TARGET_PORT } from "../ports/proxy-state.js";
 import { CaddyProxyController, ProxyError } from "../proxy/index.js";
 
 type StartOptions = {
@@ -169,7 +170,7 @@ export async function startRemote(options: StartOptions) {
     signal?.throwIfAborted();
     if (previous?.remote && await controllerLive(previous)) {
       signal?.throwIfAborted();
-      if (!previous.routes.some((route) => route.remotePreview && !route.remoteSocket)) {
+      if (!previous.routes.some((route) => route.remotePreview && (!route.remoteSocket || route.targetPort !== REMOTE_LEGACY_TARGET_PORT))) {
         await writeRemoteInput(path.join(previous.runtimeDir, "remote-refresh.json"), { operationId: authorization });
         return waitForRemote(config, previous, authorization, signal);
       }
@@ -284,12 +285,15 @@ export async function remoteStatus(receipt: LifecycleReceipt) {
   const remote = receipt.remote!;
   const expired = remote.expiresAt !== undefined && remote.expiresAt <= Date.now();
   const live = !expired && await controllerLive(receipt);
-  const state = live || receipt.state === "failed" ? receipt.state : "degraded";
-  const reason = expired ? `Preview expired. Run devroll up --on ${remote.machine}.`
+  const route = receipt.routes[0];
+  const reconnecting = live && receipt.state === "ready" && route?.remoteSocket && receipt.stateDir &&
+    await new CaddyProxyController(receipt.stateDir).remoteRouteUsesSocket(route).catch(() => undefined) !== true;
+  const state = (live && !reconnecting) || receipt.state === "failed" ? receipt.state : "degraded";
+  const reason = reconnecting ? "The local proxy is reconnecting this preview." : expired ? `Preview expired. Run devroll up --on ${remote.machine}.`
     : !live && state !== "failed" && !remote.cleanupPending ? `Preview paused. Run devroll up --on ${remote.machine} to reconnect.` : remote.reason;
   if (!live && receipt.state === "ready" && reason) await recordEndedController(receipt, reason);
   return { ...receipt, state, ok: state === "ready", remote: { ...remote, reason }, routes: routeReports(receipt, state, reason),
-    ...(remote.process && { processes: [{ name: remote.process, state: state === "ready" ? "running" : state }] }) };
+    ...(remote.process && { processes: [{ name: remote.process, state: state === "ready" || reconnecting ? "running" : state }] }) };
 }
 
 export async function remoteLogs(receipt: LifecycleReceipt, tail = 100, name?: string) {

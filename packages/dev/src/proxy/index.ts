@@ -370,6 +370,11 @@ async function readAdminConfig(adminPort: number): Promise<unknown> {
   });
 }
 
+type CaddySite = {
+  match?: { host?: string[] }[];
+  handle?: { routes?: { handle?: { handler: string; upstreams?: { dial: string }[] }[] }[] }[];
+};
+
 function canonicalJson(value: unknown): string {
   return JSON.stringify(value, (_key, item: unknown) => item && typeof item === "object" && !Array.isArray(item)
     ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => compareText(a, b))) : item);
@@ -1130,6 +1135,30 @@ export class CaddyProxyController implements SupervisorController {
   public async whileRoutingLocked<T>(action: () => Promise<T>): Promise<T> {
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
     return await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, action, { timeoutMs: PROXY_LOCK_TIMEOUT_MS }));
+  }
+
+  public async remoteRouteUsesSocket(route: ProxyRoute): Promise<boolean | undefined> {
+    const owner = parseProxyOwner(await readFile(this.ownerPath, "utf8"));
+    if (await proxyOwnerStatus(owner) !== "active") return;
+    const live = await readAdminConfig((owner.ports ?? defaultProxySettings()).adminPort) as
+      { apps?: { http?: { servers?: Record<string, { routes?: CaddySite[] }> } } } | undefined;
+    return live && Object.values(live.apps?.http?.servers ?? {}).flatMap((server) => server.routes ?? []).some((site) =>
+      site.match?.some((match) => match.host?.includes(route.hostname.toLowerCase())) &&
+      site.handle?.some((subroute) => subroute.routes?.some((entry) => entry.handle?.some((handler) =>
+        handler.handler === "reverse_proxy" && handler.upstreams?.length === 1 && handler.upstreams[0]?.dial === `unix/${route.remoteSocket}`))));
+  }
+
+  public async repairRemoteRoute(expected: ProxyRoute | undefined, signal?: AbortSignal): Promise<void> {
+    if (!expected?.remoteSocket) return;
+    await withRoutingLock(this.stateDir, () => withFileLock(this.lockPath, async () => {
+      const state = await this.readState(this.statePath);
+      const saved = state?.routes.find((route) => route.id === expected.id && route.remoteSocket === expected.remoteSocket);
+      // Leave removed routes and interrupted transactions to their owners.
+      if (!state || !saved || await this.readState(this.pendingPath) || await this.remoteRouteUsesSocket(saved) !== false) return;
+      await this.assertProxyShareable();
+      signal?.throwIfAborted();
+      await this.apply({ version: 1, routes: await withoutExitedServices(state.routes) }, false, state.routes);
+    }, { timeoutMs: PROXY_LOCK_TIMEOUT_MS, signal }), { signal });
   }
 
   /**

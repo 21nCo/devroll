@@ -1,5 +1,7 @@
 import path from "node:path";
 
+/** TCP placeholder for older proxy renderers. It is outside ordinary dev-server port selection. */
+export const REMOTE_LEGACY_TARGET_PORT = 1;
 // Kept in ports so both the domain registry and port-claim recovery can
 // validate proxy state without importing the proxy package back into ports.
 export interface PersistedProxyRoute {

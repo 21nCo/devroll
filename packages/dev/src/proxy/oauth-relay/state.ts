@@ -252,7 +252,7 @@ async function liveOwnerRoute(stateDir: string, ownerId: string, url: URL, owner
         if (current.instanceId !== ownerId || current.updatedAt !== bound.updatedAt) throw reject("stale-owner", "The target route belongs to a different or restarted owner.");
         if (!sameBinding(binding(current), bound) || route?.id !== current.id) throw reject("target-mutated", "The target route changed after registration.");
       }
-      if (!route) throw reject("target-invalid", "The callback URL is not served by a DevFn route.");
+      if (!route || route.remotePreview) throw reject("target-invalid", "The callback URL must be served by a local DevFn route.");
       if (route.instanceId !== ownerId) throw reject(bound ? "stale-owner" : "target-invalid", "The callback URL is served by another owner.");
       if (!await ownerLive(ownerId, route.targetPort)) throw reject("stale-owner", "The target route's owner is not verifiably running.");
       return binding(route);

@@ -9,6 +9,7 @@ import { resolveAllocationUrls, selectedProxyRoutes } from "../core/orchestrator
 import { readStableRemoteReceipt, writeReceipt } from "../core/runtime.js";
 import { DevFnError, type LifecycleReceipt } from "../core/types.js";
 import { FilePortRegistry, withRoutingLock } from "../ports/index.js";
+import { REMOTE_LEGACY_TARGET_PORT } from "../ports/proxy-state.js";
 import { processBirthSignature } from "../processes/index.js";
 import { resolveHttpReadinessUrl } from "../processes/readiness.js";
 import { CaddyProxyController, ProxyError, resolveProxySettings } from "../proxy/index.js";
@@ -87,9 +88,10 @@ async function run() {
   let forward: PortForward | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let activeProbe = false;
+  let repairingRoute: Promise<void> | undefined;
   let ownsRoutes = false;
   let registeredController = false;
-  const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
+  const registry = new FilePortRegistry(path.join(stateDir, "registry.json"), async () => gate.port);
   let ready = false;
   let published = false;
   let refreshDone = remote.lastRefreshId === invocation;
@@ -130,16 +132,18 @@ async function run() {
   };
   try {
     const routes = await selectedProxyRoutes(profile.config, profile.plan, identity, root,
-      { [profile.portName]: gate.port }, ".localhost", stateDir);
+      { [profile.portName]: REMOTE_LEGACY_TARGET_PORT }, ".localhost", stateDir);
     await withRoutingLock(stateDir, async () => {
       const commitClaims = await assertRemoteRouteOwnership(proxy, registry, stateDir, routes, instanceId, invocation);
+      const processOwner = { pid: process.pid, birthSignature: processIdentity, recordedAt: remote.controller!.startedAt };
       await registry.reserve({
         projectId: receipt.projectId, instanceId, invocationId: invocation, profile: receipt.profile,
-        requests: [], initialState: "ready", owners: [{ node: profile.processName, process: {
-          pid: process.pid, birthSignature: processIdentity, recordedAt: remote.controller!.startedAt,
-        } }],
+        requests: [{ name: profile.portName, spec: { ephemeral: true } }],
+        owners: [{ node: profile.processName, process: processOwner }],
       });
       registeredController = true;
+      await registry.markActive(invocation, { [profile.portName]: { process: processOwner } });
+      receipt.allocations = (await registry.read()).allocations.filter((allocation) => allocation.invocationId === invocation);
       await commitClaims();
       receipt.routes = await proxy.upsert(routes.map((route) => ({ ...route,
         remotePreview: true,
@@ -147,11 +151,6 @@ async function run() {
         serviceProcess: { pid: process.pid, birthSignature: processIdentity } })), instanceId);
     }, { signal });
     ownsRoutes = true;
-    receipt.allocations = [{
-      id: `${instanceId}:${profile.portName}`, projectId: receipt.projectId, instanceId, service: profile.portName,
-      protocol: "tcp", host: gate.host, port: gate.port, invocationId: invocation, state: "active", source: "ephemeral",
-      createdAt: receipt.startedAt, updatedAt: receipt.updatedAt,
-    }];
     receipt.urls = resolveAllocationUrls(receipt.allocations, receipt.routes, new Set([profile.portName]), {}, await resolveProxySettings(stateDir));
     await persist("starting");
     const wasAttached = !!remote.ref;
@@ -246,7 +245,7 @@ async function run() {
         const trusted = await loadTrustedDevFnConfig({ cwd: root, configPath: manifest, stateDir, signal, expectedDigest: digest });
         const updated = await remoteProfile(trusted.config, root, manifest, receipt.profile, receipt.localNames ?? {}, identity);
         const changedRoutes = await selectedProxyRoutes(updated.config, updated.plan, identity, root,
-          { [updated.portName]: gate.port }, ".localhost", stateDir);
+          { [updated.portName]: REMOTE_LEGACY_TARGET_PORT }, ".localhost", stateDir);
         if (trusted.config.project.id !== receipt.projectId || trusted.config.runtimeDir !== loaded.config.runtimeDir ||
           updated.portName !== profile.portName || updated.processName !== profile.processName || JSON.stringify(changedRoutes) !== JSON.stringify(routes)) {
           throw new Error("The manifest changed runtime identity or routing. Run devroll down before starting it again.");
@@ -286,7 +285,10 @@ async function run() {
     });
     sourceSync.start();
     heartbeat = setInterval(() => {
-      if (!ready || !forward || !machine?.service || activeProbe || signal.aborted) return;
+      if (signal.aborted) return;
+      repairingRoute ??= proxy.repairRemoteRoute(receipt.routes[0], signal)
+        .catch(() => {}).finally(() => { repairingRoute = undefined; });
+      if (!ready || !forward || !machine?.service || activeProbe) return;
       const active = forward;
       const service = machine.service;
       activeProbe = true;
@@ -319,6 +321,7 @@ async function run() {
     }
   } finally {
     clearInterval(heartbeat);
+    await repairingRoute;
     await sourceSync?.close();
     await forward?.close().catch(() => {});
     await gate.close();

@@ -578,7 +578,8 @@ export function resolveAllocationUrls(allocations: readonly PortAllocation[], ro
     // A service can have several aliases and paths. Prefer a root URL, then
     // choose by stable route ID instead of the persisted route order.
     // Public tunnel origin routes are reached only through their public URLs.
-    const route = allocation.protocol === "tcp" ? routes.filter((item) => item.targetPort === allocation.port && item.exposure !== "public")
+    const route = allocation.protocol === "tcp" ? routes.filter((item) => item.exposure !== "public" &&
+      (item.remotePreview ? item.instanceId === allocation.instanceId : item.targetPort === allocation.port))
       .sort((a, b) => {
         const rootA = (a.path ?? "/") === "/" ? 0 : 1;
         const rootB = (b.path ?? "/") === "/" ? 0 : 1;
