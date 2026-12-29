@@ -94,7 +94,7 @@ export function tabLabels(shots: readonly Shot[]): string[] {
   const taken = new Set(rendered);
   return labels.map((label, index) => {
     // The first shot whose own label this is keeps it, wherever it stands among the shots that were given an ending.
-    const shown = rendered[index];
+    const shown = display(label);
     const own = shots.findIndex((shot, at) => display(shot.label) === shown && rendered[at] === shown);
     if (index === (own < 0 ? rendered.indexOf(shown) : own)) return label;
     let number = 2;
