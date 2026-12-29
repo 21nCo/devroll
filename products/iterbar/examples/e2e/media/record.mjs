@@ -100,10 +100,10 @@ async function capturePage(page, preview, stage, signal, answerer) {
   const thread = bar.locator(`[data-feedback-id="${selector}"]`);
   await thread.locator("summary").click();
   const badge = thread.locator(".badge");
-  await expect(badge).toHaveText("Open");
+  await expect(badge).toHaveText("Sent");
   await wait(500, undefined, { signal });
   await agent.setStatus(created.id, "working", "open");
-  await expect(badge).toHaveText("In progress");
+  await expect(badge).toHaveText("Working");
   await wait(500, undefined, { signal });
   await agent.reply(created.id, reply);
   await agent.setStatus(created.id, "done", "working");

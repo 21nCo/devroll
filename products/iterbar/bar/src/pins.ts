@@ -1,4 +1,5 @@
 import type { Feedback } from "@iterbar/core";
+import { agentProgress, STATUS_LABELS } from "./agent-progress.js";
 import { h } from "./dom.js";
 import { icon } from "./icons.js";
 
@@ -27,6 +28,8 @@ export interface PinLayerOptions {
   readonly onDraftElements: () => void;
   /** The page changed, or the variants it shows: an element {@link PinLayer.findRecorded} looks for may have come or gone. */
   readonly onResolve: () => void;
+  /** A pin moved, changed or disappeared, so its open tooltip may need to follow it. */
+  readonly onPlace?: () => void;
   /** The page URL threads are filed under, as slot reports file it; `null` for a page the contract cannot name. */
   readonly pageUrl: () => string | null;
   /** Areas the bar draws (the toolbar, an open panel): a pin that would overlap one hides. */
@@ -49,6 +52,12 @@ interface Pin {
   readonly ids: string[];
   readonly button: HTMLButtonElement;
   readonly count: HTMLSpanElement;
+}
+
+interface PinGroup {
+  readonly ids: string[];
+  /** Threads in newest-first order, matching the ids and the inbox. */
+  readonly threads?: Feedback[];
 }
 
 /** Whether an element with `style` is the containing block of fixed elements inside it, as a transform makes it. */
@@ -131,6 +140,8 @@ export class PinLayer {
   #threads: readonly Feedback[] = [];
   #active = new Map<string, string>();
   #enabled = true;
+  #supportsDelivery = false;
+  readonly #pinThreads = new WeakMap<HTMLElement, readonly Feedback[]>();
   #attached = false;
   #frame: number | null = null;
   #resolveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -245,8 +256,9 @@ export class PinLayer {
   }
 
   /** The threads the bar holds; the unfinished ones on this page get pins. */
-  update(threads: readonly Feedback[]): void {
+  update(threads: readonly Feedback[], supportsDelivery: boolean): void {
     this.#threads = threads;
+    this.#supportsDelivery = supportsDelivery;
     this.#rebuild();
   }
 
@@ -272,7 +284,7 @@ export class PinLayer {
    */
   #rebuild(): void {
     const page = this.#options.pageUrl();
-    const groups = new Map<Element, string[]>();
+    const groups = new Map<Element, PinGroup>();
     if (this.#enabled && this.#attached && page !== null) {
       const found = new Map<string, Element | null>();
       for (const thread of this.#threads) {
@@ -281,12 +293,16 @@ export class PinLayer {
         if (!found.has(selector)) found.set(selector, this.#find(selector));
         const element = found.get(selector);
         if (!element || !this.#onRecordedVariant(thread, element)) continue;
-        const ids = groups.get(element);
-        if (ids) ids.push(thread.id);
-        else groups.set(element, [thread.id]);
+        const group = groups.get(element);
+        if (group?.threads) {
+          group.ids.push(thread.id);
+          group.threads.push(thread);
+        } else {
+          groups.set(element, { ids: [thread.id], threads: [thread] });
+        }
       }
     }
-    const drafts = new Map<Element, string[]>();
+    const drafts = new Map<Element, PinGroup>();
     const before = this.#draftElements;
     this.#draftElements = new Map();
     // Newest first, like a thread pin's ids.
@@ -296,15 +312,34 @@ export class PinLayer {
       if (!element) continue;
       this.#draftElements.set(id, element);
       if (!this.#attached || !element.isConnected || this.#options.host.contains(element)) continue;
-      const ids = drafts.get(element);
-      if (ids) ids.push(id);
-      else drafts.set(element, [id]);
+      const group = drafts.get(element);
+      if (group) group.ids.push(id);
+      else drafts.set(element, { ids: [id] });
     }
     this.#sync(this.#pins, groups, "thread");
     this.#sync(this.#draftPins, drafts, "draft");
     this.#place();
     if (this.#drafts.some(({ id }) => before.has(id) !== this.#draftElements.has(id))) this.#options.onDraftElements();
     this.#options.onResolve();
+  }
+
+  ownsPin(element: HTMLElement): boolean {
+    return element.parentElement === this.#layer && element.dataset.role === "pin";
+  }
+
+  /** Reads the detail at display time, so hovering a pin long after an event shows the current age. */
+  tooltipDetail(button: HTMLElement, now = Date.now()): string | undefined {
+    const threads = this.#pinThreads.get(button);
+    if (!threads) return undefined;
+    if (threads.length === 1) return agentProgress(threads[0]!, this.#supportsDelivery, now)?.detail;
+    const details = threads.slice(0, 3).map((thread, index) => {
+      const progress = agentProgress(thread, this.#supportsDelivery, now);
+      const label = progress?.label ?? STATUS_LABELS[thread.status];
+      return `Comment ${index + 1}: ${label}.${progress ? ` ${progress.detail}` : ""}`;
+    });
+    const remaining = threads.length - details.length;
+    if (remaining > 0) details.push(`${remaining} more in the inbox.`);
+    return details.join(" · ");
   }
 
   /** The element `pick` was recorded on, or `null` when it is not on this page. */
@@ -320,14 +355,14 @@ export class PinLayer {
   }
 
   /** Makes `pins` match `groups`: one pin per element with its ids, created, updated or removed as needed. */
-  #sync(pins: Map<Element, Pin>, groups: ReadonlyMap<Element, readonly string[]>, kind: Pin["kind"]): void {
+  #sync(pins: Map<Element, Pin>, groups: ReadonlyMap<Element, PinGroup>, kind: Pin["kind"]): void {
     for (const [element, pin] of pins) {
       if (groups.has(element)) continue;
       pin.button.remove();
       pins.delete(element);
       if (!this.#pins.has(element) && !this.#draftPins.has(element)) this.#resizes?.unobserve(element);
     }
-    for (const [element, ids] of groups) {
+    for (const [element, { ids, threads }] of groups) {
       let pin = pins.get(element);
       if (!pin) {
         const count = h("span", { class: "pin-count", hidden: true });
@@ -349,8 +384,26 @@ export class PinLayer {
       pin.count.textContent = String(ids.length);
       pin.count.hidden = ids.length < 2;
       const noun = kind === "thread" ? "comment" : "draft";
-      pin.button.setAttribute("aria-label", ids.length === 1 ? `Open ${noun}` : `Open ${ids.length} ${noun}s`);
-      pin.button.title = ids.length === 1 ? (kind === "thread" ? "Open comment" : "Open draft (not sent yet)") : `${ids.length} ${noun}s`;
+      const action = ids.length === 1 ? `Open ${noun}` : `Open ${ids.length} ${noun}s`;
+      const progress = threads?.map((thread) => agentProgress(thread, this.#supportsDelivery));
+      // The pin's icon represents the newest thread. Its accessible label lists all states.
+      const newest = progress?.[0];
+      if (pin.button.dataset.progress !== newest?.kind) pin.button.firstChild?.replaceWith(icon(newest?.glyph ?? "comment"));
+      if (newest) pin.button.dataset.progress = newest.kind;
+      else delete pin.button.dataset.progress;
+
+      if (threads && progress?.some(Boolean)) {
+        const labels = threads.map((thread, index) => progress[index]?.label ?? STATUS_LABELS[thread.status]);
+        this.#pinThreads.set(pin.button, threads);
+        pin.button.setAttribute("aria-label", `${action}: ${labels.join(", ")}`);
+        pin.button.dataset.tip = ids.length === 1 ? labels[0]! : `${ids.length} comments`;
+        pin.button.removeAttribute("title");
+      } else {
+        this.#pinThreads.delete(pin.button);
+        pin.button.setAttribute("aria-label", action);
+        delete pin.button.dataset.tip;
+        pin.button.title = ids.length === 1 ? (kind === "thread" ? "Open comment" : "Open draft (not sent yet)") : `${ids.length} ${noun}s`;
+      }
       pin.button.dataset[kind === "thread" ? "feedbackIds" : "draftIds"] = ids.join(" ");
     }
   }
@@ -424,5 +477,6 @@ export class PinLayer {
       if (covered) continue;
       pin.button.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
     }
+    this.#options.onPlace?.();
   }
 }

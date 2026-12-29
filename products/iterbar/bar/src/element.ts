@@ -376,6 +376,7 @@ export class IterbarBarElement extends ElementBase {
   }, logoMark());
   readonly #tooltip = h("div", { class: "tooltip", role: "tooltip", id: "iterbar-tooltip", "data-role": "tooltip", hidden: true });
   #tooltipFor: HTMLElement | null = null;
+  #deliveryClock: ReturnType<typeof setInterval> | null = null;
   #tooltipTimer: ReturnType<typeof setTimeout> | null = null;
   /** A press on the logo: a drag once it travels past {@link DRAG_THRESHOLD_PX}, otherwise a click. */
   #drag: { pointerId: number; startX: number; startLeft: number; logoWidth: number; moved: boolean } | null = null;
@@ -600,7 +601,7 @@ export class IterbarBarElement extends ElementBase {
     this.#threads = new ThreadsPanel({
       onChange: () => {
         this.#renderCounts();
-        this.#pins?.update(this.#threads.threads);
+        this.#pins?.update(this.#threads.threads, this.#threads.supportsDelivery);
       },
       onFilter: (filter) => this.#saveState({ ...this.#state, filter }),
       onStatus: (ids, status) => this.#setStatuses(ids, status),
@@ -707,6 +708,9 @@ export class IterbarBarElement extends ElementBase {
       },
       onDraftElements: () => this.#refreshDraftEvidence(),
       onResolve: () => this.#findRestoredPick(),
+      onPlace: () => {
+        if (this.#tooltipFor?.dataset.role === "pin") this.#showTooltip(this.#tooltipFor);
+      },
     });
     this.#root.append(this.#zoomProbe, this.#dock, this.#composer.element, this.#announcer, this.#noticeAnnouncer);
     this.#picker = new ElementPicker({
@@ -744,11 +748,11 @@ export class IterbarBarElement extends ElementBase {
         if (isOwnTextEntry(event.composedPath()[0])) event.stopPropagation();
       });
     }
-    this.#dock.addEventListener("pointerover", (event) => this.#onTipEnter(event, false));
-    this.#dock.addEventListener("pointerout", (event) => this.#onTipLeave(event));
-    this.#dock.addEventListener("focusin", (event) => this.#onTipEnter(event, true));
-    this.#dock.addEventListener("focusout", (event) => this.#onTipLeave(event));
-    this.#dock.addEventListener("pointerdown", () => this.#hideTooltip(), true);
+    this.#root.addEventListener("pointerover", (event) => this.#onTipEnter(event, false));
+    this.#root.addEventListener("pointerout", (event) => this.#onTipLeave(event));
+    this.#root.addEventListener("focusin", (event) => this.#onTipEnter(event, true));
+    this.#root.addEventListener("focusout", (event) => this.#onTipLeave(event));
+    this.#root.addEventListener("pointerdown", () => this.#hideTooltip(), true);
     this.#comment.addEventListener("click", () => {
       this.commentMode = !this.#commentMode;
     });
@@ -1007,7 +1011,7 @@ export class IterbarBarElement extends ElementBase {
     this.#watchUrl(true);
     this.#slots.attach();
     this.#dev.attach();
-    this.#pins.update(this.#threads.threads);
+    this.#pins.update(this.#threads.threads, this.#threads.supportsDelivery);
     this.#restoreComposer();
     this.#reconnect();
   }
@@ -1093,6 +1097,7 @@ export class IterbarBarElement extends ElementBase {
 
   readonly #onKeydown = (event: KeyboardEvent): void => {
     if (event.defaultPrevented) return;
+    if (event.key === "Escape" && !event.isComposing && this.#tooltipFor?.dataset.role === "pin") this.#hideTooltip();
     // Before the repeat check: a held Dev shortcut keeps its key from the bar's other handlers.
     if (this.#onDevShortcut(event)) return;
     if (event.repeat) return;
@@ -2516,7 +2521,7 @@ export class IterbarBarElement extends ElementBase {
 
   readonly #onUrlChange = (): void => {
     // Pins belong to the page they were left on.
-    this.#pins.update(this.#threads.threads);
+    this.#pins.update(this.#threads.threads, this.#threads.supportsDelivery);
     this.#slots.pageChanged();
     // Requests made before the navigation are refused; the page registers again at its new URL.
     this.#agentRuns.announce();
@@ -2598,6 +2603,7 @@ export class IterbarBarElement extends ElementBase {
     // Threads belong to the daemon that listed them; another daemon (or none) must not show them.
     if (key !== this.#connectionKey) {
       this.#threads.clear();
+      this.#threads.supportsDelivery = false;
       this.#updateNotice.update(null);
       // The page list came from the old daemon (or none): drop it, and any answer still on its way.
       this.#slots.resetPages();
@@ -2630,6 +2636,9 @@ export class IterbarBarElement extends ElementBase {
         }
       },
       onFeedback: (item): boolean => this.#connection === connection && this.#threads.merge(item),
+      onDeliverySupport: (supported) => {
+        if (this.#connection === connection) this.#threads.supportsDelivery = supported;
+      },
       onDeleted: (feedbackId) => {
         if (this.#connection === connection) this.#threads.remove(feedbackId);
       },
@@ -2745,6 +2754,8 @@ export class IterbarBarElement extends ElementBase {
     this.#draftsTab.tabIndex = panel === "drafts" ? 0 : -1;
     this.#tray.element.hidden = panel !== "drafts";
     this.#threads.element.hidden = panel !== "inbox";
+    if (panel === "inbox") this.#threads.refreshDeliveryAges(Date.now());
+    this.#syncDeliveryClock();
     this.#slots.element.hidden = panel !== "variants";
     this.#dev.element.hidden = panel !== "dev";
     this.#agentHelp.element.hidden = panel !== "agent";
@@ -2951,10 +2962,20 @@ export class IterbarBarElement extends ElementBase {
     }
   }
 
+  #tooltipTarget(node: EventTarget | null | undefined): HTMLElement | null {
+    const target = node instanceof Element ? node.closest("[data-tip]") : null;
+    return target instanceof HTMLElement && (this.#dock.contains(target) || this.#pins.ownsPin(target)) ? target : null;
+  }
+
+  #hasKeyboardPinTooltip(): boolean {
+    const pin = this.#tooltipFor;
+    return pin !== null && this.#pins.ownsPin(pin) && this.#root.activeElement === pin && pin.matches(":focus-visible");
+  }
+
   /** Shows the tooltip of the control under the pointer (after a delay) or with keyboard focus (at once). */
   #onTipEnter(event: Event, focus: boolean): void {
-    const target = (event.composedPath()[0] as Element | undefined)?.closest?.("[data-tip]") as HTMLElement | null;
-    if (!target || !this.#dock.contains(target) || this.#drag) return;
+    const target = this.#tooltipTarget(event.composedPath()[0]);
+    if (!target || this.#drag || (!focus && this.#hasKeyboardPinTooltip())) return;
     if (target === this.#tooltipFor) return;
     if (focus && !target.matches(":focus-visible")) return;
     if (this.#tooltipTimer) clearTimeout(this.#tooltipTimer);
@@ -2967,42 +2988,71 @@ export class IterbarBarElement extends ElementBase {
   }
 
   #onTipLeave(event: Event): void {
-    const next = (event as PointerEvent | FocusEvent).relatedTarget as Node | null;
-    const target = (event.composedPath()[0] as Element | undefined)?.closest?.("[data-tip]");
-    if (target && next && target.contains(next)) return;
+    const next = (event as PointerEvent | FocusEvent).relatedTarget;
+    const target = this.#tooltipTarget(event.composedPath()[0]);
+    if (target && next instanceof Node && target.contains(next)) return;
+    if (event.type === "pointerout" && this.#hasKeyboardPinTooltip()) return;
     if (this.#tooltipTimer) clearTimeout(this.#tooltipTimer);
     this.#tooltipTimer = null;
     // Leaving for another control keeps the tooltip until that one's own enter replaces it.
-    const nextTip = next instanceof Element ? next.closest("[data-tip]") : null;
-    if (nextTip && this.#dock.contains(nextTip)) {
-      this.#showTooltip(nextTip as HTMLElement);
+    const nextTip = this.#tooltipTarget(next);
+    if (this.#tooltipFor && this.#tooltipFor === target && nextTip
+      && (event.type !== "focusout" || nextTip.matches(":focus-visible"))) {
+      this.#showTooltip(nextTip);
       return;
     }
     this.#hideTooltip();
+  }
+
+  #syncDeliveryClock(): void {
+    const showing = this.isConnected && (!this.#threads.element.hidden || this.#tooltipFor?.dataset.role === "pin");
+    if (!showing && this.#deliveryClock !== null) {
+      clearInterval(this.#deliveryClock);
+      this.#deliveryClock = null;
+    } else if (showing && this.#deliveryClock === null) {
+      this.#deliveryClock = setInterval(() => {
+        const now = Date.now();
+        if (!this.#threads.element.hidden) this.#threads.refreshDeliveryAges(now);
+        const pin = this.#tooltipFor;
+        if (pin?.dataset.role !== "pin") return;
+        if (this.#pins.tooltipDetail(pin, now) !== this.#tooltip.querySelector(".tooltip-detail")?.textContent) {
+          this.#showTooltip(pin);
+        }
+      }, 1000);
+    }
   }
 
   #showTooltip(target: HTMLElement): void {
     if (this.#tooltipTimer) clearTimeout(this.#tooltipTimer);
     this.#tooltipTimer = null;
     const label = target.dataset.tip;
-    if (!label || !target.isConnected || target.closest("[hidden]")) return;
+    if (!label || !target.isConnected || target.closest("[hidden], .pin-layer[data-off]")) {
+      if (this.#tooltipFor === target) this.#hideTooltip();
+      return;
+    }
     const keys = target.dataset.tipKeys;
-    const detail = target.dataset.tipDetail;
+    const detail = target.dataset.role === "pin" ? this.#pins.tooltipDetail(target) : target.dataset.tipDetail;
     this.#tooltip.replaceChildren(h("span", { class: "tooltip-label" }, label, ...(keys ? keys.split(" ").map((key) => h("kbd", {}, key)) : [])));
     if (detail) this.#tooltip.append(h("span", { class: "tooltip-detail" }, detail));
     if (this.#tooltipFor && this.#tooltipFor !== target) this.#tooltipFor.removeAttribute("aria-describedby");
     this.#tooltipFor = target;
+    this.#syncDeliveryClock();
     // Its label is the control's own; the explanation (when there is one) describes it.
     if (detail) target.setAttribute("aria-describedby", "iterbar-tooltip");
+    const pinLayer = target.closest(".pin-layer");
+    const container = pinLayer ?? this.#dock;
+    if (this.#tooltip.parentElement !== container) container.append(this.#tooltip);
     this.#tooltip.hidden = false;
-    const dock = this.#dock.getBoundingClientRect();
+    const bounds = container.getBoundingClientRect();
     const control = target.getBoundingClientRect();
     const tipBox = this.#tooltip.getBoundingClientRect();
     const viewport = this.#viewport();
     const centre = control.left + control.width / 2;
     const left = Math.min(viewport.left + viewport.width - BAR_MARGIN_PX - tipBox.width, Math.max(viewport.left + BAR_MARGIN_PX, centre - tipBox.width / 2));
-    this.#tooltip.style.left = `${Math.round(left - dock.left)}px`;
-    this.#tooltip.style.bottom = `${Math.round(dock.bottom - control.top + 8)}px`;
+    const below = pinLayer && control.top - 8 - tipBox.height < (window.visualViewport?.offsetTop ?? 0);
+    const bottom = below ? bounds.bottom - control.bottom - 8 - tipBox.height : bounds.bottom - control.top + 8;
+    this.#tooltip.style.left = `${Math.round(left - bounds.left)}px`;
+    this.#tooltip.style.bottom = `${Math.round(bottom)}px`;
   }
 
   #hideTooltip(): void {
@@ -3011,6 +3061,7 @@ export class IterbarBarElement extends ElementBase {
     this.#tooltipFor?.removeAttribute("aria-describedby");
     this.#tooltipFor = null;
     this.#tooltip.hidden = true;
+    this.#syncDeliveryClock();
   }
 
   /** The toolbar shows in full when expanded, with a panel or the composer open, or in comment mode. */

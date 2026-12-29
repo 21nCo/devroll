@@ -163,9 +163,12 @@ rather than `event.target` (the bar itself).
   that ends a batch with only the store's copies (a withdrawn draft was never
   stored) records the batch's smaller size with the daemon. A draft added
   while a batch is being sent waits for the next Send all.
-- **Inbox**: the feedback threads, newest first, with status (Open, In
-  progress, Needs info, Done, Archived; an agent's older `resolved` shows as
-  Done), the target and page, and replies, which arrive live. Filter pills,
+- **Inbox**: the feedback threads, newest first, with status (Sent, Seen,
+  Working, Needs info, Done, Archived), the target and page, and replies, which
+  arrive live. The delivery line shows when the comment was sent or first
+  seen, the latest recipient when known, or that an agent acknowledged it.
+  Older daemons without delivery support show Open and In progress. An agent's
+  older `resolved` status shows as Done. Filter pills,
   each with its count, show all threads but archived ones, open ones (open or
   needing info), those in progress, those done, or archived ones. The panel
   keeps one height whatever the filter; the list scrolls inside it, 25 threads

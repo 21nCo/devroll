@@ -21,6 +21,10 @@ export const DEFAULT_HEARTBEAT_MS = 15_000;
 export const ITERBAR_MCP_INSTRUCTIONS = `Iterbar collects UI feedback that users leave on a running dev page (comments on elements and choices between
 variants) and shows your replies and statuses in its dev bar. Every tool talks to the project's Iterbar daemon; when it
 is not running, tools fail with error code daemon_unavailable and you should ask the user to run \`iterbar dev\`.
+Iterbar shows seen and working automatically. Reads such as get_feedback, get_batch, unfiltered list_feedback and
+wait_for_feedback record delivery. Filtered list_feedback and list_unacknowledged_feedback leave delivery unchanged.
+Set the status to working when work begins. Use replies for substantive updates, such as what changed or a specific
+question the user can answer.
 Loop: start with list_feedback without filters, keep its cursor, and read list_unacknowledged_feedback for pending work.
 After that, for events arriving since your cursor, take new work only from list_feedback without filters and with
 your latest cursor or from wait_for_feedback with your latest cursor. Use the pending keys to decide which events
