@@ -1,10 +1,79 @@
 # Changelog
 
-Changes to the Diffpanel packages on npm: `diffpanel`, `@diffpanel/cli` and `@diffpanel/storage`.
+Changes to the Diffpanel packages on npm: `diffpanel`, `@diffpanel/cli`, `@diffpanel/storage` and `@diffpanel/git`.
 
-## Unreleased
+## 0.0.9
 
-- Diffpanel's storage folders belong to one account, and Diffpanel shows a clear error when another account tries to open them.
+`diffpanel` 0.0.9, `@diffpanel/cli` 0.0.9, `@diffpanel/storage` 0.0.4 and `@diffpanel/git` 0.0.3. After updating, run
+`npx diffpanel serve --stop` and start `serve` again.
+
+### Breaking
+
+- **`diffpanel serve` prints another address.** It is normally `https://diffpanel.localhost` instead of
+  `http://127.0.0.1:<port>`. In a terminal, `serve` also opens that address in your browser, and asks once before it sets
+  up your computer for it. A script that reads the printed address must accept both. Links in MCP results stay on
+  `http://127.0.0.1:<port>`.
+- **An export can be a ZIP file.** When its images are over 25 MB, an export is a `.zip` that holds `review.html` and
+  `assets/`, with its source in `.zip.json`. `paths.html` of an `export_ready` event then names the ZIP file, and an HTML
+  download from the daemon returns it.
+- **Git comes from outside the project.** Diffpanel and `@diffpanel/git` use the first Git on `PATH` that is not in the
+  reviewed project, the folder you started in or a `node_modules` folder. Started from `/` or the root of a Windows
+  drive, they find none. The error says how to install Git and add it to `PATH`.
+
+### Added
+
+- **A name for the review app.** `https://diffpanel.localhost` is served by the local proxy that comes with Diffpanel.
+  When the name cannot be used, `serve` prints the address it uses instead and says why. A library in a folder of your
+  own (`DIFFPANEL_HOME`) stays on `http://127.0.0.1:<port>`. `npx devroll dev setup` does the setup later.
+- **Screenshots in reviews.** Decisions and reports show their screenshots with modes to compare before and after. A
+  click opens a picture at full size, and **Actual size** shows it pixel for pixel. In a decision, each viewport has a
+  tab that says whether it changed.
+- **Screenshots in exports.** An exported review carries its screenshots and the same viewer, and works offline. The
+  pictures keep their orientation and colours, and one that cannot be read says so.
+- `diffpanel export --json` prints the paths, the form (`file` or `bundle`), the number of screenshots and the size of
+  the images.
+- The MCP tool `publish_review` takes an optional `devrollVerdict`, the result of a Devroll review, and adds it to the
+  review as a report. A decision in the review must cite the same repository and full commit.
+- An `export_ready` event has `screenshots`, the number of screenshots in the export. The backup skill handles ZIP
+  exports and puts that number in its summary.
+- `@diffpanel/storage` exports `decodeImage` and `readImageMetadata`, and `@diffpanel/git` exports `hostProgram` and
+  `runHostProgram`.
+
+### Changed
+
+- Diffpanel keeps to the folders of its own account. If its data folder belongs to another account, it stops and names
+  the folder. Give each account its own folder, or set `DIFFPANEL_HOME` to a folder you own.
+- A ZIP export never replaces an earlier file. Each one and its source get a number of their own.
+- When Git is missing, saving a folder in Settings keeps the repositories found before and shows a warning.
+
+### Fixed
+
+- The HTML and JSON files of one export always belong together, also when two exports run at once or a write fails. Both
+  downloads of an open Export sheet come from the same export.
+- Downloads of a report with a very long ID work.
+- When one screenshot of a pair is missing, the other stays visible. The viewer keeps its picture and mode when a review
+  refreshes.
+- Long labels on decision buttons wrap inside the button, and the request for a comment goes away once a review is
+  submitted.
+- A table that a new revision replaces starts without the old filter and sorting.
+- The keyboard focus stays on a review that moves to another section of the sidebar, and a link to a place in a report is
+  no longer hidden under a tall top bar.
+- Capturing a review no longer waits when a pipe stands in a file's place, and tries again when a file is replaced while
+  it is read.
+- `serve` keeps running when it cannot open a browser, and reports the first error when it fails to stop.
+- You can stop `npx diffpanel` while it checks a newly fetched copy. If that check fails, the message gives the reason and
+  an install command that also builds the database module.
+
+## 0.0.8
+
+`diffpanel` 0.0.8 and `@diffpanel/cli` 0.0.8, a repair of the `diffpanel` command. `@diffpanel/storage` stays at 0.0.3.
+
+- `diffpanel` runs the `@diffpanel/cli` installed next to it, or else fetches exactly its own version once, with your own
+  npm settings, into `~/.local/share/devroll/cli` (`%LOCALAPPDATA%\devroll\cli` on Windows).
+- That fetch runs the install script of `better-sqlite3`, the database module, and of no other package, also when your npm
+  settings switch install scripts off. A copy whose database module cannot load is not kept.
+- npm hands the project's settings to a command it starts, and those don't count for this fetch. Set a registry of your
+  own in `~/.npmrc` or, except on Windows, as `NPM_CONFIG_REGISTRY`.
 
 ## 0.0.7
 
