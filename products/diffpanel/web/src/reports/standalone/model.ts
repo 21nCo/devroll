@@ -1,7 +1,9 @@
 import type { ReviewReportItem, ReviewRequest } from "diffpanel";
 import type { ReviewSummary, StoredReview } from "../../lib/api";
 
-export const STANDALONE_LABEL = "Standalone report";
+export function standaloneLabel(report: ReviewReportItem["report"] | undefined): string {
+  return report?.series ? `Part of the series ${report.series.title}` : "Standalone report";
+}
 
 /** A review is a standalone report when its one item is a report and it belongs to no bundle. */
 export function standaloneReport(request: ReviewRequest): ReviewReportItem | undefined {

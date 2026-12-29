@@ -3,8 +3,11 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, utimes, 
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Worker } from "node:worker_threads";
+import { crc32 } from "node:zlib";
 import { AssetStore } from "@diffpanel/storage";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { librarySource } from "../export/screenshots.js";
 import { TINY_PNGS } from "../testing/tiny-pngs.js";
 import { startReviewDaemon } from "./index.js";
 
@@ -118,6 +121,19 @@ describe("library image routes", () => {
     expect(await (await pair("/api/assets/diff.json", before, before)).json()).toMatchObject({ score: 0, areas: [] });
   });
 
+  it("still serves comparison JSON with a storage build that has no worker method", async () => {
+    const prototype = AssetStore.prototype;
+    const method = Object.getOwnPropertyDescriptor(prototype, "findChangedAreas")!;
+    Object.defineProperty(prototype, "findChangedAreas", { ...method, value: undefined });
+    try {
+      const response = await pair("/api/assets/diff.json");
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ areas: [{ x: 0, y: 0, width: 1, height: 1 }] });
+    } finally {
+      Object.defineProperty(prototype, "findChangedAreas", method);
+    }
+  });
+
   it.each(["/api/assets/diff", "/api/assets/diff.json"])("refuses an unknown or malformed pair at %s", async (path) => {
     expect((await pair(path, before, UNKNOWN)).status).toBe(404);
     expect((await pair(path, UNKNOWN, after)).status).toBe(404);
@@ -134,6 +150,98 @@ describe("library image routes", () => {
     expect(response.status).toBe(422);
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toMatchObject({ error: { code: "diff_too_large" } });
+  });
+
+  it("compares a pair in worker threads, so other requests are answered meanwhile", async () => {
+    const started: Promise<unknown>[] = [];
+    const onWorker = (worker: Worker) => started.push(new Promise((resolve) => worker.once("exit", resolve)));
+    process.on("worker", onWorker);
+    try {
+      expect(await (await pair("/api/assets/diff.json")).json()).toMatchObject({ changedPixels: 1, areas: [{ x: 0, y: 0, width: 1, height: 1 }] });
+      // One compares the images, one finds the boxes. A stored pair needs the boxes only.
+      expect(started).toHaveLength(2);
+      expect(await (await pair("/api/assets/diff.json")).json()).toMatchObject({ changedPixels: 1 });
+      expect(started).toHaveLength(3);
+      await Promise.all(started);
+    } finally {
+      process.off("worker", onWorker);
+    }
+  });
+
+  it("reads a queued comparison's images only after the first worker finishes", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const first = store.getDiff(before, after, async (path) => {
+      await held;
+      return readFile(path);
+    });
+    const reads: string[] = [];
+    const second = store.getDiff(after, before, (path) => {
+      reads.push(path);
+      return readFile(path);
+    });
+    try {
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(reads).toEqual([]);
+    } finally {
+      release();
+      await Promise.all([first, second]);
+    }
+    expect(reads).toEqual([store.pathOf(after), store.pathOf(before)]);
+  });
+
+  it.each([{ flags: ["--input-type=module"] }, { flags: ["--input_type", "module"] }])(
+    "compares an uncached pair from a Node caller using $flags", ({ flags }) => {
+      const result = execFileSync(process.execPath, [...flags, "-e", `
+        import { AssetStore } from "@diffpanel/storage";
+        const [home, before, after] = process.argv.slice(1);
+        const store = await AssetStore.open(home);
+        try {
+          console.log((await store.getDiff(before, after)).changedPixels);
+        } finally {
+          store.close();
+        }
+      `, home, before, after], { encoding: "utf8", timeout: 8_000 });
+      expect(result.trim()).toBe("1");
+    },
+  );
+
+  it("answers 422 with the reason when a worker finds damaged pixel data", async () => {
+    // The same small PNG with a header that says 100 x 100, which its pixel data does not fill.
+    const damaged = Buffer.from(TINY_PNGS[0]!);
+    damaged.writeUInt32BE(100, 16);
+    damaged.writeUInt32BE(100, 20);
+    damaged.writeUInt32BE(crc32(damaged.subarray(12, 29)), 29);
+    const { ref } = (await store.addBytes(damaged)).asset;
+    const response = await pair("/api/assets/diff.json", ref, after);
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ error: { code: "corrupt_image" } });
+    // The next pair is still compared.
+    expect((await pair("/api/assets/diff.json")).status).toBe(200);
+  });
+
+  it("scans a stored mask in a worker for exports and skips the scan when serving just the mask", async () => {
+    const { maskPath } = await store.getDiff(before, after);
+    const bytes = await readFile(maskPath);
+    const source = await librarySource(home);
+    const started: Promise<unknown>[] = [];
+    const onWorker = (worker: Worker) => started.push(new Promise((resolve) => worker.once("exit", resolve)));
+    process.on("worker", onWorker);
+    try {
+      const mask = await pair("/api/assets/diff");
+      expect(Buffer.from(await mask.arrayBuffer())).toEqual(bytes);
+      expect(started).toHaveLength(0);
+
+      expect(await source.diff(before, after)).toMatchObject({
+        mask: bytes,
+        diff: { changedPixels: 1, areas: [{ x: 0, y: 0, width: 1, height: 1 }] },
+      });
+      expect(started).toHaveLength(1);
+    } finally {
+      process.off("worker", onWorker);
+      source.close();
+      await Promise.all(started);
+    }
   });
 
   it("answers 404 when the file of a record is gone", async () => {

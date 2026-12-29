@@ -132,6 +132,30 @@ describe("the form of an export in the Export sheet", () => {
     expect(params(preview.mock.calls[2]![0]).get("pair")).toBe(zip.get("pair"));
   });
 
+  it("gives each page click and its form check one attempt without changing the paired JSON or copied link", async () => {
+    const preview = vi.fn<NonNullable<ExportClient["exportForm"]>>(async () => LARGE);
+    const dialog = await open(preview);
+    const link = await within(dialog).findByRole("link", { name: "Download ZIP" });
+    const copied = link.getAttribute("href");
+    expect(Object.fromEntries(params(copied!))).toEqual({ format: "html", revision: "1" });
+    const first = await clickDownload(link);
+    const second = await clickDownload(link);
+    const pair = params(preview.mock.calls[0]![0]).get("pair");
+    for (const [index, clicked] of [first, second].entries()) {
+      const attempt = clicked.get("attempt");
+      expect(attempt).toMatch(/^[0-9a-f]{32}$/);
+      expect(clicked.get("pair")).toBe(pair);
+      expect(Object.fromEntries(params(preview.mock.calls[index + 1]![0]))).toEqual({
+        format: "form", revision: "1", pair, attempt, download: "1",
+      });
+    }
+    expect(first.get("attempt")).not.toBe(second.get("attempt"));
+    await waitFor(() => expect(link.getAttribute("href")).toBe(copied));
+    const json = await clickDownload(within(dialog).getByRole("link", { name: "Download JSON" }));
+    expect(Object.fromEntries(json)).toEqual({ format: "json", revision: "1", pair });
+    expect(preview).toHaveBeenCalledTimes(3);
+  });
+
   it("keeps one pair ID when the scope changes during the download form request", async () => {
     let reply!: (form: ExportForm) => void;
     const pending = new Promise<ExportForm>((resolve) => { reply = resolve; });

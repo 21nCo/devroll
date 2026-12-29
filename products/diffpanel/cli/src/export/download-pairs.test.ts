@@ -273,6 +273,21 @@ describe("the two downloads of one pair", () => {
     expect(builds).toBe(0);
     expect(await html(`pair=${"a".repeat(64)}`)).toBe(FIRST);
   });
+
+  it("accepts bounded attempt IDs only for a paired page or its download form", async () => {
+    for (const query of [
+      "format=html&attempt=valid",
+      "format=html&pair=sheet&attempt=",
+      `format=html&pair=sheet&attempt=${"a".repeat(65)}`,
+      "format=html&pair=sheet&attempt=a%2Fb",
+      "format=json&pair=sheet&attempt=valid",
+      "format=form&pair=sheet&attempt=valid",
+    ]) {
+      expect(await refusal(`revision=1&${query}`)).toEqual({ status: 400, code: "invalid_request" });
+    }
+    expect(builds).toBe(0);
+    expect(await html(`pair=sheet&attempt=${"a".repeat(64)}`)).toBe(FIRST);
+  });
 });
 
 describe("a report named by its place in the revision", () => {

@@ -117,7 +117,7 @@ it("remembers a picked mode across reviews and honors a block's explicit default
 
 it("keeps the selected view, comparison and focus when a review snapshot is replaced", async () => {
   const fetch = stubLibrary();
-  const changedPhone = { ...phone, after: AFTER };
+  const changedPhone = { ...phone, before: AFTER, after: BEFORE };
   const { rerender } = show([desktop, changedPhone], { mode: "slider" });
   await screen.findByRole("button", { name: "Slider" });
   const selected = button(/Phone.*390×844/);
@@ -227,7 +227,7 @@ it("restores a newly available source without changing the selected view or mode
 
 it("shows a previously loaded comparison immediately on a return visit", async () => {
   const fetch = stubLibrary();
-  show([desktop, { ...phone, after: AFTER }]);
+  show([desktop, { ...phone, before: AFTER, after: BEFORE }]);
   await screen.findByAltText("Desktop, before");
   const strip = screen.getByRole("group", { name: "Viewports and themes" });
   await fireEvent.click(button(/Phone.*390×844/));
