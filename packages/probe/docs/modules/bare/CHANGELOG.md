@@ -6,7 +6,7 @@
 - Flow files may be links to a file inside the repository.
 - An unknown page action is named when the flow is read.
 - Checkpoints mask a quoted value or a single word assigned to a name with `authorization`.
-- Event text hides the rest of the line after a name with `authorization` and its `:` or `=`, so other fields on that line are hidden too. It also hides indented lines after it, and the next line when the rest of the line is empty. With an open quote or bracket it hides everything up to the line that closes it, or to the end of the text. The quote that ends a text around the header counts as an open one.
+- Event text hides the rest of the line after a name with `authorization` that ends at its `:` or `=`, so other fields on that line are hidden too. It also hides indented lines after it, and the next line when the rest of the line is empty. With an open quote or bracket it hides everything up to the line that closes it, or to the end of the text. The quote that ends a text around the header counts as an open one.
 - Event text masks the whole word after `Bearer`, and after `Basic` when it holds an encoded user name and password.
 - Masks in the Markdown report end with their field.
 - `ArtifactStore.writeReport` hides the rest of a line after a name with `authorization` in Markdown passed to it.
