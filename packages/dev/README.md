@@ -15,13 +15,18 @@ Register an existing SSH alias for a trusted Linux host. The alias needs a liter
 ```sh
 devroll dev machine register workshop --provider ssh --ssh-host workshop-example --sign-in no
 devroll dev machine list
-devroll up --on workshop --name shop --trust
-devroll ps
-devroll logs
-devroll down
+devroll up --on workshop --runtime remote-shop --name shop --trust
+devroll ps --runtime remote-shop
+devroll url --runtime remote-shop
+devroll logs --runtime remote-shop
+devroll down --runtime remote-shop
 ```
 
-Use `--trust` after reviewing the current manifest. Add `remote: { process: "web", port: "app", install: "frozen-lockfile" }` to the desired profile and select that native process and HTTP port. Set one local root route to `tls: "internal"`. Use the same `--name` you use locally. Use an npm or pnpm lockfile. For pnpm, install Corepack on the remote host so the frozen install can run `corepack pnpm`. Optionally set `restartOn` to relative settings paths. Package or lockfile changes trigger a frozen install. Manifest or settings changes restart the remote process. For ordinary edits your dev server handles reloads.
+Use `--trust` after reviewing the current manifest. Add `remote: { process: "web", port: "app", install: "frozen-lockfile" }` to the desired profile and select that native process and HTTP port. Set one local root route to `tls: "internal"`. Use the same `--name` you use locally. The remote copy of `shop.localhost` opens at `https://shop-remote.localhost`. Generated names also end in `-remote.localhost`. Use a separate `--runtime` for the remote copy to keep both running in the same checkout.
+
+To choose the whole remote name, set `name` in the profile's `remote` settings. For example, `remote: { process: "web", port: "app", install: "frozen-lockfile", name: "shop-review" }` serves `https://shop-review.localhost`. The name uses the same lowercase DNS labels as `--name`. Devroll refuses a name that overlaps a local address of the project or is held by another runtime. An app can share a domain cookie between custom addresses under a common parent, such as `shop.dev.localhost` and `preview.dev.localhost` with `Domain=dev.localhost`.
+
+Use an npm or pnpm lockfile. For pnpm, install Corepack on the remote host so the frozen install can run `corepack pnpm`. Optionally set `restartOn` to relative settings paths. Package or lockfile changes trigger a frozen install. Manifest or settings changes restart the remote process. For ordinary edits your dev server handles reloads.
 
 The server keeps running across client disconnects. Run the same `up --on` command to reconnect or refresh the deadline. The lifetime is at most 14 days from an explicit `up` and can be shortened at registration with `--max-life-ms`. The page reports when Devroll loses the connection or has yet to confirm a source update. Git-excluded files and recognised credential files stay local. Files edited on the host never sync back.
 
