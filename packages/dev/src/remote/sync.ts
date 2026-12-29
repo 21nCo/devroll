@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  describeWorkspaceFile, manifestDigest, prepareWorkspaceApply,
+  describeWorkspaceFile, manifestDigest, prepareWorkspaceApply, RunFnError,
   type WorkspaceApplyOptions, type WorkspaceEntry, type WorkspaceStatus,
 } from "@runfn/core";
 import {
@@ -199,7 +199,18 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
     await options.onApplying?.({ digest: pending.digest, changedPaths: [...changedPaths], recovering });
     signal.throwIfAborted();
     if (!watcherHealthy) throw refused("watcher is unhealthy");
-    const applied = checkedStatus(await options.workspace.apply(request));
+    const applied = checkedStatus(await options.workspace.apply(request).catch(async (error: unknown) => {
+      if (error instanceof RunFnError && !error.mayHaveRun &&
+          (error.code === "INVALID_INPUT" || error.code === "PATH_OUTSIDE" || error.code === "TRANSFER_FAILED")) {
+        // A definite refusal can still leave a staged operation on the host. Keep our batch
+        // unless the verified host journal proves that no part of it needs replay.
+        const live = await options.workspace.status().then(checkedStatus).catch(() => undefined);
+        if (live?.digest === pending.baseDigest && live.pendingOperationId === undefined) {
+          await options.saveState({ acknowledged: state.acknowledged });
+        }
+      }
+      throw error;
+    }));
     // The workspace apply checks its base and reports the boot that committed a new operation.
     // A replay may return a historical receipt, so recheck the live workspace in that case.
     if (applied.digest !== pending.digest || applied.pendingOperationId !== undefined ||

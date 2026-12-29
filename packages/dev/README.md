@@ -10,7 +10,7 @@ For a local HTTPS name, install Caddy and run `devroll dev setup`. Then add `hos
 
 ## Run on your own machine
 
-Register an existing SSH alias for a trusted Linux host. The alias needs a literal host and user, an existing identity file and a pinned server host key in its known-hosts file. The host needs Node.js 20.19 or newer, the project's package manager, and a running systemd user manager with lingering enabled. Install Caddy and set up local HTTPS on the computer where you open the preview.
+Register an existing SSH alias for a trusted Linux host. The alias needs a literal host and user, an existing identity file and a pinned server host key in its known-hosts file. Use a dedicated login for trusted programs because RunFn's SSH folder mode does not isolate programs under the same user. The host needs Node.js 20.19 or newer, cgroup v2, `flock`, the project's package manager, and a running systemd user manager with lingering enabled. The computer where you open the preview needs OpenSSH 8.5 or newer, Caddy and local HTTPS.
 
 ```sh
 devroll dev machine register workshop --provider ssh --ssh-host workshop-example --sign-in no
@@ -28,7 +28,7 @@ To choose the whole remote name, set `name` in the profile's `remote` settings. 
 
 Use an npm or pnpm lockfile. For pnpm, install Corepack on the remote host so the frozen install can run `corepack pnpm`. Optionally set `restartOn` to relative settings paths. Package or lockfile changes trigger a frozen install. Manifest or settings changes restart the remote process. For ordinary edits your dev server handles reloads.
 
-The server keeps running across client disconnects. Run the same `up --on` command to reconnect or refresh the deadline. The lifetime is at most 14 days from an explicit `up` and can be shortened at registration with `--max-life-ms`. The page reports when Devroll loses the connection or has yet to confirm a source update. Git-excluded files and recognised credential files stay local. Files edited on the host never sync back.
+The server keeps running across client disconnects. An explicit `up --on` sets a host deadline of 14 days by default, configurable at registration with `--max-life-ms`. Automatic reconnects preserve that deadline. If the host's supervisor journal becomes unreadable, RunFn retries until it can verify the latest deadline. If `devroll down` reports an unconfirmed stop, it keeps the receipt and shows the last confirmed deadline. Retry `devroll down` to confirm cleanup. The page reports when Devroll loses the connection or has yet to confirm a source update. Git-excluded files and recognised credential files stay local. Files edited on the host never sync back. Pause edits on the host during source sync to avoid races with transfer.
 
 Choose local `devroll up` for sign-in, secrets, Docker, multiple programs, additional routes or resources. Remote preview supports one private native program and no browser credentials.
 

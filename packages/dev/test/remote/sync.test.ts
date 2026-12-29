@@ -1,4 +1,4 @@
-import { describeWorkspaceFile, manifestDigest, type WorkspaceApplyOptions, type WorkspaceStatus } from "@runfn/core";
+import { describeWorkspaceFile, manifestDigest, RunFnError, type WorkspaceApplyOptions, type WorkspaceStatus } from "@runfn/core";
 import { describe, expect, it, vi } from "vitest";
 import type { RemoteSource, RemoteSourceFile } from "../../src/remote/source.js";
 import {
@@ -117,10 +117,10 @@ describe("remote source sync", () => {
     fake.setSource({ "index.html": "before interruption" });
     fake.options.workspace.apply.mockImplementationOnce(async (input) => {
       fake.setStatus({ pendingOperationId: input.operationId });
-      throw new Error("test connection lost");
+      throw new RunFnError("RESULT_UNKNOWN", { mayHaveRun: true });
     });
     const original = createRemoteSourceSync(fake.options);
-    await expect(original.sync()).rejects.toThrow("test connection lost");
+    await expect(original.sync()).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
     const pending = fake.state?.pending;
     expect(pending?.operationId).toBeTruthy();
     expect(fake.options.onVerified).not.toHaveBeenCalled();
@@ -137,6 +137,39 @@ describe("remote source sync", () => {
     expect(result).toMatchObject({ generation: 2, changedPaths: ["index.html", "lockfile"] });
     expect(fake.options.saveState.mock.calls.filter(([, ack]) => ack).map(([, ack]) => ack?.generation)).toEqual([1, 2]);
     await resumed.close();
+  });
+
+  it.each(["INVALID_INPUT", "PATH_OUTSIDE", "TRANSFER_FAILED"] as const)(
+    "picks up newer edits after %s confirms the workspace stayed at its base", async (code) => {
+      const fake = fixture();
+      fake.setSource({ "index.html": "refused" });
+      fake.options.workspace.apply.mockRejectedValueOnce(new RunFnError(code));
+      const sync = createRemoteSourceSync(fake.options);
+      await expect(sync.sync()).rejects.toMatchObject({ code });
+      expect(fake.state?.pending).toBeUndefined();
+      expect(fake.options.onVerified).not.toHaveBeenCalled();
+
+      fake.setSource({ "index.html": "corrected" });
+      await expect(sync.sync()).resolves.toMatchObject({ generation: 1, changedPaths: ["index.html"] });
+      const [[first], [latest]] = fake.options.workspace.apply.mock.calls;
+      expect(latest.operationId).not.toBe(first.operationId);
+      expect(Buffer.from(latest.updates[0].bytes).toString()).toBe("corrected");
+      await sync.close();
+    },
+  );
+
+  it("keeps the staged batch when a refusal leaves the host journal pending", async () => {
+    const fake = fixture();
+    fake.setSource({ "index.html": "staged" });
+    fake.options.workspace.apply.mockImplementationOnce(async (input) => {
+      fake.setStatus({ pendingOperationId: input.operationId });
+      throw new RunFnError("TRANSFER_FAILED");
+    });
+    const sync = createRemoteSourceSync(fake.options);
+    await expect(sync.sync()).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
+    expect(fake.state?.pending?.operationId).toBe(fake.options.workspace.apply.mock.calls[0][0].operationId);
+    expect(fake.options.onVerified).not.toHaveBeenCalled();
+    await sync.close();
   });
 
   it("checks live status on a historical acknowledgement after a reboot", async () => {

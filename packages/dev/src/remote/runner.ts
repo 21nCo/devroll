@@ -190,7 +190,7 @@ async function run() {
         await persist("starting", installChanged ? "Installing dependencies." : "Restarting the remote preview.");
         if (installChanged) {
           const result = await target.exec(install.argv, { timeoutMs: 120_000, signal });
-          if (result.exitCode !== 0) throw new RemoteStartupError("install");
+          if (result.reason !== "exited" || result.exitCode !== 0) throw new RemoteStartupError("install");
         }
         await writeRemoteInput(settingsFile, { revision, pending: true });
         const generation = Math.max(remote.generation, status.generation ?? 0) + 1;
@@ -272,7 +272,8 @@ async function run() {
         if (signal.aborted) return;
         const errorCode = (error as { code?: string })?.code;
         const expired = remote.expiresAt !== undefined && remote.expiresAt <= Date.now();
-        invalidate(expired ? "expired" : errorCode === "TRANSFER_FAILED" ? "copy-failed" : "disconnected");
+        const copyRefused = errorCode === "TRANSFER_FAILED" || errorCode === "PATH_OUTSIDE";
+        invalidate(expired ? "expired" : copyRefused ? "copy-failed" : "disconnected");
         if (errorCode === "NOT_FOUND" || errorCode === "MACHINE_LOST") {
           if (errorCode === "NOT_FOUND") remote.notFound = true;
           machine = undefined;
