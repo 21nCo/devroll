@@ -62,6 +62,18 @@ describe("createFileAtomic", () => {
   });
 });
 
+it.skipIf(process.platform === "win32")("opens an atomic temporary file with owner-only permissions", async () => {
+  const actual = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).open;
+  const modes: number[] = [];
+  vi.mocked(open).mockImplementation(async (path, ...rest) => {
+    const handle = await actual(path, ...rest);
+    if (String(path).endsWith(".tmp")) modes.push((await handle.stat()).mode & 0o777);
+    return handle;
+  });
+  await writeFileAtomic(root, join(root, "record"), "feedback");
+  expect(modes).toEqual([0o600]);
+});
+
 /** Makes closing the next temporary file whose name starts with `label-` fail after it has really closed. */
 async function failCloseOnce(label: string): Promise<Error> {
   const actual = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).open;

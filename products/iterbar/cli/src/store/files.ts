@@ -1,11 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { link, lstat, readdir, readlink, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import { syncDirectory, writeNewFile } from "@devroll/local-daemon";
+import { syncDirectory, writeNewFile as writeFileExclusive } from "@devroll/local-daemon";
 import { compareText } from "../compare-text.js";
 import { errnoCode, IterbarStoreError } from "./errors.js";
 
-export { syncDirectory, writeNewFile };
+export { syncDirectory };
+
+export function writeNewFile(path: string, data: string | Uint8Array, mode = process.platform === "win32" ? 0o644 : 0o600): Promise<void> {
+  return writeFileExclusive(path, data, mode);
+}
 
 /** The run log's file in `.iterbar/`. */
 export const CONTROL_RUNS_FILE = "control-runs.jsonl";

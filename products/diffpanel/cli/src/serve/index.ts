@@ -13,7 +13,7 @@ import {
   DAEMON_HOST, DaemonHttpError, sendEmpty, startLocalDaemon, type LocalDaemonInfo,
 } from "@devroll/local-daemon";
 import { hostProgram } from "@diffpanel/git";
-import { defaultDiffpanelHome, DiffpanelStore } from "@diffpanel/storage";
+import { assertDiffpanelStorageOwner, defaultDiffpanelHome, DiffpanelStore } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { extractBearerTokenFromHeader } from "@superfunctions/auth";
 import { readIntEnv } from "@superfunctions/config";
@@ -109,6 +109,7 @@ export async function startReviewDaemon({
   onClose?: () => Promise<void>;
 } = {}) {
   assertUsablePort(port);
+  home = assertDiffpanelStorageOwner(home);
   await mkdir(home, { recursive: true, mode: 0o700 });
   const streams = new AbortController();
   const pending = new Set<Promise<void>>();
@@ -561,7 +562,7 @@ export async function serve({ port, stop }: { port?: string; stop?: boolean }): 
   let claim: Promise<Attached> | undefined;
   const stopping = new AbortController();
   const abort = () => stopping.abort();
-  const home = defaultDiffpanelHome();
+  const home = assertDiffpanelStorageOwner(defaultDiffpanelHome());
   const daemon = await startReviewDaemon({
     home,
     port: selectedPort,

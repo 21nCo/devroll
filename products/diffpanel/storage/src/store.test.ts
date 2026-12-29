@@ -1,18 +1,33 @@
-import { access, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { constants, statSync } from "node:fs";
+import { access, chmod, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
+import { sha256 } from "diffpanel/node";
 import type { CapturedReview } from "@diffpanel/git";
 import { AssetStore } from "./assets/asset-store.js";
 import { MissingAssetError } from "./missing-assets.js";
+import { ReviewStore } from "./reviews/review-store.js";
 import { DiffpanelStore } from "./store.js";
 import { TINY_PNGS } from "./testing/tiny-pngs.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, statSync: vi.fn(actual.statSync) };
+});
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, open: vi.fn(actual.open), stat: vi.fn(actual.stat), writeFile: vi.fn(actual.writeFile) };
+});
 
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
   vi.useRealTimers();
+  vi.mocked(writeFile).mockReset();
   await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
@@ -87,6 +102,276 @@ function generatedReview(runId: string) {
     },
   };
 }
+
+describe.skipIf(process.platform === "win32")("run storage permissions", () => {
+  const mode = async (path: string) => (await stat(path)).mode & 0o777;
+  let home: string;
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), "diffpanel-permissions-"));
+    temporaryDirectories.push(home);
+  });
+
+  it.each([
+    { Store: DiffpanelStore, name: "DiffpanelStore", entry: "diffpanel.sqlite3" },
+    { Store: ReviewStore, name: "ReviewStore", entry: "reviews.sqlite" },
+    { Store: AssetStore, name: "AssetStore", entry: "assets" },
+  ])("checks and opens the same home in $name when the path has linked/../library", async ({ Store, entry }) => {
+    const root = await realpath(home);
+    const library = join(root, "library");
+    const physicalLibrary = join(root, "physical", "library");
+    const runs = join(library, "runs");
+    const target = join(root, "physical", "target");
+    await mkdir(runs, { recursive: true });
+    await mkdir(physicalLibrary, { recursive: true });
+    await mkdir(target);
+    await symlink(target, join(root, "linked"));
+    const alias = `${root}/linked/../library`;
+    expect(await realpath(alias)).toBe(physicalLibrary);
+    const before = (await readdir(root, { recursive: true })).sort();
+    const actual = (await vi.importActual<typeof import("node:fs")>("node:fs")).statSync;
+    vi.mocked(statSync).mockImplementation((path, options) => {
+      const entry = actual(path, options);
+      if (path === runs && entry) entry.uid = (process.geteuid?.() ?? 0) + 1;
+      return entry;
+    });
+    try {
+      await expect(Store.open(alias).then((store) => store.close())).rejects.toThrow("belongs to another account");
+      expect((await readdir(root, { recursive: true })).sort()).toEqual(before);
+    } finally {
+      vi.mocked(statSync).mockReset();
+    }
+    const store = await Store.open(alias);
+    try {
+      expect(await readdir(library)).toContain(entry);
+      expect(await readdir(physicalLibrary)).toEqual([]);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("folds a missing folder before .. when opening a home", async () => {
+    const root = await realpath(home);
+    const library = join(root, "library");
+    const store = await DiffpanelStore.open(`${root}/missing/../library`);
+    try {
+      expect(store.home).toBe(library);
+      expect(await readdir(library)).toEqual(expect.arrayContaining(["blobs", "runs", "diffpanel.sqlite3"]));
+      expect(await readdir(root)).toEqual(["library"]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it.each([
+    ["", false], ["blobs", false], ["runs", false],
+    ["", true], ["blobs", true], ["runs", true],
+    ["assets", false], ["assets", true],
+  ] as const)("refuses another account's home/%s (linked: %s) without changing the store", async (name, linked) => {
+    const library = linked && !name ? join(home, "library") : home;
+    const path = name ? join(library, name) : library;
+    const directory = linked ? join(home, "linked-storage") : path;
+    if (directory !== home) await mkdir(directory);
+    if (linked) await symlink(directory, path);
+    const runs = join(library, "runs");
+    const orphan = join(runs, "unindexed-run");
+    await mkdir(orphan, { recursive: true });
+    await writeFile(join(orphan, "keep.txt"), "Keep this run.");
+    await writeFile(join(directory, "keep.txt"), "Keep this folder.");
+    const acl = () => process.platform === "darwin"
+      ? execFileSync("/bin/ls", ["-lde", directory], { encoding: "utf8" }).split("\n").slice(1)
+      : [];
+    await chmod(directory, 0o770);
+    if (process.platform === "darwin") execFileSync("/bin/chmod", ["+a", "everyone allow read", directory]);
+    const previousAcl = acl();
+    const before = (await readdir(home, { recursive: true })).sort();
+    const otherUid = (await stat(directory)).uid + 1;
+    const realUid = vi.spyOn(process as Required<NodeJS.Process>, "getuid").mockReturnValue(otherUid);
+    const actual = (await vi.importActual<typeof import("node:fs")>("node:fs")).statSync;
+    vi.mocked(statSync).mockImplementation((candidate, options) => {
+      const entry = actual(candidate, options);
+      if (candidate === path && entry) entry.uid = otherUid;
+      return entry;
+    });
+    try {
+      const message = `${path} belongs to another account. Set DIFFPANEL_HOME to a folder you own.`;
+      await expect(DiffpanelStore.open(library).then((store) => store.close())).rejects.toThrow(message);
+      await expect(ReviewStore.open(library).then((store) => store.close())).rejects.toThrow(message);
+      await expect(AssetStore.open(library).then((store) => store.close())).rejects.toThrow(message);
+      expect(await mode(directory)).toBe(0o770);
+      expect(acl()).toEqual(previousAcl);
+      expect((await readdir(home, { recursive: true })).sort()).toEqual(before);
+      expect(await readFile(join(directory, "keep.txt"), "utf8")).toBe("Keep this folder.");
+      expect(await readFile(join(orphan, "keep.txt"), "utf8")).toBe("Keep this run.");
+    } finally {
+      realUid.mockRestore();
+      vi.mocked(statSync).mockReset();
+    }
+  });
+
+  it("refuses another account's blob subfolder before looking up an existing or missing blob", async () => {
+    const store = await DiffpanelStore.open(home);
+    const review = capturedReview();
+    try {
+      await store.createPreparedRun(review);
+      const hash = sha256(review.files[0]!.beforeContent!);
+      const blob = join(store.blobsPath, hash.slice(0, 2), hash.slice(2));
+      const directory = dirname(blob);
+      const actual = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).stat;
+      vi.mocked(stat).mockImplementation(async (path, options) => {
+        const entry = await actual(path, options);
+        if (path === directory && typeof entry.uid === "number") entry.uid = (process.geteuid?.() ?? 0) + 1;
+        return entry;
+      });
+      const expectRefusal = async () => {
+        vi.mocked(stat).mockClear();
+        const error: unknown = await store.createPreparedRun(review).then(() => null, (error: unknown) => error);
+        expect.soft(error).toMatchObject({
+          message: `${directory} belongs to another account. Set DIFFPANEL_HOME to a folder you own.`,
+        });
+        expect.soft(vi.mocked(stat).mock.calls.map(([path]) => path)).not.toContain(blob);
+      };
+      try {
+        await expectRefusal();
+        await unlink(blob);
+        await expectRefusal();
+        await expect(access(blob)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        vi.mocked(stat).mockReset();
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it("writes run payloads for the owner only", async () => {
+    const store = await DiffpanelStore.open(home);
+    try {
+      const receipt = await store.createPreparedRun(capturedReview());
+      await store.publish(receipt.runId, generatedReview(receipt.runId));
+      for (const path of [receipt.receiptPath, receipt.generationInputPath, receipt.manifestPath, join(store.runsPath, receipt.runId, "review.json")]) {
+        expect(await mode(path)).toBe(0o600);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it("creates private run folders", async () => {
+    const store = await DiffpanelStore.open(home);
+    try {
+      const receipt = await store.createPreparedRun(capturedReview());
+      for (const path of [store.runsPath, store.blobsPath, join(store.runsPath, receipt.runId)]) {
+        expect(await mode(path)).toBe(0o700);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it("closes older storage folders and leaves existing file permissions alone", async () => {
+    const first = await DiffpanelStore.open(home);
+    let manifestPath: string;
+    try {
+      ({ manifestPath } = await first.createPreparedRun(capturedReview()));
+    } finally {
+      first.close();
+    }
+    const notes = join(first.runsPath, "notes.txt");
+    await writeFile(notes, "user notes");
+    await chmod(notes, 0o640);
+    await chmod(manifestPath, 0o644);
+    await chmod(first.runsPath, 0o755);
+    const reopened = await DiffpanelStore.open(home);
+    try {
+      expect(await mode(notes)).toBe(0o640);
+      expect(await mode(manifestPath)).toBe(0o644);
+      expect(await mode(reopened.runsPath)).toBe(0o700);
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it("writes an atomic temporary file with owner-only permissions", async () => {
+    const actual = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).writeFile;
+    const modes: number[] = [];
+    vi.mocked(writeFile).mockImplementation(async (path, ...rest) => {
+      await actual(path, ...rest);
+      if (String(path).endsWith(".tmp")) modes.push(await mode(String(path)));
+    });
+    const store = await DiffpanelStore.open(home);
+    try {
+      await store.createPreparedRun(capturedReview());
+      expect(modes).toHaveLength(5);
+      expect(new Set(modes)).toEqual(new Set([0o600]));
+    } finally {
+      store.close();
+    }
+  });
+
+  it("closes each storage directory only once when preparing a review with many files", async () => {
+    const capture = capturedReview();
+    capture.files = Array.from({ length: 32 }, (_, index) => ({
+      ...capture.files[0]!,
+      id: `file-${index}`,
+      filePath: `src/example-${index}.ts`,
+      beforeContent: Buffer.from(`before ${index}\n`),
+      afterContent: Buffer.from(`after ${index}\n`),
+      items: [],
+    }));
+    vi.mocked(open).mockClear();
+    const store = await DiffpanelStore.open(home);
+    try {
+      const receipt = await store.createPreparedRun(capture);
+      const directories = vi.mocked(open).mock.calls
+        .filter(([, flags]) => typeof flags === "number" && (flags & constants.O_DIRECTORY) !== 0)
+        .map(([path]) => path);
+      expect(directories).toContain(join(store.runsPath, receipt.runId));
+      expect(directories.some((path) => String(path).startsWith(store.blobsPath + "/"))).toBe(true);
+      expect(directories).toHaveLength(new Set(directories).size);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("opens, writes and reads through a linked runs directory without changing its target", async () => {
+    const target = await mkdtemp(join(tmpdir(), "diffpanel-permissions-target-"));
+    temporaryDirectories.push(target);
+    await chmod(target, 0o755);
+    const runs = join(home, "runs");
+    await symlink(target, runs);
+    const store = await DiffpanelStore.open(home);
+    try {
+      const receipt = await store.createPreparedRun(capturedReview());
+      expect((await store.getRun(receipt.runId)).manifest.runId).toBe(receipt.runId);
+      expect(await mode(join(target, receipt.runId, "manifest.json"))).toBe(0o600);
+      expect(await readlink(runs)).toBe(target);
+      expect(await mode(target)).toBe(0o755);
+    } finally {
+      store.close();
+    }
+  });
+
+  it.skipIf(process.platform !== "darwin")("removes inherited ACLs from storage before writing run files", async () => {
+    const access = "everyone allow list,search,read,file_inherit,directory_inherit";
+    execFileSync("/bin/chmod", ["+a", access, home]);
+    await mkdir(join(home, "runs"));
+    let store = await DiffpanelStore.open(home);
+    try {
+      const receipt = await store.createPreparedRun(capturedReview());
+      const runDirectory = join(store.runsPath, receipt.runId);
+      execFileSync("/bin/chmod", ["+a", access, runDirectory]);
+      store.close();
+      store = await DiffpanelStore.open(home);
+      await store.publish(receipt.runId, generatedReview(receipt.runId));
+      for (const path of [store.runsPath, store.blobsPath, receipt.manifestPath, join(runDirectory, "review.json")]) {
+        expect(execFileSync("/bin/ls", ["-lde", path], { encoding: "utf8" })).not.toContain("group:everyone");
+      }
+    } finally {
+      store.close();
+    }
+  });
+});
 
 describe("DiffpanelStore", () => {
   it("opens the legacy database filename when it is the only existing store", async () => {

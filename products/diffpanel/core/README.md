@@ -59,6 +59,7 @@ npx diffpanel doctor --verify
 | `content <run-id> <file-id> <before\|after>` | Read immutable file content for an editor diff |
 | `prune` | Delete expired runs and collect unreferenced blobs |
 | `serve` | Run the local review daemon and the review web app, and print its address, normally `https://diffpanel.localhost` (`--port`, default 7377 or `DIFFPANEL_PORT`; `--stop` stops it) |
+| `export <review-id>` | Write a review as an HTML file, or a ZIP file when its images are over 25 MB, with its JSON source, and print both paths (`--report <item-id>` for one report, `--out <dir>`, `--json` for the paths and the number of screenshots) |
 | `doctor` | Print the installation and storage configuration; `--verify` checks saved runs; `--linear` reads one issue with `DIFFPANEL_LINEAR_API_KEY` to show whether the key works (it never prints the key) |
 
 Run `npx diffpanel <command> --help` for every option, and `npx diffpanel --version` for the version.
@@ -80,7 +81,9 @@ cannot serve the name, `serve` uses `http://127.0.0.1:<port>` (port 7377 unless 
 and says why. Coding agents send reviews to it over MCP: add `npx -y diffpanel mcp` to your
 agent as a stdio MCP server. It starts `diffpanel serve` when no daemon answers, and offers `publish_review`,
 `list_reviews`, `get_decisions`, `wait_for_decisions`, `mark_working`, `mark_applied`, `reply`, `add_assets` and
-`backup_status` (which records where a backup of an export stands).
+`backup_status` (which records where a backup of an export stands). `publish_review` takes only the `diffpanel` field of
+a Devroll review result as `devrollVerdict` and adds it as a report when at least one decision cites the same Git
+repository and every decision citing that repository uses the verdict's full commit.
 
 Run `npx devroll dev setup` to do the setup later.
 
