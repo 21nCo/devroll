@@ -2,6 +2,8 @@ import { fileURLToPath } from "node:url";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { build, type InlineConfig, type Plugin } from "vite";
 
+const TABS = "@uifn/components-svelte/tabs";
+
 /** Each script the export renderer carries as text, by the module that gives it. */
 const SCRIPTS: Record<string, () => Promise<string>> = {
   "virtual:screenshot-viewer": viewerScript,
@@ -27,12 +29,20 @@ export function screenshotViewer(): Plugin {
   };
 }
 
+/** An export moves between its views with the filmstrip only, so its viewer leaves the app's tabs package out. */
+const withoutTabs: Plugin = {
+  name: "diffpanel:without-tabs",
+  enforce: "pre",
+  resolveId: (id) => id === TABS ? `\0${TABS}` : undefined,
+  load: (id) => id === `\0${TABS}` ? "export const Tabs = {};" : undefined,
+};
+
 const entry = (name: string) => fileURLToPath(new URL(name, import.meta.url));
 
 async function viewerScript(): Promise<string> {
   const code = await bundle({
     define: { "process.env.NODE_ENV": '"production"' },
-    plugins: [svelte({ configFile: false, compilerOptions: { css: "injected", dev: false } })],
+    plugins: [withoutTabs, svelte({ configFile: false, compilerOptions: { css: "injected", dev: false } })],
     build: { minify: "esbuild", lib: { entry: entry("./viewer.ts"), formats: ["iife"], name: "diffpanelScreenshots" } },
   });
   // Inside a page, these would end the script element or change how the rest of it is read.

@@ -32,6 +32,10 @@ pnpm validate
 pnpm diffpanel doctor
 ```
 
+Building from source needs Node.js 22 (`.nvmrc`): `@uifn/components-svelte`, which the review app is built with, supports
+Node.js 20 to 22, so an install that checks engines strictly refuses a newer one. The published packages already contain
+the built app and run on newer versions too.
+
 ### Local installation
 
 Build and link the CLI so agent skills and the extension share the same local review library:

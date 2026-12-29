@@ -7,6 +7,7 @@ import type { ScreenshotsEvidence } from "../../evidence/screenshots/compare/pai
 import { renderExport } from "../render";
 import { MAX_WIDTH, shrink, webpUri, type Pixels } from "./encode";
 import { inlineScreenshots, type ScreenshotSource } from "./inline";
+import { screenshotScripts } from "./scripts";
 
 // Synthetic data only: the repository is public.
 const EXPORTED_AT = "2026-12-20T09:21:00Z";
@@ -285,4 +286,9 @@ describe("the images", () => {
     const uneven = shrink(flat(2000, 3));
     expect([uneven.width, uneven.height, ...uneven.data.slice(-4)]).toEqual([1600, 2, 40, 120, 200, 255]);
   });
+});
+
+it("carries the filmstrip viewer without the app's tabs package", () => {
+  // The package names itself in its errors. The shape tokens, which start with --uifn, are no part of it.
+  expect(/@uifn\/|UIFN_/.test(screenshotScripts({ images: {}, diffs: {} }))).toBe(false);
 });

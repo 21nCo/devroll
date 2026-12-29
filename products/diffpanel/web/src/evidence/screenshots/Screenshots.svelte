@@ -5,10 +5,10 @@
   import { plural } from "../../submit/model";
   import Icon from "../../shell/Icon.svelte";
   import Compare from "./compare/Compare.svelte";
-  import { isChanged, linkedPair, type CompareMode, type CompareSide, type ScreenshotsEvidence } from "./compare/pair";
+  import { isChanged, linkedPair, pairKey, type CompareMode, type CompareSide, type ScreenshotsEvidence } from "./compare/pair";
   import Sides from "./compare/Sides.svelte";
   import FullSize, { type FullSizePicture } from "./FullSize.svelte";
-  import { fileDetails, rememberMode, rememberedMode, shotDetails, shotKey, tabLabels, type ImageFile, type LibraryDiff, type ScreenshotLibrary, type Shot } from "./library";
+  import { fileDetails, rememberMode, rememberedMode, shotDetails, shotKey, shotLabels, tabLabels, type ImageFile, type LibraryDiff, type ScreenshotLibrary, type Shot } from "./library";
   import ScreenshotSide from "./ScreenshotSide.svelte";
   import StoredImage from "./StoredImage.svelte";
 
@@ -41,14 +41,16 @@
   const before = $derived(shot?.before);
   const after = $derived(shot?.after);
   const label = $derived(shot?.label ?? "");
+  /** Keep the divider through a tab's loading state. Filmstrips use the slider's own position. */
+  let divider = $state(50);
   const compared = new SvelteMap<string, LibraryDiff>();
-  const diff = $derived(key ? comparisonFor(key) : undefined);
+  const viewedComparisons = new SvelteSet<string>();
+  const diff = $derived(shot && comparisonOf(shot));
   const pair = $derived(diff && before && after
     ? linkedPair(library, label, { ref: before, ...diff.beforeSize }, { ref: after, ...diff.afterSize }, diff)
     : null);
   const missingImages = new SvelteSet<string>();
   const missing = $derived(!!shot && isMissing(shot));
-  let retryComparison = $state(0);
 
   // The type and size of the open shot's files, asked for once their images have loaded.
   const loadedImages = new SvelteSet<string>();
@@ -68,40 +70,61 @@
     return (!!view.before && missingImages.has(view.before)) || (!!view.after && missingImages.has(view.after));
   }
 
-  // Only a fresh block retries failed sources. Keep each placeholder visible until that image loads.
+  const missingOf = (views: readonly Shot[]) =>
+    [...new Set(views.flatMap(({ before, after }) => [before, after]))].filter((ref): ref is string => ref !== null && missingImages.has(ref));
+  // A fresh block checks all failed sources again, and opening a view checks its own. Each placeholder stays until its
+  // image loads.
   const retrySources = $derived.by(() => {
-    const refs = new Set(block.shots.flatMap(({ before, after }) => [before, after]));
-    return untrack(() => [...refs].filter((ref): ref is string => ref !== null && missingImages.has(ref)));
+    const { shots } = block;
+    return untrack(() => missingOf(shots));
+  });
+  const openedId = $derived(shot?.id);
+  const reopenedSources = $derived.by(() => {
+    openedId;
+    return tabs ? untrack(() => missingOf(shot ? [shot] : [])) : [];
   });
 
   function recovered(ref: string) {
     if (!missingImages.delete(ref)) return;
-    // With tabs, the source image that failed stays in place and never loads again. A filmstrip draws a new one.
+    // The filmstrip renders a new visible image, which reports its own load.
     if (tabs) loadedImages.add(ref);
-    const views = tabs ? block.shots : shot ? [shot] : [];
-    if (views.some((view) => (view.before === ref || view.after === ref)
-      && view.before && view.after && !isMissing(view) && !compared.has(shotKey(view)))) {
-      retryComparison += 1;
+    const { views, load } = requests;
+    const retried = new Set<string>();
+    for (const view of views) {
+      const { before, after } = view;
+      if (!before || !after || (before !== ref && after !== ref)) continue;
+      const key = pairKey(before, after);
+      if (retried.has(key)) continue;
+      retried.add(key);
+      void load(view, "recover");
     }
   }
 
   const requests = $derived.by(() => {
-    retryComparison;
     // A fresh snapshot can restore comparison metadata even when both source images were already available.
     const shots = block.shots;
     const views = tabs ? shots : shot ? [shot] : [];
     const source = library;
     const controller = new AbortController();
-    const pending = new Map<string, Promise<LibraryDiff | null>>();
+    const pending = new Map<string, Promise<LibraryDiff | null | undefined>>();
     const unavailable = new SvelteMap<string, "missing" | "failed">();
 
-    function load(view: Shot) {
-      const current = shotKey(view);
-      if (controller.signal.aborted || !view.before || !view.after
-        || untrack(() => isMissing(view) || compared.has(current) || unavailable.get(current) === "missing")) return;
+    function load(view: Shot, reason: "open" | "preload" | "recover" = "open"): Promise<LibraryDiff | null | undefined> | undefined {
+      const { before, after } = view;
+      if (controller.signal.aborted || !before || !after) return;
+      const current = pairKey(before, after);
+      if (untrack(() => isMissing(view))) return;
+      // A filmstrip reveals a shot's comparison only after the reader visits it or opens it at full size.
+      if (!tabs) viewedComparisons.add(shotKey(view));
+      const previous = untrack(() => unavailable.get(current));
+      if (untrack(() => compared.has(current)) || (reason === "preload" && previous) || (reason === "open" && previous === "missing")) return;
       const existing = pending.get(current);
-      if (existing) return existing;
-      const request = source.diff(view.before, view.after, controller.signal).then((loaded) => {
+      if (existing) {
+        // A request started before recovery may still fail or answer that the pair is missing.
+        if (reason !== "recover") return existing;
+        return existing.then((loaded) => loaded ?? pending.get(current) ?? load(view, "recover"));
+      }
+      const request = source.diff(before, after, controller.signal).then((loaded) => {
         if (!controller.signal.aborted) {
           if (loaded) compared.set(current, loaded);
           else unavailable.set(current, "missing");
@@ -110,7 +133,7 @@
       }, () => {
         // Keep the fallback visible, but let the next visit retry a failed request.
         if (!controller.signal.aborted) unavailable.set(current, "failed");
-        return null;
+        return undefined;
       }).finally(() => pending.delete(current));
       pending.set(current, request);
       return request;
@@ -118,26 +141,30 @@
     return { views, load, unavailable, abort: () => controller.abort() };
   });
 
-  function comparisonFor(current: string) {
-    return compared.get(current) ?? (requests.unavailable.has(current) ? null : undefined);
+  function comparisonOf(view: Shot) {
+    const { before, after } = view;
+    if (!before || !after) return undefined;
+    if (!tabs && !viewedComparisons.has(shotKey(view))) return undefined;
+    const key = pairKey(before, after);
+    return compared.get(key) ?? (requests.unavailable.has(key) ? null : undefined);
   }
+
+  $effect(() => {
+    // The open comparison goes first. It joins a request that a tab's status already made for the pair.
+    if (shot) void requests.load(shot);
+  });
 
   $effect(() => {
     const { views, load, abort } = requests;
     // Tab status requests belong to the snapshot, so selecting a different tab leaves them running.
     const open = untrack(() => shot);
     void (async () => {
-      for (const view of views) if (view !== open) await load(view);
+      for (const view of views) if (view !== open) await load(view, "preload");
     })();
     return abort;
   });
 
-  $effect(() => {
-    // Start the selected comparison immediately, or join it if tab status already requested the pair.
-    if (shot) void requests.load(shot);
-  });
-
-  const labels = $derived(tabLabels(block.shots));
+  const labels = $derived(tabs ? tabLabels(block.shots) : shotLabels(block.shots));
   // A tab's value is its position: UIfn builds element ids from it, and two shot ids can come out as the same element id.
   const tabValues = $derived(block.shots.map((_, index) => String(index)));
   /** The tabs start afresh when the shots change, because UIfn takes a new value before it knows the new tabs. */
@@ -150,8 +177,10 @@
     if (failed.length) return failed.every((ref) => library.problem?.(ref!)) ? "Unavailable" : "Missing";
     if (!view.before) return "New";
     if (!view.after) return "Removed";
-    const comparedDiff = compared.get(shotKey(view));
-    return comparedDiff && (isChanged(comparedDiff, block.threshold) ? "Changed" : "Same");
+    const comparison = comparisonOf(view);
+    if (comparison) return isChanged(comparison, block.threshold) ? "Changed" : "Same";
+    // Until both images have loaded, the cause can still be a missing one.
+    return tabs && comparison === null && loadedImages.has(view.before) && loadedImages.has(view.after) ? "Unavailable" : undefined;
   }
 
   type Side = { shot: string; side: CompareSide };
@@ -161,7 +190,7 @@
     const ref = view[side];
     if (!ref || !holds(ref)) return [];
     const pair = view.before && view.after && !isMissing(view);
-    const sizes = pair ? comparisonFor(shotKey(view)) : null;
+    const sizes = pair ? comparisonOf(view) : null;
     const recorded = side === "before" ? sizes?.beforeSize : sizes?.afterSize;
     const turned = sizes === null ? library.turned?.(ref) : undefined;
     return [{
@@ -196,6 +225,10 @@
       next?.focus({ preventScroll: true });
       if (next && document.activeElement === next) return;
     }
+    focusViewer();
+  }
+  function focusViewer() {
+    if (!viewer) return;
     viewer.tabIndex = -1;
     viewer.focus({ preventScroll: true });
   }
@@ -228,6 +261,28 @@
     rememberMode(next);
   }
 
+  function focusTab(index: number) {
+    const button = strip?.querySelectorAll("button")[index];
+    button?.focus({ preventScroll: true });
+    return button;
+  }
+
+  // A refresh that changes the shots builds the tabs again, so a focused tab hands its focus to the new tab of its shot.
+  let tabIds: string[] = [];
+  $effect.pre(() => {
+    shotIds;
+    untrack(() => {
+      const focused = tabs && strip ? [...strip.querySelectorAll("button")].findIndex((button) => button === document.activeElement) : -1;
+      const held = tabIds[focused];
+      tabIds = block.shots.map(({ id }) => id);
+      if (held === undefined) return;
+      void tick().then(() => {
+        const index = tabIds.indexOf(held);
+        if (!focusTab(index < 0 ? at : index)) focusViewer();
+      });
+    });
+  });
+
   async function step(event: KeyboardEvent) {
     if (block.shots.length < 2 || event.defaultPrevented || event.metaKey
       || (event.key !== "[" && event.key !== "]")) return;
@@ -237,9 +292,7 @@
     const next = (at + (event.key === "]" ? 1 : -1) + block.shots.length) % block.shots.length;
     selectedId = block.shots[next]?.id;
     await tick();
-    const selected = strip?.querySelectorAll("button")[next];
-    selected?.focus({ preventScroll: true });
-    selected?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    focusTab(next)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
 </script>
 
@@ -253,8 +306,23 @@
   {/if}
 {/snippet}
 
+{#snippet statusDot(status: ReturnType<typeof statusOf>, missingImage: boolean)}
+  {#if status}
+    {" "}<span class="dot" class:same={status === "Same"} class:missing={status === "Missing" || (status === "Unavailable" && missingImage)} class:unavailable={status === "Unavailable" && !missingImage} title={status} aria-hidden="true"></span><span class="sr">{status}</span>
+  {/if}
+{/snippet}
+
+{#snippet retries(refs: readonly string[])}
+  {#each refs as ref (ref)}
+    {#if missingImages.has(ref)}
+      <img src={library.image(ref)} alt="" hidden onload={() => recovered(ref)} />
+    {/if}
+  {/each}
+{/snippet}
+
 {#snippet comparison(shot: Shot)}
-  <p class="xs muted"><strong>{shot.label}</strong> · {shotDetails(shot)}</p>
+  <!-- One viewport has no tab to carry its status. -->
+  <p class="xs muted"><strong>{shot.label}</strong>{#if tabs && block.shots.length === 1}{@render statusDot(statusOf(shot), missing)}{/if} · {shotDetails(shot)}</p>
   {#if tabs || (pair && !missing)}
     <!-- A stored diff can outlive either image. Check both sources even in modes that draw only one. -->
     {#each sources as ref (ref)}
@@ -264,7 +332,9 @@
   {#if pair && !missing}
     <div class="shown" class:capped={limited} style:--ratio={pair.diff.width / pair.diff.height}>
       <Compare {pair} threshold={block.threshold}
-        bind:mode={() => pickedMode ?? block.mode ?? (tabs ? "slider" : rememberedMode()), pickMode} bind:marked onopen={open} canopen={(side) => ready(shot[side])}>
+        bind:mode={() => pickedMode ?? block.mode ?? (tabs ? "slider" : rememberedMode()), pickMode} bind:marked
+        divider={tabs ? divider : undefined} ondividermove={tabs ? (next) => (divider = next) : undefined}
+        onopen={open} canopen={(side) => ready(shot[side])}>
         {#snippet children(side)}{@render details(side)}{/snippet}
       </Compare>
     </div>
@@ -294,13 +364,8 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <section class="block" data-evidence="screenshots" bind:this={viewer} aria-label="Screenshots: {block.title}" onkeydown={step}
     onclickcapture={({ target }) => { opener = (target as Element).closest<HTMLElement>("button") ?? undefined; }}>
-    {#key block}
-      {#each retrySources as ref (ref)}
-        {#if missingImages.has(ref)}
-          <img src={library.image(ref)} alt="" hidden onload={() => recovered(ref)} />
-        {/if}
-      {/each}
-    {/key}
+    {#key block}{@render retries(retrySources)}{/key}
+    {#key openedId}{@render retries(reopenedSources)}{/key}
     <header class="head">
       <strong class="path sm">{block.title}</strong>
       <span class="xs">{plural(block.shots.length, "view")}</span>
@@ -314,16 +379,18 @@
             <div class="tabs" bind:this={strip}>
               <Tabs.List unstyled aria-label="Viewports">
                 {#each block.shots as view, index (view.id)}
-                  {@const status = statusOf(view)}
-                  <Tabs.Trigger unstyled type="button" value={String(index)}>{labels[index]}{#if status}
-                      {" "}<span class="dot" class:same={status === "Same"} class:missing={status === "Missing" || status === "Unavailable"} title={status} aria-hidden="true"></span><span class="sr">{status}</span>
-                    {/if}</Tabs.Trigger>
+                  <Tabs.Trigger unstyled type="button" value={String(index)}>{labels[index]}{@render statusDot(statusOf(view), isMissing(view))}</Tabs.Trigger>
                 {/each}
               </Tabs.List>
             </div>
             <!-- One panel that follows the open tab, so the comparison keeps its place. The comparison's controls are the tab stops;
                  a panel without them, such as a new screen or a missing image, is one itself. -->
             <Tabs.Content unstyled class="tab-panel" value={String(at)} tabindex={pair && !missing ? -1 : 0}>{@render comparison(shot)}</Tabs.Content>
+            <!-- The other tabs name a panel too: an empty, hidden one. These take over each other's tabs as well, because UIfn
+                 drops a focus move when a panel comes or goes with it. -->
+            {#each tabValues.filter((value) => value !== String(at)) as value, index (index)}
+              <Tabs.Content unstyled {value} />
+            {/each}
           </Tabs.Root>
         {/key}
       {:else}
@@ -388,6 +455,7 @@
   .dot { display: inline-block; width: 6px; height: 6px; margin-left: 3px; border-radius: 50%; vertical-align: middle; background: var(--dp-accent); }
   .dot.same { background: var(--dp-ok); }
   .dot.missing { background: var(--dp-warn); }
+  .dot.unavailable { background: transparent; box-shadow: inset 0 0 0 var(--uifn-border-width-default, 1px) var(--dp-muted); }
   .strip { display: flex; align-items: stretch; gap: 8px; min-width: 0; padding: 3px; overflow-x: auto; }
   .thumb { display: grid; align-content: start; gap: 4px; width: 168px; max-width: 85%; flex: none; padding: 4px; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); background: var(--dp-card); color: var(--dp-fg); text-align: left; cursor: pointer; }
   .thumb:hover { border-color: var(--dp-border-strong); }

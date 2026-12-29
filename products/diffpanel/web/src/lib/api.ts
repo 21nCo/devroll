@@ -241,7 +241,8 @@ const MAX_ENCODED_REPORT_ID = 2048;
  * come from one export.
  */
 export function exportUrl(
-  reviewId: string, revision: number, format: "html" | "json" | "form", reportId?: string, { item, pair }: { item?: number; pair?: string } = {},
+  reviewId: string, revision: number, format: "html" | "json" | "form", reportId?: string,
+  { item, pair, attempt, download }: { item?: number; pair?: string; attempt?: string; download?: boolean } = {},
 ): string {
   const query = new URLSearchParams({ format, revision: String(revision) });
   if (reportId !== undefined) {
@@ -250,6 +251,8 @@ export function exportUrl(
     else query.set("report", reportId);
   }
   if (pair !== undefined) query.set("pair", pair);
+  if (attempt !== undefined) query.set("attempt", attempt);
+  if (download) query.set("download", "1");
   return `/api/reviews/${apiReviewSegment(reviewId)}/export?${query}`;
 }
 

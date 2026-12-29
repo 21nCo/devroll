@@ -5,7 +5,8 @@ import type { Dirent } from "node:fs";
 import { dirname, join } from "node:path";
 import { assertDiffpanelStorageOwner, defaultDiffpanelHome } from "../paths.js";
 import { canonicalPath, requireInLibrary } from "./contained.js";
-import { assertDiffable, changedAreas, decodeImage, diffImages, type DiffArea } from "./diff.js";
+import { assertDiffable, changedAreas, type DiffArea } from "./diff.js";
+import { compareImages, findChangedAreas, type ImageFile } from "./diff-thread.js";
 import { AssetError } from "./errors.js";
 import { ASSET_EXTENSIONS, MAX_ASSET_BYTES, inspectImage, tooLarge, type AssetType } from "./format.js";
 
@@ -300,6 +301,11 @@ export class AssetStore {
     return changedAreas(maskPng);
   }
 
+  /** The same boxes as `changedAreas`, found in a worker thread, so a large mask holds nothing else up. */
+  findChangedAreas(maskPng: Uint8Array): Promise<DiffArea[]> {
+    return findChangedAreas(maskPng);
+  }
+
   private async getDiffOnce(beforeRef: string, afterRef: string, readSource: (path: string) => Promise<Buffer>): Promise<AssetDiff> {
     const stored = this.findDiff(beforeRef, afterRef);
     if (stored && (await fileSize(stored.maskPath)) !== null) return { ...stored, reused: true };
@@ -307,10 +313,8 @@ export class AssetStore {
     const before = this.requireAsset(beforeRef);
     const after = this.requireAsset(afterRef);
     assertDiffable([before, after]);
-    const result = diffImages(
-      decodeImage(before.type, await readSource(this.pathFor(before.ref, before.type))),
-      decodeImage(after.type, await readSource(this.pathFor(after.ref, after.type))),
-    );
+    const read = async ({ ref, type }: AssetRecord): Promise<ImageFile> => ({ type, bytes: await readSource(this.pathFor(ref, type)) });
+    const result = await compareImages(async () => ({ before: await read(before), after: await read(after) }));
     await this.writeAtomically(this.maskPathFor(beforeRef, afterRef), result.maskPng);
     this.database.prepare(
       `INSERT OR IGNORE INTO asset_diffs (before_ref, after_ref, width, height, changed_pixels, total_pixels, score, created_at)
