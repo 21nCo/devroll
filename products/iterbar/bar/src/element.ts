@@ -351,6 +351,7 @@ export class IterbarBarElement extends ElementBase {
   }, logoMark());
   readonly #tooltip = h("div", { class: "tooltip", role: "tooltip", id: "iterbar-tooltip", "data-role": "tooltip", hidden: true });
   #tooltipFor: HTMLElement | null = null;
+  #deliveryClock: ReturnType<typeof setInterval> | null = null;
   #tooltipTimer: ReturnType<typeof setTimeout> | null = null;
   /** A press on the logo: a drag once it travels past {@link DRAG_THRESHOLD_PX}, otherwise a click. */
   #drag: { pointerId: number; startX: number; startLeft: number; logoWidth: number; moved: boolean } | null = null;
@@ -975,7 +976,7 @@ export class IterbarBarElement extends ElementBase {
     this.#watchUrl(true);
     this.#slots.attach();
     this.#dev.attach();
-    this.#pins.update(this.#threads.threads);
+    this.#pins.update(this.#threads.threads, this.#threads.supportsDelivery);
     this.#restoreComposer();
     this.#reconnect();
   }
@@ -2415,7 +2416,7 @@ export class IterbarBarElement extends ElementBase {
 
   readonly #onUrlChange = (): void => {
     // Pins belong to the page they were left on.
-    this.#pins.update(this.#threads.threads);
+    this.#pins.update(this.#threads.threads, this.#threads.supportsDelivery);
     this.#slots.pageChanged();
     // Requests made before the navigation are refused; the page registers again at its new URL.
     this.#agentRuns.announce();
@@ -2648,6 +2649,8 @@ export class IterbarBarElement extends ElementBase {
     this.#draftsTab.tabIndex = panel === "drafts" ? 0 : -1;
     this.#tray.element.hidden = panel !== "drafts";
     this.#threads.element.hidden = panel !== "inbox";
+    if (panel === "inbox") this.#threads.refreshDeliveryAges(Date.now());
+    this.#syncDeliveryClock();
     this.#slots.element.hidden = panel !== "variants";
     this.#dev.element.hidden = panel !== "dev";
     this.#agentHelp.element.hidden = panel !== "agent";
@@ -2884,6 +2887,24 @@ export class IterbarBarElement extends ElementBase {
     this.#hideTooltip();
   }
 
+  #syncDeliveryClock(): void {
+    const showing = this.isConnected && (!this.#threads.element.hidden || this.#tooltipFor?.dataset.role === "pin");
+    if (!showing && this.#deliveryClock !== null) {
+      clearInterval(this.#deliveryClock);
+      this.#deliveryClock = null;
+    } else if (showing && this.#deliveryClock === null) {
+      this.#deliveryClock = setInterval(() => {
+        const now = Date.now();
+        if (!this.#threads.element.hidden) this.#threads.refreshDeliveryAges(now);
+        const pin = this.#tooltipFor;
+        if (pin?.dataset.role !== "pin") return;
+        if (this.#pins.tooltipDetail(pin, now) !== this.#tooltip.querySelector(".tooltip-detail")?.textContent) {
+          this.#showTooltip(pin);
+        }
+      }, 1000);
+    }
+  }
+
   #showTooltip(target: HTMLElement): void {
     if (this.#tooltipTimer) clearTimeout(this.#tooltipTimer);
     this.#tooltipTimer = null;
@@ -2893,11 +2914,12 @@ export class IterbarBarElement extends ElementBase {
       return;
     }
     const keys = target.dataset.tipKeys;
-    const detail = target.dataset.tipDetail;
+    const detail = target.dataset.role === "pin" ? this.#pins.tooltipDetail(target) : target.dataset.tipDetail;
     this.#tooltip.replaceChildren(h("span", { class: "tooltip-label" }, label, ...(keys ? keys.split(" ").map((key) => h("kbd", {}, key)) : [])));
     if (detail) this.#tooltip.append(h("span", { class: "tooltip-detail" }, detail));
     if (this.#tooltipFor && this.#tooltipFor !== target) this.#tooltipFor.removeAttribute("aria-describedby");
     this.#tooltipFor = target;
+    this.#syncDeliveryClock();
     // Its label is the control's own; the explanation (when there is one) describes it.
     if (detail) target.setAttribute("aria-describedby", "iterbar-tooltip");
     const pinLayer = target.closest(".pin-layer");
@@ -2922,6 +2944,7 @@ export class IterbarBarElement extends ElementBase {
     this.#tooltipFor?.removeAttribute("aria-describedby");
     this.#tooltipFor = null;
     this.#tooltip.hidden = true;
+    this.#syncDeliveryClock();
   }
 
   /** The toolbar shows in full when expanded, with a panel or the composer open, or in comment mode. */

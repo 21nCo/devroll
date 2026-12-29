@@ -471,7 +471,7 @@ export class DaemonConnection {
       this.#callbacks.onStatus({ kind: "connected" });
       void this.#list(socket);
       void this.#readAnnouncement(socket);
-      if (this.#callbacks.onDeliverySupport) void this.#probeDelivery(socket);
+      if (this.#callbacks.onDeliverySupport) void this.#readDeliverySupport(socket);
       this.#flushReport();
     });
     socket.addEventListener("message", (event) => {
@@ -519,14 +519,12 @@ export class DaemonConnection {
     });
   }
 
-  /** A read-only GET finds the existing POST route (405) or an older daemon without it (404). */
-  async #probeDelivery(socket: WebSocket): Promise<void> {
-    try {
-      await this.#request("deliveryCapability");
-    } catch (error) {
-      if (this.#socket !== socket || !(error instanceof DaemonRequestError)) return;
-      if (error.status === 405 || error.status === 404) this.#callbacks.onDeliverySupport?.(error.status === 405);
-    }
+  /** Older daemons answer the same info request without a features list. */
+  async #readDeliverySupport(socket: WebSocket): Promise<void> {
+    const body = await this.#request("getInfo", undefined, {}, false, { features: "1" }).catch(() => null);
+    const parsed = safeParseMessage(daemonStatusSchema, body, "daemon info");
+    if (!parsed.success || this.#socket !== socket) return;
+    this.#callbacks.onDeliverySupport?.(parsed.data.features?.includes("delivery") ?? false);
   }
 
   /**
@@ -663,7 +661,7 @@ export class DaemonConnection {
    * answering leads to the usual retry instead of a hang. A `FormData` body sets its own multipart content type.
    */
   async #request(
-    endpoint: Exclude<DaemonEndpointName, "registerOrigins" | "events" | "getFeedback" | "getAttachment"> | "deliveryCapability",
+    endpoint: Exclude<DaemonEndpointName, "registerOrigins" | "events" | "getFeedback" | "getAttachment">,
     body?: string | FormData,
     params: Readonly<Record<string, string>> = {},
     /** Sent with `keepalive` and not aborted when the connection stops, so it outlives the bar and the page. */
@@ -689,9 +687,8 @@ export class DaemonConnection {
       const headers: Record<string, string> = { authorization: bearerAuthorization(this.#config.token) };
       if (typeof body === "string") headers["content-type"] = "application/json";
       const search = new URLSearchParams(query).toString();
-      const route = endpoint === "deliveryCapability" ? "markDelivered" : endpoint;
-      const response = await fetch(`${this.#config.url}${daemonPath(route, params)}${search ? `?${search}` : ""}`, {
-        method: endpoint === "deliveryCapability" ? "GET" : daemonEndpoints[route].method,
+      const response = await fetch(`${this.#config.url}${daemonPath(endpoint, params)}${search ? `?${search}` : ""}`, {
+        method: daemonEndpoints[endpoint].method,
         headers,
         body,
         cache: "no-store",

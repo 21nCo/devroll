@@ -1,5 +1,16 @@
-import { feedbackEventKey, type Feedback } from "@iterbar/core";
+import { feedbackEventKey, type Feedback, type FeedbackStatus } from "@iterbar/core";
+import { agentLabel } from "./dev/agent-runs.js";
 import type { IconName } from "./icons.js";
+
+/** Badge labels for a daemon that does not report delivery. */
+export const STATUS_LABELS: Readonly<Record<FeedbackStatus, string>> = {
+  open: "Open",
+  working: "In progress",
+  "needs-info": "Needs info",
+  done: "Done",
+  resolved: "Done",
+  archived: "Archived",
+};
 
 const STATES = {
   sent: { label: "Sent", glyph: "comment" },
@@ -24,11 +35,13 @@ export function agentProgress(feedback: Feedback, supportsDelivery: boolean, now
   if (feedback.status === "archived" || (!supportsDelivery && feedback.delivery === undefined)) return null;
   const receipt = feedback.delivery?.[feedbackEventKey(feedback.id)];
   const seenAt = receipt?.deliveredAt;
-  // Acknowledgement alone does not mean the agent is working. Only the thread's status says what happened next.
-  const kind = feedback.status === "open" ? (seenAt ? "seen" : "sent")
+  const acknowledged = receipt?.acknowledgedAt !== undefined;
+  const kind = feedback.status === "open" ? (seenAt || acknowledged ? "seen" : "sent")
     : feedback.status === "resolved" ? "done" : feedback.status;
   const detail = seenAt
-    ? `Seen by ${receipt?.deliveredTo ?? "an agent"}, ${age(seenAt, now)}`
-    : `Not seen yet, sent ${age(feedback.createdAt, now)}`;
+    ? `Seen by ${agentLabel(receipt?.deliveredTo ?? null)} (latest). First seen ${age(seenAt, now)}`
+    : acknowledged ? "Acknowledged"
+      : kind === "sent" ? `Not seen yet, sent ${age(feedback.createdAt, now)}`
+        : `Sent ${age(feedback.createdAt, now)}`;
   return { kind, ...STATES[kind], detail };
 }

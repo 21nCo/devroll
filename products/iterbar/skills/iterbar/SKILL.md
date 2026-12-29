@@ -9,9 +9,10 @@ Iterbar lets the user look at a running dev page, switch between variants of a s
 a comment, or pick a winning variant. You read that feedback, change the code, and answer in the same thread; the
 user sees your replies and statuses live in the bar.
 
-Iterbar shows seen and working automatically. Reading feedback records that the agent has seen it, and setting the
-status to `working` shows that work has begun. Use replies for substantive updates, such as what changed or a specific
-question the user can answer.
+Iterbar shows seen and working automatically. Reads such as `get_feedback`, `get_batch`, unfiltered `list_feedback`
+and `wait_for_feedback` record delivery. Filtered `list_feedback` and `list_unacknowledged_feedback` leave delivery
+unchanged. Set the status to `working` when work begins. Use replies for substantive updates, such as what changed or a
+specific question the user can answer.
 
 You reach Iterbar only through the `iterbar` MCP server's tools. Never read or write `.iterbar/` yourself, except to
 open an attachment file whose `path` a tool gave you.

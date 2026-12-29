@@ -1,5 +1,5 @@
 import type { Feedback, FeedbackStatus } from "@iterbar/core";
-import { agentProgress } from "./agent-progress.js";
+import { agentProgress, STATUS_LABELS } from "./agent-progress.js";
 import { MAX_COMMENT_LENGTH } from "./composer.js";
 import { h } from "./dom.js";
 import { threadEvidenceText } from "./evidence/view.js";
@@ -16,19 +16,6 @@ export const THREADS_PAGE_SIZE = 25;
 
 /** How long a delete can be undone before the bar asks the daemon to delete. */
 export const DELETE_UNDO_MS = 6000;
-
-/**
- * What the inbox shows for each status. `done` and `resolved` mean the same to the user (nothing is left for the
- * agent; `resolved` is the older name agents may still send), so both read "Done".
- */
-const STATUS_LABELS: Readonly<Record<FeedbackStatus, string>> = {
-  open: "Open",
-  working: "In progress",
-  "needs-info": "Needs info",
-  done: "Done",
-  resolved: "Done",
-  archived: "Archived",
-};
 
 function summaryText(feedback: Feedback): string {
   if (feedback.kind === "choose_variant") {
@@ -123,7 +110,7 @@ class ThreadItem {
   readonly #badge = h("span", { class: "badge" });
   readonly #summary = h("span", { class: "thread-text" });
   readonly #count = h("span", { class: "thread-count" });
-  readonly #delivery = h("span", { class: "thread-meta muted", hidden: true });
+  readonly #delivery = h("span", { class: "thread-delivery muted", hidden: true });
   readonly #content = h("div", { class: "thread-content" });
   readonly #actions = h("div", { class: "thread-actions", role: "group", "aria-label": "Thread actions" });
   readonly #onAction: (action: ThreadAction, id: string) => void;
@@ -163,11 +150,17 @@ class ThreadItem {
     this.update(feedback, supportsDelivery);
   }
 
+  refreshProgress(feedback: Feedback, supportsDelivery: boolean, now: number): void {
+    const progress = agentProgress(feedback, supportsDelivery, now);
+    const label = progress?.label ?? STATUS_LABELS[feedback.status];
+    const detail = progress?.detail ?? "";
+    if (this.#badge.textContent !== label) this.#badge.textContent = label;
+    if (this.#delivery.hidden !== !progress) this.#delivery.hidden = !progress;
+    if (this.#delivery.textContent !== detail) this.#delivery.textContent = detail;
+  }
+
   update(feedback: Feedback, supportsDelivery: boolean): void {
-    const progress = agentProgress(feedback, supportsDelivery);
-    this.#badge.textContent = progress?.label ?? STATUS_LABELS[feedback.status];
-    this.#delivery.hidden = progress === null;
-    this.#delivery.textContent = progress?.detail ?? "";
+    this.refreshProgress(feedback, supportsDelivery, Date.now());
     const rendered = JSON.stringify(feedback);
     if (rendered === this.#rendered) return;
     this.#rendered = rendered;
@@ -539,6 +532,11 @@ export class ThreadsPanel {
 
   get supportsDelivery(): boolean {
     return this.#supportsDelivery;
+  }
+
+  /** Updates the age on the listed rows without changing the inbox or its focus. */
+  refreshDeliveryAges(now: number): void {
+    for (const item of this.#visible()) this.#rows.get(item.id)?.refreshProgress(item, this.#supportsDelivery, now);
   }
 
   /** Forgets every thread, as when the bar switches to another daemon. A delete still undoable is dropped. */

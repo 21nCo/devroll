@@ -701,7 +701,7 @@ label.thread-gutter { width: var(--ib-hit); min-height: var(--ib-hit); margin: -
 .thread-reply .composer-text { min-height: 3em; }
 .thread[data-replying] .thread-reply { opacity: 0.6; }
 .thread-content { display: grid; gap: 6px; }
-.thread-meta { margin: 0; font-size: var(--ib-text-xs); overflow-wrap: anywhere; }
+.thread-meta, .thread-delivery { margin: 0; font-size: var(--ib-text-xs); overflow-wrap: anywhere; }
 .replies { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .reply { margin: 0; padding: 6px 8px; border-radius: 6px; background: var(--ib-bg); border: 1px solid var(--ib-border); min-width: 0; }
 .reply[data-author="agent"] { border-left: 3px solid var(--ib-accent); }

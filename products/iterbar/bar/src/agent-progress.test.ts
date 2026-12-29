@@ -9,6 +9,8 @@ const deliveredAt = "2026-01-01T12:03:00.000Z";
 const now = Date.parse("2026-01-01T12:05:00.000Z");
 const originalKey = feedbackEventKey("feedback-example");
 
+const initialUrl = location.href;
+
 function thread(overrides: Partial<Feedback> = {}): Feedback {
   return {
     schemaVersion: SCHEMA_VERSION, id: "feedback-example", kind: "comment", text: "Check the heading",
@@ -31,7 +33,7 @@ describe("agent progress labels", () => {
     const delivery = { [replyEventKey("reply-example")]: reply };
     expect(agentProgress(thread({ delivery }), true, now)?.kind).toBe("sent");
     expect(agentProgress(thread({ delivery: { ...delivery, [originalKey]: { deliveredAt, deliveredTo: null } } }), true, now))
-      .toMatchObject({ kind: "seen", detail: "Seen by an agent, 2 min ago" });
+      .toMatchObject({ kind: "seen", detail: "Seen by an agent (latest). First seen 2 min ago" });
   });
 
   it.each([
@@ -39,8 +41,24 @@ describe("agent progress labels", () => {
   ] as const)("shows the receipt with %s status", (status, label) => {
     const delivery = { [originalKey]: { deliveredAt, deliveredTo: "Claude Code", acknowledgedAt: deliveredAt } };
     expect(agentProgress(thread({ status, delivery }), false, now)).toMatchObject({
-      label, detail: "Seen by Claude Code, 2 min ago",
+      label, detail: "Seen by Claude Code (latest). First seen 2 min ago",
     });
+  });
+
+  it("separates the latest recipient from the first delivery time", () => {
+    const delivery = { [originalKey]: { deliveredAt, deliveredTo: "  Next agent  " } };
+    expect(agentProgress(thread({ delivery, updatedAt: "2026-01-01T12:04:00.000Z" }), true, now)?.detail)
+      .toBe("Seen by Next agent (latest). First seen 2 min ago");
+  });
+
+  it("uses the shared name fallback for a blank recipient", () => {
+    const delivery = { [originalKey]: { deliveredAt, deliveredTo: "  " } };
+    expect(agentProgress(thread({ delivery }), true, now)?.detail)
+      .toBe("Seen by an agent (latest). First seen 2 min ago");
+  });
+
+  it.each(["working", "needs-info", "done", "resolved"] as const)("shows only the sent age for %s without a receipt", (status) => {
+    expect(agentProgress(thread({ status }), true, now)?.detail).toBe("Sent 5 min ago");
   });
 
   it("leaves archived and legacy threads alone", () => {
@@ -66,14 +84,19 @@ class FeedbackSocket extends EventTarget {
   }
 }
 
-function mount(first: Feedback, capabilityStatus: number) {
-  vi.spyOn(Date, "now").mockReturnValue(now);
+function mount(items: Feedback[], supportsDelivery: boolean) {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
   vi.stubGlobal("WebSocket", FeedbackSocket);
   const fetch = vi.fn((url: string) => {
     const path = new URL(url).pathname;
-    if (path === "/feedback") return Promise.resolve(Response.json({ schemaVersion: SCHEMA_VERSION, items: [first] }));
-    const status = path === "/delivery/delivered" ? capabilityStatus : 404;
-    return Promise.resolve(Response.json({ schemaVersion: SCHEMA_VERSION, error: { code: "invalid_request", message: "Unavailable method" } }, { status }));
+    if (path === "/feedback") return Promise.resolve(Response.json({ schemaVersion: SCHEMA_VERSION, items }));
+    if (path === "/info") return Promise.resolve(Response.json({
+      schemaVersion: SCHEMA_VERSION, pid: 1, startedAt: createdAt,
+      projectRoot: "/project", feedbackDirectory: "/project/.iterbar/feedback",
+      ...(supportsDelivery ? { features: ["delivery"] } : {}),
+    }));
+    if (path === "/announcement") return Promise.resolve(Response.json({ schemaVersion: SCHEMA_VERSION, announcement: null }));
+    return Promise.resolve(new Response(null, { status: 404 }));
   });
   vi.stubGlobal("fetch", fetch);
   const target = document.createElement("h1");
@@ -84,6 +107,13 @@ function mount(first: Feedback, capabilityStatus: number) {
   const bar = mountIterbarBar({ daemonUrl: "http://127.0.0.1:4517", token: "a".repeat(64) });
   const root = bar.shadowRoot!;
   return {
+    clock,
+    element: bar,
+    root,
+    openInbox: () => {
+      bar.expanded = true;
+      root.querySelector<HTMLButtonElement>("[data-role=inbox-toggle]")!.click();
+    },
     badge: () => root.querySelector(".thread .badge")?.textContent,
     inbox: () => root.querySelector(".thread summary")?.textContent,
     pin: () => root.querySelector<HTMLButtonElement>("[data-role=pin]"),
@@ -92,9 +122,16 @@ function mount(first: Feedback, capabilityStatus: number) {
   };
 }
 
+function focusPin(button: HTMLButtonElement): void {
+  vi.spyOn(button, "matches").mockReturnValue(true);
+  button.dispatchEvent(new FocusEvent("focusin", { bubbles: true, composed: true }));
+}
+
 afterEach(() => {
   document.body.replaceChildren();
+  history.replaceState(null, "", initialUrl);
   localStorage.clear();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -102,26 +139,26 @@ afterEach(() => {
 describe("agent progress in the mounted bar", () => {
   it("updates the inbox, pin and open tooltip from daemon events", async () => {
     const first = thread();
-    const bar = mount(first, 405);
+    const bar = mount([first], true);
     await vi.waitFor(() => expect(bar.badge()).toBe("Sent"));
-    expect(bar.fetch).toHaveBeenCalledWith("http://127.0.0.1:4517/delivery/delivered", expect.objectContaining({ method: "GET" }));
+    expect(bar.fetch).toHaveBeenCalledWith("http://127.0.0.1:4517/info?features=1", expect.objectContaining({ method: "GET" }));
+    expect(bar.fetch.mock.calls.map(([url]) => new URL(url).pathname)).not.toContain("/delivery/delivered");
     expect(bar.inbox()).toContain("Not seen yet, sent 5 min ago");
     const button = bar.pin()!;
     expect(button.hidden).toBe(false);
     const originalGlyph = button.querySelector("path")?.getAttribute("d");
     expect(button.getAttribute("aria-label")).toBe("Open comment: Sent");
-    vi.spyOn(button, "matches").mockReturnValue(true);
-    button.dispatchEvent(new FocusEvent("focusin", { bubbles: true, composed: true }));
+    focusPin(button);
     expect(bar.tooltip()?.textContent).toContain("Not seen yet");
 
     const seen = { ...first, updatedAt: deliveredAt, delivery: { [originalKey]: { deliveredAt, deliveredTo: "Claude Code" } } };
     FeedbackSocket.current.update(seen);
     expect(bar.badge()).toBe("Seen");
-    expect(bar.inbox()).toContain("Seen by Claude Code, 2 min ago");
+    expect(bar.inbox()).toContain("Seen by Claude Code (latest). First seen 2 min ago");
     expect(bar.pin()).toBe(button);
     expect(button.getAttribute("aria-label")).toBe("Open comment: Seen");
     expect(button.querySelector("path")?.getAttribute("d")).not.toBe(originalGlyph);
-    expect(bar.tooltip()?.textContent).toContain("Seen by Claude Code, 2 min ago");
+    expect(bar.tooltip()?.textContent).toContain("Seen by Claude Code (latest). First seen 2 min ago");
 
     FeedbackSocket.current.update({ ...seen, status: "working", updatedAt: "2026-01-01T12:04:00.000Z" });
     expect(bar.badge()).toBe("Working");
@@ -134,8 +171,76 @@ describe("agent progress in the mounted bar", () => {
     expect(bar.pin()).toBeNull();
   });
 
+  it("keeps delivery support on navigation and reattachment", async () => {
+    const navigation = new EventTarget();
+    vi.stubGlobal("navigation", navigation);
+    const first = thread();
+    const bar = mount([first, thread({ id: "other-page", pageUrl: new URL("/other", first.pageUrl).href })], true);
+    await vi.waitFor(() => expect(bar.pin()?.getAttribute("aria-label")).toBe("Open comment: Sent"));
+    history.pushState(null, "", "/other");
+    navigation.dispatchEvent(new Event("currententrychange"));
+    expect(bar.pin()?.dataset.feedbackIds).toBe("other-page");
+    expect(bar.pin()?.getAttribute("aria-label")).toBe("Open comment: Sent");
+    bar.element.remove();
+    document.body.append(bar.element);
+    expect(bar.pin()?.getAttribute("aria-label")).toBe("Open comment: Sent");
+  });
+
+  it("shows an older thread's receipt on the shared pin while the newest thread is still sent", async () => {
+    const older = thread();
+    const newer = thread({ id: "newer-feedback", createdAt: deliveredAt, updatedAt: deliveredAt });
+    const bar = mount([older, newer], true);
+    await vi.waitFor(() => expect(bar.pin()?.getAttribute("aria-label")).toBe("Open 2 comments: Sent, Sent"));
+    const pin = bar.pin()!;
+    const glyph = pin.querySelector("path")?.getAttribute("d");
+    focusPin(pin);
+    FeedbackSocket.current.update({
+      ...older, updatedAt: deliveredAt, delivery: { [originalKey]: { deliveredAt, deliveredTo: "First agent" } },
+    });
+    expect(bar.root.querySelectorAll("[data-role=pin]")).toHaveLength(1);
+    expect(pin.querySelector("path")?.getAttribute("d")).toBe(glyph);
+    expect(pin.getAttribute("aria-label")).toBe("Open 2 comments: Sent, Seen");
+    expect(bar.tooltip()?.textContent).toContain("Comment 1: Sent. Not seen yet, sent 2 min ago");
+    expect(bar.tooltip()?.textContent).toContain("Comment 2: Seen. Seen by First agent (latest). First seen 2 min ago");
+  });
+
+  it("shows acknowledgement alone as Seen and leaves metadata on its own selector", async () => {
+    const first = thread();
+    const bar = mount([first], true);
+    await vi.waitFor(() => expect(bar.badge()).toBe("Sent"));
+    focusPin(bar.pin()!);
+    FeedbackSocket.current.update({
+      ...first, updatedAt: deliveredAt, delivery: { [originalKey]: { acknowledgedAt: deliveredAt } },
+    });
+    expect(bar.badge()).toBe("Seen");
+    expect(bar.pin()?.getAttribute("aria-label")).toBe("Open comment: Seen");
+    expect(bar.tooltip()?.textContent).toBe("SeenAcknowledged");
+    expect(bar.root.querySelector(".thread-delivery")?.textContent).toBe("Acknowledged");
+    const metadata = bar.root.querySelectorAll(".thread-meta");
+    expect(metadata).toHaveLength(1);
+    expect(metadata[0]?.closest(".thread-body")).not.toBeNull();
+  });
+
+  it("refreshes ages when the inbox and pin tooltip open and while they are visible", async () => {
+    vi.stubGlobal("navigation", new EventTarget());
+    const bar = mount([thread()], true);
+    await vi.waitFor(() => expect(bar.badge()).toBe("Sent"));
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const pin = bar.pin()!;
+    bar.clock.mockReturnValue(now + 60_000);
+    bar.openInbox();
+    focusPin(pin);
+    expect(bar.inbox()).toContain("sent 6 min ago");
+    expect(bar.tooltip()?.textContent).toContain("sent 6 min ago");
+
+    bar.clock.mockReturnValue(now + 180_000);
+    vi.advanceTimersByTime(1000);
+    expect(bar.inbox()).toContain("sent 8 min ago");
+    expect(bar.tooltip()?.textContent).toContain("sent 8 min ago");
+  });
+
   it("keeps the old inbox status and pin label when the daemon lacks delivery support", async () => {
-    const bar = mount(thread({ status: "working" }), 404);
+    const bar = mount([thread({ status: "working" })], false);
     await vi.waitFor(() => expect(bar.badge()).toBe("In progress"));
     expect(bar.inbox()).not.toContain("Not seen yet");
     expect(bar.pin()?.getAttribute("aria-label")).toBe("Open comment");
