@@ -310,7 +310,12 @@ function FilmstripContent({ shot, address, status, onFailure }: Readonly<{
   const waitsForThumbnail = status === "New" || status === "Removed";
   return <>
     <span className="shot-thumbnail" aria-hidden="true">{address && <img src={address} alt="" loading="lazy" onLoad={() => setLoaded(true)} onError={onFailure} />}</span>
-    <span className="shot-name"><strong>{shot.label}</strong>{status && <small hidden={waitsForThumbnail && !loaded} className={status === "Missing" ? "shot-missing" : undefined}>{status}</small>}</span>
+    <span className="shot-name">
+      <strong>{shot.label}</strong>
+      {status && <span hidden={waitsForThumbnail && !loaded}>
+        <small className={status === "Missing" ? "shot-missing" : undefined}>{status}</small>
+      </span>}
+    </span>
     <span>{shotDetails(shot)}</span>
   </>;
 }
@@ -334,7 +339,10 @@ export function Screenshots({ block, view, onViewChange }: Readonly<{
   const [failures, setFailures] = useState<{ generation: typeof generation; refs: ReadonlySet<string> }>();
   const [result, setResult] = useState<{ key: string; pair: ComparedPair | null }>();
   const [compared, setCompared] = useState<Readonly<Record<string, PairDiff>>>({});
-  useEffect(() => { setCompared({}); }, [generation]);
+  useEffect(() => {
+    setResult(undefined);
+    setCompared({});
+  }, [generation]);
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => setWidth(entry!.contentRect.width));
     observer.observe(place.current!);

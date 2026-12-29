@@ -272,7 +272,7 @@ it("waits for the current thumbnail to load before showing a new or removed badg
     { ...wide!, id: "new", label: "Added", before: null },
     { ...wide!, id: "gone", label: "Dropped", after: null },
   ] };
-  const badge = (name: string) => stripChoice(name).querySelector("small:not([hidden])")?.textContent;
+  const badge = (name: string) => stripChoice(name).querySelector("span:not([hidden]) > small")?.textContent;
   const load = (name: string) => act(async () => {
     stripChoice(name).querySelector("img")!.dispatchEvent(new Event("load"));
   });

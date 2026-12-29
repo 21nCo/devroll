@@ -142,9 +142,6 @@ export function App(): React.JSX.Element {
   const review = run.review;
   const chapters = chapter ? [chapter] : review?.chapters ?? [];
   const items = new Map(run.manifest.files.flatMap((file) => file.items.map((item) => [item.id, { file, item }] as const)));
-  const selectedItemRefs = chapter && review ? chapterItemRefs(review.chapters, chapter.id) : [];
-  const selectedFileCount = chapter ? uniqueFileCount(run.manifest.files, selectedItemRefs) : 0;
-  const subtopicCount = chapter && review ? review.chapters.filter((candidate) => candidate.parentId === chapter.id).length : 0;
   const selectedChildren = chapter && review ? childChapters(review.chapters, chapter.id) : [];
   const labels = review ? chapterLabels(review.chapters) : new Map<string, string>();
   return (
@@ -154,22 +151,7 @@ export function App(): React.JSX.Element {
     <SaveScreenshotStateContext.Provider value={save}>
     <ChapterFileViewsContext.Provider value={{ open: chapterFiles, toggle: toggleChapterFiles }}>
     <main key={`${run.summary.runId}:${chapter?.id ?? "overview"}`}>
-      <header>
-        <div className="eyebrow">{run.summary.repositoryName}</div>
-        <h1>{allFiles ? "All review files" : chapter?.title ?? run.summary.reviewTitle}</h1>
-        <div className="metrics">
-          {chapter && !allFiles ? <>
-            <span>{selectedFileCount} {selectedFileCount === 1 ? "file" : "files"}</span>
-            <span>{selectedItemRefs.length} {selectedItemRefs.length === 1 ? "item" : "items"}</span>
-            {subtopicCount > 0 && <span>{subtopicCount} {subtopicCount === 1 ? "subtopic" : "subtopics"}</span>}
-          </> : <>
-            <span>{run.summary.fileCount} files</span>
-            <span>{run.summary.itemCount} items</span>
-            <span>{run.summary.chapterCount} chapters</span>
-            {run.summary.archivedAt && <span>archived</span>}
-          </>}
-        </div>
-      </header>
+      <ReviewHeader run={run} chapter={allFiles ? undefined : chapter} allFiles={allFiles} />
 
       <nav className="review-navigation" aria-label="Review views">
         <button onClick={() => open({ run })}>Review overview</button>
@@ -182,24 +164,7 @@ export function App(): React.JSX.Element {
 
       {allFiles ? <FileList matches={[...items.values()]} chapters={review?.chapters ?? []} onChapter={(next) => open({ run, chapter: next })} onOpen={(itemId) => vscodeApi.postMessage({ type: "openItem", runId: run.summary.runId, itemId })} /> : <>
 
-      {!chapter && review && (
-        <section className="prologue">
-          {review.prologue.motivation && <><h3>Why</h3><p>{review.prologue.motivation}</p></>}
-          {review.prologue.outcome && <><h3>Outcome</h3><p>{review.prologue.outcome}</p></>}
-          <div className={`complexity complexity-${review.prologue.complexity.level}`}>
-            <strong>{review.prologue.complexity.level} complexity</strong>
-            <span>{review.prologue.complexity.reasoning}</span>
-          </div>
-          <h3>Review focus</h3>
-          {review.prologue.focusAreas.map((area) => (
-            <article className="focus" key={`${area.type}-${area.title}`}>
-              <span className={`severity severity-${area.severity}`}>{area.severity}</span>
-              <strong>{area.title}</strong>
-              <p>{area.description}</p>
-            </article>
-          ))}
-        </section>
-      )}
+      {!chapter && review && <ReviewPrologue prologue={review.prologue} />}
 
       {run.summary.status !== "ready" && (
         <section className="waiting"><h3>Awaiting chapter generation</h3><p>Run the <code>$diffpanel-chapters</code> skill and publish its output for this snapshot.</p></section>
@@ -245,6 +210,52 @@ export function App(): React.JSX.Element {
     </LibraryImagesContext.Provider>
     </Navigation.Provider>
   );
+}
+
+function ReviewPrologue({ prologue }: Readonly<{ prologue: GeneratedReview["prologue"] }>): React.JSX.Element {
+  return <section className="prologue">
+    {prologue.motivation && <><h3>Why</h3><p>{prologue.motivation}</p></>}
+    {prologue.outcome && <><h3>Outcome</h3><p>{prologue.outcome}</p></>}
+    <div className={`complexity complexity-${prologue.complexity.level}`}>
+      <strong>{prologue.complexity.level} complexity</strong>
+      <span>{prologue.complexity.reasoning}</span>
+    </div>
+    <h3>Review focus</h3>
+    {prologue.focusAreas.map((area) => (
+      <article className="focus" key={`${area.type}-${area.title}`}>
+        <span className={`severity severity-${area.severity}`}>{area.severity}</span>
+        <strong>{area.title}</strong>
+        <p>{area.description}</p>
+      </article>
+    ))}
+  </section>;
+}
+
+function ReviewHeader({ run, chapter, allFiles }: Readonly<DetailsSelection & { allFiles: boolean }>): React.JSX.Element {
+  const title = chapter?.title ?? run.summary.reviewTitle;
+  return <header>
+    <div className="eyebrow">{run.summary.repositoryName}</div>
+    <h1>{allFiles ? "All review files" : title}</h1>
+    <div className="metrics">
+      {chapter ? <ChapterMetrics run={run} chapter={chapter} /> : <>
+        <span>{run.summary.fileCount} files</span>
+        <span>{run.summary.itemCount} items</span>
+        <span>{run.summary.chapterCount} chapters</span>
+        {run.summary.archivedAt && <span>archived</span>}
+      </>}
+    </div>
+  </header>;
+}
+
+function ChapterMetrics({ run, chapter }: Readonly<{ run: StoredRun; chapter: Chapter }>): React.JSX.Element {
+  const itemRefs = run.review ? chapterItemRefs(run.review.chapters, chapter.id) : [];
+  const fileCount = uniqueFileCount(run.manifest.files, itemRefs);
+  const subtopicCount = run.review?.chapters.filter(({ parentId }) => parentId === chapter.id).length ?? 0;
+  return <>
+    <span>{fileCount} {fileCount === 1 ? "file" : "files"}</span>
+    <span>{itemRefs.length} {itemRefs.length === 1 ? "item" : "items"}</span>
+    {subtopicCount > 0 && <span>{subtopicCount} {subtopicCount === 1 ? "subtopic" : "subtopics"}</span>}
+  </>;
 }
 
 function ChapterGuide({
