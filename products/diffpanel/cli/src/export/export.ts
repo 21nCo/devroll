@@ -115,8 +115,8 @@ export interface BuiltExport {
   /** The page's own text, in a bundle too. The first call of this or `page` reads and encodes its screenshots, which the JSON file does not need. */
   html: () => Promise<string>;
   /** What to save or send as the page, and how many screenshots it holds. */
-  page: (retryIncomplete?: boolean) => Promise<ExportPage>;
-  form: (retryIncomplete?: boolean) => Promise<ExportForm & { incomplete?: boolean }>;
+  page: (retryIncomplete?: boolean, signal?: AbortSignal) => Promise<ExportPage>;
+  form: (retryIncomplete?: boolean, signal?: AbortSignal) => Promise<ExportForm & { incomplete?: boolean }>;
   /** Both answers of one click use the screenshot read selected by `share`. */
   downloadAttempt: (share: ShareScreenshotRead) => Pick<BuiltExport, "page" | "form">;
   /** Whether the image library lacked images or change masks for this page. */
@@ -132,13 +132,14 @@ export interface ExportScreenshotRead {
   incomplete: boolean;
 }
 
-type ShareScreenshotRead = (read: (signal?: AbortSignal) => Promise<ExportScreenshotRead>) => Promise<ExportScreenshotRead>;
+type ReadScreenshots = (signal?: AbortSignal) => Promise<ExportScreenshotRead>;
+type ShareScreenshotRead = (read: ReadScreenshots) => Promise<ExportScreenshotRead>;
 
 export async function buildExport(
   source: ExportSource, load: () => Promise<ExportRenderer>, { reviewId, reportId, revision }: ExportRequest, now: () => Date = () => new Date(),
   openScreenshots?: () => Promise<ScreenshotSource>,
-  /** Answers with images that were read before, or reads them. */
-  keep: ShareScreenshotRead = (read) => read(),
+  /** Shares an image read and tracks this request's interest in it. */
+  share?: (read: ReadScreenshots, retryIncomplete: boolean, signal?: AbortSignal) => Promise<ExportScreenshotRead>,
 ): Promise<BuiltExport> {
   const review = await source.getReview(reviewId, revision);
   if (!review) {
@@ -164,33 +165,36 @@ export async function buildExport(
   let read: Promise<ExportScreenshotRead> | undefined;
   let whole: { images: ExportScreenshotRead; page: ReturnType<typeof renderExport> } | undefined;
   let incompleteRead = false;
-  const readScreenshots = (retryIncomplete = false): Promise<ExportScreenshotRead> => {
-    if (!openScreenshots || !inlineScreenshots) return Promise.resolve({ screenshots: undefined, incomplete: false });
+  const loadScreenshots: ReadScreenshots = async (signal) => {
+    if (!openScreenshots || !inlineScreenshots) return { screenshots: undefined, incomplete: false };
+    let opened = false;
+    let incomplete = false;
+    const screenshots = await inlineScreenshots(input, async () => {
+      opened = true;
+      const source = await openScreenshots();
+      // A string is the reason the library cannot give an image it holds.
+      const rememberMissing = <T>(value: T | null): T | null => {
+        if (value === null || typeof value === "string") incomplete = true;
+        return value;
+      };
+      return {
+        image: (ref) => source.image(ref).then(rememberMissing),
+        diff: (before, after) => source.diff(before, after).then(rememberMissing),
+        close: () => source.close(),
+      };
+    }, signal);
+    return { screenshots: opened ? screenshots : undefined, incomplete };
+  };
+  const readScreenshots = (retryIncomplete = false, signal?: AbortSignal): Promise<ExportScreenshotRead> => {
+    // Shared callers each join the cache so that one disconnect cannot release someone else's interest.
+    if (share) return share(loadScreenshots, retryIncomplete, signal);
     // Refresh just the images. The review, its decisions and the export timestamp still belong to this pair.
     if (retryIncomplete && incompleteRead) {
       read = undefined;
       whole = undefined;
       incompleteRead = false;
     }
-    return read ??= keep(async (signal) => {
-      let opened = false;
-      let incomplete = false;
-      const screenshots = await inlineScreenshots(input, async () => {
-        opened = true;
-        const source = await openScreenshots();
-        // A string is the reason the library cannot give an image it holds.
-        const rememberMissing = <T>(value: T | null): T | null => {
-          if (value === null || typeof value === "string") incomplete = true;
-          return value;
-        };
-        return {
-          image: (ref) => source.image(ref).then(rememberMissing),
-          diff: (before, after) => source.diff(before, after).then(rememberMissing),
-          close: () => source.close(),
-        };
-      }, signal);
-      return { screenshots: opened ? screenshots : undefined, incomplete };
-    }).then((images) => {
+    return read ??= loadScreenshots(signal).then((images) => {
       incompleteRead = images.incomplete;
       return images;
     }).catch((error: unknown) => { read = undefined; throw error; });
@@ -218,10 +222,10 @@ export async function buildExport(
     get files() { return base().files; },
     reviewPrefix: renderer.exportReviewPrefix?.(request.reviewId),
     html: async () => (await rendered()).html,
-    page: (retryIncomplete) => page(readScreenshots(retryIncomplete)),
-    form: (retryIncomplete) => form(readScreenshots(retryIncomplete), !retryIncomplete),
+    page: (retryIncomplete, signal) => page(readScreenshots(retryIncomplete, signal)),
+    form: (retryIncomplete, signal) => form(readScreenshots(retryIncomplete, signal), !retryIncomplete),
     downloadAttempt: (share) => {
-      const images = share(() => readScreenshots(true));
+      const images = share((signal) => readScreenshots(true, signal));
       return { page: () => page(images), form: () => form(images, false) };
     },
     incompleteScreenshots: async () => (await readScreenshots()).incomplete,

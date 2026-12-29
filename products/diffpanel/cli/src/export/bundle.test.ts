@@ -4,6 +4,7 @@ import { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import { AssetStore } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { createReviewDecisions, isDecisionItem, type ReviewRequest } from "diffpanel";
@@ -713,6 +714,53 @@ describe("closing a screenshot form preview", () => {
       preview.abort();
       gets.mockRestore();
       await test.close();
+    }
+  }, 20_000);
+
+  it.each(["", "&attempt=download-click"])("stops when the preview, page and download form all close (attempt suffix %s)", async (suffix) => {
+    const test = await holdFirstImage();
+    const requests = new AbortController();
+    const signal = AbortSignal.any([requests.signal, deadline()]);
+    const gets = vi.spyOn(DownloadPairs.prototype, "get");
+    const uses = vi.spyOn(DownloadPairs.prototype, "use");
+    const posts = vi.spyOn(Worker.prototype, "postMessage");
+    const terminations = vi.spyOn(Worker.prototype, "terminate");
+    try {
+      const preview = test.call(`${previewQuery}&${pair}`, signal).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(test.imagesRead).toHaveBeenCalledTimes(1));
+      const page = test.call(`format=html&${pair}${suffix}`, signal).catch((error: unknown) => error);
+      const form = test.call(`format=form&download=1&${pair}${suffix}`, signal).catch((error: unknown) => error);
+      await vi.waitFor(() => {
+        expect(uses).toHaveBeenCalledTimes(2);
+        expect(gets.mock.calls.some((args) => args[5] === true)).toBe(true);
+      }, 5_000);
+      requests.abort();
+      for (const result of await Promise.all([preview, page, form])) expect(result).toMatchObject({ name: "AbortError" });
+      await vi.waitFor(() => {
+        const closed = vi.mocked(ServerResponse.prototype.emit).mock.calls.flatMap(([event], index) => {
+          const response = vi.mocked(ServerResponse.prototype.emit).mock.contexts[index] as ServerResponse;
+          return event === "close" && !response.writableFinished && response.req.url?.includes(pair) ? [response.req.url] : [];
+        });
+        expect(closed).toHaveLength(3);
+      });
+      test.unblock();
+      await vi.waitFor(() => expect(test.libraryClosed).toHaveBeenCalledTimes(1));
+      expect(test.imagesRead).toHaveBeenCalledTimes(1);
+
+      const encoderMessage = posts.mock.calls.findIndex(([message]) => message?.data instanceof Uint8Array);
+      expect(encoderMessage).toBeGreaterThanOrEqual(0);
+      const encoder = posts.mock.contexts[encoderMessage] as Worker;
+      const stopped = terminations.mock.contexts.indexOf(encoder);
+      expect(stopped).toBeGreaterThanOrEqual(0);
+      await terminations.mock.results[stopped]!.value;
+      expect(encoder.threadId).toBe(-1);
+    } finally {
+      requests.abort();
+      await test.close();
+      terminations.mockRestore();
+      posts.mockRestore();
+      uses.mockRestore();
+      gets.mockRestore();
     }
   }, 20_000);
 });

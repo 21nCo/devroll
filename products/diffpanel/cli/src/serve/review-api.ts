@@ -329,50 +329,53 @@ async function dispatch(
     const { downloadPairs, pairScreenshots, attemptScreenshots } = storeQueues(store);
     const pair = pairId === null || revision === undefined ? undefined : { id: pairId, wanted: { ...wanted, revision } };
     // Complete image reads can be shared with the first download. A preview with missing images must be read again.
-    const build = (download: boolean, signal?: AbortSignal) => buildExport(store, exports.renderer, wanted, exports.now, exports.screenshots,
-      (read) => pair
-        ? pairScreenshots.get(pair.id, pair.wanted, exports.now, read, ({ incomplete }) => !incomplete, download, signal)
-        : read(signal));
+    const build = () => buildExport(store, exports.renderer, wanted, exports.now, exports.screenshots, pair
+      ? (read, retryIncomplete, signal) =>
+        pairScreenshots.get(pair.id, pair.wanted, exports.now, read, ({ incomplete }) => !incomplete, retryIncomplete, signal)
+      : undefined);
     // Keep the sheet pair while using it. The click cache also retains incomplete reads so the counterpart cannot retry them.
+    if (response.destroyed) return;
+    const connection = new AbortController();
+    const onClose = () => connection.abort();
+    response.once("close", onClose);
     const rendered = async <T>(render: (download: Pick<BuiltExport, "page" | "form">) => Promise<T>) => {
+      const signal = pair ? connection.signal : undefined;
       const use = (built: BuiltExport) => render(pair && attemptId !== null
-        ? built.downloadAttempt((read) => attemptScreenshots.get(`${pair.id}:${attemptId}`, pair.wanted, exports.now, read))
-        : { page: () => built.page(true), form: () => built.form(true) });
-      return pair ? downloadPairs.use(pair.id, pair.wanted, exports.now, () => build(true), use) : use(await build(true));
+        ? built.downloadAttempt((read) => attemptScreenshots.get(`${pair.id}:${attemptId}`, pair.wanted, exports.now, read, undefined, false, signal))
+        : { page: () => built.page(true, signal), form: () => built.form(true, signal) });
+      return pair ? downloadPairs.use(pair.id, pair.wanted, exports.now, build, use) : use(await build());
     };
-    if (format === "form") {
-      if (downloading) return sendJson(response, 200, await rendered((download) => download.form()), headers);
-      if (response.destroyed) return;
-      const preview = new AbortController();
-      const onClose = () => preview.abort();
-      response.once("close", onClose);
-      try {
-        const form = await (await build(false, preview.signal)).form();
-        if (!preview.signal.aborted) sendJson(response, 200, form, headers);
-      } catch (error) {
-        if (!preview.signal.aborted) throw error;
-      } finally {
-        response.off("close", onClose);
+    try {
+      if (format === "form") {
+        const form = downloading
+          ? await rendered((download) => download.form())
+          : await (await build()).form(false, connection.signal);
+        if (!connection.signal.aborted) sendJson(response, 200, form, headers);
+        return;
       }
-      return;
+      const file = format === "html"
+        ? await rendered((download) => download.page())
+        : await (pair ? downloadPairs.get(pair.id, pair.wanted, exports.now, build) : build())
+          .then((built) => ({ data: built.json, name: built.files.json, form: undefined }));
+      if (connection.signal.aborted) return;
+      const data = Buffer.from(file.data);
+      const pageType = file.form === "bundle" ? "application/zip" : "text/html; charset=utf-8";
+      response.writeHead(200, {
+        ...headers,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "content-type": format === "html" ? pageType : "application/json; charset=utf-8",
+        "content-length": data.byteLength,
+        // A download is data, never a page that runs in the daemon's origin.
+        "content-security-policy": "default-src 'none'; sandbox",
+        "content-disposition": `attachment; filename="${file.name}"`,
+      });
+      response.end(data);
+    } catch (error) {
+      if (!connection.signal.aborted) throw error;
+    } finally {
+      response.off("close", onClose);
     }
-    const file = format === "html"
-      ? await rendered((download) => download.page())
-      : await (pair ? downloadPairs.get(pair.id, pair.wanted, exports.now, () => build(true)) : build(true))
-        .then((built) => ({ data: built.json, name: built.files.json, form: undefined }));
-    const data = Buffer.from(file.data);
-    const pageType = file.form === "bundle" ? "application/zip" : "text/html; charset=utf-8";
-    response.writeHead(200, {
-      ...headers,
-      "cache-control": "no-store",
-      "x-content-type-options": "nosniff",
-      "content-type": format === "html" ? pageType : "application/json; charset=utf-8",
-      "content-length": data.byteLength,
-      // A download is data, never a page that runs in the daemon's origin.
-      "content-security-policy": "default-src 'none'; sandbox",
-      "content-disposition": `attachment; filename="${file.name}"`,
-    });
-    response.end(data);
     return;
   }
   if (route === "write-export") {
