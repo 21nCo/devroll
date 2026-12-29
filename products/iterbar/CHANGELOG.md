@@ -45,7 +45,8 @@ the skill and, for Claude Code and Cursor, an Iterbar server entry you edited. `
 - In `@iterbar/core`, a status request can carry `keepDelivery` and an acknowledged event can carry `seenStatus`.
   `GET /info?features=1` also returns the daemon's features.
 - Iterbar keeps to the folders of its own account. If a project's `.iterbar` folder belongs to another account, Iterbar
-  stops and names the folder. Give each account its own project folder.
+  stops and names the folder. Give each account its own project folder. On macOS and Linux only that account can read the
+  feedback in it.
 
 ## 0.7.1
 
