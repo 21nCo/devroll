@@ -339,6 +339,8 @@ async function dispatch(
     const onClose = () => connection.abort();
     response.once("close", onClose);
     const rendered = async <T>(render: (download: Pick<BuiltExport, "page" | "form">) => Promise<T>) => {
+      // The sheet can close while the download is still waiting for review metadata.
+      if (pair) pairScreenshots.retainRunning(pair.id, pair.wanted, connection.signal);
       const use = (built: BuiltExport) => render(pair
         ? built.downloadAttempt((read) => attemptScreenshots.get(
           attemptId === null ? pair.id : `${pair.id}:${attemptId}`, pair.wanted, exports.now, read,
@@ -378,6 +380,7 @@ async function dispatch(
       if (!connection.signal.aborted) throw error;
     } finally {
       response.off("close", onClose);
+      connection.abort();
     }
     return;
   }

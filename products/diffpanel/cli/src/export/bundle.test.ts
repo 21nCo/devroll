@@ -740,6 +740,55 @@ describe("closing a screenshot form preview", () => {
     }
   }, 20_000);
 
+  it("keeps the preview read alive while the attachment waits for export metadata", async () => {
+    const test = await holdFirstImage();
+    const sheet = new AbortController();
+    const signal = AbortSignal.any([sheet.signal, deadline()]);
+    const preview = test.call(`${previewQuery}&${pair}`, signal).catch((error: unknown) => error);
+    let releaseMetadata!: () => void;
+    const metadata = new Promise<void>((resolve) => { releaseMetadata = resolve; });
+    const getReview = ReviewStore.prototype.getReview;
+    const reads = vi.spyOn(ReviewStore.prototype, "getReview");
+    const uses = vi.spyOn(DownloadPairs.prototype, "use");
+    try {
+      await vi.waitFor(() => expect(test.imagesRead).toHaveBeenCalledTimes(1));
+      reads.mockImplementationOnce(async function (this: ReviewStore, ...args) {
+        await metadata;
+        return getReview.apply(this, args);
+      });
+      const attempt = `${pair}&attempt=waiting-for-metadata`;
+      const page = test.call(`format=html&${attempt}`);
+      void page.catch(() => undefined);
+      await vi.waitFor(() => expect(uses).toHaveBeenCalledTimes(1));
+      const form = test.call(`format=form&download=1&${attempt}`, signal).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(uses).toHaveBeenCalledTimes(2));
+      sheet.abort();
+      await vi.waitFor(() => expect(test.disconnected).toHaveBeenCalledTimes(2));
+      for (const result of await Promise.all([preview, form])) expect(result).toMatchObject({ name: "AbortError" });
+
+      test.unblock();
+      await vi.waitFor(() => expect(test.libraryClosed).toHaveBeenCalledTimes(1));
+      releaseMetadata();
+      const downloaded = await page;
+      const html = await downloaded.text();
+      const images = test.encoded.flatMap((batch) => Object.values(batch));
+      expect({
+        status: downloaded.status,
+        reads: test.imagesRead.mock.calls.length,
+        closes: test.libraryClosed.mock.calls.length,
+        encodes: test.encoded.length,
+        images: images.length,
+      }).toEqual({ status: 200, reads: 2, closes: 1, encodes: 1, images: 2 });
+      for (const image of images) expect(html).toContain(`href="${image}"`);
+    } finally {
+      sheet.abort();
+      releaseMetadata();
+      reads.mockRestore();
+      uses.mockRestore();
+      await test.close();
+    }
+  }, 20_000);
+
   it("lets an attachment join the live preview after its download form disconnects", async () => {
     const test = await holdFirstImage();
     const preview = new AbortController();

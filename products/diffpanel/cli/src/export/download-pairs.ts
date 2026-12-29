@@ -74,6 +74,15 @@ export class DownloadPairs<T = BuiltExport> {
     return this.#join(started, signal);
   }
 
+  /** Keeps an active build alive while its consumer prepares to use the result. */
+  retainRunning(pairId: string, request: ExportRequest & { revision: number }, signal: AbortSignal): void {
+    const running = this.#building.get(keyOf(pairId, request));
+    if (running && !running.stop.signal.aborted && !signal.aborted) {
+      // The caller reads the result through get once it is ready to use it.
+      void this.#join(running, signal).catch(() => undefined);
+    }
+  }
+
   #join(running: RunningPair<T>, signal?: AbortSignal): Promise<T> {
     running.consumers += 1;
     if (!signal) return running.built;
