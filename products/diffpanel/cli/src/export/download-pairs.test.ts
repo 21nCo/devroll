@@ -217,6 +217,34 @@ describe("the two downloads of one pair", () => {
     }
   });
 
+  it("stops only after both previews leave and waits for the abandoned read before starting another", async () => {
+    const pairs = new DownloadPairs<number>();
+    const first = new AbortController();
+    const second = new AbortController();
+    let finishUnit!: () => void;
+    const unit = new Promise<void>((resolve) => { finishUnit = resolve; });
+    const read = vi.fn(async (signal: AbortSignal) => {
+      await unit;
+      signal.throwIfAborted();
+      return 42;
+    });
+    const ask = (signal?: AbortSignal) => pairs.get("sheet-1", { reviewId: "synthetic-review", revision: 1 },
+      () => new Date(FIRST), read, undefined, false, signal);
+    const ended = Promise.allSettled([ask(first.signal), ask(second.signal)]);
+    const shared = read.mock.calls[0]![0];
+    first.abort();
+    expect(shared.aborted).toBe(false);
+    second.abort();
+    expect(shared.aborted).toBe(true);
+    const fresh = ask();
+    expect(read).toHaveBeenCalledTimes(1);
+    finishUnit();
+    expect(await ended).toMatchObject([{ status: "rejected" }, { status: "rejected" }]);
+    expect(await fresh).toBe(42);
+    expect(await ask()).toBe(42);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it("belong to the latest revision when the address names none", async () => {
     const latest = async (query: string) => {
       const response = await call(`export?format=json&${query}`);
