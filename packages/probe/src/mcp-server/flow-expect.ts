@@ -304,8 +304,9 @@ async function observePage(step: PageCheck, page: Page, remember: (observation: 
     remember(observed(undefined, known, matches(known)));
     const { value: url, formValues } = await readPageWithFormValues(page, ':root', () => document.URL, undefined, frameLimitMs)
       .catch(() => ({ value: page.url(), formValues: undefined }));
-    remember(observed(undefined, url, matches(url)));
-    return observed(await formValues, url, matches(url));
+    const passed = matches(url);
+    remember(observed(undefined, url, passed));
+    return observed(await formValues, url, passed);
   }
   if (step.command === 'expect.text' && step.selector !== undefined) {
     const { value, formValues } = await readPageWithFormValues(page, step.selector, elements => elements[0]?.textContent ?? null, undefined, frameLimitMs);

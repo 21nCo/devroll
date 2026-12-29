@@ -6,7 +6,7 @@ const SENSITIVE_KEY_PATTERN = /(authorization|cookie|set-cookie|token|secret|pas
 const PROBEFN_ID_KEYS = new Set(['sessionId', 'runId', 'checkpointId', 'sinkId', 'profileId']);
 // The value ends at a word; padding and other filling characters after that word belong to it.
 const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]+\b[~+/=-]*/gi;
-const SENSITIVE_ASSIGNMENT_KEY = /KEY|TOKEN|SECRET|PASSWORD|COOKIE|SESSION/i;
+const SENSITIVE_ASSIGNMENT_KEY = /AUTHORIZATION|KEY|TOKEN|SECRET|PASSWORD|COOKIE|SESSION/i;
 const SECRET_VALUE_PATTERN =
   /\b(?:(sk_(?:live|test)_|ghp_)[A-Za-z0-9]+|(xox[baprs]-)[A-Za-z0-9-]+)\b/g;
 

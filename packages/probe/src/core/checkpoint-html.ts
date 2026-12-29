@@ -370,6 +370,19 @@ function quotedText(text: string, start: number, bound = text.length): { start: 
   return end < 0 ? { start: inner } : { start: inner, end: inner + end, close: inner + end + closing.length };
 }
 
+/** `quotedText` for many positions of one text, which looks for a missing closing typographic quote only once. */
+function quotedTextReader(text: string) {
+  const unclosed = new Map<string, { start: number; bound: number }>();
+  return (start: number, bound: number): ReturnType<typeof quotedText> => {
+    const quote = text.charAt(start);
+    const known = unclosed.get(quote);
+    if (known && start >= known.start && start < bound && bound <= known.bound) return { start: start + 1 };
+    const quoted = quotedText(text, start, bound);
+    if (quoted && quoted.end === undefined && /[“‘]/.test(quote)) unclosed.set(quote, { start, bound });
+    return quoted;
+  };
+}
+
 /** The text inside the quotes that open a value, without the closing quote and what follows it. */
 function unquote(value: string): string | undefined {
   const quoted = quotedText(value, 0);
@@ -608,6 +621,7 @@ function assignedValueSpans(value: string, collector: CredentialCollector | unde
     pattern.lastIndex = position;
     return pattern.test(value) ? pattern.lastIndex : position;
   };
+  const quotedAt = quotedTextReader(value);
   for (let operator = operators.exec(value); operator; operator = operators.exec(value)) {
     if (!isSensitiveAttributeName(operator[1]!)) continue;
     const prefixStart = operator.index;
@@ -621,7 +635,7 @@ function assignedValueSpans(value: string, collector: CredentialCollector | unde
       }
       const opening = consume(STRING_TAG, position);
       const scopeEnd = collector?.scopeEnd?.(prefixStart, Math.min(opening, value.length - 1)) ?? value.length;
-      const quoted = quotedText(value, opening, scopeEnd);
+      const quoted = quotedAt(opening, scopeEnd);
       if (!quoted) break;
       // Without a closing quote, everything up to the next element belongs to the value.
       const end = quoted.end ?? collector?.limit?.(prefixStart, opening) ?? value.length;
@@ -921,6 +935,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
     };
     const scopeEnd = spanAt && ((prefixStart: number, payloadStart: number) =>
       Math.min(valueScope(prefixStart, payloadStart)?.end ?? joinedLength, joinedLength));
+    const quotedAt = quotedTextReader(joinedText);
     const limit = spanAt && scopeEnd && ((prefixStart: number, payloadStart: number) => {
       const prefix = joinedText.slice(prefixStart, payloadStart);
       const end = scopeEnd(prefixStart, payloadStart);
@@ -934,7 +949,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       }
       if (!/[=?]/.test(prefix)) return end;
       // A quoted value goes on up to its closing quote. Any other value ends at the next element that ends one.
-      const close = quotedText(joinedText, /["']$/.test(prefix) ? payloadStart - 1 : payloadStart, end)?.end;
+      const close = quotedAt(/["']$/.test(prefix) ? payloadStart - 1 : payloadStart, end)?.end;
       return Math.min(ends[spanAt[close ?? payloadStart]!]!, end);
     });
     const propagate = context.formValueRanges;

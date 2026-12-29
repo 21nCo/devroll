@@ -63,11 +63,14 @@ export class SessionOwnership {
       registry.exec('CREATE TABLE IF NOT EXISTS slots (identity TEXT PRIMARY KEY, filename TEXT NOT NULL, dev INTEGER NOT NULL, ino INTEGER NOT NULL)');
       registry.exec('CREATE TABLE IF NOT EXISTS limits (id INTEGER PRIMARY KEY CHECK(id=1), max_slots INTEGER NOT NULL)');
       const stored = registry.prepare('SELECT max_slots FROM limits WHERE id=1').get();
-      const storedSlots = stored && Number(stored.max_slots) !== EARLIER_DEFAULT_MAX_SLOTS ? Number(stored.max_slots) : undefined;
+      // A registry of an earlier release has version 0. From version 1 on, a stored limit of 256 was set by the project.
+      const earlierDefault = Number(stored?.max_slots) === EARLIER_DEFAULT_MAX_SLOTS && registry.prepare('PRAGMA user_version').get()!.user_version === 0;
+      const storedSlots = stored && !earlierDefault ? Number(stored.max_slots) : undefined;
       const maximumSlots = input.maxOwnershipSlots ?? storedSlots ?? DEFAULT_MAX_SLOTS;
       const allocatedAtStart = (await readdir(directory)).filter(name => /^[0-9a-f]{64}\.sqlite$/.test(name)).length;
       if (maximumSlots < allocatedAtStart) throw createProbefnError({ code: 'E_STORAGE_CAP_EXCEEDED', message: 'Ownership slot budget is below existing metadata allocation.', retryable: false });
       registry.prepare('INSERT INTO limits VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET max_slots=excluded.max_slots').run(maximumSlots);
+      registry.exec('PRAGMA user_version=1');
       for (const key of keys) {
         const filename = path.join(directory, `${createHash('sha256').update(key).digest('hex')}.sqlite`);
         await safeSideFiles(filename);

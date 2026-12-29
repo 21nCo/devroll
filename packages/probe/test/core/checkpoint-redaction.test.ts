@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -267,6 +267,8 @@ describe('checkpoint redaction', () => {
 
   it.each<[string, (value: string) => string]>([
     ['the whole value', value => `<i data-access-key="${value}">Public</i>`],
+    ['a quoted authorization value in text', value => `<p>authorization="${value}"</p>`],
+    ['an unquoted authorization value in text', value => `<p>authorization=${value}</p>`],
     ['a header', value => `<i data-private-key="Basic ${value}">Public</i>`],
     ['an encoded value', value => `<i data-access-key="${value.replaceAll('-', '%2D')}">Public</i>`],
     ['a value in a cut-off control', value => `<style><input data-access-key="${value.replaceAll('-', '&#45;')}"</style>`],
@@ -641,6 +643,60 @@ describe('checkpoint redaction', () => {
     const { value } = redact(text, false);
     expectCpuTimeBelow(start, 300);
     expect(value.endsWith(' [REDACTED] Public')).toBe(true);
+  });
+
+  it('compares no more long decoded values with a text than can fit in it', () => {
+    const credentials = Array.from({ length: 2_000 }, (_, index) => ({
+      prefix: '', payload: 'z'.repeat(5_000) + index, matching: 'optional' as const, fragments: [],
+    }));
+    const redact = createCheckpointValueRedactor(new Set(), credentials);
+    const text = 'z'.repeat(4_900);
+    redact(text, false);
+    const start = process.cpuUsage();
+    for (let index = 0; index < 100; index++) expect(redact(text, false).redactionCount).toBe(0);
+    expectCpuTimeBelow(start, 400);
+  });
+
+  // Written with an escape and wide gaps in a script, and with single spaces where the page shows it.
+  const spacedValue = 'test only spaced value';
+  const spacedCredential = {
+    prefix: '', payload: spacedValue.replaceAll(' ', ' '.repeat(500)), matching: 'optional' as const, fragments: [],
+  };
+  it('masks the short text of a long decoded value when the other decoded values fill the matcher', () => {
+    const credentials = Array.from({ length: 700 }, (_, index) => ({
+      prefix: '', payload: `test-long-${index}-`.padEnd(17_000, 'yz'), matching: 'optional' as const, fragments: [],
+    }));
+    for (const room of [0, 1, 20]) {
+      // A last value leaves this much room in the matcher.
+      const last = { ...credentials[0]!, payload: 'test-last-'.padEnd(4 * 1024 * 1024 - 246 * 17_000 - room, 'x').slice(0, 17_000) };
+      const redact = createCheckpointValueRedactor(new Set(), [...credentials.slice(0, 246), last, ...credentials.slice(246), spacedCredential]);
+      expect(redact(`Copy ${spacedValue} Public`, false).value).toBe('Copy [REDACTED] Public');
+    }
+  });
+
+  it('masks the short text of a decoded value or writes nothing when the values of a page reach the limit of the matcher', async () => {
+    const script = (name: string, value: string) => `<script>const ${name} = "${value}";</script>`;
+    // Each value counts twice, as written and with its backslash escaped.
+    const filler = (count: number) => Array.from({ length: count }, (_, index) => script(`token${index}`, `\\x74est-fill-${String(index).padStart(3, '0')}-${'yz'.repeat(6_000)}`)).join('');
+    const spaced = script('token', `\\x74est${spacedCredential.payload.slice(4)}`);
+    const write = vi.spyOn(store, 'writeArtifact');
+    const outcomes: string[] = [];
+    // Small steps in the length of the padding end with no room for the short text, and the last page is beyond the limit.
+    for (const [count, padding] of [[168, 5_990], [168, 6_010], [168, 6_030], [168, 6_050], [168, 6_070], [168, 6_090], [168, 6_110], [180, 0]] as const) {
+      await rm(root, { recursive: true, force: true });
+      await mkdir(root);
+      write.mockClear();
+      const saved = await savedDom(`${filler(count)}${script('tokenPad', 'p'.repeat(padding))}${spaced}<p>${spacedValue}</p><p>Public</p>`)
+        .catch((error: { cause?: Error }) => error);
+      if (typeof saved === 'string') {
+        outcomes.push(saved.slice(saved.lastIndexOf('</script>') + 9));
+        continue;
+      }
+      outcomes.push(String(saved.cause?.message));
+      expect(write).not.toHaveBeenCalled();
+      await expectCheckpointFilesAbsent(root, store.getCheckpointPaths('run_example', 'form'));
+    }
+    expect(new Set(outcomes)).toEqual(new Set(['<p>[REDACTED]</p><p>Public</p>', 'Checkpoint values exceed the redaction matcher limit']));
   });
 
   it('refuses text that repeats the start of a long decoded value without end', () => {

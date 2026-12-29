@@ -12,7 +12,8 @@ export function compileLiteralCheckpointPattern(value: string) {
     (text, start) => text.startsWith(value, start));
 }
 
-const FORM_ANCHOR_LENGTH = 64;
+/** The shortest pattern that `compileAnchoredCheckpointPatterns` can find. */
+export const FORM_ANCHOR_LENGTH = 64;
 // Repeated text can match the start of a form at every position, so the comparisons have a limit.
 const MAX_COMPARED_CHUNKS_PER_CHUNK = 32;
 
@@ -29,6 +30,7 @@ export function compileAnchoredCheckpointPatterns(patterns: readonly string[]) {
     if (candidates) candidates.push(pattern);
     else byAnchor.set(hash, [pattern]);
   }
+  for (const candidates of byAnchor.values()) candidates.sort((left, right) => left.length - right.length);
   return (text: string, from: number, to: number, matches: RedactionRange[]) => {
     let remaining = MAX_COMPARED_CHUNKS_PER_CHUNK * Math.ceil((to - from) / CHUNK_SIZE);
     let hash = 0;
@@ -39,7 +41,7 @@ export function compileAnchoredCheckpointPatterns(patterns: readonly string[]) {
       if (start > from) hash = (hash - Math.imul(oldest, text.charCodeAt(start - 1))) | 0;
       let end = start;
       for (const pattern of byAnchor.get(hash) ?? []) {
-        if (pattern.length > to - start) continue;
+        if (pattern.length > to - start) break; // The candidates after it are at least as long.
         let offset = 0;
         do {
           if (--remaining < 0) throw new Error('Checkpoint values exceed the redaction matcher limit');

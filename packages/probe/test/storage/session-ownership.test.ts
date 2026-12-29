@@ -73,6 +73,19 @@ it('persists a configurable finite slot budget and permits explicit capacity exp
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+it('keeps a limit of 256 that the project set itself', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'probefn-ownership-'));
+  const args = { repoRoot: root, artifactRoot: '.artifacts', sessionId: 'one', runId: 'one' };
+  try {
+    (await SessionOwnership.acquire(args)).release();
+    (await SessionOwnership.acquire({ ...args, maxOwnershipSlots: 256 })).release();
+    for (let index = 0; index < 2; index++) (await SessionOwnership.acquire(args)).release();
+    const registry = new DatabaseSync(path.join(root, '.artifacts/.ownership/registry.sqlite'));
+    expect(registry.prepare('SELECT max_slots FROM limits').get()).toEqual({ max_slots: 256 });
+    registry.close();
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 it('admits a session after the first 128 of a project that stores the earlier default limit', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'probefn-ownership-'));
   const args = { repoRoot: root, artifactRoot: '.artifacts' };
@@ -80,7 +93,7 @@ it('admits a session after the first 128 of a project that stores the earlier de
     (await SessionOwnership.acquire({ ...args, sessionId: 's0', runId: 'r0' })).release();
     const directory = path.join(root, '.artifacts/.ownership');
     const registry = new DatabaseSync(path.join(directory, 'registry.sqlite'));
-    registry.exec('UPDATE limits SET max_slots=256');
+    registry.exec('UPDATE limits SET max_slots=256; PRAGMA user_version=0');
     registry.close();
     for (let index = 1; index <= 128; index++) (await SessionOwnership.acquire({ ...args, sessionId: `s${index}`, runId: `r${index}` })).release();
     // Every lock stays, and a removed one is still refused.

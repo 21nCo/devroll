@@ -502,6 +502,15 @@ describe('checkpoints', () => {
     });
   });
 
+  it.each(['token=“', 'token=‘', 'token = f(“', 'token=“‘', 'token=“</script><i>x</i><script>'])('scans 1 MiB of values that open a quote and never close it in linear CPU time: %s', async opener => {
+    const markup = (size: number) => `<script>${opener.repeat(Math.ceil(size / opener.length))}</script><p>TOKEN=test-after</p>`;
+    expect(scanCheckpointHtml(markup(1024 * 1024)).result.value.endsWith('<p>TOKEN=[REDACTED]</p>')).toBe(true);
+    await expectLinearCpuTime(size => {
+      const html = markup(size);
+      return () => scanCheckpointHtml(html);
+    });
+  });
+
   it('redacts 1 MiB of dense credential prefixes in linear CPU time', async () => {
     const sourceSegment = 'Bearer a TOKEN=11 ';
     const destinationSegment = 'BuildBearer a BuildTOKEN=11 ';

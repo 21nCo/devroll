@@ -5,7 +5,7 @@ import {
 
 import { mergeRedactions, type CheckpointTextCredential, type RedactedText } from './checkpoint-html.js';
 import {
-  compileAnchoredCheckpointPatterns, compileEscapedCheckpointPattern, compileLiteralCheckpointPattern,
+  compileAnchoredCheckpointPatterns, compileEscapedCheckpointPattern, compileLiteralCheckpointPattern, FORM_ANCHOR_LENGTH,
 } from './checkpoint-long-pattern.js';
 
 const REDACTED = '[REDACTED]';
@@ -336,6 +336,7 @@ export function createCheckpointValueRanges(
   }
 
   // Optional forms come last. They take the room that is left, and one more pass finds all the others.
+  // That pass cannot find a short text, so the short variant of an optional form needs its place in the matcher too.
   const requiredVariants = variants.size;
   for (const { payload, matching } of textCredentials) {
     if (matching === 'optional') addLongValue(payload, normalizeAriaText(payload));
@@ -346,9 +347,13 @@ export function createCheckpointValueRanges(
   const large: ReturnType<typeof compileLiteralCheckpointPattern>[] = [];
   const remaining: string[] = [];
   let largeValues = 0;
-  let variantIndex = 0;
+  const required: string[] = [];
+  const optionalVariants: string[] = [];
   for (const value of variants) {
-    const optional = variantIndex++ >= requiredVariants;
+    (required.length < requiredVariants || value.length < FORM_ANCHOR_LENGTH ? required : optionalVariants).push(value);
+  }
+  for (const [index, value] of [...required, ...optionalVariants].entries()) {
+    const optional = index >= required.length;
     const written = NEEDS_JSON_ESCAPE.test(value) ? [value, JSON.stringify(value).slice(1, -1)] : [value];
     const separate = value.length >= LARGE_VALUE_LENGTH && largeValues < MAX_LARGE_VALUES;
     if (separate) {
