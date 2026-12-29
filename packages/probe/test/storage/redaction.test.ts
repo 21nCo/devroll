@@ -51,7 +51,7 @@ describe('redactSensitiveData', () => {
     [String.raw`password="synthetic \"one\" two" ready`, 'password="[REDACTED]" ready'],
     ['authorization="Basic synthetic-pair" ready', 'authorization="[REDACTED]" ready'],
     ["proxy_Authorization='synthetic one' ready", "proxy_Authorization='[REDACTED]' ready"],
-    ['authorization=synthetic-one ready', 'authorization=[REDACTED] ready'],
+    ['authorization=synthetic-one, ready', 'authorization=[REDACTED] ready'],
     ['password="synthetic one"two ready', 'password=[REDACTED] ready'],
     ['password="" ready', 'password=[REDACTED] ready'],
     ['password="synthetic one two', 'password=[REDACTED] one two'],
@@ -59,6 +59,47 @@ describe('redactSensitiveData', () => {
   ])('redacts a quoted value in event text up to its closing quote: %s', (line, expected) => {
     expect(redactSensitiveData({ line })).toEqual({ value: { line: expected }, redactionCount: 1, redactedPaths: ['line'] });
   });
+
+  const basicPayload = Buffer.from('test-user:test-password').toString('base64');
+  const digest = 'Digest username="synthetic-a", realm="synthetic b", response="synthetic-c"';
+  it.each([
+    [`Authorization: Basic ${basicPayload}, next`, 'Authorization: Basic [REDACTED], next'],
+    ['proxy-authorization:basic synthetic!pair next', 'proxy-authorization:basic [REDACTED] next'],
+    ['Authorization:\n  Basic synthetic-pair\nhost: test', 'Authorization:\n  Basic [REDACTED]\nhost: test'],
+    ['authorization = "Basic synthetic-pair" ready', 'authorization = "Basic [REDACTED]" ready'],
+    ['authorization=Basic synthetic-pair, status=200', 'authorization=[REDACTED] [REDACTED], status=200'],
+    ["-H 'Authorization: Basic synthetic=' https://test.local", "-H 'Authorization: Basic [REDACTED]' https://test.local"],
+    ["{ authorization: 'Basic synthetic-pair', ok: true }", "{ authorization: 'Basic [REDACTED]', ok: true }"],
+    [JSON.stringify({ authorization: 'Basic synthetic-pair', ok: true }), '{"authorization":"Basic [REDACTED]","ok":true}'],
+    [JSON.stringify(JSON.stringify({ authorization: digest, ok: true })), JSON.stringify(JSON.stringify({ authorization: 'Digest [REDACTED]', ok: true }))],
+    ['authorization: "Basic synthetic-one synthetic-two', 'authorization: "Basic [REDACTED]'],
+    [`Authorization: ${digest}, nc=01 ready`, 'Authorization: Digest [REDACTED] ready'],
+    [JSON.stringify({ line: `Authorization: ${digest}`, ok: true }), '{"line":"Authorization: Digest [REDACTED]","ok":true}'],
+    ['Authorization: AWS4-HMAC-SHA256 Credential=synthetic-a/b, SignedHeaders=host;date, Signature=synthetic-c', 'Authorization: AWS4-HMAC-SHA256 [REDACTED]'],
+    ['Authorization: Token token="synthetic-a", email="synthetic-b" ready', 'Authorization: Token [REDACTED] ready'],
+    ['Authorization: Negotiate synthetic-a== ready', 'Authorization: Negotiate [REDACTED] ready'],
+    ['authorization: SyntheticScheme synthetic-a ready', 'authorization: [REDACTED] [REDACTED] ready'],
+    ['authorization=SyntheticScheme key="synthetic a", sig=synthetic-b ready', 'authorization=[REDACTED] [REDACTED] ready'],
+    ['authorization: synthetic-key\nhost: test', 'authorization: [REDACTED]\nhost: test'],
+    [`Sent Basic ${basicPayload} now`, 'Sent Basic [REDACTED] now'],
+  ])('redacts every part of an authorization value in event text: %s', (line, expected) => {
+    const { value } = redactSensitiveData({ line });
+    expect(value).toEqual({ line: expected });
+    expect(JSON.stringify(value)).not.toMatch(/synthetic|dGVz/i);
+    expect(redactSensitiveData(value)).toEqual({ value, redactionCount: 0, redactedPaths: [] });
+  });
+
+  it.each(['The Basic plan costs 5', 'Basic Overview', 'Authorization is required', 'authorization: ""'])('keeps ordinary event text: %s', line => {
+    expect(redactSensitiveData({ line })).toEqual({ value: { line }, redactionCount: 0, redactedPaths: [] });
+  });
+
+  it.each(['authorization', 'authorization:"', 'authorization:\\"', 'authorization: Digest a="b", ', "authorization: Digest a='b\", ", 'authorization: ,', 'Basic '])(
+    'redacts 1 MiB of repeated authorization text in under 500 ms of CPU time: %s', text => {
+      const line = text.repeat(Math.ceil(1024 * 1024 / text.length));
+      const started = process.cpuUsage();
+      redactSensitiveData({ line });
+      expectCpuTimeBelow(started, 500);
+    });
 
   it('redacts mixed-case credentials throughout nested arrays without retaining regexp state', () => {
     const input = { events: [

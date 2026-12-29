@@ -1,8 +1,9 @@
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { Script } from 'node:vm';
 import type { Page } from 'playwright';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { parseBrowserFlow } from '../../src/contracts/flow-expect-schema.js';
 import type { FlowAssertion, FlowExpectStep } from '../../src/contracts/flow-expect.js';
 import { captureFlowEventPositions, evaluateFlowCheck, formatFailedFlowAssertion } from '../../src/mcp-server/flow-expect.js';
@@ -73,6 +74,20 @@ it('ends a check whose address pattern takes too long', async () => {
     await expect(evaluateFlowCheck({ command: 'expect.network', urlMatches: slow, method: 'GET', min: 0 }, 0, options)).resolves.toMatchObject({ actual: 0, passed: true });
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('tests the address pattern once for the known address and once for the read one', async () => {
+  const url = 'https://test.local/orders';
+  const run = vi.spyOn(Script.prototype, 'runInContext');
+  try {
+    await expect(evaluateFlowCheck({ command: 'expect.url', matches: '/orders$' }, 0, {
+      repoRoot: os.tmpdir(), signal: new AbortController().signal, sinks: {}, flowStart: {}, flushEvents: async () => {},
+      page: Object.assign(samplePage(url), { url: () => url }),
+    })).resolves.toMatchObject({ actual: url, passed: true });
+    expect(run).toHaveBeenCalledTimes(2);
+  } finally {
+    run.mockRestore();
   }
 });
 

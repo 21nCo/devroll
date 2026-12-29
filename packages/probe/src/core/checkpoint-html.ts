@@ -1,6 +1,6 @@
 import { ErrorCodes, foreignContent, html as htmlNames, Token, Tokenizer, TokenizerMode } from 'parse5';
 import {
-  appendRedaction, applyRedactions, isSensitiveAttributeName, snapshotAttributeRedactions, snapshotTextRedactions,
+  appendRedaction, applyRedactions, decodeBasicPair, isSensitiveAttributeName, snapshotAttributeRedactions, snapshotTextRedactions,
   type RedactionRange, type SnapshotCredentialSpan,
 } from '../storage/index.js';
 
@@ -405,27 +405,6 @@ function decodeQuotedEscapes(value: string): string {
       const code = Number.parseInt(point ?? unit ?? byte, 16);
       return code <= 0x10ffff ? String.fromCodePoint(code) : escape;
     });
-}
-
-// An ordinary word such as "Overview" can decode to bytes with a colon.
-const WORD = /^[A-Z]?[a-z]+$/;
-// Tells malformed UTF-8 apart from a replacement character that the payload encodes.
-const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-
-function decodeBasicPair(payload: string): string | undefined {
-  if (!/^[\da-z+/]+={0,2}$/i.test(payload)) return undefined;
-  const bytes = Buffer.from(payload, 'base64');
-  const canonical = bytes.toString('base64');
-  if (payload !== canonical && payload !== canonical.replace(/=+$/, '')) return undefined;
-  let pair: string;
-  try { pair = utf8.decode(bytes); } catch {
-    // btoa() writes one byte for each character.
-    pair = bytes.toString('latin1');
-    if (/[\x80-\x9f]/.test(pair) || WORD.test(payload)) return undefined;
-  }
-  if (pair.startsWith(':') && WORD.test(payload)) return undefined;
-  // eslint-disable-next-line no-control-regex -- a pair with control characters is not text
-  return pair.includes(':') && /[^\s:]/.test(pair) && !/[\x00-\x1f\x7f]/.test(pair) ? pair : undefined;
 }
 
 interface ValueDelimiters {

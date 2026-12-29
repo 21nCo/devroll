@@ -6,6 +6,7 @@ const SENSITIVE_KEY_PATTERN = /(authorization|cookie|set-cookie|token|secret|pas
 const PROBEFN_ID_KEYS = new Set(['sessionId', 'runId', 'checkpointId', 'sinkId', 'profileId']);
 // The value ends at a word; padding and other filling characters after that word belong to it.
 const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]+\b[~+/=-]*/gi;
+const BASIC_PATTERN = /\b(Basic\s+)([\da-z+/]+={0,2})/gi;
 const SENSITIVE_ASSIGNMENT_KEY = /AUTHORIZATION|KEY|TOKEN|SECRET|PASSWORD|COOKIE|SESSION/i;
 const SECRET_VALUE_PATTERN =
   /\b(?:(sk_(?:live|test)_|ghp_)[A-Za-z0-9]+|(xox[baprs]-)[A-Za-z0-9-]+)\b/g;
@@ -89,9 +90,86 @@ export function redactSensitiveData<TValue>(
   };
 }
 
+// An ordinary word such as "Overview" can decode to bytes with a colon.
+const ORDINARY_WORD = /^[A-Z]?[a-z]+$/;
+// Tells malformed UTF-8 apart from a replacement character that the payload encodes.
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/** The user name and password in a Basic payload, or undefined when the text is not one. */
+export function decodeBasicPair(payload: string): string | undefined {
+  if (!/^[\da-z+/]+={0,2}$/i.test(payload)) return undefined;
+  const bytes = Buffer.from(payload, 'base64');
+  const canonical = bytes.toString('base64');
+  if (payload !== canonical && payload !== canonical.replace(/=+$/, '')) return undefined;
+  let pair: string;
+  try { pair = utf8.decode(bytes); } catch {
+    // btoa() writes one byte for each character.
+    pair = bytes.toString('latin1');
+    if (/[\x80-\x9f]/.test(pair) || ORDINARY_WORD.test(payload)) return undefined;
+  }
+  if (pair.startsWith(':') && ORDINARY_WORD.test(payload)) return undefined;
+  // eslint-disable-next-line no-control-regex -- a pair with control characters is not text
+  return pair.includes(':') && /[^\s:]/.test(pair) && !/[\x00-\x1f\x7f]/.test(pair) ? pair : undefined;
+}
+
+// The length limits keep the search linear in text that repeats the name.
+const AUTHORIZATION_NAME = /authorization[\w-]{0,64}\\{0,16}["'`]?\s{0,64}[:=]+>?/gi;
+const AUTHORIZATION_SCHEME = /\s*(?:Basic|Bearer|Digest|DPoP|Hawk|Negotiate|NTLM|OAuth|ApiKey|Token|AWS4-HMAC-SHA256)\s+/iy;
+// Their payload is one word. Its padding before a quote is not the start of a parameter.
+const ONE_WORD_SCHEME = /^\s*(?:Basic|Bearer|DPoP|Negotiate|NTLM)\s/i;
+const OPENING_VALUE_QUOTE = /\s*(\\*["'`])/y;
+// One parameter of a scheme such as Digest. Its value goes on up to the closing quote, or without one to the end of the line.
+const AUTHORIZATION_PARAMETER = /[ \t]*(?:,\s*)?[\w-]+(?:\s?=\s?(\\*["'])[^\r\n]*?(?:(?<!\\)\1|(?=[\r\n]|$))|=[^\s"'`=,;](?:[^\s"'`]*[^\s"'`,;])?)/y;
+// One word, without the punctuation of the sentence or list after it.
+const AUTHORIZATION_WORD = /[^\s"'`]*[^\s"'`,;]/y;
+const BLANKS = /[ \t]*/y;
+
+/**
+ * Find the values of names with "authorization" in event text. The name of a known scheme stays readable. Of any other
+ * value both parts are masked, since either can be the credential.
+ */
+function* authorizationRanges(value: string): Iterable<RedactionRange> {
+  const read = (pattern: RegExp, start: number) => {
+    pattern.lastIndex = start;
+    return pattern.exec(value);
+  };
+  let last = 0;
+  for (const name of value.matchAll(AUTHORIZATION_NAME)) {
+    let start = name.index + name[0].length;
+    if (name.index < last) continue;
+    const quote = read(OPENING_VALUE_QUOTE, start);
+    if (quote) {
+      start += quote[0].length;
+      // Without a closing quote the value goes on up to the end of the line.
+      const closing = new RegExp(String.raw`[\r\n]|(?<!\\)${quote[1]!.replaceAll('\\', '\\\\')}`, 'g');
+      closing.lastIndex = start;
+      last = closing.exec(value)?.index ?? value.length;
+      const scheme = read(AUTHORIZATION_SCHEME, start);
+      if (scheme && start + scheme[0].length < last) start += scheme[0].length;
+      if (last > start) yield { start, end: last };
+      continue;
+    }
+    const scheme = read(AUTHORIZATION_SCHEME, start);
+    // The next line of a list of headers is not the value of an unknown scheme.
+    for (let part = 0; part < (scheme ? 1 : 2); part++) {
+      const gap = scheme ?? read(BLANKS, start)!;
+      if (part && !gap[0]) break;
+      const credential = start + gap[0].length;
+      let parameter = ONE_WORD_SCHEME.test(gap[0]) ? null : read(AUTHORIZATION_PARAMETER, credential);
+      for (; parameter; parameter = read(AUTHORIZATION_PARAMETER, last)) last = parameter.index + parameter[0].length;
+      if (last <= credential) last = credential + (read(AUTHORIZATION_WORD, credential)?.[0].length ?? 0);
+      if (last <= credential) break;
+      yield { start: credential, end: last };
+      start = last;
+    }
+  }
+}
+
 function redactString(value: string): string {
   const bearer = value.replace(BEARER_PATTERN, 'Bearer [REDACTED]');
-  const assignments = applyRedactions(bearer, assignmentRanges(bearer, true)).value;
+  const headers = applyRedactions(bearer, authorizationRanges(bearer)).value
+    .replace(BASIC_PATTERN, (match, prefix: string, payload: string) => decodeBasicPair(payload) ? prefix + REDACTED : match);
+  const assignments = applyRedactions(headers, assignmentRanges(headers, true)).value;
   return assignments.replace(SECRET_VALUE_PATTERN, REDACTED);
 }
 
