@@ -20,18 +20,18 @@ export function runDiffJob(job: DiffJob): DiffResult | DiffArea[] {
 }
 
 /** Compares two stored images outside this thread. A large pair takes around a second, and the daemon has to keep answering. */
-export const compareImages = (before: ImageFile, after: ImageFile) => inWorker({ before, after }) as Promise<DiffResult>;
+export const compareImages = (prepare: () => Promise<{ before: ImageFile; after: ImageFile }>) => inWorker(prepare) as Promise<DiffResult>;
 
 /** The boxes around the changed pixels of a mask, found outside this thread. */
-export const findChangedAreas = (maskPng: Uint8Array) => inWorker({ maskPng }) as Promise<DiffArea[]>;
+export const findChangedAreas = (maskPng: Uint8Array) => inWorker(() => ({ maskPng })) as Promise<DiffArea[]>;
 
 // Bundled into a file of dist/, beside the assets/ folder that holds the worker.
 const run = serializedWorker<DiffJob, DiffAnswer>(new URL("./assets/diff-worker.js", import.meta.url));
 
-async function inWorker(job: DiffJob): Promise<DiffResult | DiffArea[]> {
+async function inWorker(prepare: () => DiffJob | Promise<DiffJob>): Promise<DiffResult | DiffArea[]> {
   // The package's own tests run from the TypeScript sources, which a worker cannot load.
-  if (import.meta.url.endsWith(".ts")) return runDiffJob(job);
-  const answer = await run(job);
+  if (import.meta.url.endsWith(".ts")) return runDiffJob(await prepare());
+  const answer = await run(prepare);
   if ("error" in answer) throw new AssetError(answer.error.code, answer.error.message, answer.error.limit);
   return answer.result;
 }

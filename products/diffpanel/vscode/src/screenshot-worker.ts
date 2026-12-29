@@ -7,5 +7,5 @@ import { serializedWorker } from "../../storage/src/assets/worker-runner.js";
  */
 export function screenshotWorker<Job extends object, Result>(workerPath: string): (job: Job) => Promise<Result | null> {
   const run = serializedWorker<Job, Result>(workerPath);
-  return (job) => run(job).catch(() => null);
+  return (job) => run(() => job).catch(() => null);
 }

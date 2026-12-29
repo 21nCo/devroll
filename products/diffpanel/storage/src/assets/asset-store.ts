@@ -313,7 +313,7 @@ export class AssetStore {
     const after = this.requireAsset(afterRef);
     assertDiffable([before, after]);
     const read = async ({ ref, type }: AssetRecord): Promise<ImageFile> => ({ type, bytes: await readSource(this.pathFor(ref, type)) });
-    const result = await compareImages(await read(before), await read(after));
+    const result = await compareImages(async () => ({ before: await read(before), after: await read(after) }));
     await this.writeAtomically(this.maskPathFor(beforeRef, afterRef), result.maskPng);
     this.database.prepare(
       `INSERT OR IGNORE INTO asset_diffs (before_ref, after_ref, width, height, changed_pixels, total_pixels, score, created_at)

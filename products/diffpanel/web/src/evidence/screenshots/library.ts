@@ -108,8 +108,9 @@ export function tabLabels(shots: readonly Shot[]): string[] {
 /** Fetch one comparison. Without one, the individual sides still show. */
 export async function loadDiff(before: string, after: string, signal: AbortSignal): Promise<LibraryDiff | null> {
   const response = await fetch(`/api/assets/diff.json?${new URLSearchParams({ before, after })}`, { signal });
-  // Not in the library, or a pair it cannot compare: stored images never change, so neither does a 422.
-  if (response.status === 404 || response.status === 422) return null;
+  if (response.status === 404) return null;
+  // A pair over the pixel limit cannot change, but damaged files can be repaired.
+  if (response.status === 422 && (await response.json().catch(() => null))?.error?.code === "diff_too_large") return null;
   if (!response.ok) throw new Error("Screenshot comparison unavailable");
   return response.json();
 }

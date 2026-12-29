@@ -111,9 +111,9 @@
       if (untrack(() => compared.has(current)) || (reason === "preload" && previous) || (reason === "open" && previous === "missing")) return;
       const existing = pending.get(current);
       if (existing) {
-        // A request started before recovery may still answer that the pair is missing.
+        // A request started before recovery may still fail or answer that the pair is missing.
         if (reason !== "recover") return existing;
-        return existing.then((loaded) => loaded === null ? pending.get(current) ?? load(view, "recover") : loaded);
+        return existing.then((loaded) => loaded ?? pending.get(current) ?? load(view, "recover"));
       }
       const request = source.diff(before, after, controller.signal).then((loaded) => {
         if (!controller.signal.aborted) {
@@ -216,6 +216,10 @@
       next?.focus({ preventScroll: true });
       if (next && document.activeElement === next) return;
     }
+    focusViewer();
+  }
+  function focusViewer() {
+    if (!viewer) return;
     viewer.tabIndex = -1;
     viewer.focus({ preventScroll: true });
   }
@@ -265,7 +269,7 @@
       if (held === undefined) return;
       void tick().then(() => {
         const index = tabIds.indexOf(held);
-        focusTab(index < 0 ? at : index);
+        if (!focusTab(index < 0 ? at : index)) focusViewer();
       });
     });
   });

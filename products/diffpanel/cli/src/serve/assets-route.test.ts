@@ -168,6 +168,44 @@ describe("library image routes", () => {
     }
   });
 
+  it("reads a queued comparison's images only after the first worker finishes", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const first = store.getDiff(before, after, async (path) => {
+      await held;
+      return readFile(path);
+    });
+    const reads: string[] = [];
+    const second = store.getDiff(after, before, (path) => {
+      reads.push(path);
+      return readFile(path);
+    });
+    try {
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(reads).toEqual([]);
+    } finally {
+      release();
+      await Promise.all([first, second]);
+    }
+    expect(reads).toEqual([store.pathOf(after), store.pathOf(before)]);
+  });
+
+  it.each([{ flags: ["--input-type=module"] }, { flags: ["--input_type", "module"] }])(
+    "compares an uncached pair from a Node caller using $flags", ({ flags }) => {
+      const result = execFileSync(process.execPath, [...flags, "-e", `
+        import { AssetStore } from "@diffpanel/storage";
+        const [home, before, after] = process.argv.slice(1);
+        const store = await AssetStore.open(home);
+        try {
+          console.log((await store.getDiff(before, after)).changedPixels);
+        } finally {
+          store.close();
+        }
+      `, home, before, after], { encoding: "utf8", timeout: 8_000 });
+      expect(result.trim()).toBe("1");
+    },
+  );
+
   it("answers 422 with the reason when a worker finds damaged pixel data", async () => {
     // The same small PNG with a header that says 100 x 100, which its pixel data does not fill.
     const damaged = Buffer.from(TINY_PNGS[0]!);

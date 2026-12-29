@@ -122,7 +122,8 @@ describe("a comparison", () => {
   });
 
   it.each([404, 422])("that answers %i is asked for once by both loaders, however often its viewport opens", async (code) => {
-    answer = (_, after) => after === C ? status(code) : Response.json(diff());
+    answer = (_, after) => after !== C ? Response.json(diff()) : code === 404 ? status(404)
+      : Response.json({ error: { code: "diff_too_large" } }, { status: 422 });
     // The second shot of the pair is loaded in the background, after the open one is answered.
     render(Screenshots, props([phone, desktop, { ...phone, id: "twin", label: "Twin" }]));
     expect(await screen.findByText("Comparison unavailable")).toBeTruthy();
@@ -144,6 +145,17 @@ describe("a comparison", () => {
     await fireEvent.click(tab("Phone"));
     await waitFor(() => expect(tab("Phone Changed")).toBeTruthy());
     expect(screen.queryByText("Comparison unavailable")).toBeNull();
+    expect(timesAsked(A, C)).toBe(2);
+  });
+
+  it("retries a damaged mask when its viewport reopens after repair", async () => {
+    answer = (_, after) => after === C ? Response.json({ error: { code: "corrupt_image" } }, { status: 422 }) : Response.json(diff());
+    render(Screenshots, props([phone, desktop]));
+    expect(await screen.findByText("Comparison unavailable")).toBeTruthy();
+    await fireEvent.click(tab(/^Desktop/));
+    answer = () => Response.json(diff());
+    await fireEvent.click(tab(/^Phone/));
+    await waitFor(() => expect(tab("Phone Changed")).toBeTruthy());
     expect(timesAsked(A, C)).toBe(2);
   });
 
@@ -224,9 +236,9 @@ it("checks a missing image again when its tab opens", async () => {
   expect(tab("Phone Changed")).toBeTruthy();
 });
 
-it("retries once when a comparison from before image recovery returns a stale miss", async () => {
+it.each([404, 503])("retries once when a comparison from before image recovery returns %i", async (code) => {
   let attempts = 0;
-  answer = (_, after) => after === C && attempts++ === 0 ? status(404) : Response.json(diff());
+  answer = (_, after) => after === C && attempts++ === 0 ? status(code) : Response.json(diff());
   // Capture the first response at request time so recovery does not change what that request returns.
   const next = answer;
   let release!: () => void;
@@ -274,6 +286,14 @@ describe("a refresh that changes the shots", () => {
     await rerender(props([tablet, desktop]));
     await waitFor(() => expect(document.activeElement).toBe(tab(/^Tablet/)));
     expect(selected()).toEqual([tab(/^Tablet/)]);
+  });
+
+  it("moves the focus to the card when only one viewport remains", async () => {
+    const { rerender } = render(Screenshots, props([desktop, phone]));
+    tab(/^Phone/).focus();
+    await rerender(props([phone]));
+    expect(screen.queryByRole("tab")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("region", { name: "Screenshots: Checkout" })));
   });
 
   it("takes no focus from elsewhere", async () => {
