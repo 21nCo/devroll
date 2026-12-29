@@ -141,7 +141,6 @@ export async function executeCli(
 
 /** `requestedRoot` is the path as the caller wrote it, which an absolute `--artifact-root` can start with. */
 async function dispatchCommand(args: string[], context: CliCommandContext, requestedRoot: string): Promise<CliCommandResult> {
-  const { repoRoot } = context;
   context.runtime.operationSignal()?.throwIfAborted();
   switch (args[0]) {
     case 'session':

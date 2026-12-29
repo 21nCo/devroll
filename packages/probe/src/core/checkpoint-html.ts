@@ -370,15 +370,19 @@ function quotedText(text: string, start: number, bound = text.length): { start: 
   return end < 0 ? { start: inner } : { start: inner, end: inner + end, close: inner + end + closing.length };
 }
 
-/** `quotedText` for many positions of one text, which looks for a missing closing typographic quote only once. */
+/** `quotedText` for many positions of one text, which looks for each closing typographic quote only once. */
 function quotedTextReader(text: string) {
-  const unclosed = new Map<string, { start: number; bound: number }>();
+  // The last search for the quote that closes each opening one: nothing closes it from `start` up to `end`.
+  const searched = new Map<string, { start: number; end: number; closed: boolean }>();
   return (start: number, bound: number): ReturnType<typeof quotedText> => {
     const quote = text.charAt(start);
-    const known = unclosed.get(quote);
-    if (known && start >= known.start && start < bound && bound <= known.bound) return { start: start + 1 };
+    const known = searched.get(quote);
+    if (known && start >= known.start && start < Math.min(bound, known.end)) {
+      if (bound <= known.end) return { start: start + 1 };
+      if (known.closed) return { start: start + 1, end: known.end, close: known.end + 1 };
+    }
     const quoted = quotedText(text, start, bound);
-    if (quoted && quoted.end === undefined && /[“‘]/.test(quote)) unclosed.set(quote, { start, bound });
+    if (quoted && /[“‘]/.test(quote)) searched.set(quote, { start, end: quoted.end ?? bound, closed: quoted.end !== undefined });
     return quoted;
   };
 }

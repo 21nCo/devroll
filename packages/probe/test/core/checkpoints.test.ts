@@ -511,6 +511,14 @@ describe('checkpoints', () => {
     });
   });
 
+  it('scans 1 MiB of values that share one closing quote at the end in linear CPU time', async () => {
+    const opener = 'authorization=“x <span>x</span> ';
+    await expectLinearCpuTime(size => {
+      const html = `<p>${opener.repeat(Math.ceil(size / opener.length))}”</p>`;
+      return () => scanCheckpointHtml(html);
+    });
+  });
+
   it('redacts 1 MiB of dense credential prefixes in linear CPU time', async () => {
     const sourceSegment = 'Bearer a TOKEN=11 ';
     const destinationSegment = 'BuildBearer a BuildTOKEN=11 ';

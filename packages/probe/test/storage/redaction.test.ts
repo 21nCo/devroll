@@ -49,9 +49,8 @@ describe('redactSensitiveData', () => {
     ['password="synthetic one two" ready', 'password="[REDACTED]" ready'],
     ["token='synthetic one two' ready", "token='[REDACTED]' ready"],
     [String.raw`password="synthetic \"one\" two" ready`, 'password="[REDACTED]" ready'],
-    ['authorization="Basic synthetic-pair" ready', 'authorization="[REDACTED]" ready'],
+    ['authorization="synthetic pair" ready', 'authorization="[REDACTED]" ready'],
     ["proxy_Authorization='synthetic one' ready", "proxy_Authorization='[REDACTED]' ready"],
-    ['authorization=synthetic-one, ready', 'authorization=[REDACTED] ready'],
     ['password="synthetic one"two ready', 'password=[REDACTED] ready'],
     ['password="" ready', 'password=[REDACTED] ready'],
     ['password="synthetic one two', 'password=[REDACTED] one two'],
@@ -67,7 +66,7 @@ describe('redactSensitiveData', () => {
     ['proxy-authorization:basic synthetic!pair next', 'proxy-authorization:basic [REDACTED] next'],
     ['Authorization:\n  Basic synthetic-pair\nhost: test', 'Authorization:\n  Basic [REDACTED]\nhost: test'],
     ['authorization = "Basic synthetic-pair" ready', 'authorization = "Basic [REDACTED]" ready'],
-    ['authorization=Basic synthetic-pair, status=200', 'authorization=[REDACTED] [REDACTED], status=200'],
+    ['authorization=Basic synthetic-pair, status=200', 'authorization=Basic [REDACTED], status=200'],
     ["-H 'Authorization: Basic synthetic=' https://test.local", "-H 'Authorization: Basic [REDACTED]' https://test.local"],
     ["{ authorization: 'Basic synthetic-pair', ok: true }", "{ authorization: 'Basic [REDACTED]', ok: true }"],
     [JSON.stringify({ authorization: 'Basic synthetic-pair', ok: true }), '{"authorization":"Basic [REDACTED]","ok":true}'],
@@ -82,6 +81,21 @@ describe('redactSensitiveData', () => {
     ['authorization=SyntheticScheme key="synthetic a", sig=synthetic-b ready', 'authorization=[REDACTED] [REDACTED] ready'],
     ['authorization: synthetic-key\nhost: test', 'authorization: [REDACTED]\nhost: test'],
     [`Sent Basic ${basicPayload} now`, 'Sent Basic [REDACTED] now'],
+    [`Sent Basic Basic ${basicPayload} now`, 'Sent Basic Basic [REDACTED] now'],
+    [`authorization: got Basic Basic ${basicPayload}`, 'authorization: [REDACTED] Basic Basic [REDACTED]'],
+    ['authorization=synthetic-one, ready', 'authorization=[REDACTED], ready'],
+    ['authorization: synthetic-a Proxy-Authorization: Digest response="synthetic-b"', 'authorization: [REDACTED] Proxy-Authorization: Digest [REDACTED]'],
+    ['(authorization: synthetic-a)authorization=Digest a="synthetic-b"', '(authorization: [REDACTED]authorization=Digest [REDACTED]'],
+    [`Authorization${' '.repeat(100)}: synthetic-a`, `Authorization${' '.repeat(100)}: [REDACTED]`],
+    [JSON.stringify({ authorization: ['synthetic-a', digest], ok: true }), '{"authorization":[REDACTED],"ok":true}'],
+    [JSON.stringify({ authorization: { scheme: 'Basic', credentials: 'synthetic-a' }, ok: true }), '{"authorization":[REDACTED],"ok":true}'],
+    ['Authorization: Basic "synthetic a" ready', 'Authorization: Basic "[REDACTED]" ready'],
+    ['Authorization: SyntheticScheme "synthetic a" ready', 'Authorization: [REDACTED] "[REDACTED]" ready'],
+    [`{Authorization: ${digest}}`, '{Authorization: Digest [REDACTED]}'],
+    [`Authorization: Digest username*=UTF-8''synthetic-a, opaque=,response = "synthetic-b" ready`, 'Authorization: Digest [REDACTED] ready'],
+    [String.raw`Authorization: Digest username="synthetic-a\\", response="synthetic-b" ready`, 'Authorization: Digest [REDACTED] ready'],
+    ['authorization: "Digest username=synthetic-a,\n response=synthetic-b" ready', 'authorization: "Digest [REDACTED]" ready'],
+    ['authorization: "synthetic-a\nhost: "test"', 'authorization: "[REDACTED]\nhost: "test"'],
   ])('redacts every part of an authorization value in event text: %s', (line, expected) => {
     const { value } = redactSensitiveData({ line });
     expect(value).toEqual({ line: expected });
@@ -93,7 +107,7 @@ describe('redactSensitiveData', () => {
     expect(redactSensitiveData({ line })).toEqual({ value: { line }, redactionCount: 0, redactedPaths: [] });
   });
 
-  it.each(['authorization', 'authorization:"', 'authorization:\\"', 'authorization: Digest a="b", ', "authorization: Digest a='b\", ", 'authorization: ,', 'Basic '])(
+  it.each(['authorization', 'authorization:"', 'authorization:\\"', 'authorization: Digest a="b", ', "authorization: Digest a='b\", ", 'authorization: ,', 'authorization:\\', 'authorization: [', 'authorization: "\n ', 'Basic '])(
     'redacts 1 MiB of repeated authorization text in under 500 ms of CPU time: %s', text => {
       const line = text.repeat(Math.ceil(1024 * 1024 / text.length));
       const started = process.cpuUsage();

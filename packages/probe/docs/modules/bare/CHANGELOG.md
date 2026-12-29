@@ -5,8 +5,8 @@
 - `maxOwnershipSlots` defaults to 65536.
 - Flow files may be links to a file inside the repository.
 - An unknown page action is named when the flow is read.
-- Checkpoints and event text mask a value assigned to a name with `authorization`.
-- Event text masks every part of an authorization value, and an encoded user name and password after `Basic`.
+- Checkpoints mask a quoted value or a single word assigned to a name with `authorization`. Event text masks the whole value.
+- Event text masks an encoded user name and password after `Basic`.
 
 ## Devroll 0.1.0
 
