@@ -26,7 +26,7 @@ export interface ImageFile {
 
 /** What the viewer reads images and comparisons from: the local daemon, or the data an HTML export carries. */
 export interface ScreenshotLibrary extends ScreenshotLinks {
-  /** The stored comparison of a pair, or null when there is none. */
+  /** The comparison of a pair, or null when the pair has none. It rejects when asking again can still bring one. */
   diff: (before: string, after: string, signal: AbortSignal) => Promise<LibraryDiff | null>;
   /** The stored form of an image that does not turn itself upright, as the images of an export do not. */
   turned?: (ref: string) => StoredImage | undefined;
@@ -72,8 +72,8 @@ export function fileDetails(ref: string, file: ImageFile | undefined): string {
   return [file?.type.replace(/^image\//, "").toUpperCase(), size, ref.slice(0, "sha256:".length + 12)].filter(Boolean).join(" · ");
 }
 
-/** One tab label per shot. Shots that share a label are told apart by their state alone, or by theme, state or size. */
-export function tabLabels(shots: readonly Shot[]): string[] {
+/** Labels for the full-size filmstrip viewer. A shared label takes the shot's state, theme or dimensions into account. */
+export function shotLabels(shots: readonly Shot[]): string[] {
   const details: ((shot: Shot) => string | undefined)[] = [
     ({ theme }) => theme, ({ state }) => state, ({ viewport }) => `${viewport.width}×${viewport.height}`,
   ];
@@ -87,10 +87,32 @@ export function tabLabels(shots: readonly Shot[]): string[] {
   });
 }
 
-/** Fetch one comparison. A missing diff still leaves the individual sides to show. */
+/** Give labels that still collide a distinct trailing number in the tabbed viewer. */
+export function tabLabels(shots: readonly Shot[]): string[] {
+  const labels = shotLabels(shots);
+  // HTML collapses ASCII whitespace in tab labels. Preserve the author's text but compare what is rendered.
+  const display = (label: string) => label.replace(/[ \t\n\f\r]+/g, " ").replace(/^ | $/g, "");
+  const rendered = labels.map(display);
+  const taken = new Set(rendered);
+  return labels.map((label, index) => {
+    // The first shot whose own label this is keeps it, wherever it stands among the shots that were given an ending.
+    const shown = display(label);
+    const own = shots.findIndex((shot, at) => display(shot.label) === shown && rendered[at] === shown);
+    if (index === (own < 0 ? rendered.indexOf(shown) : own)) return label;
+    let number = 2;
+    while (taken.has(`${shown} (${number})`)) number += 1;
+    const distinct = `${label} (${number})`;
+    taken.add(display(distinct));
+    return distinct;
+  });
+}
+
+/** Fetch one comparison. Without one, the individual sides still show. */
 export async function loadDiff(before: string, after: string, signal: AbortSignal): Promise<LibraryDiff | null> {
   const response = await fetch(`/api/assets/diff.json?${new URLSearchParams({ before, after })}`, { signal });
   if (response.status === 404) return null;
+  // A pair over the pixel limit cannot change, but damaged files can be repaired.
+  if (response.status === 422 && (await response.json().catch(() => null))?.error?.code === "diff_too_large") return null;
   if (!response.ok) throw new Error("Screenshot comparison unavailable");
   return response.json();
 }
