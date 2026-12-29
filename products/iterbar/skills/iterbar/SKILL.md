@@ -9,6 +9,11 @@ Iterbar lets the user look at a running dev page, switch between variants of a s
 a comment, or pick a winning variant. You read that feedback, change the code, and answer in the same thread; the
 user sees your replies and statuses live in the bar.
 
+Iterbar shows seen and working automatically. Reads such as `get_feedback`, `get_batch`, unfiltered `list_feedback`
+and `wait_for_feedback` record delivery. Filtered `list_feedback` and `list_unacknowledged_feedback` leave delivery
+unchanged. Set the status to `working` when work begins. Use replies for substantive updates, such as what changed or a
+specific question the user can answer.
+
 You reach Iterbar only through the `iterbar` MCP server's tools. Never read or write `.iterbar/` yourself, except to
 open an attachment file whose `path` a tool gave you.
 
@@ -19,6 +24,8 @@ open an attachment file whose `path` a tool gave you.
    [references/setup.md](references/setup.md). If only `announce_update` is missing, the project's Iterbar MCP server is
    older than this skill: work through feedback as usual, without announcing (see
    [Announce a preview update](#announce-a-preview-update)).
+   If `list_unacknowledged_feedback` or `acknowledge_feedback` is missing, ask the user to update Iterbar and restart
+   the MCP server before relying on the acknowledgement tools.
 2. The daemon runs. Call `list_feedback`. If it fails with error code `daemon_unavailable`, ask the user to run
    `iterbar dev` in the project root (or the app's dev server, when its Iterbar plugin starts the daemon), then
    retry. Do not try to start long-running processes yourself unless the user asks you to.
@@ -80,17 +87,30 @@ step 1 and step 7 say.
 
 1. At the start of a session, before you have a cursor, call `list_feedback` without filters and keep its `cursor`.
    A listing without a cursor counts everything sent before it as seen, so at the start of a session check every item
-   it returns, whatever its status, resolved and done ones included, using the replies each item carries: handle
-   `open` and `working` items (an earlier session left those unfinished), and answer any user reply that no later
-   agent reply answers, judged by what the replies say, not by who wrote last. A user may have replied after an
+   it returns, whatever its status, resolved and done ones included, using the replies each item carries.
+   Call `list_unacknowledged_feedback` and use its `pendingKeys` to decide what still needs handling. Except on a
+   winner pick, an acknowledged event needs no more work, including when it comes back in a poll or its thread is still open. Use `list_feedback`
+   to resume unfinished `working` items left by an interrupted session once you know no agent is still working on them.
+   Claiming acknowledges the original feedback, so these items may be absent from the pending list. A pending original
+   comment on a thread marked archived, done or resolved needs no code or status change. Clear its key with
+   `acknowledge_feedback` after handling any pending user replies you read. Handle other pending new feedback.
+   An open thread whose original-feedback key is pending again was reopened by the user and needs handling, also when
+   you handled that event before.
+   An acknowledgement never settles a winner pick: `get_slot_picks` decides what the pick still needs, also when the
+   pending list omits it.
+   Among pending replies, answer any user reply that no later agent reply answers, judged by what the replies say,
+   not by who wrote last. A user may have replied after an
    earlier session read the thread and before it replied; that reply comes before the agent's, yet nobody has
    answered it. A user can also reply on a thread after it was resolved, and the reply leaves its status unchanged.
    Such a reply on a resolved or done thread reopens it: `set_status` `working` and handle it like new feedback. A
-   thread whose user replies are all answered needs nothing. For that check, call `get_feedback` only when you need an
+   thread whose user replies are all answered needs no further reply. When all the pending events you read on a
+   thread have been handled, use `acknowledge_feedback` if you have no reply or status change to make. For that
+   check, call `get_feedback` only when you need an
    item's detail, with `includeAttachments: false` unless you need its screenshot or evidence.
    To pick up what arrived while you worked, call `list_feedback` again without filters and with your latest
    `cursor`: its `events` say what arrived since that cursor (`created` items and `user_reply` answers), and the
-   cursor it returns moves past them. Never take work from a filtered listing: it hands your cursor back unchanged,
+   cursor it returns moves past them. Check `list_unacknowledged_feedback` for pending work when that poll reports a
+   positive or unknown count. Never take work from a filtered listing: it hands your cursor back unchanged,
    so the next wait returns its items again even after you have handled them.
 2. For each item, `get_feedback`. Use `target.sourceLocation` (project-relative `path:line:column`), the selector,
    the text excerpt, the screenshot and `activeVariants` to find exactly what the user meant. A comment applies to
@@ -132,10 +152,9 @@ before your change.
 ### Batches
 
 The user can collect several comments in the bar's draft tray and send them together. Every item of such a batch has
-the same `batchId` (items sent on their own have none). When a `created` event brings an item with a `batchId`, or the
-first listing of a session shows unfinished (`open` or `working`) items with one, work through that batch's unfinished
-items as one change instead of item by item; leave its items that are already done alone. A later user reply on one item of a batch is about
-that thread only: handle it like any reply, without reopening the rest of the batch.
+the same `batchId` (items sent on their own have none). When actionable original feedback is pending on a batch item,
+or you are resuming an interrupted batch, work through the batch as one change. A later user reply on one item of a
+batch is about that thread only: handle it like any reply, without reopening the rest of the batch.
 
 1. `get_batch` with that `batchId`, keeping `includeAttachments` at its default (`true`): look at the screenshots,
    since they show what the user saw. It returns every item of the batch in the order the user put them in the tray,
@@ -154,10 +173,14 @@ that thread only: handle it like any reply, without reopening the rest of the ba
    to that section. `get_slot_picks` counts a pick sent again in the same batch place as replaced by
    the newer copy, pick or not, and lists a replaced pick that is still open to be closed.
 
+   Choose the unfinished items: from `list_unacknowledged_feedback`, the batch's actionable comments with a pending
+   original `feedback:<id>` key; from the `get_batch` result, the `working` items you are resuming. Claiming
+   acknowledged those, so the unacknowledged list may omit them. Leave acknowledged `open` items alone.
+   In the rest of this step, unfinished items are the items you selected here.
    Then `set_status` `working` on every other unfinished item of the batch (leave items already done alone), each with
    `expectedStatus` the status `get_batch` gave it; one that fails with `status_changed` is read again first. An entry
    that is not a pick and has such a link is an earlier copy, even when the copy it names is a pick: act on the copy
-   it names (under that section, for a pick), and on this one reply that it was sent again and set it `resolved`. Judge the newest copy against the code as it is now:
+   it names if it also needs action (under that section, for a pick), and on this one reply that it was sent again and set it `resolved`. Judge the newest copy against the code as it is now:
    if the code already does what it asks (an earlier copy you finished may have done it), reply that it is done and
    set it `done`; otherwise make the change.
 3. Make the changes.
@@ -169,12 +192,22 @@ that thread only: handle it like any reply, without reopening the rest of the ba
 When nothing new is left, call `wait_for_feedback` with the latest `cursor` (from the unfiltered `list_feedback`
 or the previous wait). It returns when a user sends new feedback or replies in a thread:
 
-- `outcome: "feedback"`: handle each item in `items`; `events` says whether it is new (`created`) or has a new user
-  reply (`user_reply` with its `replyId`). Continue with the returned `cursor`.
+- `outcome: "feedback"`: `events` says whether an item is new (`created`) or has a new user reply (`user_reply` with
+  its `replyId`). Use the pending keys to decide which events to handle. Continue with the returned `cursor`.
 - `outcome: "timeout"`: nothing arrived. Wait again with the returned `cursor`, or stop.
 
-Before you stop, call `list_feedback` without filters and with your latest cursor once more, and handle what it
-returns: a user reply sent after you last read a thread arrives there. Then tell the user you are stopping.
+Before you stop, call `list_feedback` without filters and with your latest cursor once more to see if a user replied
+after your last read. Before you stop, `list_unacknowledged_feedback`
+must return an empty `items` list. Check it when an unfiltered listing or a wait reports a positive
+`unacknowledged` count, or `null` because it could not read the count. The count is of event keys across all
+threads, including on timeout. Read and handle the
+pending events it lists, even if your cursor is past them. If you have handled a thread and it needs no reply or
+status change, use `acknowledge_feedback` with its `feedbackId`. It acknowledges the original feedback and the user
+replies this connection already showed you. If it fails with `status_changed`, the original feedback stays pending
+because the thread's status is no longer the one you saw: read it again and handle it from what it says now. Repeat the check, then tell the user you are stopping.
+
+If either tool fails with `daemon_outdated`, ask the user to update Iterbar in the project and restart the dev
+server. A missing tool or a failed check cannot confirm the backlog is clear.
 
 Always pass the most recent cursor, to `list_feedback` as well as to `wait_for_feedback`, so nothing sent while you
 were working is missed. Never start over without one once you have it. A filtered `list_feedback` is only for
@@ -184,8 +217,11 @@ the maximum 1,800; if your client gives up on long tool calls, use a shorter `ti
 Events are delivered at least once: after a very large burst, or when a wait's timeout cuts its cursor upkeep short,
 an event you already got can come back, from either tool. A `created` event is identified by its `feedbackId` and a
 `user_reply` event by its `replyId`: remember the ones you have handled (a user reply you read and answered counts)
-and skip an event you already handled. Any other event is new, including a user reply that arrived while you were
-working, even when your own reply now comes after it: read the thread with `get_feedback` and handle it. The same
+and skip an event you already handled or that the stored backlog shows is acknowledged. The exception is a thread the
+user reopened: an open thread whose original-feedback key is pending again needs handling, also when you handled its
+`created` event before. Look for pending events,
+including a user reply that arrived while you were working, even when your own reply now comes after it: read the
+thread with `get_feedback` and handle it. The same
 check covers an item you acted on after a filtered lookup showed it.
 
 If any tool fails with `daemon_unavailable` during the loop, the user stopped the dev server or daemon. Tell them to
@@ -249,7 +285,8 @@ A pick counts as applied only once your `Applied` line follows its `done` with n
 the user marks Done in the bar without one is closed, not applied, and archiving an applied pick only puts it away.
 When a session starts, run step 3 for every slot with a pick whose newest such line is `Rendering` or `Applied`,
 whatever its status, so an interrupted edit or clean-up is finished. `needs-info` means waiting for the user; `open` or
-`working`, eligible.
+`working`, eligible. An acknowledgement neither decides a pick nor counts as reading a reply: a pick ends when it is
+applied, declined or closed.
 
 A slot is the `Variants` element that renders on the item's `pageUrl` under the name `choice.slot`; slot names are
 unique only within a page. Pass `get_slot_picks` the item's `pageUrl`, and also any other URL that you find renders

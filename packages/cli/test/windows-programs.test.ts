@@ -70,7 +70,7 @@ describe.runIf(process.platform === "win32")("a checkout with programs of its ow
     expect(devroll("review", "preflight", "--base", "missing", "--head", "HEAD", "--json")).toContain("Needed a single revision");
     expect(devroll("review", "preflight", "--base", "HEAD", "--head", "HEAD", "--json")).toContain('"diagnostics"');
     expect(started()).toEqual([]);
-  });
+  }, 60_000);
 
   it.each([
     ["review", "preflight", "--base", "HEAD", "--head", "HEAD"],

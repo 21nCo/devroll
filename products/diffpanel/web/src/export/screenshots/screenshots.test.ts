@@ -1,6 +1,6 @@
 import { JSDOM } from "jsdom";
 import { reviewDecisionsSchema, validateReviewRequest, type ReviewDecisionItem, type ReviewRequest } from "diffpanel";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import monday from "../../../../examples/reports/monday-bundle.json";
 import mondayDecisions from "../../../../examples/reports/monday-decisions.json";
 import type { ScreenshotsEvidence } from "../../evidence/screenshots/compare/pair";
@@ -100,6 +100,9 @@ describe("the Monday example with six shots", () => {
   let page: Awaited<ReturnType<typeof open>>;
   beforeAll(async () => {
     result = await exported(withBlocks(block("checkout")));
+  });
+  // A fresh viewer for each test, so none depends on what another one picked.
+  beforeEach(async () => {
     page = await open(result.html);
   });
 
@@ -150,6 +153,59 @@ describe("the Monday example with six shots", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(sources(viewer, "img.shot")).toEqual([result.screenshots.images[ref(6)], result.screenshots.images[ref(7)]]);
   });
+});
+
+it("limits the height of the images, and opens one at full size from the file with the network off", async () => {
+  const [first, second] = SIX as [typeof SIX[number], typeof SIX[number]];
+  const { html, screenshots } = await exported(withBlocks(block("full", [first, { ...second, before: null }], { mode: "side" })));
+  const { window, document, asked } = await open(html);
+  const viewer = document.querySelector('[data-evidence="screenshots"]')!;
+  expect(viewer.querySelector<HTMLElement>(".shown.capped")!.style.getPropertyValue("--ratio")).toBe(String(40 / 30));
+  const sheet = () => document.querySelector('[role="dialog"]');
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+  // jsdom loads no images, so the test says when each one has loaded.
+  viewer.querySelector(`img[hidden][src="${screenshots.images[ref(0)]}"]`)!.dispatchEvent(new window.Event("load"));
+  await settle();
+
+  viewer.querySelector<HTMLButtonElement>('button[aria-label="Open View 0, before, at full size"]')!.click();
+  await settle();
+  expect(sources(sheet()!)).toEqual([screenshots.images[ref(0)]]);
+  document.activeElement!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  await settle();
+  expect(sheet()).toBeNull();
+  viewer.querySelector(`img[hidden][src="${screenshots.images[ref(1)]}"]`)!.dispatchEvent(new window.Event("load"));
+  await settle();
+  await press(viewer, "Slider");
+  await press(viewer, "Full size");
+  expect(sources(sheet()!)).toEqual([screenshots.images[ref(1)]]);
+  sheet()!.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
+  await settle();
+
+  const bytes = Buffer.from(screenshots.images[ref(1)]!.split(",")[1]!, "base64").length;
+  expect(viewer.querySelector("[data-file]")!.textContent).toBe(`WEBP · ${Math.max(1, Math.round(bytes / 1000))} KB · ${ref(1).slice(0, 19)}`);
+
+  viewer.querySelectorAll<HTMLButtonElement>(".thumb")[1]!.click();
+  await settle();
+  expect(viewer.querySelector(".alone.capped")).not.toBeNull();
+  expect(asked).toEqual([]);
+});
+
+it("gives the size of the image in the file at full size, not of the wider one it was made from", async () => {
+  const wide = { width: 1920, height: 1200 };
+  const source = library();
+  source.image.mockImplementation(async (of) => flat(wide.width, wide.height, [of === ref(0) ? 40 : 200, 80, 90, 255]));
+  source.diff.mockResolvedValue({ diff: { beforeSize: wide, afterSize: wide, ...wide, changedPixels: 0, totalPixels: 1920 * 1200, areas: [] }, mask: PNG });
+  const { html, screenshots } = await exported(withBlocks(block("wide", SIX.slice(0, 1), { mode: "side" })), source);
+  expect(size(screenshots.images[ref(1)]!)).toEqual([1600, 1000]);
+  const { window, document } = await open(html);
+  const viewer = document.querySelector('[data-evidence="screenshots"]')!;
+  viewer.querySelector(`img[hidden][src="${screenshots.images[ref(1)]}"]`)!.dispatchEvent(new window.Event("load"));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await press(viewer, "Full size");
+  const sheet = document.querySelector('[role="dialog"]')!;
+  expect(sheet.textContent).toContain("1600×1000");
+  await press(sheet, "Actual size");
+  expect(sheet.querySelector("img")!.style.width).toBe("1600px");
 });
 
 it("carries a ref and a pair used by two blocks once", async () => {

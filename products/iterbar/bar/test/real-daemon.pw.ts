@@ -2,7 +2,7 @@ import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startDaemon, type RunningDaemon } from "@iterbar/cli/daemon";
-import { attachmentFileName, bearerAuthorization, SCHEMA_VERSION, type Feedback } from "@iterbar/core";
+import { attachmentFileName, bearerAuthorization, feedbackEventKey, SCHEMA_VERSION, type Feedback } from "@iterbar/core";
 import { attachmentsDirectoryPath, feedbackRecordPath } from "@iterbar/core/node";
 import { expect, inBar, mountBar, openPanel, PRICING, registerSlots, test } from "./support/fixtures.js";
 import { pngSize } from "./support/png.js";
@@ -63,10 +63,17 @@ test("connects once its origin is registered, reports slots and follows an agent
   const created = await call<Feedback>("POST", "/feedback", form);
   const thread = inBar(page, `[data-feedback-id="${created.id}"]`);
   await expect(thread.locator(".thread-text")).toHaveText("The price is unreadable");
-  await expect(thread.locator(".badge")).toHaveText("Open");
+  await expect(thread.locator(".badge")).toHaveText("Sent");
+
+  await call("POST", "/delivery/delivered", {
+    schemaVersion: SCHEMA_VERSION,
+    events: [{ feedbackId: created.id, key: feedbackEventKey(created.id) }],
+    deliveredTo: "Test agent",
+  });
+  await expect(thread.locator(".badge")).toHaveText("Seen");
 
   await call("POST", `/feedback/${created.id}/status`, { schemaVersion: SCHEMA_VERSION, status: "working" });
-  await expect(thread.locator(".badge")).toHaveText("In progress");
+  await expect(thread.locator(".badge")).toHaveText("Working");
   await call("POST", `/feedback/${created.id}/replies`, {
     schemaVersion: SCHEMA_VERSION, author: { kind: "agent", name: "Codex" }, text: "Raised the contrast.",
   });
@@ -106,7 +113,7 @@ test("sends a picked element's comment with its screenshot, which the store keep
   // The bar shows the new thread, and comment mode ends.
   const thread = inBar(page, ".thread");
   await expect(thread.locator(".thread-text")).toHaveText("Make the heading friendlier");
-  await expect(thread.locator(".badge")).toHaveText("Open");
+  await expect(thread.locator(".badge")).toHaveText("Sent");
   await expect(inBar(page, "[data-role=comment]")).toHaveAttribute("aria-pressed", "false");
   const id = await thread.getAttribute("data-feedback-id");
 

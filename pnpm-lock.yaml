@@ -268,7 +268,7 @@ importers:
         specifier: workspace:*
         version: link:../../../packages/dev
       '@diffpanel/git':
-        specifier: '>=0.0.1 <0.1.0'
+        specifier: '>=0.0.3 <0.1.0'
         version: link:../git
       '@diffpanel/storage':
         specifier: '>=0.0.4 <0.1.0'

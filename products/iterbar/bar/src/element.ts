@@ -9,10 +9,14 @@ import { AgentRuns } from "./dev/agent-runs.js";
 import { DevSheet, readControlsApi } from "./dev/dev-sheet.js";
 import { captureDevState } from "./dev/snapshot.js";
 import { isApplePlatform, parseDevShortcut, type DevShortcut } from "./dev/shortcut.js";
-import { afterOtherDraftsTurns, attemptWithoutEvidence, ComposerStore, DraftStore, inDraftsTurn, localId, removeStoredEvidence, RESTORED_SCREENSHOT_REASON, type StoredDraft } from "./draft-persistence.js";
+import {
+  afterOtherDraftsTurns, attemptWithoutEvidence, ComposerStore, concernsDrafts, DraftStore, heldElsewhere, holdSent, inDraftsTurn, localId,
+  markCopies, removeStoredEvidence, RESTORED_SCREENSHOT_REASON, wasSent, withSentAttempts, type DepartedDraft, type StoredDraft,
+} from "./draft-persistence.js";
 import { DraftTray, type DraftView } from "./drafts.js";
 import { EvidenceCapture } from "./evidence/capture.js";
 import { pageEvidence, type EvidenceSnapshot } from "./evidence/recorder.js";
+import { draftEvidenceText } from "./evidence/view.js";
 import { registerBarFonts } from "./fonts.js";
 import { icon, logoMark } from "./icons.js";
 import {
@@ -55,8 +59,25 @@ export interface CommentModeEventDetail {
   readonly active: boolean;
 }
 
+/**
+ * The bar's draft tray. A draft whose evidence was removed here but not everywhere keeps the button that removes it, so its
+ * view has evidence; its line says what this tab sends, which is none.
+ */
+class BarDraftTray extends DraftTray {
+  override refreshEvidence(drafts?: readonly DraftView[]): void {
+    super.refreshEvidence(drafts);
+    for (const row of this.element.querySelectorAll(".draft")) {
+      const line = row.querySelector("[data-role=draft-evidence]");
+      if (line && row.querySelector(".composer-error")?.textContent === EVIDENCE_STUCK) line.textContent = draftEvidenceText(null, 0);
+    }
+  }
+}
+
 /** Most drafts the tray holds at once. */
 const MAX_DRAFTS = 100;
+
+/** How long the bar waits before it tries again to store that a draft was sent, when the browser's storage refused it. */
+const SENT_RETRY_MS = 3000;
 
 /** What a draft says when its evidence was removed but a stored list that has it could not be written. */
 const EVIDENCE_STUCK = "Evidence not removed everywhere: the browser's storage refused the change, so another tab may still send it. This tab sends the draft without it. Press Remove evidence to try again.";
@@ -303,6 +324,10 @@ interface Draft extends BatchDraft {
    * removed it, or turned the bar's evidence off.
    */
   evidence: boolean;
+  /** The stored revisions of it that edits replaced; none when missing. */
+  superseded?: readonly string[];
+  /** It as last posted, until the daemon is known to have it: another tab's later revision may have the same wording. */
+  posted?: DepartedDraft;
 }
 
 /**
@@ -351,6 +376,7 @@ export class IterbarBarElement extends ElementBase {
   }, logoMark());
   readonly #tooltip = h("div", { class: "tooltip", role: "tooltip", id: "iterbar-tooltip", "data-role": "tooltip", hidden: true });
   #tooltipFor: HTMLElement | null = null;
+  #deliveryClock: ReturnType<typeof setInterval> | null = null;
   #tooltipTimer: ReturnType<typeof setTimeout> | null = null;
   /** A press on the logo: a drag once it travels past {@link DRAG_THRESHOLD_PX}, otherwise a click. */
   #drag: { pointerId: number; startX: number; startLeft: number; logoWidth: number; moved: boolean } | null = null;
@@ -419,7 +445,7 @@ export class IterbarBarElement extends ElementBase {
   readonly #slots: SlotsPanel;
   readonly #pins: PinLayer;
   readonly #threads: ThreadsPanel;
-  readonly #tray: DraftTray;
+  readonly #tray: BarDraftTray;
   readonly #agentHelp: AgentHelp;
   readonly #settings: SettingsPanel;
   /** The dev server that mounted the bar (the Iterbar Vite plugin), when one did. */
@@ -466,7 +492,20 @@ export class IterbarBarElement extends ElementBase {
   readonly #keptFrom = new Map<string, string>();
   /** The kept texts, by id, that left the tray as their edit was cancelled: one another tab changed by then stays stored. */
   readonly #cancelled = new Set<string>();
-  /** The tray was last stored as it was then, whole; not when another tab's text was in the way, or there was no room. */
+  /** The stores of projects the tray has left that refused to let go of its drafts, or to take the mark of one sent or removed here. */
+  #owing: DraftStore[] = [];
+  /** The drafts, by id, that were sent or removed here, with their text: each leaves a mark in the stored list, for the other tabs. */
+  readonly #left = new Map<string, DepartedDraft>();
+  /** The drafts that were sent here. */
+  readonly #sent: DepartedDraft[] = [];
+  /** For each unmarked departure in {@link #sent}, what stops telling the other tabs of it. See {@link holdSent}. */
+  readonly #sentHolds = new Map<DepartedDraft, () => void>();
+  /** Set while storage refuses to take a draft that was sent, or its evidence, out: another tab could send it again. */
+  #sentRetry: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * The tray was last stored as it was then, whole, and so was what left it; not when another tab's text was in the way, or
+   * there was no room.
+   */
   #traySaved = true;
   /** The drafts, by id, whose evidence was removed here while a stored list that has it could not be written. */
   #evidenceStuck: ReadonlySet<string> = new Set();
@@ -562,7 +601,7 @@ export class IterbarBarElement extends ElementBase {
     this.#threads = new ThreadsPanel({
       onChange: () => {
         this.#renderCounts();
-        this.#pins?.update(this.#threads.threads);
+        this.#pins?.update(this.#threads.threads, this.#threads.supportsDelivery);
       },
       onFilter: (filter) => this.#saveState({ ...this.#state, filter }),
       onStatus: (ids, status) => this.#setStatuses(ids, status),
@@ -571,7 +610,7 @@ export class IterbarBarElement extends ElementBase {
       announce: (text) => this.#announce(text),
       onNeedListing: () => this.#connection?.refresh(),
     });
-    this.#tray = new DraftTray({
+    this.#tray = new BarDraftTray({
       onSendAll: () => void this.#sendAll(),
       // Only a draft being edited shows Cancel, and it has no Remove: this is then the cancelled edit of a kept text.
       onRemove: (id) => this.#removeDraft(id, this.#tray.element.querySelector(`[data-draft-id="${CSS.escape(id)}"] [data-role=draft-cancel]`) !== null),
@@ -669,6 +708,9 @@ export class IterbarBarElement extends ElementBase {
       },
       onDraftElements: () => this.#refreshDraftEvidence(),
       onResolve: () => this.#findRestoredPick(),
+      onPlace: () => {
+        if (this.#tooltipFor?.dataset.role === "pin") this.#showTooltip(this.#tooltipFor);
+      },
     });
     this.#root.append(this.#zoomProbe, this.#dock, this.#composer.element, this.#announcer, this.#noticeAnnouncer);
     this.#picker = new ElementPicker({
@@ -706,11 +748,11 @@ export class IterbarBarElement extends ElementBase {
         if (isOwnTextEntry(event.composedPath()[0])) event.stopPropagation();
       });
     }
-    this.#dock.addEventListener("pointerover", (event) => this.#onTipEnter(event, false));
-    this.#dock.addEventListener("pointerout", (event) => this.#onTipLeave(event));
-    this.#dock.addEventListener("focusin", (event) => this.#onTipEnter(event, true));
-    this.#dock.addEventListener("focusout", (event) => this.#onTipLeave(event));
-    this.#dock.addEventListener("pointerdown", () => this.#hideTooltip(), true);
+    this.#root.addEventListener("pointerover", (event) => this.#onTipEnter(event, false));
+    this.#root.addEventListener("pointerout", (event) => this.#onTipLeave(event));
+    this.#root.addEventListener("focusin", (event) => this.#onTipEnter(event, true));
+    this.#root.addEventListener("focusout", (event) => this.#onTipLeave(event));
+    this.#root.addEventListener("pointerdown", () => this.#hideTooltip(), true);
     this.#comment.addEventListener("click", () => {
       this.commentMode = !this.#commentMode;
     });
@@ -969,7 +1011,7 @@ export class IterbarBarElement extends ElementBase {
     this.#watchUrl(true);
     this.#slots.attach();
     this.#dev.attach();
-    this.#pins.update(this.#threads.threads);
+    this.#pins.update(this.#threads.threads, this.#threads.supportsDelivery);
     this.#restoreComposer();
     this.#reconnect();
   }
@@ -1055,6 +1097,7 @@ export class IterbarBarElement extends ElementBase {
 
   readonly #onKeydown = (event: KeyboardEvent): void => {
     if (event.defaultPrevented) return;
+    if (event.key === "Escape" && !event.isComposing && this.#tooltipFor?.dataset.role === "pin") this.#hideTooltip();
     // Before the repeat check: a held Dev shortcut keeps its key from the bar's other handlers.
     if (this.#onDevShortcut(event)) return;
     if (event.repeat) return;
@@ -1596,7 +1639,7 @@ export class IterbarBarElement extends ElementBase {
       work();
     } finally {
       this.#hasTurn = false;
-      if (!this.isConnected && this.#waitingWork.size === 0) window.removeEventListener("pagehide", this.#onPageHide);
+      if (!this.isConnected && this.#waitingWork.size === 0 && this.#sentRetry === null) window.removeEventListener("pagehide", this.#onPageHide);
     }
   }
 
@@ -1615,15 +1658,47 @@ export class IterbarBarElement extends ElementBase {
     this.#removeStoredEvidence();
     const gone = this.#dropLost();
     const drafts = this.#storedDrafts();
-    const saved = this.#draftStore?.save(drafts, this.#evidenceRemoved, this.#cancelled, gone) ?? false;
+    const stores = [...this.#stores, ...this.#owing];
+    const elsewhere = heldElsewhere(stores.map(({ project }) => project));
+    const changes = { withdrawn: this.#evidenceRemoved, cancelled: this.#cancelled, gone, left: this.#left, elsewhere };
+    const saved = this.#draftStore?.save(drafts, changes) ?? false;
     // Until the tray has moved, an earlier project's copy follows it, so a sent or removed draft leaves that one too.
-    for (const store of this.#movingFrom) store.save(saved ? [] : drafts, this.#evidenceRemoved, this.#cancelled, gone);
+    const refused = new Set(this.#movingFrom.filter((store) => !store.save(saved ? [] : drafts, changes)));
+    // The tray is not in these any more: what they still hold of it, and what left it, is to go.
+    for (const store of this.#owing) if (!store.save([], { ...changes, retryMoveCleanup: true })) refused.add(store);
+    const removed = [...this.#left.values()].filter(({ id, sent }) => !sent && !this.#cancelled.has(id));
+    const copies = markCopies([...this.#sent, ...removed], stores.map(({ project }) => project));
     this.#removeStoredEvidence();
+    const unmarked = new Set([...copies, ...stores.flatMap((store) => store.unmarked(this.#left, this.#cancelled))]);
+    this.#owing = [...this.#owing, ...(saved ? this.#movingFrom : [])].filter((store) => refused.has(store) || store.unmarked(this.#left, this.#cancelled).length > 0);
     if (saved) {
       this.#movingFrom = [];
       this.#keptFrom.clear();
     }
-    this.#traySaved = saved && this.#evidenceStuck.size === 0;
+    this.#traySaved = saved && refused.size === 0 && this.#evidenceStuck.size === 0 && unmarked.size === 0;
+    this.#followSent(new Set(this.#sent.filter(({ id }) => this.#evidenceStuck.has(id) || unmarked.has(id))));
+  }
+
+  /** Goes on telling the other tabs of the sent drafts in `waiting`, and of no others, until storage takes them. */
+  #followSent(waiting: ReadonlySet<DepartedDraft>): void {
+    for (const [departure, release] of this.#sentHolds) {
+      if (waiting.has(departure)) continue;
+      release();
+      this.#sentHolds.delete(departure);
+    }
+    if (this.#sentRetry !== null) clearTimeout(this.#sentRetry);
+    // The user is done with it, so no later change of theirs may come to store it.
+    this.#sentRetry = waiting.size > 0
+      ? setTimeout(() => {
+        this.#sentRetry = null;
+        this.#saveDrafts();
+      }, SENT_RETRY_MS)
+      : null;
+  }
+
+  /** The stores of the tray's project and of those it is leaving. */
+  get #stores(): DraftStore[] {
+    return [...(this.#draftStore ? [this.#draftStore] : []), ...this.#movingFrom];
   }
 
   /**
@@ -1632,7 +1707,7 @@ export class IterbarBarElement extends ElementBase {
    */
   #removeStoredEvidence(): void {
     const before = this.#evidenceStuck;
-    this.#evidenceStuck = removeStoredEvidence(this.#evidenceRemoved);
+    this.#evidenceStuck = removeStoredEvidence(this.#evidenceRemoved, [...this.#stores, ...this.#owing]);
     if (!this.#drafts.some(({ id }) => before.has(id) !== this.#evidenceStuck.has(id))) return;
     // First in place, which moves focus on a button that goes to the same draft's Remove.
     this.#refreshDraftEvidence();
@@ -1645,7 +1720,7 @@ export class IterbarBarElement extends ElementBase {
    * drafts stay in the tray for Send all to withdraw. The ids of the drafts that are gone and still in the tray.
    */
   #dropLost(): ReadonlySet<string> {
-    const stores = [...(this.#draftStore ? [this.#draftStore] : []), ...this.#movingFrom];
+    const stores = this.#stores;
     const { gone, bare } = DraftStore.lost(this.#storedDrafts(), stores, this.#keptFrom);
     for (const theirs of bare) {
       const draft = this.#drafts.find(({ id }) => id === theirs.id)!;
@@ -1687,6 +1762,8 @@ export class IterbarBarElement extends ElementBase {
         const index = this.#drafts.findIndex(({ id }) => id === theirs.id);
         const draft = this.#drafts[index]!;
         draft.id = localId("draft");
+        // Those are of the draft that is the other tab's now.
+        delete draft.superseded;
         this.#keptFrom.set(draft.id, theirs.id);
         // Evidence one of the tabs removed is off for both texts.
         if (draft.evidence && !theirs.evidence) {
@@ -1696,7 +1773,7 @@ export class IterbarBarElement extends ElementBase {
         this.#drafts.splice(index, 0, {
           id: theirs.id, attemptId: theirs.attemptId, pick: { ...draft.pick, withdraw: new AbortController() }, text: theirs.text,
           state: "draft", error: null, batchId: null, batchIndex: null, mayBeStored: false, mayBeStoredInEarlierBatch: false,
-          evidence: theirs.evidence,
+          evidence: theirs.evidence, superseded: theirs.superseded,
         });
         if (edit?.id === theirs.id) this.#tray.moveEdit(this.#keepText(draft, edit.text, theirs.id));
         this.#tray.releaseEdit(theirs.id);
@@ -1708,7 +1785,7 @@ export class IterbarBarElement extends ElementBase {
   };
 
   readonly #onStorage = (event: StorageEvent): void => {
-    if (this.#draftStore?.concerns(event)) this.#syncDrafts();
+    if (this.#draftStore && concernsDrafts(event)) this.#syncDrafts();
   };
 
   /** Takes over what another tab did to the drafts in the tray: one sent or removed there goes, an edited one changes. */
@@ -1755,6 +1832,7 @@ export class IterbarBarElement extends ElementBase {
     const other = now.text !== draft.text || now.evidence !== draft.evidence;
     draft.attemptId = other && now.attemptId === draft.attemptId ? localId("attempt") : now.attemptId;
     draft.text = now.text;
+    draft.superseded = now.superseded;
     draft.evidence = now.evidence && this.#evidence;
   }
 
@@ -1771,9 +1849,9 @@ export class IterbarBarElement extends ElementBase {
   }
 
   #storedDrafts(): StoredDraft[] {
-    return this.#drafts.map(({ id, text, attemptId, evidence, pick }) => ({
+    return this.#drafts.map(({ id, text, attemptId, evidence, pick, superseded }) => ({
       // A pick without a page URL never becomes a draft.
-      id, text, attemptId, evidence, target: pick.target, pageUrl: pick.pageUrl!, activeVariants: pick.activeVariants,
+      id, text, attemptId, evidence, target: pick.target, pageUrl: pick.pageUrl!, activeVariants: pick.activeVariants, superseded,
     }));
   }
 
@@ -1801,27 +1879,37 @@ export class IterbarBarElement extends ElementBase {
     if (previous && previous.project === target) return;
     // What other tabs did in the earlier project comes along, and a project the tray never left keeps what it knew.
     this.#syncDrafts();
-    const store = this.#movingFrom.find(({ project }) => project === target) ?? new DraftStore(target);
+    const store = [...this.#movingFrom, ...this.#owing].find(({ project }) => project === target) ?? new DraftStore(target);
     this.#draftStore = store;
     const held = new Map(this.#drafts.map(({ id, text }) => [id, text]));
     // What the tray held when the change was asked for and no longer does: removed, or edited since.
     // A cancelled one that is still stored is another tab's version.
     const replaced = new Map([...before].filter(([id, text]) =>
       (removed.has(id) && !this.#cancelled.has(id)) || (held.get(id) ?? text) !== text));
-    const restored = store.load(MAX_DRAFTS - this.#drafts.length, new Set(held.keys()), replaced).map((stored): Draft => {
+    // Nor one that left before, while its mark still waits to be stored there.
+    for (const id of this.#left.keys()) {
+      const text = store.textOf(id);
+      if (text !== undefined && store.holdsAsKnown(id)) replaced.set(id, text);
+    }
+    const restored = store.load(MAX_DRAFTS - this.#drafts.length, new Set(held.keys()), replaced, this.#left, this.#cancelled).map((stored): Draft => {
       const attached = stored.evidence && evidence && !this.#evidenceRemoved.has(stored.id);
+      // Turned off, it is removed like with the button: it says so when the stored one cannot be changed.
+      if (stored.evidence && !attached) this.#evidenceRemoved.add(stored.id);
+      // Another text of one that left the tray is a draft again; the store still has the first one to mark.
+      this.#left.delete(stored.id);
       return {
         id: stored.id,
         // Without its evidence a draft is a new attempt, as when evidence is turned off.
         attemptId: stored.evidence && !attached ? attemptWithoutEvidence(stored.attemptId) : stored.attemptId,
         pick: restoredPick(stored),
         text: stored.text, state: "draft", error: null, batchId: null, batchIndex: null,
-        mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence: attached,
+        mayBeStored: false, mayBeStoredInEarlierBatch: false, evidence: attached, superseded: stored.superseded,
       };
     });
     this.#drafts = [...restored, ...this.#drafts];
     if (previous) this.#movingFrom.push(previous);
     this.#movingFrom = this.#movingFrom.filter(({ project }) => project !== target);
+    this.#owing = this.#owing.filter((each) => each !== store);
     // The project may hold another text of a draft moved to it.
     this.#syncDrafts();
     this.#saveDrafts();
@@ -1829,21 +1917,38 @@ export class IterbarBarElement extends ElementBase {
     if (restored.length > 0) this.#renderDrafts(true);
   }
 
-  /** `id` was removed or sent here: a project the tray has yet to move to must not bring it back. */
-  #leftTray(id: string): void {
-    for (const { removed } of this.#moves) removed.add(id);
+  /** The revisions the draft `id` was last stored as, as far as this tab knows. */
+  #storedRevisions(id: string): string[] {
+    return [...this.#stores, ...this.#owing].flatMap((store) => store.revisionOf(id) ?? []);
   }
 
-  /** `draft` was sent: it leaves the tray and storage. */
+  /** `draft` as it is now, for when it is sent or removed. */
+  #departure({ id, text, attemptId, evidence, superseded }: Draft, sent: boolean): DepartedDraft {
+    return { id, text, attemptId, evidence, sent, superseded, storedAs: this.#storedRevisions(id) };
+  }
+
+  /** The draft was removed or sent here: a project the tray has yet to move to must not bring it back. */
+  #leftTray(departed: DepartedDraft): void {
+    for (const { removed } of this.#moves) removed.add(departed.id);
+    this.#left.set(departed.id, departed);
+    this.#cancelled.delete(departed.id);
+  }
+
+  /** `draft` was sent, as it was posted: it leaves the tray and storage. */
   #draftSent(draft: Draft): void {
     this.#drafts = this.#drafts.filter((each) => each !== draft);
-    this.#leftTray(draft.id);
+    // Since the post it may have got another tab's newer attempt, which was not sent, or an id of its own.
+    const departed = { ...(draft.posted ?? this.#departure(draft, true)), id: draft.id, superseded: draft.superseded };
+    this.#leftTray(departed);
+    this.#sent.push(departed);
+    // At once: the turn that stores its mark may have to wait.
+    this.#sentHolds.set(departed, holdSent(departed.attemptId, departed.id));
     this.#saveDrafts();
   }
 
   /** `draft` was sent or removed by another tab. */
   #withdrawGone(draft: Draft): void {
-    for (const store of [this.#draftStore, ...this.#movingFrom]) store?.forget(draft.id);
+    for (const store of [...this.#stores, ...this.#owing]) store.forget(draft.id);
     this.#withdrawDraft(draft);
   }
 
@@ -1869,10 +1974,10 @@ export class IterbarBarElement extends ElementBase {
     if (this.#sendingBatch) return;
     const index = this.#drafts.findIndex((draft) => draft.id === id);
     if (index < 0) return;
-    this.#withdrawDraft(this.#drafts[index]!);
-    this.#leftTray(id);
+    const draft = this.#drafts[index]!;
+    this.#withdrawDraft(draft);
+    this.#leftTray(this.#departure(draft, false));
     if (cancelled) this.#cancelled.add(id);
-    else this.#cancelled.delete(id);
     this.#saveDrafts();
     this.#picker.mark(null);
     this.#renderDrafts();
@@ -1915,8 +2020,13 @@ export class IterbarBarElement extends ElementBase {
   #editDraft(id: string, text: string): void {
     const draft = this.#drafts.find((each) => each.id === id);
     if (!draft || this.#sendingBatch || text.trim().length === 0) return;
-    if (text !== draft.text) draft.attemptId = localId("attempt");
-    draft.text = text;
+    if (text !== draft.text) {
+      draft.superseded = [...new Set([...(draft.superseded ?? []), ...this.#storedRevisions(id)])];
+      draft.attemptId = localId("attempt");
+      draft.text = text;
+      // Keep the posted revision on an unchanged Save, which may follow another tab's edit.
+      if (draft.posted) draft.posted = this.#departure(draft, true);
+    }
     this.#saveDrafts();
     this.#renderDrafts();
     this.#tray.element.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(id)}"] [data-role=draft-edit]`)?.focus();
@@ -1994,26 +2104,27 @@ export class IterbarBarElement extends ElementBase {
         // Another tab may have edited, sent or removed it, or its evidence, since Send all was pressed.
         this.#dropLost();
         /** Posts the draft as it is stored now; `null` when it is gone. Nothing waits between the last read and the post. */
-        const post = async () => {
+        const post = async (elsewhere: readonly string[]) => {
           const mine = this.#storedDrafts().filter(({ id }) => id === draft.id);
           // With no store yet, the stored drafts are still waiting to be restored: no other tab knows this one.
           const [now] = this.#draftStore?.sync(mine) ?? mine;
           if (now) this.#takeOver(draft, now);
-          // The last word on whether it goes, and with evidence.
-          if (this.#dropLost().has(draft.id)) {
+          // The last word on whether it goes, and with evidence. One another tab sent may still be stored, unmarked.
+          if (this.#dropLost().has(draft.id) || wasSent(draft.attemptId, elsewhere, draft.id)) {
             this.#withdrawGone(draft);
             return null;
           }
           // Read now, right before the post: removed, or evidence turned off, while it was being collected, the screenshot
           // taken or an earlier draft posted, it goes without (a removed capture stays removed if evidence is turned on).
           const snapshot = draft.evidence && this.#evidence ? evidence?.snapshot ?? null : null;
+          draft.posted = this.#departure(draft, true);
           return connection.sendFeedback(this.#feedbackDraft(draft.pick, draft.text, screenshot, snapshot,
             { id: batchId, size, index: draft.batchIndex!, continues: batchAnchor(batch) }, draft.attemptId),
             screenshot.ok ? screenshot.png : null, snapshot?.file ?? null);
         };
         // With evidence, a removal that still waits to be stored in another tab counts too, and none is stored, or said to
         // be, between the last read and the post. A page that closes meanwhile posts nothing.
-        const feedback = await (draft.evidence ? afterOtherDraftsTurns(post) : post());
+        const feedback = await (draft.evidence ? afterOtherDraftsTurns(post) : withSentAttempts(post));
         if (!feedback) {
           size = postedSize(batch);
           withdrawn += 1;
@@ -2178,7 +2289,8 @@ export class IterbarBarElement extends ElementBase {
   #draftViews(): DraftView[] {
     return this.#drafts.map((draft) => ({
       id: draft.id, label: draft.pick.label, text: draft.text, state: draft.state,
-      error: draft.error ?? (this.#evidenceStuck.has(draft.id) ? EVIDENCE_STUCK : null), evidence: this.#draftEvidence(draft),
+      // Before why it was not sent: the evidence is still out there.
+      error: this.#evidenceStuck.has(draft.id) ? EVIDENCE_STUCK : draft.error, evidence: this.#draftEvidence(draft),
       elementMissing: draft.pick.element === null && this.#pins.draftElement(draft.id) === null,
     }));
   }
@@ -2409,7 +2521,7 @@ export class IterbarBarElement extends ElementBase {
 
   readonly #onUrlChange = (): void => {
     // Pins belong to the page they were left on.
-    this.#pins.update(this.#threads.threads);
+    this.#pins.update(this.#threads.threads, this.#threads.supportsDelivery);
     this.#slots.pageChanged();
     // Requests made before the navigation are refused; the page registers again at its new URL.
     this.#agentRuns.announce();
@@ -2491,6 +2603,7 @@ export class IterbarBarElement extends ElementBase {
     // Threads belong to the daemon that listed them; another daemon (or none) must not show them.
     if (key !== this.#connectionKey) {
       this.#threads.clear();
+      this.#threads.supportsDelivery = false;
       this.#updateNotice.update(null);
       // The page list came from the old daemon (or none): drop it, and any answer still on its way.
       this.#slots.resetPages();
@@ -2523,6 +2636,9 @@ export class IterbarBarElement extends ElementBase {
         }
       },
       onFeedback: (item): boolean => this.#connection === connection && this.#threads.merge(item),
+      onDeliverySupport: (supported) => {
+        if (this.#connection === connection) this.#threads.supportsDelivery = supported;
+      },
       onDeleted: (feedbackId) => {
         if (this.#connection === connection) this.#threads.remove(feedbackId);
       },
@@ -2638,6 +2754,8 @@ export class IterbarBarElement extends ElementBase {
     this.#draftsTab.tabIndex = panel === "drafts" ? 0 : -1;
     this.#tray.element.hidden = panel !== "drafts";
     this.#threads.element.hidden = panel !== "inbox";
+    if (panel === "inbox") this.#threads.refreshDeliveryAges(Date.now());
+    this.#syncDeliveryClock();
     this.#slots.element.hidden = panel !== "variants";
     this.#dev.element.hidden = panel !== "dev";
     this.#agentHelp.element.hidden = panel !== "agent";
@@ -2844,10 +2962,20 @@ export class IterbarBarElement extends ElementBase {
     }
   }
 
+  #tooltipTarget(node: EventTarget | null | undefined): HTMLElement | null {
+    const target = node instanceof Element ? node.closest("[data-tip]") : null;
+    return target instanceof HTMLElement && (this.#dock.contains(target) || this.#pins.ownsPin(target)) ? target : null;
+  }
+
+  #hasKeyboardPinTooltip(): boolean {
+    const pin = this.#tooltipFor;
+    return pin !== null && this.#pins.ownsPin(pin) && this.#root.activeElement === pin && pin.matches(":focus-visible");
+  }
+
   /** Shows the tooltip of the control under the pointer (after a delay) or with keyboard focus (at once). */
   #onTipEnter(event: Event, focus: boolean): void {
-    const target = (event.composedPath()[0] as Element | undefined)?.closest?.("[data-tip]") as HTMLElement | null;
-    if (!target || !this.#dock.contains(target) || this.#drag) return;
+    const target = this.#tooltipTarget(event.composedPath()[0]);
+    if (!target || this.#drag || (!focus && this.#hasKeyboardPinTooltip())) return;
     if (target === this.#tooltipFor) return;
     if (focus && !target.matches(":focus-visible")) return;
     if (this.#tooltipTimer) clearTimeout(this.#tooltipTimer);
@@ -2860,42 +2988,71 @@ export class IterbarBarElement extends ElementBase {
   }
 
   #onTipLeave(event: Event): void {
-    const next = (event as PointerEvent | FocusEvent).relatedTarget as Node | null;
-    const target = (event.composedPath()[0] as Element | undefined)?.closest?.("[data-tip]");
-    if (target && next && target.contains(next)) return;
+    const next = (event as PointerEvent | FocusEvent).relatedTarget;
+    const target = this.#tooltipTarget(event.composedPath()[0]);
+    if (target && next instanceof Node && target.contains(next)) return;
+    if (event.type === "pointerout" && this.#hasKeyboardPinTooltip()) return;
     if (this.#tooltipTimer) clearTimeout(this.#tooltipTimer);
     this.#tooltipTimer = null;
     // Leaving for another control keeps the tooltip until that one's own enter replaces it.
-    const nextTip = next instanceof Element ? next.closest("[data-tip]") : null;
-    if (nextTip && this.#dock.contains(nextTip)) {
-      this.#showTooltip(nextTip as HTMLElement);
+    const nextTip = this.#tooltipTarget(next);
+    if (this.#tooltipFor && this.#tooltipFor === target && nextTip
+      && (event.type !== "focusout" || nextTip.matches(":focus-visible"))) {
+      this.#showTooltip(nextTip);
       return;
     }
     this.#hideTooltip();
+  }
+
+  #syncDeliveryClock(): void {
+    const showing = this.isConnected && (!this.#threads.element.hidden || this.#tooltipFor?.dataset.role === "pin");
+    if (!showing && this.#deliveryClock !== null) {
+      clearInterval(this.#deliveryClock);
+      this.#deliveryClock = null;
+    } else if (showing && this.#deliveryClock === null) {
+      this.#deliveryClock = setInterval(() => {
+        const now = Date.now();
+        if (!this.#threads.element.hidden) this.#threads.refreshDeliveryAges(now);
+        const pin = this.#tooltipFor;
+        if (pin?.dataset.role !== "pin") return;
+        if (this.#pins.tooltipDetail(pin, now) !== this.#tooltip.querySelector(".tooltip-detail")?.textContent) {
+          this.#showTooltip(pin);
+        }
+      }, 1000);
+    }
   }
 
   #showTooltip(target: HTMLElement): void {
     if (this.#tooltipTimer) clearTimeout(this.#tooltipTimer);
     this.#tooltipTimer = null;
     const label = target.dataset.tip;
-    if (!label || !target.isConnected || target.closest("[hidden]")) return;
+    if (!label || !target.isConnected || target.closest("[hidden], .pin-layer[data-off]")) {
+      if (this.#tooltipFor === target) this.#hideTooltip();
+      return;
+    }
     const keys = target.dataset.tipKeys;
-    const detail = target.dataset.tipDetail;
+    const detail = target.dataset.role === "pin" ? this.#pins.tooltipDetail(target) : target.dataset.tipDetail;
     this.#tooltip.replaceChildren(h("span", { class: "tooltip-label" }, label, ...(keys ? keys.split(" ").map((key) => h("kbd", {}, key)) : [])));
     if (detail) this.#tooltip.append(h("span", { class: "tooltip-detail" }, detail));
     if (this.#tooltipFor && this.#tooltipFor !== target) this.#tooltipFor.removeAttribute("aria-describedby");
     this.#tooltipFor = target;
+    this.#syncDeliveryClock();
     // Its label is the control's own; the explanation (when there is one) describes it.
     if (detail) target.setAttribute("aria-describedby", "iterbar-tooltip");
+    const pinLayer = target.closest(".pin-layer");
+    const container = pinLayer ?? this.#dock;
+    if (this.#tooltip.parentElement !== container) container.append(this.#tooltip);
     this.#tooltip.hidden = false;
-    const dock = this.#dock.getBoundingClientRect();
+    const bounds = container.getBoundingClientRect();
     const control = target.getBoundingClientRect();
     const tipBox = this.#tooltip.getBoundingClientRect();
     const viewport = this.#viewport();
     const centre = control.left + control.width / 2;
     const left = Math.min(viewport.left + viewport.width - BAR_MARGIN_PX - tipBox.width, Math.max(viewport.left + BAR_MARGIN_PX, centre - tipBox.width / 2));
-    this.#tooltip.style.left = `${Math.round(left - dock.left)}px`;
-    this.#tooltip.style.bottom = `${Math.round(dock.bottom - control.top + 8)}px`;
+    const below = pinLayer && control.top - 8 - tipBox.height < (window.visualViewport?.offsetTop ?? 0);
+    const bottom = below ? bounds.bottom - control.bottom - 8 - tipBox.height : bounds.bottom - control.top + 8;
+    this.#tooltip.style.left = `${Math.round(left - bounds.left)}px`;
+    this.#tooltip.style.bottom = `${Math.round(bottom)}px`;
   }
 
   #hideTooltip(): void {
@@ -2904,6 +3061,7 @@ export class IterbarBarElement extends ElementBase {
     this.#tooltipFor?.removeAttribute("aria-describedby");
     this.#tooltipFor = null;
     this.#tooltip.hidden = true;
+    this.#syncDeliveryClock();
   }
 
   /** The toolbar shows in full when expanded, with a panel or the composer open, or in comment mode. */

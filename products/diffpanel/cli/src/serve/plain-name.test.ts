@@ -14,11 +14,14 @@ import { defaultDiffpanelHome } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stopStartedDaemon } from "../testing/stop-started-daemon.js";
-import { serve, standardLibraryFolder, startReviewDaemon, stopReviewDaemon } from "./index.js";
+import { openInBrowser, serve, standardLibraryFolder, startReviewDaemon, stopReviewDaemon } from "./index.js";
 
 // DevFn and the browser are fakes: no test claims a name, starts a proxy or opens a window on this computer.
 const fakes = vi.hoisted(() => ({
-  ensurePlainNames: vi.fn(), attach: vi.fn(), release: vi.fn(), spawn: vi.fn(), userInfo: vi.fn(),
+  ensurePlainNames: vi.fn(), attach: vi.fn(), release: vi.fn(), spawn: vi.fn(), userInfo: vi.fn(), hostProgram: vi.fn(),
+}));
+vi.mock("@diffpanel/git", async (original) => ({
+  ...await original<typeof import("@diffpanel/git")>(), hostProgram: fakes.hostProgram,
 }));
 vi.mock("@devroll/dev/proxy/attach", async (original) => ({
   ...await original<typeof DevfnAttach>(),
@@ -75,6 +78,7 @@ beforeEach(async () => {
   fakes.attach.mockReset().mockResolvedValue(handle(PLAIN_URL));
   fakes.release.mockReset().mockResolvedValue(undefined);
   fakes.spawn.mockReset().mockReturnValue({ once: vi.fn(), unref: vi.fn() });
+  fakes.hostProgram.mockReset().mockImplementation(async (name: string) => ({ file: join(userHome, "bin", name), env: process.env }));
 });
 
 afterEach(async () => {
@@ -175,6 +179,27 @@ it("prints and opens the plain name, and releases it on serve --stop", async () 
   await serve({ stop: true });
   await serving;
   expect(fakes.release).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["linux", "xdg-open", "/usr/bin/xdg-open", []],
+  ["darwin", "open", "/usr/bin/open", []],
+  ["win32", "rundll32.exe", "C:\\Windows\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler"]],
+] as const)("opens a review with the selected %s program", async (platform, name, file, args) => {
+  fakes.hostProgram.mockResolvedValueOnce({ file, env: process.env });
+  await openInBrowser(PLAIN_URL, platform);
+  expect(fakes.hostProgram).toHaveBeenCalledWith(name, process.env);
+  expect(fakes.spawn).toHaveBeenCalledWith(file, [...args, PLAIN_URL], expect.objectContaining({ detached: true }));
+});
+
+it("prints the address once and serves the review without an opener", async () => {
+  fakes.hostProgram.mockRejectedValueOnce(Object.assign(new Error("Program unavailable"), { code: "ENOENT" }));
+  const port = await startServing();
+  expect(await status(port, {
+    "sec-fetch-site": "same-origin", host: "diffpanel.localhost", origin: PLAIN_URL,
+  })).toBe(200);
+  expect(stdout).toBe(`${PLAIN_URL}\n`);
+  expect(fakes.spawn).not.toHaveBeenCalled();
 });
 
 describe("only the library in the standard folder gets the plain name", () => {

@@ -206,6 +206,14 @@ describe("git basis check", () => {
     });
   });
 
+  it("names the mapped checkout when its folder is gone", async () => {
+    const base = commit(remote, "a.txt", "one\n");
+    const gone = join(root, "gone");
+    expect(await check(base, ["a.txt"], gone)).toMatchObject({
+      status: "not-rechecked", checks: [{ reason: expect.stringContaining(gone) }],
+    });
+  });
+
   it("reports a fetch failure as not re-checked, not stale", async () => {
     const base = commit(remote, "a.txt", "one\n");
     commit(remote, "a.txt", "two\n");

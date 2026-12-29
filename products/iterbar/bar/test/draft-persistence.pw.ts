@@ -77,7 +77,7 @@ test("two tabs that each add a draft while another holds the lock store both onc
     await draft(each, "#page-button", text);
   }
   const storedTexts = () => holder.evaluate((key) =>
-    (JSON.parse(localStorage.getItem(key) ?? "[]") as { text: string }[]).map(({ text }) => text).sort(), `iterbar:drafts:${PROJECT}`);
+    (JSON.parse(localStorage.getItem(key) ?? "[]") as { text: string }[]).map(({ text }) => text).sort((a, b) => (a < b ? -1 : Number(a > b))), `iterbar:drafts:${PROJECT}`);
   expect(await storedTexts()).toEqual([]);
   await holder.evaluate(() => window.dispatchEvent(new Event("fake-release")));
   await expect.poll(storedTexts).toEqual(["Fake draft of tab one", "Fake draft of tab two"]);

@@ -1,4 +1,5 @@
 import type { Feedback, FeedbackStatus } from "@iterbar/core";
+import { agentProgress, STATUS_LABELS } from "./agent-progress.js";
 import { MAX_COMMENT_LENGTH } from "./composer.js";
 import { h } from "./dom.js";
 import { threadEvidenceText } from "./evidence/view.js";
@@ -15,19 +16,6 @@ export const THREADS_PAGE_SIZE = 25;
 
 /** How long a delete can be undone before the bar asks the daemon to delete. */
 export const DELETE_UNDO_MS = 6000;
-
-/**
- * What the inbox shows for each status. `done` and `resolved` mean the same to the user (nothing is left for the
- * agent; `resolved` is the older name agents may still send), so both read "Done".
- */
-const STATUS_LABELS: Readonly<Record<FeedbackStatus, string>> = {
-  open: "Open",
-  working: "In progress",
-  "needs-info": "Needs info",
-  done: "Done",
-  resolved: "Done",
-  archived: "Archived",
-};
 
 function summaryText(feedback: Feedback): string {
   if (feedback.kind === "choose_variant") {
@@ -122,6 +110,7 @@ class ThreadItem {
   readonly #badge = h("span", { class: "badge" });
   readonly #summary = h("span", { class: "thread-text" });
   readonly #count = h("span", { class: "thread-count" });
+  readonly #delivery = h("span", { class: "thread-delivery muted", hidden: true });
   readonly #content = h("div", { class: "thread-content" });
   readonly #actions = h("div", { class: "thread-actions", role: "group", "aria-label": "Thread actions" });
   readonly #onAction: (action: ThreadAction, id: string) => void;
@@ -141,7 +130,7 @@ class ThreadItem {
   readonly id: string;
   status: FeedbackStatus = "open";
 
-  constructor(feedback: Feedback, onAction: (action: ThreadAction, id: string) => void, onReply?: (id: string, text: string) => Promise<void>) {
+  constructor(feedback: Feedback, supportsDelivery: boolean, onAction: (action: ThreadAction, id: string) => void, onReply?: (id: string, text: string) => Promise<void>) {
     this.id = feedback.id;
     this.#onAction = onAction;
     this.#onReply = onReply;
@@ -156,18 +145,27 @@ class ThreadItem {
     this.element = h("li", { class: "thread", "data-feedback-id": feedback.id },
       h("label", { class: "thread-gutter" }, this.checkbox),
       h("details", {},
-        h("summary", {}, h("span", { class: "thread-head" }, this.#badge, this.#count), this.#summary),
+        h("summary", {}, h("span", { class: "thread-head" }, this.#badge, this.#count), this.#summary, this.#delivery),
         h("div", { class: "thread-body" }, this.#content, this.#reply, this.#actions)));
-    this.update(feedback);
+    this.update(feedback, supportsDelivery);
   }
 
-  update(feedback: Feedback): void {
+  refreshProgress(feedback: Feedback, supportsDelivery: boolean, now: number): void {
+    const progress = agentProgress(feedback, supportsDelivery, now);
+    const label = progress?.label ?? STATUS_LABELS[feedback.status];
+    const detail = progress?.detail ?? "";
+    if (this.#badge.textContent !== label) this.#badge.textContent = label;
+    if (this.#delivery.hidden !== !progress) this.#delivery.hidden = !progress;
+    if (this.#delivery.textContent !== detail) this.#delivery.textContent = detail;
+  }
+
+  update(feedback: Feedback, supportsDelivery: boolean): void {
+    this.refreshProgress(feedback, supportsDelivery, Date.now());
     const rendered = JSON.stringify(feedback);
     if (rendered === this.#rendered) return;
     this.#rendered = rendered;
     this.status = feedback.status;
     this.element.dataset.status = feedback.status;
-    this.#badge.textContent = STATUS_LABELS[feedback.status];
     this.#badge.dataset.status = feedback.status;
     this.#showReply(this.#onReply !== undefined && acceptsReply(feedback.status));
     const summary = summaryText(feedback);
@@ -333,6 +331,7 @@ export class ThreadsPanel {
   /** Counts {@link clear}s: a delete answered after the bar switched daemons belongs to the old one and is ignored. */
   #generation = 0;
   #busy = false;
+  #supportsDelivery = false;
 
   /** `options` connects the panel to the bar: counts, the remembered filter and the daemon requests for actions. */
   constructor(options: ThreadsPanelOptions = {}) {
@@ -523,6 +522,21 @@ export class ThreadsPanel {
   /** Whether every thread in view has its latest content; see {@link ThreadsState.complete}. */
   get complete(): boolean {
     return this.#state.complete;
+  }
+
+  set supportsDelivery(value: boolean) {
+    if (this.#supportsDelivery === value) return;
+    this.#supportsDelivery = value;
+    this.#render();
+  }
+
+  get supportsDelivery(): boolean {
+    return this.#supportsDelivery;
+  }
+
+  /** Updates the age on the listed rows without changing the inbox or its focus. */
+  refreshDeliveryAges(now: number): void {
+    for (const item of this.#visible()) this.#rows.get(item.id)?.refreshProgress(item, this.#supportsDelivery, now);
   }
 
   /** Forgets every thread, as when the bar switches to another daemon. A delete still undoable is dropped. */
@@ -865,9 +879,9 @@ export class ThreadsPanel {
     let previous: Element | null = null;
     for (const item of visible) {
       let row = this.#rows.get(item.id);
-      if (row) row.update(item);
+      if (row) row.update(item, this.#supportsDelivery);
       else {
-        row = new ThreadItem(item, (action, id) => this.#act(action, [id]), this.#options.onReply && ((id, text) => this.#sendReply(id, text)));
+        row = new ThreadItem(item, this.#supportsDelivery, (action, id) => this.#act(action, [id]), this.#options.onReply && ((id, text) => this.#sendReply(id, text)));
         this.#rows.set(item.id, row);
       }
       row.selected = this.#selected.has(item.id);

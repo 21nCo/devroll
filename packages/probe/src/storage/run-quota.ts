@@ -308,14 +308,14 @@ export class QuotaTransaction {
 }
 
 /** Application-owned tree only: reject links and special files, including pre-existing ancestors. */
-export async function safeDirectory(repoRoot: string, relative: string): Promise<void> {
+export async function safeDirectory(repoRoot: string, relative: string, mode = 0o777): Promise<void> {
   const normalized = assertRepositoryRelativePath(relative);
   let current = path.resolve(repoRoot);
   const root = await lstat(current);
   if (!root.isDirectory() || root.isSymbolicLink()) throw failed('Repository root must be an owned directory.');
   for (const segment of normalized.split('/').filter(value => value !== '.')) {
     current = path.join(current, segment);
-    try { await mkdir(current); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    try { await mkdir(current, mode); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     const info = await lstat(current);
     if (!info.isDirectory() || info.isSymbolicLink()) throw failed('Artifact ancestor is not a regular directory.');
   }

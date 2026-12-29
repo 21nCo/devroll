@@ -2,16 +2,19 @@ import createEncoder from "@jsquash/webp/codec/enc/webp_enc.js";
 import wasm from "@jsquash/webp/codec/enc/webp_enc.wasm?url&inline";
 import { defaultOptions } from "@jsquash/webp/meta.js";
 import { initEmscriptenModule } from "@jsquash/webp/utils.js";
+import { carriedSize, MAX_WIDTH } from "./model";
+
+export { MAX_WIDTH };
 
 /** Pixels as a decoder gives them: RGBA, 8 bits per channel. */
 export interface Pixels {
   width: number;
   height: number;
   data: Uint8Array;
+  /** The ICC profile the pixels are in, for RGB data. Without one, they are sRGB. */
+  profile?: Uint8Array;
 }
 
-/** The widest an exported image is, in pixels. A narrower one keeps its size. */
-export const MAX_WIDTH = 1600;
 const QUALITY = 80;
 
 let encoder: ReturnType<typeof load> | undefined;
@@ -19,12 +22,36 @@ let encoder: ReturnType<typeof load> | undefined;
 const load = async () =>
   initEmscriptenModule(createEncoder, await WebAssembly.compile(Buffer.from(wasm.slice(wasm.indexOf(",") + 1), "base64")));
 
-/** The image as a WebP data URI, no wider than `MAX_WIDTH`. */
+/** The image as a WebP data URI, no wider than `MAX_WIDTH`, in the colour profile it came with. */
 export async function webpUri(pixels: Pixels): Promise<string> {
   const { data, width, height } = shrink(pixels);
   const bytes = (await (encoder ??= load())).encode(data as Uint8Array<ArrayBuffer>, width, height, { ...defaultOptions, quality: QUALITY });
   if (!bytes) throw new Error(`An image of ${width} x ${height} px could not be encoded as WebP.`);
-  return dataUri("image/webp", bytes);
+  return dataUri("image/webp", pixels.profile ? withProfile(bytes, pixels.profile, width, height) : bytes);
+}
+
+const PROFILE_FLAG = 0x20;
+
+/** Puts an ICC profile in a WebP file. The profile follows an extended header, which a plain file gets here. */
+export function withProfile(webp: Uint8Array, profile: Uint8Array, width: number, height: number): Uint8Array {
+  const file = Buffer.from(webp.buffer, webp.byteOffset, webp.byteLength);
+  const extended = file.toString("latin1", 12, 16) === "VP8X";
+  const header = Buffer.alloc(10);
+  if (extended) file.copy(header, 0, 20, 30);
+  else {
+    header.writeUIntLE(width - 1, 4, 3);
+    header.writeUIntLE(height - 1, 7, 3);
+  }
+  header[0]! |= PROFILE_FLAG;
+  const body = Buffer.concat([Buffer.from("WEBP"), chunk("VP8X", header), chunk("ICCP", profile), file.subarray(extended ? 30 : 12)]);
+  return chunk("RIFF", body);
+}
+
+/** One RIFF chunk: its name, its length, and its data filled up to an even length. */
+function chunk(name: string, data: Uint8Array): Buffer {
+  const head = Buffer.alloc(8, name, "latin1");
+  head.writeUInt32LE(data.length, 4);
+  return Buffer.concat([head, data, Buffer.alloc(data.length % 2)]);
 }
 
 export const dataUri = (type: string, bytes: Uint8Array): string =>
@@ -36,8 +63,7 @@ export const dataUri = (type: string, bytes: Uint8Array): string =>
  */
 export function shrink(image: Pixels): Pixels {
   if (image.width <= MAX_WIDTH) return image;
-  const width = MAX_WIDTH;
-  const height = Math.max(1, Math.round((image.height * width) / image.width));
+  const { width, height } = carriedSize(image);
   const columns = spans(image.width, width);
   const rows = spans(image.height, height);
   const data = new Uint8Array(width * height * 4);

@@ -6,10 +6,31 @@ import { ITERBAR_MCP_INSTRUCTIONS } from "./server.js";
 import { ANNOUNCE_RULE, HANDLED_EVENT_RULE, SESSION_RULE } from "./tools.js";
 
 const skill = (path: string) => fileURLToPath(new URL(`../../../skills/iterbar/${path}`, import.meta.url));
+const stopRule = "Before you stop, list_unacknowledged_feedback must return an empty items list";
 
 describe("the shipped Iterbar skill", () => {
+  it("explains automatic progress and reserves skill replies for substance", async () => {
+    const text = await readFile(skill("SKILL.md"), "utf8");
+    expect(text).toContain("Iterbar shows seen and working automatically.");
+    expect(text).toContain("Use replies for substantive updates");
+  });
+
+  it("explains automatic progress and reserves MCP replies for substance", () => {
+    expect(ITERBAR_MCP_INSTRUCTIONS).toContain("Iterbar shows seen and working automatically.");
+    expect(ITERBAR_MCP_INSTRUCTIONS).toContain("Use replies for substantive updates");
+  });
+
   it.each(["SKILL.md", "references/tools.md"])("%s states at-least-once delivery and how to skip a handled event", async (path) => {
     expect(deliveryContractProblems(await readFile(skill(path), "utf8"))).toEqual([]);
+  });
+
+  it.each(["SKILL.md", "references/tools.md"])("%s requires an empty unacknowledged list before stopping", async (path) => {
+    const text = (await readFile(skill(path), "utf8")).replaceAll("`", "").replace(/\s+/g, " ");
+    expect(text).toContain(stopRule);
+  });
+
+  it("requires an empty unacknowledged list in the MCP session rule", () => {
+    expect(SESSION_RULE).toContain(stopRule);
   });
 
   it("applies the skip rule to every tool, not only to filtered lookups", async () => {

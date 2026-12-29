@@ -16,6 +16,7 @@ const ICONS = {
   layers: "stack-light",
   close: "x-light",
   check: "check-light",
+  clock: "clock-light",
   reopen: "arrow-counter-clockwise-light",
   reload: "arrow-clockwise-light",
   archive: "archive-light",

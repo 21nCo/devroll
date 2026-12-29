@@ -545,7 +545,7 @@ describe('checkpoints', () => {
     await expectLinearCpuTime(size => {
       const sized = escapedBoundaryMismatch(escaped, size) + escaped;
       return () => compileEscapedCheckpointPattern(escapedBoundaryValue)!(sized, 0, sized.length, []);
-    }, undefined, 500);
+    });
     expect(matches).toEqual([{ start: prefix.length, end: text.length }]);
   });
 
@@ -600,7 +600,7 @@ describe('checkpoints', () => {
     await expectLinearCpuTime(size => {
       const { capture: captureSized } = prepare(size);
       return async () => captureSized(await createArtifactStore()).capture;
-    }, mismatchPrefix ? 1 : undefined, mismatchPrefix ? 500 : undefined);
+    }, mismatchPrefix ? 1 : undefined);
   });
 
   it.each([1, 4])('preserves cap errors and removes partial artifacts for a %i-byte checkpoint allowance', async artifactCapBytes => {

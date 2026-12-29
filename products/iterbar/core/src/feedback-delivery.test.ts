@@ -189,6 +189,12 @@ describe("delivery and acknowledgement messages", () => {
     for (const [schema, message] of messages) expect(parseMessage(schema, message)).toEqual(message);
   });
 
+  it("accept the status an agent saw on an event to acknowledge", () => {
+    const seen = (seenStatus: unknown) => ({ schemaVersion: 2, events: [{ ...events[0], seenStatus }] });
+    expect(parseMessage(acknowledgeRequestSchema, seen("done"))).toEqual(seen("done"));
+    for (const status of ["finished", 1, null]) expect(safeParseMessage(acknowledgeRequestSchema, seen(status)).success).toBe(false);
+  });
+
   const badEvents: [string, unknown][] = [
     ["no events field", undefined],
     ["an empty list", []],

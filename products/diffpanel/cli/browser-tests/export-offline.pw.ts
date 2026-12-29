@@ -174,6 +174,8 @@ test("compares screenshots in every mode, with the network blocked", async ({ pa
     await expect(compare.locator("img:visible")).toHaveCount(images);
     // The screenshots are carried 1600 px wide.
     await expect.poll(async () => (await loaded()).filter((width) => width === 1600).length).toBeGreaterThanOrEqual(mode === "toggle" || mode === "diff" ? 1 : 2);
+    // The mask is decoded, not only laid out: it is 1 px wide, and an image that failed is 0.
+    if (mode === "diff") await expect.poll(() => compare.locator("[data-mask]").evaluate((mask) => (mask as HTMLImageElement).naturalWidth)).toBe(1);
   }
   await viewer.getByRole("button", { name: "Slider", exact: true }).click();
   await viewer.getByRole("slider").fill("20");

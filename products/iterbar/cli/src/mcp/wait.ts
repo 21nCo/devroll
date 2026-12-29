@@ -1,4 +1,4 @@
-import { daemonEventSchema, safeParseMessage, type Feedback } from "@iterbar/core";
+import { daemonEventSchema, pendingEventKeys, safeParseMessage, type Feedback } from "@iterbar/core";
 import type WebSocket from "ws";
 import {
   baselineCursor,
@@ -30,7 +30,7 @@ export interface WaitOptions {
   readonly timeoutMs: number;
   /** Aborts the wait (the tool call was cancelled or the server is closing). */
   readonly signal: AbortSignal;
-  /** Called every `heartbeatMs` until the wait ends, with the milliseconds waited so far. */
+  /** Called every `heartbeatMs` until the wait and its optional response work finish. */
   readonly onHeartbeat?: (elapsedMs: number) => void;
   readonly heartbeatMs?: number;
 }
@@ -46,6 +46,12 @@ export interface WaitResult {
    * completed, so that nothing was handed over.
    */
   readonly cursor: FeedbackCursor | undefined;
+  /** Project-wide pending keys in the latest completed observation, when available. */
+  readonly unacknowledged?: number;
+}
+
+export function countUnacknowledged(items: readonly Feedback[]): number {
+  return items.reduce((count, item) => count + pendingEventKeys(item).length, 0);
 }
 
 /** A wait that ended because its call was cancelled or the server closed; nobody reads the result. */
@@ -140,17 +146,23 @@ function delay(ms: number, signal: AbortSignal, register?: (wake: () => void) =>
  * cursor of the last complete one, so nothing the cut-short listing would have found is lost; extra listings that
  * compact a cursor stop at the deadline instead (see {@link checkFrom}).
  */
-export async function waitForFeedback(client: DaemonClient, options: WaitOptions): Promise<WaitResult> {
+export function waitForFeedback(client: DaemonClient, options: WaitOptions): Promise<WaitResult>;
+export function waitForFeedback<T>(
+  client: DaemonClient, options: WaitOptions, finish: (result: WaitResult) => Promise<T>,
+): Promise<T>;
+export async function waitForFeedback<T>(
+  client: DaemonClient, options: WaitOptions, finish?: (result: WaitResult) => Promise<T>,
+): Promise<WaitResult | T> {
   const wait = new FeedbackWait(client, options);
   const heartbeat = startHeartbeat(options, wait.started);
   try {
-    return await wait.run();
-  } catch (error) {
-    if (wait.expired.aborted && !options.signal.aborted && !(error instanceof IterbarToolError)) return wait.timedOut();
-    throw waitFailure(error, options.signal, wait.cursor);
+    const result = await wait.run().catch((error: unknown) => {
+      if (wait.expired.aborted && !options.signal.aborted && !(error instanceof IterbarToolError)) return wait.timedOut();
+      throw waitFailure(error, options.signal, wait.cursor);
+    }).finally(() => wait.wakeups.close());
+    return finish ? await finish(result) : result;
   } finally {
     clearInterval(heartbeat);
-    wait.wakeups.close();
   }
 }
 
@@ -165,6 +177,7 @@ class FeedbackWait {
   readonly requests: AbortSignal;
   readonly wakeups = new Wakeups();
   cursor: FeedbackCursor | undefined;
+  unacknowledged: number | undefined;
 
   constructor(private readonly client: DaemonClient, options: WaitOptions) {
     this.deadline = this.started + options.timeoutMs;
@@ -175,7 +188,10 @@ class FeedbackWait {
   }
 
   timedOut(): WaitResult {
-    return { outcome: "timeout", items: [], events: [], cursor: this.cursor };
+    return {
+      outcome: "timeout", items: [], events: [], cursor: this.cursor,
+      ...(this.unacknowledged === undefined ? {} : { unacknowledged: this.unacknowledged }),
+    };
   }
 
   async run(): Promise<WaitResult> {
@@ -210,10 +226,12 @@ class FeedbackWait {
     return this.recheck();
   }
 
-  /** Lists what can be new after `from` (see {@link checkFrom}); the cursor then covers this listing too. */
+  /** Observes new events. Only a single full listing can also supply the project-wide count. */
   private async check(from: FeedbackCursor): Promise<WaitResult | null> {
+    this.unacknowledged = undefined;
     const checked = await checkFrom(this.client, from, this.requests, this.signal);
     this.cursor = checked.cursor;
+    this.unacknowledged = checked.unacknowledged;
     return checked.result;
   }
 
@@ -232,7 +250,7 @@ function startHeartbeat(options: WaitOptions, started: number): ReturnType<typeo
 }
 
 /**
- * Lists what can be new after `from`, bounded by `requests` (cancellation and the deadline), and observes it. A listing
+ * Lists what can be new after `from`, bounded by `requests` (cancellation and the deadline). A listing
  * that needs compacting found new events (an issued cursor is small, and only new events grow it), so the wait is about
  * to return them. The extra listings that compact the cursor obey the deadline too: one that it cuts short ends the
  * compaction, and {@link observe} then forgets the keys the cursor cannot hold, so the events found so far are
@@ -244,22 +262,30 @@ async function checkFrom(
   from: FeedbackCursor,
   requests: AbortSignal,
   signal: AbortSignal,
-): Promise<{ result: WaitResult | null; cursor: FeedbackCursor }> {
+): Promise<{ result: WaitResult | null; cursor: FeedbackCursor; unacknowledged?: number }> {
   const list = (since: string | undefined) => client.listFeedback(since === undefined ? {} : { since }, requests);
+  let relisted = false;
   const relist = async (since: string | undefined): Promise<Feedback[] | undefined> => {
     try {
-      return await list(since);
+      const more = await list(since);
+      relisted = true;
+      return more;
     } catch (error) {
       // Only the deadline stops compacting; a cancellation or a daemon failure fails the wait.
       if (signal.aborted || !requests.aborted || error instanceof IterbarToolError) throw error;
       return undefined;
     }
   };
-  const observed = await observe(from, await list(cursorSince(from)), relist);
-  const { events, cursor } = observed;
-  if (!events.length) return { result: null, cursor };
+  const since = cursorSince(from);
+  const { events, cursor, items } = await observe(from, await list(since), relist);
+  // Items merged from several listings can hold a thread deleted in between, so only a single full listing counts.
+  const count = since === undefined && !relisted ? { unacknowledged: countUnacknowledged(items) } : {};
+  if (!events.length) return { result: null, cursor, ...count };
   const ids = new Set(events.map((event) => event.feedbackId));
-  return { result: { outcome: "feedback", items: observed.items.filter((item) => ids.has(item.id)), events, cursor }, cursor };
+  return {
+    result: { outcome: "feedback", items: items.filter((item) => ids.has(item.id)), events, cursor, ...count },
+    cursor, ...count,
+  };
 }
 
 /**

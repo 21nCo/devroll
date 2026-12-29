@@ -12,6 +12,7 @@ import {
   eventKeySchema,
   feedbackDelivery,
   feedbackDraftSchema,
+  feedbackEventKey,
   feedbackListQuerySchema,
   feedbackSchema,
   feedbackStatusSchema,
@@ -27,6 +28,7 @@ import {
   SCHEMA_VERSION,
   type AttachmentRef,
   type EventDelivery,
+  type AcknowledgeEvent,
   type EventRef,
   type EvidenceAttachment,
   type Feedback,
@@ -135,6 +137,9 @@ export interface FeedbackStore {
    * write: the record holds both or neither. As with every write of the store, when only the last flush, of the item's
    * folder, fails, the call throws although the change may be stored. Where a platform or file system cannot flush
    * folders, the change is as durable as every other write.
+   *
+   * Setting a `done`, `resolved` or `archived` item to `open` reopens it: its original event is pending again, and its
+   * replies keep their stored acknowledgement. An item without a delivery record gets none, so all its events are pending.
    */
   setStatus(
     feedbackId: string,
@@ -166,9 +171,10 @@ export interface FeedbackStore {
    * Marks events as acknowledged, for all agents, through the single write queue. Keeps each event's first
    * `acknowledgedAt`, persisting a legacy handled item's implied acknowledgement when confirmed. Skips events whose
    * item or event does not exist. `options.announce` is called once a change is visible (even if flushing it fails),
-   * or on retry if the first attempt could not announce it.
+   * or on retry if the first attempt could not announce it. An item's original event that names a `seenStatus` stays
+   * pending, and is left out of the result, when the item has another status by then.
    */
-  acknowledge(events: readonly EventRef[], options?: DeliveryMarkOptions): Promise<MarkedEvent[]>;
+  acknowledge(events: readonly AcknowledgeEvent[], options?: DeliveryMarkOptions): Promise<MarkedEvent[]>;
   /** Deletes an item and its attachments; throws `not_found` when it does not exist. */
   delete(feedbackId: string): Promise<void>;
   /**
@@ -892,7 +898,16 @@ class FileFeedbackStore implements FeedbackStore {
       }
       if (current.feedback.status === next) return current.feedback;
       const changes: Partial<Record<keyof Feedback, unknown>> = { status: next, updatedAt: formatTimestamp(this.#clock.tick()) };
-      if (options.keepDelivery && current.feedback.delivery === undefined) {
+      const previous = current.feedback.status;
+      if (next === "open" && (previous === "done" || previous === "resolved" || previous === "archived")) {
+        const key = feedbackEventKey(feedbackId);
+        const stored = current.feedback.delivery !== undefined && isRecord(current.json.delivery) ? current.json.delivery : {};
+        if (isRecord(stored[key])) {
+          const reopened = { ...stored[key] };
+          delete reopened.acknowledgedAt;
+          changes.delivery = { ...stored, [key]: reopened };
+        }
+      } else if (options.keepDelivery && current.feedback.delivery === undefined) {
         changes.delivery = initialDelivery(current.json.delivery, feedbackDelivery(current.feedback));
       }
       return this.#update(current, changes);
@@ -954,17 +969,23 @@ class FileFeedbackStore implements FeedbackStore {
     }, options);
   }
 
-  async acknowledge(events: readonly EventRef[], options: DeliveryMarkOptions = {}): Promise<MarkedEvent[]> {
+  async acknowledge(events: readonly AcknowledgeEvent[], options: DeliveryMarkOptions = {}): Promise<MarkedEvent[]> {
     this.#assertOpen();
     const request = parseMessage(
       acknowledgeRequestSchema,
       { schemaVersion: SCHEMA_VERSION, events },
       "acknowledge request",
     );
-    return this.#markDelivery(request.events, (entry, storedEntry, now) => {
+    // As in #markDelivery, the first entry of a repeated event counts, also when it names no status.
+    const seenStatuses = new Map<string, FeedbackStatus | undefined>();
+    for (const { key, seenStatus } of request.events) if (!seenStatuses.has(key)) seenStatuses.set(key, seenStatus);
+    const marked = await this.#markDelivery(request.events, (entry, storedEntry, now, key, feedback) => {
       if (storedEntry?.acknowledgedAt !== undefined) return null;
+      const seen = key === feedbackEventKey(feedback.id) ? seenStatuses.get(key) : undefined;
+      if (entry.acknowledgedAt === undefined && seen !== undefined && seen !== feedback.status) return null;
       return { ...entry, acknowledgedAt: entry.acknowledgedAt ?? now() };
     }, options);
+    return marked.filter(({ delivery }) => delivery.acknowledgedAt !== undefined);
   }
 
   /**
@@ -1008,7 +1029,9 @@ class FileFeedbackStore implements FeedbackStore {
    */
   async #markDelivery(
     events: readonly EventRef[],
-    apply: (entry: EventDelivery, storedEntry: EventDelivery | undefined, now: () => string) => EventDelivery | null,
+    apply: (
+      entry: EventDelivery, storedEntry: EventDelivery | undefined, now: () => string, key: string, feedback: Feedback,
+    ) => EventDelivery | null,
     options: DeliveryMarkOptions,
   ): Promise<MarkedEvent[]> {
     const order: EventRef[] = [];
@@ -1047,7 +1070,7 @@ class FileFeedbackStore implements FeedbackStore {
           if (!Object.hasOwn(delivery, key)) continue;
           matched = true;
           const storedEntry = storedDelivery && Object.hasOwn(storedDelivery, key) ? storedDelivery[key] : undefined;
-          const next = apply(delivery[key]!, storedEntry, now);
+          const next = apply(delivery[key]!, storedEntry, now, key, current.feedback);
           if (!next) continue;
           const rawEntry = rawDelivery && Object.hasOwn(rawDelivery, key) && isRecord(rawDelivery[key])
             ? rawDelivery[key]

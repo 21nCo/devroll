@@ -38,6 +38,10 @@ async function inspectPath(root: string, filename: string, kind: 'directory' | '
   return info;
 }
 
+export async function assertContainedDirectory(root: string, filename: string): Promise<void> {
+  await inspectPath(root, filename, 'directory');
+}
+
 export async function assertContainedRegularFile(root: string, filename: string): Promise<void> {
   await inspectPath(root, filename, 'file');
 }

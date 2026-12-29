@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { createProbefnError } from '../contracts/errors.js';
 import type { JsonValue } from '../contracts/envelopes.js';
+import { startsWithDrive } from '../contracts/drive-path.js';
 
 /** An identifier must remain one path segment after normalization. */
 /**
@@ -56,6 +57,17 @@ export function assertRepositoryRelativePath(relativePath: string): string {
   }
 
   const normalized = path.posix.normalize(relativePath.replaceAll(path.sep, path.posix.sep));
+
+  if (startsWithDrive(normalized)) {
+    throw createProbefnError({
+      code: 'E_STORAGE_WRITE_FAILED',
+      message: `Artifact path ${relativePath} must not start with a drive name.`,
+      retryable: false,
+      details: {
+        path: relativePath,
+      },
+    });
+  }
 
   if (normalized === '..' || normalized.startsWith('../')) {
     throw createProbefnError({

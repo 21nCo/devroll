@@ -44,7 +44,11 @@ function exported(imageSize: number) {
   return { screenshots, result: renderExport({ request, decisions: DECISIONS, exportedAt: EXPORTED_AT, revisioned: true, screenshots }) };
 }
 
-const data = (html: string) => JSON.parse(/<script type="application\/json" id="diffpanel-screenshots">(.*?)<\/script>/.exec(html)![1]!) as InlineScreenshots;
+/** The images are in the page itself, the comparisons in its data. */
+const data = (html: string) => ({
+  ...JSON.parse(/<script type="application\/json" id="diffpanel-screenshots">(.*?)<\/script>/.exec(html)![1]!),
+  images: Object.fromEntries([...html.matchAll(/<image [^>]*data-image="([^"]+)" href="([^"]+)"/g)].map(([, of, uri]) => [of, uri])),
+}) as InlineScreenshots;
 const bytes = (uri: string) => Buffer.from(uri.slice(uri.indexOf(",") + 1), "base64");
 const footer = (html: string) => /<p class="xs muted foot[^"]*">([\s\S]*?)<\/p>/.exec(html)?.[1];
 
@@ -81,6 +85,12 @@ describe("an export with 30 MB of images", () => {
       expect(diff).toEqual(screenshots.diffs[key]!.diff);
     }
   });
+});
+
+it("tells the page the size of each image file beside it", () => {
+  const { screenshots, result } = exported(2_500_000);
+  const { bytes: sizes } = data(result.html);
+  expect(sizes).toEqual(Object.fromEntries(Object.entries(screenshots.images).map(([of, uri]) => [of, bytes(uri).length])));
 });
 
 it("stays one file under the budget, with every image inside", () => {

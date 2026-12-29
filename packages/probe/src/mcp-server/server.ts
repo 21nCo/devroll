@@ -86,7 +86,7 @@ import {
   type CheckEventSink,
   type FlowEventPositions,
 } from './flow-expect.js';
-import { isMissingPath } from '../storage/contained-read.js';
+import { isMissingPath, openContainedFile } from '../storage/contained-read.js';
 import { loadIsolatedProbeConfig } from './config-loader.js';
 
 const SERVER_VERSION = '0.0.0';
@@ -2020,6 +2020,22 @@ async function unusedFailureCheckpointName(store: ArtifactStore, repoRoot: strin
   }
 }
 
+/** Read a flow as a plain file of the repository. A missing file keeps its own error. */
+async function readFlowFile(root: string, relative: string): Promise<string> {
+  try {
+    const handle = await openContainedFile(root, path.join(root, relative));
+    try { return await handle.readFile('utf8'); }
+    finally { await handle.close(); }
+  } catch (error) {
+    if (isMissingPath(error)) throw error;
+    throw createProbefnError({
+      code: 'E_CONFIG_INVALID',
+      message: 'Flow files must be regular files within the repository root, not links.',
+      retryable: false,
+    });
+  }
+}
+
 async function loadFlow(repoRoot: string, file: string): Promise<BrowserFlow> {
   if (path.isAbsolute(file) || file.startsWith('..')) {
     throw createProbefnError({
@@ -2039,7 +2055,7 @@ async function loadFlow(repoRoot: string, file: string): Promise<BrowserFlow> {
       retryable: false,
     });
   }
-  const contents = await readFile(absolutePath, 'utf8');
+  const contents = await readFlowFile(await realpath(repoRoot), relativeToRoot);
   let parsed: unknown;
   try {
     parsed = YAML.parse(contents);
