@@ -528,11 +528,12 @@ export class DiffpanelStore {
   private async putBlob(content: Buffer): Promise<string> {
     const hash = sha256(content);
     const path = this.blobPath(hash);
+    const directory = dirname(path);
+    if (await mkdir(directory, { recursive: true, mode: DIRECTORY_MODE })) await makePrivate(directory);
+    else if (process.platform !== "win32") assertDiffpanelFolderOwner(directory, (await stat(directory)).uid);
     try {
       await stat(path);
     } catch {
-      const directory = dirname(path);
-      if (await mkdir(directory, { recursive: true, mode: DIRECTORY_MODE })) await makePrivate(directory);
       await atomicWrite(path, content);
     }
     return hash;

@@ -480,6 +480,7 @@ class FileFeedbackStore implements FeedbackStore {
 
   /** Reads a record; `null` when its directory or `feedback.json` does not exist (yet). */
   async #read(feedbackId: string): Promise<StoredRecord | null> {
+    await assertStoreOwner(this.paths);
     const path = feedbackRecordPath(this.#root, feedbackId);
     await assertNotLinked(this.paths.feedbackDirectory, feedbackDirectoryPath(this.#root, feedbackId));
     let text: string;
@@ -545,6 +546,7 @@ class FileFeedbackStore implements FeedbackStore {
     if (filter.batchId !== undefined) await this.#writes;
     const since = filter.since === undefined ? undefined : Date.parse(filter.since);
     const items: Feedback[] = [];
+    await assertStoreOwner(this.paths);
     await assertNotLinked(this.paths.feedbackDirectory);
     for (const entry of await listDirectory(this.paths.feedbackDirectory)) {
       if (!entry.isDirectory() || !isSafeId(entry.name)) continue;

@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { constants, statSync } from "node:fs";
 import { access, chmod, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
+import { sha256 } from "diffpanel/node";
 import type { CapturedReview } from "@diffpanel/git";
 import { AssetStore } from "./assets/asset-store.js";
 import { MissingAssetError } from "./missing-assets.js";
@@ -19,7 +20,7 @@ vi.mock("node:fs", async (importOriginal) => {
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, open: vi.fn(actual.open), writeFile: vi.fn(actual.writeFile) };
+  return { ...actual, open: vi.fn(actual.open), stat: vi.fn(actual.stat), writeFile: vi.fn(actual.writeFile) };
 });
 
 const temporaryDirectories: string[] = [];
@@ -205,6 +206,41 @@ describe.skipIf(process.platform === "win32")("run storage permissions", () => {
     } finally {
       realUid.mockRestore();
       vi.mocked(statSync).mockReset();
+    }
+  });
+
+  it("refuses another account's blob subfolder before looking up an existing or missing blob", async () => {
+    const store = await DiffpanelStore.open(home);
+    const review = capturedReview();
+    try {
+      await store.createPreparedRun(review);
+      const hash = sha256(review.files[0]!.beforeContent!);
+      const blob = join(store.blobsPath, hash.slice(0, 2), hash.slice(2));
+      const directory = dirname(blob);
+      const actual = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).stat;
+      vi.mocked(stat).mockImplementation(async (path, options) => {
+        const entry = await actual(path, options);
+        if (path === directory && typeof entry.uid === "number") entry.uid = (process.geteuid?.() ?? 0) + 1;
+        return entry;
+      });
+      const expectRefusal = async () => {
+        vi.mocked(stat).mockClear();
+        const error: unknown = await store.createPreparedRun(review).then(() => null, (error: unknown) => error);
+        expect.soft(error).toMatchObject({
+          message: `${directory} belongs to another account. Set DIFFPANEL_HOME to a folder you own.`,
+        });
+        expect.soft(vi.mocked(stat).mock.calls.map(([path]) => path)).not.toContain(blob);
+      };
+      try {
+        await expectRefusal();
+        await unlink(blob);
+        await expectRefusal();
+        await expect(access(blob)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        vi.mocked(stat).mockReset();
+      }
+    } finally {
+      store.close();
     }
   });
 

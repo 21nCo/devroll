@@ -15,6 +15,11 @@ vi.mock("node:fs", async (importOriginal) => {
   return { ...actual, statSync: vi.fn(actual.statSync) };
 });
 
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, readFile: vi.fn(actual.readFile), readdir: vi.fn(actual.readdir) };
+});
+
 let root: string;
 let cleanup: () => Promise<void>;
 const stores: FeedbackStore[] = [];
@@ -129,6 +134,36 @@ describe.skipIf(process.platform === "win32")("feedback store permissions", () =
       if (name !== "directory") expect(await readdir(paths.directory)).toEqual([name === "tmpDirectory" ? "tmp" : "feedback"]);
     } finally {
       realUid.mockRestore();
+      vi.mocked(statSync).mockReset();
+    }
+  });
+
+  it("refuses to list or read feedback and attachments when another account owns the feedback folder", async () => {
+    const store = await open();
+    const item = await store.create(commentDraft, { screenshot: PNG, evidence: EVIDENCE });
+    const [attachment] = await store.attachments(item.id);
+    const directory = store.paths.feedbackDirectory;
+    const actual = (await vi.importActual<typeof import("node:fs")>("node:fs")).statSync;
+    vi.mocked(statSync).mockImplementation((path, options) => {
+      const entry = actual(path, options);
+      if (path === directory && entry) entry.uid = (process.geteuid?.() ?? 0) + 1;
+      return entry;
+    });
+    vi.mocked(readdir).mockClear();
+    vi.mocked(readFile).mockClear();
+    try {
+      for (const read of [
+        () => store.list(), () => store.get(item.id), () => store.attachments(item.id),
+        () => store.readAttachment(item.id, attachment!.id),
+      ]) {
+        await expect.soft(read()).rejects.toMatchObject({
+          code: "corrupt_store",
+          message: `${directory} belongs to another account. Use a folder you own.`,
+        });
+      }
+      expect.soft(vi.mocked(readdir)).not.toHaveBeenCalled();
+      expect(vi.mocked(readFile)).not.toHaveBeenCalled();
+    } finally {
       vi.mocked(statSync).mockReset();
     }
   });

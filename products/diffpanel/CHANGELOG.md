@@ -23,8 +23,8 @@ Changes to the Diffpanel packages on npm: `diffpanel`, `@diffpanel/cli`, `@diffp
 ### Added
 
 - **A name for the review app.** `https://diffpanel.localhost` is served by the local proxy that comes with Diffpanel.
-  When the name cannot be used, `serve` prints the address it uses instead and says why. A library in a folder of your
-  own (`DIFFPANEL_HOME`) stays on `http://127.0.0.1:<port>`. `npx devroll dev setup` does the setup later.
+  When the name cannot be used, `serve` prints the address it uses instead and says why. If `DIFFPANEL_HOME` points to a
+  different folder from the standard one, the library stays on `http://127.0.0.1:<port>`. `npx devroll dev setup` does the setup later.
 - **Screenshots in reviews.** Decisions and reports show their screenshots with modes to compare before and after. A
   click opens a picture at full size, and **Actual size** shows it pixel for pixel. In a decision, each viewport has a
   tab that says whether it changed.

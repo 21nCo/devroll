@@ -81,8 +81,9 @@ cannot serve the name, `serve` uses `http://127.0.0.1:<port>` (port 7377 unless 
 and says why. Coding agents send reviews to it over MCP: add `npx -y diffpanel mcp` to your
 agent as a stdio MCP server. It starts `diffpanel serve` when no daemon answers, and offers `publish_review`,
 `list_reviews`, `get_decisions`, `wait_for_decisions`, `mark_working`, `mark_applied`, `reply`, `add_assets` and
-`backup_status` (which records where a backup of an export stands). `publish_review` also takes the result of a Devroll
-review as `devrollVerdict` and adds it to the review as a report.
+`backup_status` (which records where a backup of an export stands). `publish_review` takes only the `diffpanel` field of
+a Devroll review result as `devrollVerdict` and adds it as a report when at least one decision cites the same Git
+repository and every decision citing that repository uses the verdict's full commit.
 
 Run `npx devroll dev setup` to do the setup later.
 
