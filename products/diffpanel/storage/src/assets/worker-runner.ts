@@ -5,10 +5,13 @@ export function serializedWorker<Job extends object, Result>(workerPath: string 
   let last: Promise<unknown> = Promise.resolve();
   return (prepare) => {
     const result = last.then(prepare).then((job) => new Promise<Result>((resolve, reject) => {
-      // File workers cannot inherit the input type of eval or stdin.
-      const execArgv = process.execArgv.filter((arg, index, args) =>
-        !/^--input[-_]type(?:=|$)/.test(arg) && !/^--input[-_]type$/.test(args[index - 1] ?? ""));
-      const worker = new Worker(workerPath, { workerData: job, execArgv });
+      // File workers cannot inherit an explicit input type. For other launches, let Node
+      // inherit its arguments directly, since explicit worker arguments reject process flags.
+      const hasInputType = process.execArgv.some((arg) => /^--input[-_]type(?:=|$)/.test(arg));
+      const worker = new Worker(workerPath, {
+        workerData: job,
+        ...(hasInputType ? { execArgv: [] } : {}),
+      });
       worker.once("message", resolve);
       worker.once("error", reject);
       worker.once("exit", (code) => reject(new Error(`Worker exited before replying (code ${code}).`)));
