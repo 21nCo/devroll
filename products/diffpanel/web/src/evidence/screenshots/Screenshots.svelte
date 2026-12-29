@@ -41,7 +41,7 @@
   const before = $derived(shot?.before);
   const after = $derived(shot?.after);
   const label = $derived(shot?.label ?? "");
-  /** Where Slider's divider stands. Kept here, because the slider goes away while the next comparison loads. */
+  /** Keep the divider through a tab's loading state. Filmstrips use the slider's own position. */
   let divider = $state(50);
   const compared = new SvelteMap<string, LibraryDiff>();
   const viewedComparisons = new SvelteSet<string>();
@@ -319,7 +319,9 @@
   {#if pair && !missing}
     <div class="shown" class:capped={limited} style:--ratio={pair.diff.width / pair.diff.height}>
       <Compare {pair} threshold={block.threshold}
-        bind:mode={() => pickedMode ?? block.mode ?? (tabs ? "slider" : rememberedMode()), pickMode} bind:marked bind:divider onopen={open} canopen={(side) => ready(shot[side])}>
+        bind:mode={() => pickedMode ?? block.mode ?? (tabs ? "slider" : rememberedMode()), pickMode} bind:marked
+        divider={tabs ? divider : undefined} ondividermove={tabs ? (next) => (divider = next) : undefined}
+        onopen={open} canopen={(side) => ready(shot[side])}>
         {#snippet children(side)}{@render details(side)}{/snippet}
       </Compare>
     </div>
@@ -440,7 +442,7 @@
   .dot { display: inline-block; width: 6px; height: 6px; margin-left: 3px; border-radius: 50%; vertical-align: middle; background: var(--dp-accent); }
   .dot.same { background: var(--dp-ok); }
   .dot.missing { background: var(--dp-warn); }
-  .dot.unavailable { background: transparent; box-shadow: inset 0 0 0 var(--uifn-border-width-default, 1.5px) var(--dp-muted); }
+  .dot.unavailable { background: transparent; box-shadow: inset 0 0 0 var(--uifn-border-width-default, 1px) var(--dp-muted); }
   .strip { display: flex; align-items: stretch; gap: 8px; min-width: 0; padding: 3px; overflow-x: auto; }
   .thumb { display: grid; align-content: start; gap: 4px; width: 168px; max-width: 85%; flex: none; padding: 4px; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); background: var(--dp-card); color: var(--dp-fg); text-align: left; cursor: pointer; }
   .thumb:hover { border-color: var(--dp-border-strong); }

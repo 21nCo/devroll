@@ -193,6 +193,23 @@ it("shares filmstrip comparisons without marking shots that have never opened", 
   expect(timesAsked(A, B)).toBe(1);
 });
 
+it("centers the filmstrip divider when an uncached comparison replaces the slider", async () => {
+  const release = hold(A, C);
+  const { block, library } = props([desktop, phone]);
+  const { unmount } = render(Screenshots, { block: { ...block, mode: "slider" }, library, switcher: "strip" });
+  try {
+    await fireEvent.input(await screen.findByRole("slider"), { target: { value: "20" } });
+    await fireEvent.click(screen.getByRole("button", { name: /^Phone/ }));
+    expect(screen.getByText("Loading comparison…")).toBeTruthy();
+    expect(screen.queryByRole("slider")).toBeNull();
+    release();
+    expect((await screen.findByRole<HTMLInputElement>("slider")).value).toBe("50");
+  } finally {
+    unmount();
+    release();
+  }
+});
+
 it("checks a missing image again when its tab opens", async () => {
   const { container } = render(Screenshots, props([desktop, phone]));
   const [failed] = checks(container, C);
