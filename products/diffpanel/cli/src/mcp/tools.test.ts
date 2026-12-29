@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { ReviewDecisionItem, ReviewRequest } from "diffpanel";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runAssetsAdd } from "../assets/assets-command.js";
 import { TINY_PNGS } from "../testing/tiny-pngs.js";
 import { startReviewDaemon } from "../serve/index.js";
@@ -715,6 +715,26 @@ describe("Diffpanel MCP tools", () => {
         expect((result.structuredContent as Body).error.code).toBe("daemon_unavailable");
         await sleep(0);
       } finally {
+        await connected.client.close();
+      }
+    });
+
+    it.skipIf(process.platform === "win32")("returns the account error when the daemon would open another account's home", async () => {
+      await daemon.close();
+      await rm(join(home, "daemon.json"), { force: true });
+      const connected = await connect({
+        home, startTimeoutMs: 100, daemonCommand: { command: process.execPath, args: ["-e", "0"] },
+      });
+      const uid = vi.spyOn(process as Required<NodeJS.Process>, "geteuid").mockReturnValue((await stat(home)).uid + 1);
+      try {
+        const result = await call("list_reviews", {}, connected.client);
+        expect(result.isError).toBe(true);
+        expect((result.structuredContent as Body).error).toMatchObject({
+          code: "daemon_unavailable",
+          message: `${home} belongs to another account. Set DIFFPANEL_HOME to a folder you own.`,
+        });
+      } finally {
+        uid.mockRestore();
         await connected.client.close();
       }
     });

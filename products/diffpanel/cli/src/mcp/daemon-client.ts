@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { assertDiffpanelStorageOwner } from "@diffpanel/storage";
 import { DiffpanelToolError } from "./errors.js";
 
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -92,10 +93,19 @@ export class DaemonClient {
     this.#requestTimeoutMs = options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
   }
 
-  async #discover(): Promise<Discovery | null> {
+  #checkedHome(home: string): string {
+    try {
+      return assertDiffpanelStorageOwner(home);
+    } catch (error) {
+      throw new DiffpanelToolError("daemon_unavailable", error instanceof Error ? error.message : String(error), {}, { cause: error });
+    }
+  }
+
+  async #discover(home = this.#home): Promise<Discovery | null> {
+    const checkedHome = this.#checkedHome(home);
     let info: Partial<Discovery> | null;
     try {
-      info = JSON.parse(await readFile(join(this.#home, "daemon.json"), "utf8")) as Partial<Discovery> | null;
+      info = JSON.parse(await readFile(join(checkedHome, "daemon.json"), "utf8")) as Partial<Discovery> | null;
     } catch {
       // Missing, half-written or unreadable: no daemon yet. The contents are never quoted, since they hold the token.
       return null;
@@ -108,7 +118,7 @@ export class DaemonClient {
     // The lifetime lock names the daemon that owns the file; a mismatch is a record another process outlived.
     if (typeof lockOwnerToken === "string") {
       try {
-        const owner = JSON.parse(await readFile(join(this.#home, "daemon.lock", "owner.json"), "utf8")) as { token?: unknown } | null;
+        const owner = JSON.parse(await readFile(join(checkedHome, "daemon.lock", "owner.json"), "utf8")) as { token?: unknown } | null;
         if (owner?.token !== lockOwnerToken) return null;
       } catch {
         return null;
@@ -171,21 +181,23 @@ export class DaemonClient {
     const { command, args } = this.#command;
     let spawnError: Error | undefined;
     let running: ChildProcess | undefined;
-    const launch = () => {
+    const launch = (home: string) => {
+      const checkedHome = this.#checkedHome(home);
       const child = spawn(command, [...args], {
-        detached: true, stdio: "ignore", env: { ...process.env, DIFFPANEL_HOME: this.#home },
+        detached: true, stdio: "ignore", env: { ...process.env, DIFFPANEL_HOME: checkedHome },
       });
       child.once("error", (error) => { spawnError = error; });
       child.once("exit", () => { if (running === child) running = undefined; });
       child.unref();
       running = child;
+      return checkedHome;
     };
-    launch();
+    const home = launch(this.#home);
     const deadline = Date.now() + this.#startTimeoutMs;
     let ready = false;
     try {
       while (Date.now() < deadline && !spawnError) {
-        const info = await this.#discover();
+        const info = await this.#discover(home);
         const response = info && await this.#send(info, "GET", "/api/reviews?state=open", undefined, Math.max(1, Math.min(2_000, deadline - Date.now())))
           .catch(() => undefined);
         if (info && response && response.status < 400) {
@@ -195,7 +207,7 @@ export class DaemonClient {
         // A serve that lost the lifetime lock to a daemon that is still stopping exits; try again until the deadline.
         if (!running && !response) {
           await sleep(RESPAWN_MS);
-          launch();
+          launch(home);
         }
         await sleep(POLL_MS);
       }

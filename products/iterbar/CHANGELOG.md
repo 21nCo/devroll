@@ -4,6 +4,61 @@ Every Iterbar package (`iterbar`, `@iterbar/core`, `@iterbar/cli`, `@iterbar/var
 `@iterbar/bar`, `@iterbar/vite`, `@iterbar/react` and `@iterbar/svelte`) is released at one version, so one entry
 covers them all.
 
+## 0.8.0
+
+The bar now shows whether an agent has seen your comment and is working on it, and agents can list the feedback nobody
+has handled yet. Update `@iterbar/vite` and, where you installed it, `@iterbar/cli` together, then restart the dev server
+and your agent's MCP server. `npx iterbar init --force` installs the new agent skill; it also replaces a changed copy of
+the skill and, for Claude Code and Cursor, an Iterbar server entry you edited. `@iterbar/variants`, `@iterbar/controls`,
+`@iterbar/react` and `@iterbar/svelte` only move to 0.8.0 with the others.
+
+### Breaking
+
+- **Four MCP tools are no longer marked read-only.** `list_feedback`, `get_feedback`, `get_batch` and
+  `wait_for_feedback` now record that the agent received the feedback. A client that runs only read-only tools without
+  asking may ask you to allow them.
+- **Reopened feedback is pending again.** Setting a done, resolved or archived item back to open clears the
+  acknowledgement of its original comment, so `pendingEventKeys` lists it again.
+- **New daemon features.** `DAEMON_FEATURES` in `@iterbar/core` has two new values, `keepDelivery` and `reopenPending`.
+  Code that handles every `DaemonFeature` needs a case for them.
+
+### The bar
+
+- **Agent progress.** A comment's pin and its inbox row say Sent, Seen, Working, Needs info or Done. The row and the
+  pin's tooltip also say when the comment was sent or first seen, and which agent saw it last. Sent and Seen replace the
+  label Open, and Working replaces In progress. With an older daemon that doesn't report this, the old labels stay.
+- **Update coming.** When an agent announces an update to the preview, the toolbar shows **Update coming:** with the
+  agent's note, also while it is collapsed. The notice goes away when the agent clears it, when it expires or when the
+  page loads again.
+- **Drafts in several tabs.** A draft you sent or removed in one tab stays gone in the others, and a later change made in
+  another tab is kept. When the browser's storage is nearly full, the text of your drafts is stored first.
+
+### Agents, the daemon and the contracts
+
+- **Two new MCP tools.** `list_unacknowledged_feedback` lists every thread with a comment or user reply that no agent has
+  acknowledged, with its `pendingKeys`. `acknowledge_feedback` acknowledges a thread that needs no reply or status
+  change. Both need a 0.8.0 daemon and fail with `daemon_outdated` on an older one.
+- `reply` and `set_status` acknowledge the thread's original comment and the user replies the agent has read. A reply it
+  has not read stays pending, also when it sets the thread to done.
+- `wait_for_feedback` and an unfiltered `list_feedback` also return `unacknowledged`, the number of pending comments and
+  replies in all threads, or `null` when it could not be counted.
+- In `@iterbar/core`, a status request can carry `keepDelivery` and an acknowledged event can carry `seenStatus`.
+  `GET /info?features=1` also returns the daemon's features.
+- Iterbar keeps to the folders of its own account. If a project's `.iterbar` folder belongs to another account, Iterbar
+  stops and names the folder. Give each account its own project folder. On macOS and Linux only that account can read the
+  feedback in it.
+
+## 0.7.1
+
+A repair of the `iterbar` command. The other packages only move to 0.7.1 with it.
+
+- `iterbar` runs the `@iterbar/cli` installed next to it, or else fetches exactly its own version once, with your own npm
+  settings, into `~/.local/share/devroll/cli` (`%LOCALAPPDATA%\devroll\cli` on Windows). It no longer stops when a
+  project has a nested copy of the CLI.
+- npm hands the project's settings to a command it starts, and those don't count for this fetch. Set a registry of your
+  own in `~/.npmrc` or, except on Windows, as `NPM_CONFIG_REGISTRY`.
+- `init` still registers `npx -y iterbar@<version> mcp` when the command line came from the npm registry.
+
 ## 0.7.0
 
 A comment you are writing, and the drafts in the tray, now survive a page reload. `@iterbar/vite` loads the bar, so

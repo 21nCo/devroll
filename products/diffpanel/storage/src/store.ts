@@ -1,7 +1,8 @@
 import Database from "better-sqlite3";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, type Dirent } from "node:fs";
-import { mkdir, readFile, readdir, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { constants, existsSync, readFileSync, type Dirent } from "node:fs";
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   assertGeneratedReview,
@@ -14,7 +15,7 @@ import {
 import { createRunId, sha256 } from "diffpanel/node";
 import { formatGenerationInput } from "@diffpanel/generation";
 import type { CapturedReview } from "@diffpanel/git";
-import { defaultDiffpanelHome } from "./paths.js";
+import { assertDiffpanelFolderOwner, assertDiffpanelStorageOwner, defaultDiffpanelHome } from "./paths.js";
 import { findMissingAssetPaths, MissingAssetError, screenshotRefsInGeneratedReview } from "./missing-assets.js";
 import type {
   ListRunsOptions,
@@ -58,6 +59,7 @@ export class DiffpanelStore {
   readonly blobsPath: string;
   readonly runsPath: string;
   private readonly database: Database.Database;
+  private readonly privateRuns = new Set<string>();
   lastRecoveryReport: RecoveryReport | null = null;
 
   private constructor(home: string, databasePath: string, database: Database.Database) {
@@ -69,8 +71,9 @@ export class DiffpanelStore {
   }
 
   static async open(home = defaultDiffpanelHome(), options: OpenStoreOptions = {}): Promise<DiffpanelStore> {
-    await mkdir(join(home, "blobs"), { recursive: true });
-    await mkdir(join(home, "runs"), { recursive: true });
+    home = assertDiffpanelStorageOwner(home);
+    await makePrivate(join(home, "blobs"));
+    await makePrivate(join(home, "runs"));
     const resolvedHome = await realpath(home);
     const databasePath = resolveDatabasePath(resolvedHome);
     const database = new Database(databasePath);
@@ -95,7 +98,7 @@ export class DiffpanelStore {
    * migrating or recovering it, and gives up quickly when a writer holds it. A missing library has no roots.
    */
   static readRepositoryRoots(home = defaultDiffpanelHome()): string[] {
-    const databasePath = resolveDatabasePath(home);
+    const databasePath = resolveDatabasePath(assertDiffpanelStorageOwner(home));
     if (!existsSync(databasePath)) return [];
     const database = new Database(databasePath, { readonly: true, fileMustExist: true });
     try {
@@ -119,7 +122,7 @@ export class DiffpanelStore {
     const createdAt = new Date().toISOString();
     const runId = createRunId();
     const runDirectory = join(this.runsPath, runId);
-    await mkdir(runDirectory, { recursive: true });
+    await makePrivate(runDirectory, this.privateRuns);
 
     const files: ReviewManifest["files"] = [];
     const blobHashes = new Set<string>();
@@ -237,6 +240,7 @@ export class DiffpanelStore {
     const missing = await findMissingAssetPaths(this.home, screenshotRefsInGeneratedReview(review));
     if (missing.length > 0) throw new MissingAssetError(missing);
     const reviewPath = join(this.runsPath, runId, "review.json");
+    if (process.platform !== "win32") await makePrivate(dirname(reviewPath), this.privateRuns);
     await atomicWrite(reviewPath, `${JSON.stringify(review, null, 2)}\n`);
     const publishedAt = new Date().toISOString();
     const row = this.requireRunRow(runId);
@@ -524,10 +528,12 @@ export class DiffpanelStore {
   private async putBlob(content: Buffer): Promise<string> {
     const hash = sha256(content);
     const path = this.blobPath(hash);
+    const directory = dirname(path);
+    if (await mkdir(directory, { recursive: true, mode: DIRECTORY_MODE })) await makePrivate(directory);
+    else if (process.platform !== "win32") assertDiffpanelFolderOwner(directory, (await stat(directory)).uid);
     try {
       await stat(path);
     } catch {
-      await mkdir(dirname(path), { recursive: true });
       await atomicWrite(path, content);
     }
     return hash;
@@ -718,9 +724,26 @@ function toRunSummary(row: RunRow): RunSummary {
   };
 }
 
+const DIRECTORY_MODE = process.platform === "win32" ? 0o777 : 0o700;
+
+/** Protects the storage folder while preserving the modes of its contents. */
+async function makePrivate(path: string, prepared?: Set<string>): Promise<void> {
+  if (prepared?.has(path)) return;
+  await mkdir(path, { recursive: true, mode: DIRECTORY_MODE });
+  if (process.platform === "win32" || !(await lstat(path)).isDirectory()) return;
+  await using handle = await open(path, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  const { mode, uid } = await handle.stat();
+  assertDiffpanelFolderOwner(path, uid);
+  await handle.chmod(mode & DIRECTORY_MODE);
+  if (process.platform === "darwin") {
+    execFileSync("/bin/chmod", ["-N", "/dev/fd/3"], { stdio: ["ignore", "ignore", "pipe", handle.fd] });
+  }
+  prepared?.add(path);
+}
+
 async function atomicWrite(path: string, content: string | Buffer): Promise<void> {
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(temporary, content);
+  await writeFile(temporary, content, process.platform === "win32" ? undefined : { flag: "wx", mode: 0o600 });
   await rename(temporary, path);
 }
 

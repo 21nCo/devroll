@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { get } from "node:http";
 import type * as Os from "node:os";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { allocateEphemeralPort, FilePortRegistry, readLocalNameClaims } from "@devroll/dev/ports";
 import { startedProcessBirthSignature } from "@devroll/dev/processes";
@@ -265,6 +265,26 @@ describe("only the library in the standard folder gets the plain name", () => {
       expect(stderr).toBe("");
     });
     expect(fakes.release).toHaveBeenCalledTimes(1);
+  });
+
+  it.skipIf(process.platform === "win32").each([
+    { library: "isolated library", standard: false },
+    { library: "standard library", standard: true },
+  ])("serves the $library at its own address when linked/.. names the other library on disk", async ({ standard }) => {
+    const isolatedParent = join(userHome, "isolated");
+    const [foldedParent, linkedParent] = standard ? [dirname(home), isolatedParent] : [isolatedParent, dirname(home)];
+    const name = basename(home);
+    const target = join(linkedParent, "target");
+    const link = join(foldedParent, "linked");
+    await mkdir(join(isolatedParent, name), { recursive: true });
+    await mkdir(target);
+    await symlink(target, link, "dir");
+
+    await serveLibrary([link, "..", name].join(sep), async (port) => {
+      const address = standard ? PLAIN_URL : `http://127.0.0.1:${port}`;
+      expect(stdout).toBe(`${address}\n`);
+      expect(fakes.attach).toHaveBeenCalledTimes(standard ? 1 : 0);
+    });
   });
 
   it("keeps a library below another XDG_DATA_HOME on loopback", async () => {

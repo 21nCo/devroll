@@ -1,6 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import type { BigIntStats, Dirent } from "node:fs";
-import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { constants, statSync, type BigIntStats, type Dirent } from "node:fs";
+import { mkdir, open, readdir, readFile, rm, stat } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { crc32 } from "node:zlib";
 import {
@@ -232,20 +233,63 @@ const PNG_SIGNATURE = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x
  * The project root may be reached through a link. Links at `.iterbar/` or its run log must resolve inside the project.
  * The tmp and feedback folders must be real directories.
  */
-async function assertStoreNotLinked(paths: IterbarPaths): Promise<void> {
+async function assertStorePaths(paths: IterbarPaths): Promise<void> {
+  await assertStoreOwner(paths);
   await assertLinkedInside(paths.projectRoot, paths.directory);
   await assertNotLinked(paths.tmpDirectory, paths.feedbackDirectory);
   await assertLinkedInside(paths.projectRoot, join(paths.directory, CONTROL_RUNS_FILE), { allowMissingTarget: true });
 }
 
+const DIRECTORY_MODE = process.platform === "win32" ? 0o777 : 0o700;
+
+function assertDirectoryOwner(path: string, uid: number): void {
+  if (uid !== process.geteuid?.()) {
+    throw new IterbarStoreError("corrupt_store", `${path} belongs to another account. Use a folder you own.`);
+  }
+}
+
+async function assertStoreOwner(paths: IterbarPaths): Promise<void> {
+  if (process.platform === "win32") return;
+  for (const path of [paths.directory, paths.tmpDirectory, paths.feedbackDirectory]) {
+    try {
+      const entry = statSync(path, { throwIfNoEntry: false });
+      if (entry?.isDirectory()) assertDirectoryOwner(path, entry.uid);
+    } catch (error) {
+      const code = errnoCode(error);
+      if (code === "EACCES" && path !== paths.directory) await assertNotLinked(path);
+      // Let the existing setup report invalid paths and links.
+      if (code !== "ELOOP" && code !== "ENOTDIR") throw error;
+    }
+  }
+}
+
+/** Closes a store directory without following a link or restoring write access. */
+async function makePrivate(path: string): Promise<void> {
+  if (process.platform === "win32") return;
+  const handle = await open(path, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const { mode, uid } = await handle.stat();
+    assertDirectoryOwner(path, uid);
+    await handle.chmod(mode & DIRECTORY_MODE);
+    if (process.platform === "darwin") {
+      execFileSync("/bin/chmod", ["-N", "/dev/fd/3"], { stdio: ["ignore", "ignore", "pipe", handle.fd] });
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
 /** Makes the folder `path` unless it exists; `assertAllowed` refuses one that is there but may not be used. */
 async function ensureDirectory(path: string, assertAllowed: (path: string) => Promise<void> = assertNotLinked): Promise<void> {
   try {
-    await mkdir(path);
+    await mkdir(path, DIRECTORY_MODE);
   } catch (error) {
     if (errnoCode(error) !== "EEXIST") throw error;
     await assertAllowed(path);
+    // The outer .iterbar may be a user-provided directory or link.
+    if (assertAllowed !== assertNotLinked) return;
   }
+  await makePrivate(path);
 }
 
 /** Creates `.iterbar/.gitignore` (`*`) unless it exists; an existing file is left as the user keeps it. */
@@ -418,15 +462,15 @@ class FileFeedbackStore implements FeedbackStore {
 
   async assertHeld(): Promise<void> {
     this.#assertOpen();
-    await assertStoreNotLinked(this.paths);
+    await assertStorePaths(this.paths);
     await this.#lock.assertHeld();
   }
 
-  /** Runs `write` after every earlier write, while this process still holds the lock and no store folder is a refused link. */
+  /** Runs `write` after every earlier write, with the store paths checked and while this process holds the lock. */
   #exclusive<T>(write: () => Promise<T>): Promise<T> {
     this.#assertOpen();
     const run = this.#writes.then(async () => {
-      await assertStoreNotLinked(this.paths);
+      await assertStorePaths(this.paths);
       await this.#lock.assertHeld();
       return write();
     });
@@ -436,6 +480,7 @@ class FileFeedbackStore implements FeedbackStore {
 
   /** Reads a record; `null` when its directory or `feedback.json` does not exist (yet). */
   async #read(feedbackId: string): Promise<StoredRecord | null> {
+    await assertStoreOwner(this.paths);
     const path = feedbackRecordPath(this.#root, feedbackId);
     await assertNotLinked(this.paths.feedbackDirectory, feedbackDirectoryPath(this.#root, feedbackId));
     let text: string;
@@ -501,6 +546,7 @@ class FileFeedbackStore implements FeedbackStore {
     if (filter.batchId !== undefined) await this.#writes;
     const since = filter.since === undefined ? undefined : Date.parse(filter.since);
     const items: Feedback[] = [];
+    await assertStoreOwner(this.paths);
     await assertNotLinked(this.paths.feedbackDirectory);
     for (const entry of await listDirectory(this.paths.feedbackDirectory)) {
       if (!entry.isDirectory() || !isSafeId(entry.name)) continue;
@@ -613,7 +659,7 @@ class FileFeedbackStore implements FeedbackStore {
       let folder: BigIntStats;
       let made: BigIntStats;
       try {
-        await mkdir(staging);
+        await mkdir(staging, DIRECTORY_MODE);
         // The feedback folder the private folder is in, by identity: read through the private folder itself.
         [folder, made] = await Promise.all([stat(`${staging}${sep}..`, { bigint: true }), stat(staging, { bigint: true })]);
       } catch (error) {
@@ -626,7 +672,7 @@ class FileFeedbackStore implements FeedbackStore {
       try {
         await this.#afterDirectoryCreated?.(id);
         const attachments = join(staging, iterbarLayout.attachmentsDirectory);
-        await mkdir(attachments);
+        await mkdir(attachments, DIRECTORY_MODE);
         for (const [ref, data] of [[screenshot, screenshotData], [evidenceAttachment, evidenceData]] as const) {
           if (!ref || !data) continue;
           await writeNewFile(join(attachments, attachmentFileName(ref)), data);
@@ -1241,6 +1287,7 @@ async function sweep(paths: IterbarPaths, clock: StoreClock): Promise<void> {
  */
 export async function openFeedbackStore(projectRoot: string, options: OpenFeedbackStoreOptions = {}): Promise<FeedbackStore> {
   const paths = iterbarPaths(projectRoot);
+  await assertStoreOwner(paths);
   try {
     await ensureDirectory(paths.directory, (path) => assertLinkedInside(paths.projectRoot, path));
   } catch (error) {
@@ -1257,7 +1304,7 @@ export async function openFeedbackStore(projectRoot: string, options: OpenFeedba
   try {
     const clock = new StoreClock(options.now);
     // Checked again right before the sweep, which removes files.
-    await assertStoreNotLinked(paths);
+    await assertStorePaths(paths);
     await sweep(paths, clock);
     await lock.confirmAcquired();
     return new FileFeedbackStore(paths, lock, clock, options);
