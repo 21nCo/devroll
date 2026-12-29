@@ -614,7 +614,7 @@ describe('checkpoint redaction', () => {
     ])('is masked with its copies when it is %s', (_, markup) => {
       const word = 'test-token-value';
       const { result, redact } = scanCheckpointHtml(markup(word + filling));
-      expect(result.value.replace(/<[^>]*>/g, '')).not.toMatch(/test-|token|value/);
+      expect(result.value).not.toMatch(/test-|token|value/);
       for (const copy of [word, word + filling]) {
         expect(redact(`Copy ${copy} ready`).value).toBe('Copy [REDACTED] ready');
         expect(redact(`/next?id=${encodeURIComponent(copy)}&view=public`).value).toBe('/next?id=[REDACTED]&view=public');
