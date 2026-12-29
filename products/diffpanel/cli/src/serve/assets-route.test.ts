@@ -7,6 +7,7 @@ import type { Worker } from "node:worker_threads";
 import { crc32 } from "node:zlib";
 import { AssetStore } from "@diffpanel/storage";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { librarySource } from "../export/screenshots.js";
 import { TINY_PNGS } from "../testing/tiny-pngs.js";
 import { startReviewDaemon } from "./index.js";
 
@@ -179,6 +180,30 @@ describe("library image routes", () => {
     expect(await response.json()).toMatchObject({ error: { code: "corrupt_image" } });
     // The next pair is still compared.
     expect((await pair("/api/assets/diff.json")).status).toBe(200);
+  });
+
+  it("scans a stored mask in a worker for exports and skips the scan when serving just the mask", async () => {
+    const { maskPath } = await store.getDiff(before, after);
+    const bytes = await readFile(maskPath);
+    const source = await librarySource(home);
+    const started: Promise<unknown>[] = [];
+    const onWorker = (worker: Worker) => started.push(new Promise((resolve) => worker.once("exit", resolve)));
+    process.on("worker", onWorker);
+    try {
+      const mask = await pair("/api/assets/diff");
+      expect(Buffer.from(await mask.arrayBuffer())).toEqual(bytes);
+      expect(started).toHaveLength(0);
+
+      expect(await source.diff(before, after)).toMatchObject({
+        mask: bytes,
+        diff: { changedPixels: 1, areas: [{ x: 0, y: 0, width: 1, height: 1 }] },
+      });
+      expect(started).toHaveLength(1);
+    } finally {
+      process.off("worker", onWorker);
+      source.close();
+      await Promise.all(started);
+    }
   });
 
   it("answers 404 when the file of a record is gone", async () => {

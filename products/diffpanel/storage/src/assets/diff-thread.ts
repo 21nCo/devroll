@@ -1,7 +1,7 @@
-import { Worker } from "node:worker_threads";
 import { changedAreas, decodeImage, diffImages, type DiffArea, type DiffResult } from "./diff.js";
 import { AssetError, type AssetErrorCode, type AssetLimit } from "./errors.js";
 import type { AssetType } from "./format.js";
+import { serializedWorker } from "./worker-runner.js";
 
 /** A stored image as its file holds it. */
 export interface ImageFile {
@@ -20,30 +20,18 @@ export function runDiffJob(job: DiffJob): DiffResult | DiffArea[] {
 }
 
 /** Compares two stored images outside this thread. A large pair takes around a second, and the daemon has to keep answering. */
-export const compareImages = (before: ImageFile, after: ImageFile) => queued({ before, after }) as Promise<DiffResult>;
+export const compareImages = (before: ImageFile, after: ImageFile) => inWorker({ before, after }) as Promise<DiffResult>;
 
 /** The boxes around the changed pixels of a mask, found outside this thread. */
-export const findChangedAreas = (maskPng: Uint8Array) => queued({ maskPng }) as Promise<DiffArea[]>;
+export const findChangedAreas = (maskPng: Uint8Array) => inWorker({ maskPng }) as Promise<DiffArea[]>;
 
-let last: Promise<unknown> = Promise.resolve();
-
-/** One job at a time: a pair at the pixel limit takes a few hundred megabytes while it is compared. */
-function queued(job: DiffJob): Promise<DiffResult | DiffArea[]> {
-  const result = last.then(() => inWorker(job));
-  last = result.catch(() => undefined);
-  return result;
-}
+// Bundled into a file of dist/, beside the assets/ folder that holds the worker.
+const run = serializedWorker<DiffJob, DiffAnswer>(new URL("./assets/diff-worker.js", import.meta.url));
 
 async function inWorker(job: DiffJob): Promise<DiffResult | DiffArea[]> {
   // The package's own tests run from the TypeScript sources, which a worker cannot load.
   if (import.meta.url.endsWith(".ts")) return runDiffJob(job);
-  // Bundled into a file of dist/, beside the assets/ folder that holds the worker.
-  const worker = new Worker(new URL("./assets/diff-worker.js", import.meta.url), { workerData: job });
-  const answer = await new Promise<DiffAnswer>((resolve, reject) => {
-    worker.once("message", resolve);
-    worker.once("error", reject);
-    worker.once("exit", (code) => reject(new Error(`The image comparison stopped with exit code ${code}.`)));
-  });
+  const answer = await run(job);
   if ("error" in answer) throw new AssetError(answer.error.code, answer.error.message, answer.error.limit);
   return answer.result;
 }
