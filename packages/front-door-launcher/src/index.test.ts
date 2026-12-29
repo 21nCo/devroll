@@ -686,7 +686,7 @@ describe("the front door's command", () => {
     const badEnv = { ...env, FAIL_INSTALL_CHECK: "1" };
     const failed = runBin(bin, [], badEnv);
     expect([failed.status, failed.stdout]).toEqual([1, ""]);
-    expect(failed.stderr).toContain("its native dependencies could not load");
+    expect(failed.stderr).toContain("verification failed: Install check failed");
     expect(failed.stderr).toContain("npm install --global @sample/cli@1.2.3");
     expect(await readdir(versions())).toEqual([]);
     expect(await npmCalls(log)).toHaveLength(1);
@@ -714,6 +714,20 @@ describe("the front door's command", () => {
     expect((await readFile(`${log}.signals`, "utf8")).trim()).toBe(received);
     const [call] = await npmCalls(log);
     expect(() => process.kill(call!.pid, 0)).toThrow(/ESRCH/u);
+    expect(await readdir(versions())).toEqual([]);
+  });
+
+  it.skipIf(windows)("stops a running install check and discards staging on SIGTERM", async () => {
+    const bin = await installCopy(temporary, {
+      ...config,
+      verifyInstall: (cliFile, env) => process.getBuiltinModule("node:child_process")!.spawn(process.execPath, [cliFile], { env }),
+    });
+    const ready = join(temporary, "check-ready");
+    const { env } = await fakeNpm("run", stoppableCli(ready));
+    expect(await stopLauncher(bin, env, ready, "SIGTERM")).toEqual({ code: null, signal: "SIGTERM", stderr: "" });
+    const [pid, ...signals] = (await readFile(ready, "utf8")).trim().split("\n");
+    expect(signals).toEqual(["SIGTERM"]);
+    expect(() => process.kill(Number(pid), 0)).toThrow(/ESRCH/u);
     expect(await readdir(versions())).toEqual([]);
   });
 

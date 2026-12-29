@@ -2,7 +2,7 @@
 // package's version, in this same process: the copy installed next to this package, else one npm fetches once into a
 // folder of the user's own. The launcher is @devroll/front-door-launcher, bundled into dist/launcher.js at build time, so
 // this package depends on none of the CLI's packages and `import ... from "diffpanel"` never installs them.
-import { execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createLauncher } from "@devroll/front-door-launcher";
 
 /** The package that holds the command line. */
@@ -13,8 +13,8 @@ export const CLI_BIN = "diffpanel";
 export const BUILD_PACKAGES = ["better-sqlite3"];
 
 /** Check the binding in a separate process so it exits before the launcher moves the staged files. */
-function verifyStorageBuild(cliFile: string, env: NodeJS.ProcessEnv): void {
-  execFileSync(process.execPath, ["--input-type=module", "--eval", `
+function verifyStorageBuild(cliFile: string, env: NodeJS.ProcessEnv) {
+  return spawn(process.execPath, ["--input-type=module", "--eval", `
     import { createRequire } from "node:module";
     const cli = createRequire(process.argv[1]);
     const storage = createRequire(cli.resolve("@diffpanel/storage"));
