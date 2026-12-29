@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { SCHEMA_VERSION, type Feedback, type FeedbackDraft } from "@iterbar/core";
+import { idSchema, SCHEMA_VERSION, type Feedback, type FeedbackDraft } from "@iterbar/core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DaemonConnection } from "./connection.js";
 import {
-  DraftStore, draftsStorageKey, MAX_DRAFT_AGE_MS, MAX_STORED_DRAFTS_LENGTH, RESTORED_SCREENSHOT_REASON, type StoredDraft,
+  DraftStore, draftsStorageKey, MAX_DRAFT_AGE_MS, MAX_DRAFT_MARK_AGE_MS, MAX_STORED_DRAFTS_LENGTH, RESTORED_SCREENSHOT_REASON, type StoredDraft,
 } from "./draft-persistence.js";
 import { mountIterbarBar, type IterbarBarElement } from "./element.js";
 
@@ -21,6 +21,16 @@ function stored(id: string, overrides: Partial<StoredDraft> = {}): StoredDraft {
 
 const entries = () => JSON.parse(localStorage.getItem(KEY) ?? "[]") as (StoredDraft & { createdAt: number })[];
 const storedIds = () => entries().map((entry) => entry.id);
+/** Whether this is a removal mark, with exactly the stored mark fields. */
+const isMark = (item: object) => {
+  const { id, goneAt, revision } = item as { id?: unknown; goneAt?: unknown; revision?: unknown };
+  return Object.keys(item).sort().join() === "goneAt,id,revision" && idSchema.safeParse(id).success &&
+    Number.isFinite(goneAt) && typeof revision === "string" && /^[a-z0-9_-]{0,128}$/.test(revision);
+};
+/** The stored drafts, and the ids of the ones that left a mark. */
+const draftEntries = () => entries().filter((item) => !isMark(item));
+const draftIds = () => draftEntries().map(({ id }) => id);
+const marked = () => entries().filter(isMark).map(({ id }) => id);
 const seed = (...drafts: StoredDraft[]) => new DraftStore(PROJECT).save(drafts);
 const load = (limit = 100) => new DraftStore(PROJECT).load(limit);
 
@@ -190,6 +200,263 @@ describe("DraftStore", () => {
     expect(storedIds()).toEqual(["b", "c"]);
   });
 
+  describe("the mark of a draft that was sent or removed", () => {
+    const leave = (store: DraftStore, drafts: StoredDraft[], ...departed: StoredDraft[]) =>
+      store.save(drafts, { left: new Map(departed.map((draft) => [draft.id, { ...draft, sent: false }])) });
+
+    it("holds its id and when it went, and nothing of what it said", () => {
+      vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+      const store = new DraftStore(PROJECT);
+      store.save([stored("a", { evidence: true }), stored("b")]);
+      vi.advanceTimersByTime(1000);
+      leave(store, [stored("b")], stored("a", { evidence: true }));
+      expect(entries()).toEqual([{ ...stored("b"), createdAt: Date.UTC(2026, 0, 1) }, { id: "a", revision: "attempt-", goneAt: Date.UTC(2026, 0, 1) + 1000 }]);
+      expect(store.knows("a")).toBe(false);
+      expect(load()).toEqual([stored("b")]);
+    });
+
+    it("withdraws the draft from a tab that has it, however old it is, but not a text that was edited there", () => {
+      vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+      seed(stored("a", { evidence: true }));
+      const [one, two] = [new DraftStore(PROJECT), new DraftStore(PROJECT)];
+      one.load(100);
+      two.load(100);
+      leave(one, [], stored("a", { evidence: true }));
+      vi.advanceTimersByTime(MAX_DRAFT_AGE_MS + 1);
+      const mine = stored("a", { evidence: true });
+      expect(two.sync([mine])).toEqual([]);
+      expect([...DraftStore.lost([mine], [two]).gone]).toEqual(["a"]);
+      const edited = { ...mine, text: "Edited here", attemptId: "attempt-edited" };
+      expect(DraftStore.lost([edited], [two])).toMatchObject({ gone: new Set(), bare: [{ text: "Edited here", evidence: false }] });
+      // Stored under the same id, that text is a draft like any other, and the mark stays for a tab that has the first text.
+      const three = new DraftStore(PROJECT);
+      localStorage.setItem(KEY, JSON.stringify([{ ...mine, createdAt: Date.UTC(2026, 0, 1) }]));
+      vi.setSystemTime(Date.UTC(2026, 0, 1));
+      three.load(100);
+      localStorage.setItem(KEY, JSON.stringify([{ id: "a", revision: "attempt-", goneAt: Date.UTC(2026, 0, 1) }]));
+      vi.setSystemTime(Date.UTC(2026, 0, 9));
+      two.save([edited]);
+      expect(draftIds()).toEqual(["a"]);
+      expect(marked()).toEqual(["a"]);
+      expect(two.sync([edited])).toEqual([edited]);
+      // Another save drops the edited text once it is too old in turn: the third tab still finds out about the first.
+      vi.advanceTimersByTime(MAX_DRAFT_AGE_MS + 1);
+      seed(stored("b"));
+      expect(draftIds()).toEqual(["b"]);
+      expect(three.sync([mine])).toEqual([]);
+      expect([...DraftStore.lost([mine], [three]).gone]).toEqual(["a"]);
+      expect(DraftStore.lost([edited], [two]).gone.size).toBe(0);
+    });
+
+    it("is kept for 30 days, and goes with the next save after that", () => {
+      vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+      const store = new DraftStore(PROJECT);
+      store.save([stored("a")]);
+      leave(store, [], stored("a"));
+      vi.advanceTimersByTime(MAX_DRAFT_MARK_AGE_MS);
+      store.save([stored("b")]);
+      expect(marked()).toEqual(["a"]);
+      vi.advanceTimersByTime(1);
+      store.save([stored("b"), stored("c")]);
+      expect(marked()).toEqual([]);
+      expect(MAX_DRAFT_MARK_AGE_MS).toBeGreaterThan(MAX_DRAFT_AGE_MS);
+    });
+
+    it("is left next to another tab's text of the draft, but not by a draft that moves away or was never stored", () => {
+      vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+      const store = new DraftStore(PROJECT);
+      store.save([stored("moved"), stored("theirs")]);
+      const other = new DraftStore(PROJECT);
+      other.load(100);
+      const edited = stored("theirs", { text: "Edited elsewhere", attemptId: "attempt-edited" });
+      other.save([stored("moved"), edited]);
+      vi.advanceTimersByTime(1000);
+      leave(store, [], stored("theirs"), stored("never-stored"));
+      const [theirs, mark] = entries();
+      expect(entries()).toHaveLength(2);
+      expect(theirs).toMatchObject({ id: "theirs", text: "Edited elsewhere" });
+      expect(mark).toEqual({ id: "theirs", goneAt: expect.any(Number), revision: "attempt-theirs" });
+      expect(other.sync([edited])).toEqual([edited]);
+    });
+
+    it("is kept for 30 days from the removal, also when another project has an older edit of the draft", () => {
+      const day = 24 * 60 * 60 * 1000;
+      vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+      const [one, three] = [new DraftStore(PROJECT), new DraftStore(PROJECT)];
+      one.save([stored("a")]);
+      three.load(100);
+      vi.setSystemTime(Date.UTC(2026, 0, 1) + 8 * day);
+      const other = new DraftStore("/fake/other");
+      const edited = stored("a", { text: "Edited elsewhere", attemptId: "attempt-edited" });
+      other.save([edited]);
+      vi.setSystemTime(Date.UTC(2026, 0, 1) + 35 * day);
+      leave(one, [], stored("a"));
+      vi.advanceTimersByTime(MAX_DRAFT_MARK_AGE_MS);
+      expect([...DraftStore.lost([stored("a")], [three]).gone]).toEqual(["a"]);
+      expect(three.sync([stored("a")])).toEqual([]);
+      // The edited text is not what was removed, also once it is no longer stored.
+      localStorage.setItem(draftsStorageKey("/fake/other"), "[]");
+      expect(DraftStore.lost([edited], [other]).gone.size).toBe(0);
+      expect(other.sync([edited])).toEqual([edited]);
+      vi.advanceTimersByTime(1);
+      expect(DraftStore.lost([stored("a")], [three]).gone.size).toBe(0);
+    });
+
+    it("makes room for a live draft by dropping the oldest stored mark first", () => {
+      vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+      const now = Date.now();
+      localStorage.setItem(KEY, JSON.stringify([{ id: "b", revision: "attempt-b", goneAt: now }, { id: "a", revision: "attempt-a", goneAt: now - 1 }]));
+      const size = JSON.stringify([{ ...stored("c"), createdAt: now }, entries()[0]]).length;
+      const live = stored("c", { pageUrl: PAGE.padEnd(PAGE.length + MAX_STORED_DRAFTS_LENGTH - size, "x") });
+      expect(new DraftStore(PROJECT).save([live])).toBe(true);
+      expect(load()).toEqual([live]);
+      expect(marked()).toEqual(["b"]);
+    });
+
+    function limitOriginStorage(limit: number) {
+      const setItem = Storage.prototype.setItem;
+      return vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+        const used = Object.entries(this).reduce((size, [name, item]) => name === key ? size : size + name.length + String(item).length, 0);
+        if (used + key.length + value.length > limit) throw new DOMException("Fake quota", "QuotaExceededError");
+        setItem.call(this, key, value);
+      });
+    }
+
+    it("reloads a new draft after marks in another project filled the origin quota", () => {
+      vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+      const other = new DraftStore("/fake/other");
+      const otherKey = draftsStorageKey(other.project);
+      const unreadableKey = draftsStorageKey("/fake/unreadable");
+      const gone = stored("gone");
+      const theirs = stored("theirs", { text: 'Keep the "brackets [,]" and comma, here' });
+      const ours = stored("ours");
+      other.save([gone, theirs]);
+      leave(other, [theirs], gone);
+      const [, mark] = JSON.parse(localStorage.getItem(otherKey)!);
+      const retained = [{ ...theirs, createdAt: Date.now(), extra: "older format" }, "untouched"];
+      localStorage.setItem(otherKey, JSON.stringify([...retained, mark], null, 2));
+      localStorage.setItem(unreadableKey, "not JSON");
+      const ourLength = JSON.stringify([{ ...ours, createdAt: Date.now() }]).length;
+      limitOriginStorage(otherKey.length + JSON.stringify(retained).length + unreadableKey.length + "not JSON".length + KEY.length + ourLength);
+      new DraftStore(PROJECT).save([ours]);
+      expect({ reloaded: load(), other: JSON.parse(localStorage.getItem(otherKey)!), unreadable: localStorage.getItem(unreadableKey) })
+        .toEqual({ reloaded: [ours], other: retained, unreadable: "not JSON" });
+    });
+
+    it("reloads a new draft after replaced revisions in another project filled the origin quota", () => {
+      vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+      const other = new DraftStore("/fake/other");
+      const otherKey = draftsStorageKey(other.project);
+      const theirs = stored("theirs", { evidence: true });
+      const ours = stored("ours");
+      other.save([{ ...theirs, superseded: Array.from({ length: 8 }, (_, i) => `attempt-old-${i}`) }]);
+      const entryLength = (draft: StoredDraft) => JSON.stringify([{ ...draft, createdAt: Date.now() }]).length;
+      limitOriginStorage(otherKey.length + entryLength(theirs) + KEY.length + entryLength(ours));
+      new DraftStore(PROJECT).save([ours]);
+      expect({ reloaded: load(), other: new DraftStore(other.project).load(100) }).toEqual({ reloaded: [ours], other: [theirs] });
+    });
+
+    it("restores another project's list when the text still cannot fit and the other tab has nothing to write", () => {
+      const other = new DraftStore("/fake/other");
+      const otherKey = draftsStorageKey(other.project);
+      const draft = stored("theirs", { superseded: ["attempt-original"] });
+      other.save([draft]);
+      const raw = localStorage.getItem(otherKey);
+      const writes = limitOriginStorage(otherKey.length + raw!.length);
+      expect(new DraftStore(PROJECT).save([stored("ours")])).toBe(false);
+      expect(localStorage.getItem(otherKey)).toBe(raw);
+      writes.mockClear();
+      expect(other.save(other.sync([draft]))).toBe(true);
+      expect(writes).not.toHaveBeenCalled();
+    });
+
+    it("keeps the tray unchanged when another project reclaims its revision history", () => {
+      vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+      const store = new DraftStore(PROJECT);
+      const text = stored("held", { evidence: true });
+      const draft = { ...text, superseded: ["attempt-earlier"] };
+      store.save([draft]);
+      localStorage.setItem(KEY, JSON.stringify([{ ...text, createdAt: Date.now() }]));
+      const tray = store.sync([draft]);
+      expect(tray).toEqual([draft]);
+      expect(store.save(tray)).toBe(true);
+      expect(load()).toEqual([draft]);
+    });
+
+    it("reloads a new draft even when a removal in the same turn leaves too many marks", () => {
+      vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+      const store = new DraftStore(PROJECT);
+      store.save([stored("gone")]);
+      const gone = stored("gone", { superseded: Array.from({ length: 8 }, (_, i) => `attempt-old-${i}`) });
+      const live = stored("live");
+      limitOriginStorage(KEY.length + JSON.stringify([{ ...live, createdAt: Date.now() }]).length);
+      leave(store, [live], gone);
+      expect({ reloaded: load(), marks: marked() }).toEqual({ reloaded: [live], marks: [] });
+    });
+
+    it("writes a pending removal mark when space is available after the new text was stored", () => {
+      vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+      const store = new DraftStore(PROJECT);
+      const gone = stored("gone", { superseded: Array.from({ length: 8 }, (_, i) => `attempt-old-${i}`) });
+      store.save([gone]);
+      const live = stored("live");
+      const quota = limitOriginStorage(KEY.length + JSON.stringify([{ ...live, createdAt: Date.now() }]).length);
+      leave(store, [live], gone);
+      expect(store.unmarked(new Map())).toEqual(["gone"]);
+      quota.mockRestore();
+      store.save([live]);
+      expect({ reloaded: load(), marks: marked(), pending: store.unmarked(new Map()) })
+        .toEqual({ reloaded: [live], marks: Array(9).fill("gone"), pending: [] });
+    });
+
+    it("reloads a longer edit whose revision history alone did not fit", () => {
+      vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+      const store = new DraftStore(PROJECT);
+      const initial = stored("edited");
+      store.save([initial]);
+      const longer = stored("edited", { text: "Edited to a longer version of the original text", attemptId: "attempt-longer" });
+      const edit = { ...longer, superseded: [initial.attemptId] };
+      const quota = limitOriginStorage(KEY.length + JSON.stringify([{ ...longer, createdAt: Date.now() }]).length);
+      store.save([edit]);
+      expect(load()).toEqual([longer]);
+      expect(store.sync([edit])).toEqual([edit]);
+      quota.mockRestore();
+      store.save([edit]);
+      expect(load()).toEqual([edit]);
+    });
+
+    it("takes no more room than the stored list may have, and waits when there is none", () => {
+      const store = new DraftStore(PROJECT);
+      store.save([stored("a"), stored("b")]);
+      const at = { createdAt: Date.now() };
+      const base = JSON.stringify([{ ...stored("b"), ...at }]).length;
+      const pageUrl = (length: number) => `${PAGE}${"x".repeat(length)}`;
+      // The list is full, and the draft that went is not in it any more: there is no room for its mark.
+      localStorage.setItem(KEY, JSON.stringify([{ ...stored("b", { pageUrl: pageUrl(MAX_STORED_DRAFTS_LENGTH - base) }), ...at }]));
+      expect(localStorage.getItem(KEY)).toHaveLength(MAX_STORED_DRAFTS_LENGTH);
+      const full = load();
+      expect(leave(store, full, stored("a"))).toBe(false);
+      expect(store.knows("a")).toBe(true);
+      expect(marked()).toEqual([]);
+      expect(localStorage.getItem(KEY)!.length).toBeLessThanOrEqual(MAX_STORED_DRAFTS_LENGTH);
+      localStorage.setItem(KEY, JSON.stringify([{ ...stored("b"), ...at }]));
+      leave(store, [stored("b")], stored("a"));
+      expect(marked()).toEqual(["a"]);
+    });
+
+    it("is ignored when it is malformed", () => {
+      const goneAt = Date.now();
+      localStorage.setItem(KEY, JSON.stringify([
+        { id: "Not an id", goneAt, revision: "attempt-a" }, { id: "a" }, { id: "b", goneAt: "now", revision: "attempt-b" },
+        { goneAt }, { id: "e", goneAt, revision: "Not an attempt" }, { id: "good", goneAt, revision: "attempt-good" },
+        { ...stored("c"), createdAt: goneAt },
+      ]));
+      new DraftStore(PROJECT).save([stored("d")]);
+      expect(draftIds()).toEqual(["c", "d"]);
+      expect(marked()).toEqual(["good"]);
+    });
+  });
+
   it("does without storage", () => {
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new DOMException("Fake refusal", "SecurityError");
@@ -303,7 +570,8 @@ describe("the bar's tray", () => {
       activeVariants: stored(id).activeVariants, screenshotUnavailableReason: RESTORED_SCREENSHOT_REASON,
     })));
     expect(posts.map((post) => post.screenshot)).toEqual([null, null]);
-    expect(storedIds()).toEqual([]);
+    expect(draftIds()).toEqual([]);
+    expect(marked()).toEqual(["save", "gone"]);
     expect(mount().draftCount).toBe(0);
   });
 
@@ -316,7 +584,8 @@ describe("the bar's tray", () => {
     expect(storedIds()).toEqual(["save", "lead"]);
     await vi.waitFor(() => expect((all(bar, "[data-role=draft-remove]")[0] as HTMLButtonElement).disabled).toBe(false));
     click(bar, "[data-role=draft-remove]");
-    expect(storedIds()).toEqual(["lead"]);
+    expect(draftIds()).toEqual(["lead"]);
+    expect(marked()).toEqual(["save"]);
     expect(texts(mount())).toEqual(["Fake text of lead"]);
   });
 
@@ -436,7 +705,8 @@ describe("the bar's tray", () => {
       all(bar, "[data-role=draft-text]")[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     } else click(bar, "[data-role=draft-cancel]");
     expect(texts(bar)).toEqual(["Edited elsewhere"]);
-    expect(entries().map((entry) => entry.text)).toEqual(["Edited elsewhere"]);
+    expect(draftEntries().map((entry) => entry.text)).toEqual(["Edited elsewhere"]);
+    expect(marked()).toEqual([]);
   });
 
   it.each([
@@ -472,9 +742,12 @@ describe("the bar's tray", () => {
     expect(texts(bar)).toEqual(["Typed on a page with a long address"]);
     bar = mount();
     expect(texts(bar)).toEqual(["Typed on a page with a long address"]);
+    const typed = storedIds();
     click(bar, "[data-role=draft-remove]");
     expect(bar.draftCount).toBe(0);
-    expect(storedIds()).toEqual([]);
+    expect(draftIds()).toEqual([]);
+    expect(typed).toHaveLength(1);
+    expect(marked()).toEqual(typed);
   });
 
   /** A bar whose one draft was edited to "Edited here" while storage had no room for it. */
@@ -498,7 +771,8 @@ describe("the bar's tray", () => {
     otherTab(stored("save", { text: "Edited elsewhere", attemptId: "attempt-elsewhere" }));
     click(bar, "[data-role=draft-cancel]");
     expect(texts(bar)).toEqual(["Edited elsewhere", "Edited here"]);
-    expect(entries().map((entry) => entry.text)).toEqual(["Edited elsewhere", "Edited here"]);
+    expect(draftEntries().map((entry) => entry.text)).toEqual(["Edited elsewhere", "Edited here"]);
+    expect(marked()).toEqual([]);
   });
 
   it("keeps one draft when another tab only removed the evidence of one edited here", () => {
@@ -537,16 +811,19 @@ describe("the bar's tray", () => {
     };
     const tell = () => window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
     const storedTexts = () => entries().map((entry) => entry.text);
+    const draftTexts = () => draftEntries().map((entry) => entry.text);
 
     it("keeps that edit, and an edit here that had no room, when a different draft is removed", () => {
       const bar = mountUnstored(stored("lead"));
       editElsewhere();
       all(bar, "[data-role=draft-remove]")[1]!.click();
-      expect(storedTexts()).toEqual(["Edited elsewhere"]);
+      expect(draftTexts()).toEqual(["Edited elsewhere"]);
+      expect(marked()).toEqual(["lead"]);
       expect(texts(bar)).toEqual(["Edited here"]);
       tell();
       expect(texts(bar)).toEqual(["Edited elsewhere", "Edited here"]);
-      expect(storedTexts()).toEqual(["Edited elsewhere", "Edited here"]);
+      expect(draftTexts()).toEqual(["Edited elsewhere", "Edited here"]);
+      expect(marked()).toEqual(["lead"]);
     });
 
     it("keeps that edit when the draft's evidence is removed here, and the evidence stays removed", () => {
@@ -604,7 +881,8 @@ describe("the bar's tray", () => {
     other.save([]);
     window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
     expect(texts(bar)).toEqual(["Edited here"]);
-    expect(entries().map((entry) => entry.text)).toEqual(["Edited here"]);
+    expect(draftEntries().map((entry) => entry.text)).toEqual(["Edited here"]);
+    expect(marked()).toEqual(["lead"]);
   });
 
   it("stores the removal of evidence at once, also when another tab edited the text", () => {
@@ -627,7 +905,8 @@ describe("the bar's tray", () => {
     click(bar, "[data-role=draft-evidence-remove]");
     other.save([stored("lead")]);
     all(bar, "[data-role=draft-remove]")[1]!.click();
-    expect(entries()).toEqual([]);
+    expect(draftEntries()).toEqual([]);
+    expect(marked()).toEqual(["lead"]);
   });
 
   it("gives another tab's text an attempt of its own when evidence is removed here, not one sent with the old text", () => {
@@ -707,7 +986,8 @@ describe("the bar's tray", () => {
     await vi.waitFor(() => expect(bar.draftCount).toBe(0));
     expect(posts.map((each) => [each.draft.text, each.draft.batchSize])).toEqual([["Fake text of save", 3], ["Edited elsewhere", 2]]);
     expect(all(bar, "[data-role=drafts-error]")[0]!.hidden).toBe(true);
-    expect(storedIds()).toEqual([]);
+    expect(draftIds()).toEqual([]);
+    expect(marked()).toEqual(["save", "gone"]);
   });
 
   it("holds a draft once when the project it moves to already has it", () => {
@@ -730,10 +1010,12 @@ describe("the bar's tray", () => {
     bar.project = "/fake/other";
     expect(storedIds()).toEqual(["save", "lead"]);
     click(bar, "[data-role=draft-remove]");
-    expect(storedIds()).toEqual(["lead"]);
+    expect(draftIds()).toEqual(["lead"]);
+    expect(marked()).toEqual(["save"]);
     vi.mocked(Storage.prototype.setItem).mockRestore();
     click(bar, "[data-role=draft-remove]");
-    expect(storedIds()).toEqual([]);
+    expect(draftIds()).toEqual([]);
+    expect(marked()).toEqual(["save", "lead"]);
   });
 
   it("clears every earlier project once the tray is stored, after two moves storage had no room for", () => {
