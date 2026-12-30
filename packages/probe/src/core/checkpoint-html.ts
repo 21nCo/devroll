@@ -561,8 +561,9 @@ function credentialForms(match: string, delimiters: ValueDelimiters, added = fal
 
 const AUTHORIZATION_NAME = /authorization/i;
 const PLAIN_PARAMETER = /(?<![\w-])[\w-]+\*?\s*=\s*([^\s,;"']+)/g;
-// The first word of a value is its scheme or, when it does not read like a word, the credential.
-const SCHEME = /^[A-Z]?[a-z]+$/;
+// The first word of a value is its scheme or, when it does not read like one, the credential.
+const SCHEME = /^(?=.{1,24}$)(?:[a-z]+(?:-[a-z]+)*|(?=[\w-]*(?:AWS4|HMAC|SHA-?\d|OAuth))[\w-]+)$/i;
+const NAME_ALONE = /^(?=[^]{1,64}$)\W*[\w-]*authorization[\w-]*\W*$/i;
 
 // Between any two quotes, and between two of one kind, a value can hold a string that the page repeats.
 const STRING_ENDS = [/(?<!\\)\\*["'`]|[“”‘’]|&(?:quot|apos|#(?:3[49]|96|x2[27]|x60));/i, /(?<!\\)\\*"/, /(?<!\\)\\*'/, /(?<!\\)\\*`/];
@@ -580,9 +581,8 @@ function rememberHeader(
   context: CredentialSink, prefix: string, match: string, delimiters: ValueDelimiters,
   fragments?: CheckpointTextCredential['fragments'], joined?: boolean,
 ) {
-  // Masks alone are not a value.
-  if (!context.textCredentials || !match.replaceAll(REDACTED, '').trim()) return;
-  if (joined) rememberCredential(context, prefix, match, fragments, 'apart');
+  // Masks alone are not a value, and a scheme alone is not a credential.
+  if (!context.textCredentials || !match.replaceAll(REDACTED, '').trim() || SCHEME.test(match.trim())) return;
   const forms = new Set<string>();
   // The value can run on into other headers.
   const headers = [match];
@@ -592,24 +592,28 @@ function rememberHeader(
     headerStart = start;
   }
   if (headerStart) headers.push(match.slice(headerStart));
+  const schemes = new Set<string>();
   for (const header of headers) {
+    const [, word = '', more] = /^\W*([\w.-]+)(\W+\w)?/.exec(withoutOpening(header.trimStart(), ASSIGNED_VALUE_OPENING)) ?? [];
+    if (SCHEME.test(word) || (more && word.length <= 32 && SCHEME.test(word.replace(/[\d.]+$/, '')))) schemes.add(word);
     for (const [form] of credentialForms(header, delimiters)) {
       forms.add(form);
-      const [, scheme = '', credentials] = /^\s*([^\s,;=:"']+)\s+(\S[^]*)$/.exec(form) ?? [];
+      const [, first = '', credentials] = /^\s*([^\s,;=:"']+)\s+(\S[^]*)$/.exec(form) ?? [];
       // The forms of these two schemes are complete.
       if (!credentials || /^\W*(?:Basic|Bearer)\s/i.test(header)) continue;
-      forms.add(credentials).add(/^[^\s,;]+/.exec(credentials)?.[0] ?? '');
-      if (!SCHEME.test(scheme)) forms.add(scheme);
+      forms.add(credentials).add(/^[^\s,;]+/.exec(credentials)?.[0] ?? '').add(first);
     }
   }
-  for (const form of forms) if (!/^[\w-]*authorization\W*$/i.test(form) && !isMask(form) && normalizeLabel(form).length >= ASSIGNED_COPY_LENGTH) rememberCredential(context, prefix, form, undefined, 'apart');
+  const isCredential = (text: string) => !schemes.has(text.trim()) && !NAME_ALONE.test(text) && !isMask(text);
+  if (joined) rememberCredential(context, prefix, match, fragments?.filter(({ value }) => isCredential(value)), 'apart');
+  for (const form of forms) if (isCredential(form) && normalizeLabel(form).length >= ASSIGNED_COPY_LENGTH) rememberCredential(context, prefix, form, undefined, 'apart');
   const texts = [...headers, ...(fragments ?? []).map(({ value }) => value)].flatMap(header => header.includes('\\') ? [header, header.replace(/\\(.)/g, '$1')] : [header]);
   for (const parameter of texts.flatMap(text => [
     ...STRING_ENDS.flatMap(ends => text.split(ends)).filter(part => !BETWEEN_STRINGS.test(part)), ...Array.from(text.matchAll(PLAIN_PARAMETER), found => found[1]!),
   ])) {
     // A string can also hold a scheme and one word, or start with a separator.
     for (const value of [parameter, parameter.split(/[&#<>()[\]{}|`\\\n]/, 1)[0]!, /^\s*(?:[\w-]+\s+|[,;:.])(\S+)\s*$/.exec(parameter)?.[1] ?? '']) {
-      if ((normalizeLabel(value).length >= DISTINCTIVE_ATTRIBUTE_LENGTH || SHORT_CODE.test(value.trim())) && !isMask(value)) rememberCredential(context, prefix, value, undefined, 'apart');
+      if ((normalizeLabel(value).length >= DISTINCTIVE_ATTRIBUTE_LENGTH || SHORT_CODE.test(value.trim())) && isCredential(value)) rememberCredential(context, prefix, value, undefined, 'apart');
     }
   }
 }
@@ -777,10 +781,12 @@ function scanCheckpointCredentials(
 }
 
 /** Find and record the credentials in one decoded attribute, comment or other markup span. */
-function scanMarkupCredentials(value: string, context: CredentialSink, enclosed = false): RedactionRange[] {
-  if (!context.textCredentials) return scanCheckpointCredentials(value);
-  const credentials: CredentialSpan[] = [];
-  const ranges = scanCheckpointCredentials(value, [], undefined, { ranges: credentials });
+function scanMarkupCredentials(
+  value: string, context: CredentialSink, enclosed = false, line?: CredentialCollector['line'],
+): RedactionRange[] {
+  const credentials: CredentialSpan[] | undefined = context.textCredentials && [];
+  const ranges = scanCheckpointCredentials(value, [], undefined, { ranges: credentials, ...(line && { line }) });
+  if (!credentials) return ranges;
   for (const credential of credentials) recordCredential(value, credential, context, { enclosed });
   return ranges;
 }
@@ -923,6 +929,9 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
     const span = decodeSpan(start, end);
     addSpanEdits(edits, span, scan ? scan(span.value) : context.formValueRanges?.(span.value, false) ?? scanMarkupCredentials(span.value, context));
   }
+
+  // A tag shows no line of text, so an authorization header in it would end neither with its attribute nor with the tag.
+  const scanTag = (start: number, end: number) => scanSpan(start, end, value => scanMarkupCredentials(value, context, false, () => undefined));
 
   function resolveLabel(label: Label): Field | undefined {
     const field = label.target === undefined ? label.implicit : ids.get(label.target);
@@ -1164,7 +1173,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       const [start, end] = range;
       // The equals sign and opening quote delimit markup. The decoded value
       // is scanned separately, with the attribute name as its assignment key.
-      if (!context.formValueRanges) scanSpan(offset, nameEnd);
+      if (!context.formValueRanges && !controlsOnly) scanTag(offset, nameEnd);
       if (sensitive && attr.name === 'value' && context.formValueRanges) {
         decodeSpan(start, end, attr.value);
       } else if (sensitive && attr.name === 'value') {
@@ -1195,7 +1204,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       }
       offset = end;
     }
-    if (!context.formValueRanges) scanSpan(offset, endOffset);
+    if (!context.formValueRanges && !controlsOnly) scanTag(offset, endOffset);
     offset = endOffset;
   }
 

@@ -188,7 +188,7 @@ export async function createCheckpoint(
           ? createCheckpointValueRedactor(formValues, textCredentials, { literalMarkers: true, captureMarker: marker })
           : redactValue;
         const redacted = serializeCheckpointSnapshot(
-          metadata?.marked?.snapshot ?? snapshot, createSnapshotRedactor(localRedact, kind), redactKeys, key => localRedact(key, false),
+          metadata?.marked?.snapshot ?? snapshot, createSnapshotRedactor(localRedact, kind), redactKeys, key => localRedact(key, false, true),
         );
         // A wider replacement can absorb a capture mask. Count only the masks still present.
         const parts = marker ? redacted.contents.split(marker) : [redacted.contents];

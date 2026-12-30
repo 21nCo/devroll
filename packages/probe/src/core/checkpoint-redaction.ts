@@ -25,7 +25,7 @@ export const CHECKPOINT_SNAPSHOT_SCHEMA_KEYS: ReadonlySet<string> = new Set([
 type SnapshotRedactor = (
   text: string, key: string, parent: Record<string, unknown>,
 ) => RedactedText & { replaceElementId?: true };
-type ValueRedactor = (text: string, allowShort?: boolean) => RedactedText;
+type ValueRedactor = (text: string, allowShort?: boolean, propertyName?: boolean) => RedactedText;
 
 export function serializeCheckpointSnapshot(
   snapshot: unknown,
@@ -272,7 +272,7 @@ function shortFragmentLength(text: string, fragments: ReadonlySet<string>, edge:
 export function createCheckpointValueRanges(
   formValues: Set<string>, textCredentials: readonly CheckpointTextCredential[] = [],
   { literalMarkers = false, captureMarker }: { literalMarkers?: boolean; captureMarker?: string } = {},
-): (text: string, allowShort?: boolean) => RedactionRange[] {
+): (text: string, allowShort?: boolean, propertyName?: boolean) => RedactionRange[] {
   const longValues = createMatcher();
   const shortContexts = createMatcher();
   const exactShortValues = new Set<string>();
@@ -388,8 +388,9 @@ export function createCheckpointValueRanges(
     }
   }
   if (remaining.length) large.push(compileAnchoredCheckpointPatterns(remaining));
+  const withApart = [...large];
   if (apart.size) {
-    large.push(compileCheckpointForms([...apart].flatMap(value => NEEDS_JSON_ESCAPE.test(value) ? [value, JSON.stringify(value).slice(1, -1)] : [value])));
+    withApart.push(compileCheckpointForms([...apart].flatMap(value => NEEDS_JSON_ESCAPE.test(value) ? [value, JSON.stringify(value).slice(1, -1)] : [value])));
   }
   const long = longValues.compile();
   const short = shortContexts.compile();
@@ -397,6 +398,7 @@ export function createCheckpointValueRanges(
   // Browser captures keep their own substitutions distinct from literal page text.
   const boundary = captureMarker ?? (literalMarkers ? '' : REDACTED);
 
+  let compared = withApart;
   const scan = (text: string, allowShort: boolean): RedactionRange[] => {
     const normalized = allowShort && hasShortValues ? normalizeAriaText(text) : '';
     if (exactShortValues.has(normalized)) {
@@ -405,7 +407,7 @@ export function createCheckpointValueRanges(
     const initialLength = shortFragmentLength(normalized, startFragments, 'start');
     const finalLength = shortFragmentLength(normalized, endFragments, 'end');
     const matchContext = normalized ? short : undefined;
-    if (!long && !large.length && !matchContext && !initialLength && !finalLength) return [];
+    if (!long && !compared.length && !matchContext && !initialLength && !finalLength) return [];
     let matches: RedactionRange[] = [];
     let longState = 0;
     let shortState = 0;
@@ -449,7 +451,7 @@ export function createCheckpointValueRanges(
       }
       matches.push({ start, end });
     }
-    for (const scanLarge of large) {
+    for (const scanLarge of compared) {
       const escapedMatches: RedactionRange[] = [];
       let start = 0;
       for (let marker = boundary ? text.indexOf(boundary) : -1; marker !== -1; marker = text.indexOf(boundary, start)) {
@@ -461,7 +463,7 @@ export function createCheckpointValueRanges(
     }
     return matches;
   };
-  const hasLongValues = Boolean(long || large.length);
+  const hasLongValues = Boolean(long || withApart.length);
   const hasSpacedValues = [...variants, ...apart].some(value => value.includes(' '));
 
   const scanEvenSpacing = (text: string): RedactionRange[] => {
@@ -470,9 +472,11 @@ export function createCheckpointValueRanges(
     return scan(value, false).map(({ start, end }) => ({ start: starts[start]!, end: starts[end]! }));
   };
 
-  return (text, allowShort = true) => {
+  // A property name cannot be masked, only refused. A header can hold words that are also names, so its forms do not count there.
+  return (text, allowShort = true, propertyName = false) => {
+    compared = propertyName ? large : withApart;
     let matches = scan(text, allowShort);
-    if (shortWords.size) {
+    if (shortWords.size && !propertyName) {
       const words: RedactionRange[] = [];
       for (const { 0: word, index } of text.matchAll(WORDS)) {
         let end = word.length;
@@ -501,9 +505,10 @@ export function createCheckpointValueRedactor(
 ): ValueRedactor {
   const ranges = createCheckpointValueRanges(formValues, textCredentials, options);
   const marker = options?.captureMarker;
-  if (!marker) return (text, allowShort) => redactSnapshotText(text, ranges(text, allowShort));
   // A credential pattern can match a mask that the capture already applied.
-  return (text, allowShort) => applyRedactions(text, snapshotTextRedactions(text, ranges(text, allowShort))
+  return (text, allowShort, propertyName) => applyRedactions(text, snapshotTextRedactions(
+    text, ranges(text, allowShort, propertyName), undefined, propertyName ? { ranges: undefined, line: () => undefined } : undefined,
+  )
     .filter(({ start, end }) => text.slice(start, end) !== marker));
 }
 

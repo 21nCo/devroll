@@ -747,6 +747,12 @@ describe('checkpoint redaction', () => {
       ['<p>Authorization: <input type="checkbox">ApiKey test-a</p>', '<p>Authorization: <input type="checkbox">[REDACTED]</p>'],
       ['<pre>(("Authorization: Token")) + "test-a"</pre>', '<pre>(("Authorization: [REDACTED]</pre>'],
       ['<pre>"Authorization": "Token" unknown "test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]</pre>'],
+      // A tag holds the names of attributes and shows no line.
+      ...[
+        '<iframe srcdoc="<p>x</p><img authorization: abc>"></iframe>', '<iframe srcdoc="<img authorization: abc />"></iframe>',
+        `<iframe srcdoc="<div authorization: abc class='b'>Public</div authorization: abc>"></iframe>`,
+        '<noscript><div authorization: abc>Public</div></noscript>', '<div authorization: abc title="b">Public</div>',
+      ].map(html => [html, html]),
     ])('ends with its quotes or with the line that the page shows: %s', async (html, expected) => {
       expect(await savedDom(html)).toBe(expected);
       expect(await savedDom(expected)).toBe(expected);
@@ -769,6 +775,29 @@ describe('checkpoint redaction', () => {
       const { result, redact } = scanCheckpointHtml(`<p>${escapeHtml(text)}</p>`);
       expect(result.value).not.toContain(key);
       expect(redact(`Copy ${key} ready`).value).toBe('Copy [REDACTED] ready');
+    });
+
+    it.each([
+      ['AWS4-HMAC-SHA256', `<p>Authorization: AWS4-HMAC-SHA256 Credential=${key}/2026, Signature=test-signature-value</p>`],
+      ['SCRAM-SHA-256', `<p>Authorization: <b>SCRAM-SHA-256</b> <i>r=${key}</i></p>`], ['ApiKey', `<p>Authorization: ApiKey ${key}</p>`],
+      ['MSAuth1.0', `<p>Authorization: MSAuth1.0 ${key}</p>`], ['Negotiate', '<p>Authorization: Negotiate</p>'],
+      ['Kerberos', `<p>&amp;quot;Authorization&amp;quot;: &amp;quot;Kerberos ${key}&amp;quot;</p>`],
+      ['HMAC-SHA256', `<pre>["Authorization: HMAC-SHA256", "${key}", "authorization_header"]</pre>`],
+      ['authorization_header', `<pre>["Authorization: HMAC-SHA256", "${key}", "authorization_header"]</pre>`],
+    ])('leaves its scheme and header names readable elsewhere: %s', (word, html) => {
+      const { result, redact } = scanCheckpointHtml(html);
+      expect(result.value).toContain('[REDACTED]');
+      expect(result.value).not.toContain(key);
+      expect(redact(`Use ${word} here`).value).toBe(`Use ${word} here`);
+    });
+
+    it('does not stop a snapshot whose property names repeat words of the header', async () => {
+      const layout = { 'AWS4-HMAC-SHA256': true, rows: [{ 'Restricted area': [{ 'Authorization: required': 1, 'test-user-name': 'Public' }] }] };
+      await capture({
+        domSnapshot: async () => '<p>Authorization: AWS4-HMAC-SHA256 realm="Restricted area", username="test-user-name"</p>',
+        accessibilitySnapshot: async () => ({ snapshot: '- paragraph: Public' }), layoutSnapshot: async () => layout,
+      });
+      expect(await readCheckpointJson(root, store.getCheckpointPaths('run_example', 'form').layoutPath)).toEqual(layout);
     });
 
     it('is found in the copy of a part when its joined strings stand in two elements', () => {
@@ -884,6 +913,19 @@ describe('checkpoint redaction', () => {
     it('takes time in line with the length of the page for backslashes without a quote', () => {
       const time = (count: number) => {
         const markup = `<p>a<b>token=\\"x</b> ${'\\'.repeat(count)}</p>`;
+        const start = process.cpuUsage();
+        scanCheckpointHtml(markup);
+        const { user, system } = process.cpuUsage(start);
+        return user + system;
+      };
+      time(1_000);
+      // The page is 16 times as long.
+      expect(time(128_000)).toBeLessThan(40 * Math.max(time(8_000), 5_000));
+    });
+
+    it('takes time in line with the length of digits before a value', () => {
+      const time = (count: number) => {
+        const markup = `<pre>Authorization: ${'1'.repeat(count)}x test-value\ny z</pre>`;
         const start = process.cpuUsage();
         scanCheckpointHtml(markup);
         const { user, system } = process.cpuUsage(start);
