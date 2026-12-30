@@ -735,6 +735,10 @@ describe('checkpoint redaction', () => {
       ['<pre>Authorization: api-key\ntest-a\nHost: test</pre>', '<pre>Authorization: [REDACTED]</pre>'],
       ['<pre>Authorization: HMAC-SHA256\nHost: test</pre>', '<pre>Authorization: [REDACTED]\nHost: test</pre>'],
       ['<pre>Authorization: test-1\nname=x</pre>', '<pre>Authorization: [REDACTED]\nname=x</pre>'],
+      ['<pre>Authorization: SCRAM-SHA-256\nr=test-a</pre>', '<pre>Authorization: [REDACTED]</pre>'],
+      ['<pre>Authorization: ApiKey\ntest:test-a\nHost: test</pre>', '<pre>Authorization: [REDACTED]</pre>'],
+      ['<pre>Authorization: Negotiate dGVzdC1maXJzdC0x\r\ndGVzdC1sYXN0==\r\nHost: test</pre>', '<pre>Authorization: [REDACTED]</pre>'],
+      ['<pre>Authorization: ApiKey test-1\nPublic words</pre>', '<pre>Authorization: [REDACTED]\nPublic words</pre>'],
       ['<pre>["Authorization: HMAC-SHA256", "test-a"].join(" ")</pre>', '<pre>["Authorization: [REDACTED]</pre>'],
       ['<pre>h["Authorization"] += "Token test-a";\ng()</pre>', '<pre>h["Authorization"] += "[REDACTED]";\ng()</pre>'],
       ['<p>authorization ??= ApiKey test-a</p><p>Public</p>', '<p>authorization ??= [REDACTED]</p><p>Public</p>'],
@@ -862,6 +866,24 @@ describe('checkpoint redaction', () => {
       };
       time(100);
       expect(time(2_400)).toBeLessThan(60 * Math.max(time(400), 50_000));
+    });
+
+    it('takes time in line with the length of the page for open quotes after more and more backslashes', () => {
+      const time = (quotes: number) => {
+        const markup = `<div>${Array.from({ length: quotes }, (_, index) => `Authorization: ${'\\'.repeat(8 + index)}"x<br>`).join('')}${'y '.repeat(quotes ** 2 / 2)}</div>`;
+        const start = process.cpuUsage();
+        scanCheckpointHtml(markup);
+        const { user, system } = process.cpuUsage(start);
+        return user + system;
+      };
+      time(200);
+      // The page is 16 times as long.
+      expect(time(2_000)).toBeLessThan(14 * Math.max(time(500), 100_000));
+    });
+
+    it('is masked on a line of several million characters with hyphens', () => {
+      const { result } = scanCheckpointHtml(`<pre>Authorization: ${'a-'.repeat(6_000_000)}a\nPublic words</pre>`);
+      expect(result.value).toBe('<pre>Authorization: [REDACTED]\nPublic words</pre>');
     });
   });
 

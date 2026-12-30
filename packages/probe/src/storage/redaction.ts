@@ -227,9 +227,11 @@ export function* authorizationValueStarts(value: string): Iterable<{ index: numb
 // What can follow a string that is a whole value: a closing bracket, a separator, an option or address of a command, or the next name.
 const AFTER_STRING = /[,;]|(?<=\s)(?:--?\w|https?:)|[\w-]{1,64}["'`]?\]?\s{0,3}[:=](?!=)/y;
 // A scheme without a credential. With digits, only the names of known methods count.
-const SCHEME_ALONE = /^(?:[A-Za-z]+(?:-[A-Za-z]+)*|(?=[\w-]*(?:AWS4|HMAC|SHA\d|OAuth))[\w-]+)(?:\\[nrt])*$/i;
-// The name of the next header. After a scheme, a name with "=" is a parameter.
-const NEXT_HEADER = /[\w-]{1,64}["'`]?\]?\s{0,3}:(?!=)/y;
+const SCHEME_ALONE = /^(?:[A-Za-z]+(?:-[A-Za-z]+)*|(?=[\w-]*(?:AWS4|HMAC|SHA-?\d|OAuth))[\w-]+)(?:\\[nrt])*$/i;
+// The name of the next header. After a scheme, a name with "=" is a parameter, and one with ":" before a word a user.
+const NEXT_HEADER = /[\w-]{1,64}["'`]?\]?\s{0,3}:\s/y;
+// A next line of one word, which can be the rest of a long token.
+const WRAPPED = /^\r?\n[\w+/][^\s:=]*=*[^\S\n]*(?:\n|$)/;
 // A string that more text follows: it is only a scheme, or ends with a blank, a separator or a name for the next string.
 const UNFINISHED_STRING = /(?:[\s:]|[\s,;]\w[a-z_-]*=|=\\*["'`])(?:\\[nrt])*$/;
 const PLACEHOLDER = /%[-+\d$.]*[a-z@]|\{\d*\}/i;
@@ -301,8 +303,8 @@ function* authorizationValueRanges(
         const following = AFTER_STRING.lastIndex = NEXT_HEADER.lastIndex = next(/\S/g, end);
         // After a word, such as a scheme or an operator, the value can go on in the next line.
         const ends = !string && !COMMENT.test(line) && LINE_ENDS.test(line.slice(-1) + value.charAt(following))
-          && (/[)\]}]/.test(value.charAt(following)) || (SCHEME_ALONE.test(lines)
-            ? NEXT_HEADER.test(value) : !/(?<!\S)[A-Za-z]+$/.test(line) || AFTER_STRING.test(value)));
+          && (/[)\]}]/.test(value.charAt(following)) || (lines.length <= 64 && SCHEME_ALONE.test(lines)
+            ? NEXT_HEADER.test(value) : !WRAPPED.test(value.slice(end, bound)) && (!/(?<!\S)[A-Za-z]+$/.test(line) || AFTER_STRING.test(value))));
         const paragraph = ends ? 0 : value.slice(end, bound).search(PARAGRAPH_END) + 1;
         if (ends || (paragraph && !COMMENT.test(value.slice(end, end + paragraph)))) maskEnd = end + paragraph;
         // The first line of a header counts in full.

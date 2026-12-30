@@ -364,12 +364,34 @@ function rememberCredential(
   textCredentials.push({ prefix, payload, matching, fragments: fragments ?? [] });
 }
 
-/** `quotedText` for many positions of one text, which looks for each closing typographic quote only once. */
+const ESCAPED_QUOTE = /\\+["'`]/y;
+
+/** `quotedText` for many positions of one text, which looks for each closing typographic or escaped quote only once. */
 function quotedTextReader(text: string) {
+  // Where each escaped quote stands, by its text with the backslashes.
+  let escaped: Map<string, number[]> | undefined;
   // The last search for the quote that closes each opening one: nothing closes it from `start` up to `end`.
   const searched = new Map<string, { start: number; end: number; closed: boolean }>();
   return (start: number, bound: number): ReturnType<typeof quotedText> => {
     const quote = text.charAt(start);
+    ESCAPED_QUOTE.lastIndex = start;
+    const opening = quote === '\\' && ESCAPED_QUOTE.exec(text)?.[0];
+    if (opening && start + opening.length <= bound) {
+      if (!escaped) {
+        escaped = new Map();
+        for (const { 0: found, index } of text.matchAll(/\\+["'`]/g)) escaped.set(found, escaped.get(found) ?? []).get(found)!.push(index);
+      }
+      const inner = start + opening.length;
+      const places = escaped.get(opening) ?? [];
+      let low = 0;
+      for (let high = places.length; low < high;) {
+        const middle = (low + high) >> 1;
+        if (places[middle]! < inner) low = middle + 1;
+        else high = middle;
+      }
+      const end = places[low] ?? bound;
+      return end + opening.length > bound ? { start: inner } : { start: inner, end, close: end + opening.length };
+    }
     const known = searched.get(quote);
     if (known && start >= known.start && start < Math.min(bound, known.end)) {
       if (bound <= known.end) return { start: start + 1 };
