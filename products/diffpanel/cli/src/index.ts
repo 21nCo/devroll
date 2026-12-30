@@ -294,6 +294,21 @@ program
   });
 
 program
+  .command("open")
+  .description("Open the review app, or the page of a posted link, in your browser.")
+  .argument("[link]", "Link to a review", "/")
+  .option("--print", "Print the path of the private file that opens it, for another browser or profile")
+  .option("--address", "Print an address that opens it once, for a browser that cannot read that file")
+  .action(async (link: string, options: { print?: boolean; address?: boolean }) => {
+    const [{ DaemonClient }, { openFilePath, openInBrowser }, { readOpenAddress }] = await Promise.all([import("./mcp/daemon-client.js"), import("./serve/index.js"), import("@devroll/local-daemon")]);
+    const home = defaultDiffpanelHome();
+    await new DaemonClient({ home }).request("POST", "/open-here", { path: URL.parse(link, "http://127.0.0.1")?.pathname });
+    if (options.address) process.stdout.write(`${await readOpenAddress(openFilePath(home))}\n`);
+    else if (options.print) process.stdout.write(`${openFilePath(home)}\n`);
+    else await openInBrowser(openFilePath(home));
+  });
+
+program
   .command("export")
   .description("Write a review, or one of its reports, as a self-contained HTML file (a ZIP file when its images are over 25 MB) and its JSON source, and print both paths.")
   .argument("<review-id>", "Review ID")

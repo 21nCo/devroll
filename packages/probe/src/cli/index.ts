@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -83,7 +84,9 @@ export async function executeCli(
     signal?: AbortSignal;
   } = {},
 ): Promise<number> {
-  const repoRoot = path.resolve(options.repoRoot ?? process.cwd());
+  const requestedRoot = path.resolve(options.repoRoot ?? process.cwd());
+  // Every command works on the real path. A folder that cannot be resolved is reported by the command itself.
+  const repoRoot = await realpath(requestedRoot).catch(() => requestedRoot);
   const io = options.io ?? {
     stdout: process.stdout,
     stderr: process.stderr,
@@ -110,7 +113,7 @@ export async function executeCli(
       runtime: new ProbefnRuntime(repoRoot, undefined, { configuration: 'command-line' }),
     };
 
-    const result = await context.runtime.withRequestSignal(options.signal, () => dispatchCommand(args, context));
+    const result = await context.runtime.withRequestSignal(options.signal, () => dispatchCommand(args, context, requestedRoot));
 
     if (json) {
       const target = result.envelope.ok ? io.stdout : io.stderr;
@@ -136,19 +139,19 @@ export async function executeCli(
   }
 }
 
-async function dispatchCommand(args: string[], context: CliCommandContext): Promise<CliCommandResult> {
-  const { repoRoot } = context;
+/** `requestedRoot` is the path as the caller wrote it, which an absolute `--artifact-root` can start with. */
+async function dispatchCommand(args: string[], context: CliCommandContext, requestedRoot: string): Promise<CliCommandResult> {
   context.runtime.operationSignal()?.throwIfAborted();
   switch (args[0]) {
     case 'session':
       if (args[1] === 'list') {
         const { listSessions } = await import('../core/session-reads.js');
-        return runSessionListCommand(args.slice(2), repoRoot, listSessions);
+        return runSessionListCommand(args.slice(2), requestedRoot, listSessions);
       }
       return runSessionCommand(args.slice(1), context);
     case 'events': {
       const { readSessionEvents } = await import('../core/session-reads.js');
-      return runEventsCommand(args.slice(1), repoRoot, readSessionEvents);
+      return runEventsCommand(args.slice(1), requestedRoot, readSessionEvents);
     }
     case 'page':
       return runPageCommand(args.slice(1), context);

@@ -86,7 +86,8 @@ import {
   type CheckEventSink,
   type FlowEventPositions,
 } from './flow-expect.js';
-import { isMissingPath, openContainedFile } from '../storage/contained-read.js';
+import { assertPageAction } from '../contracts/page-actions.js';
+import { canonicalRepoRoot, isMissingPath, isWithinRoot, openContainedFile } from '../storage/contained-read.js';
 import { loadIsolatedProbeConfig } from './config-loader.js';
 
 const SERVER_VERSION = '0.0.0';
@@ -872,7 +873,7 @@ export class ProbefnRuntime {
 }
 
 export async function serveMcpServer(options: ServeMcpServerOptions): Promise<void> {
-  const runtime = new ProbefnRuntime(await realpath(options.repoRoot), undefined, { env: options.env ?? process.env });
+  const runtime = new ProbefnRuntime(await canonicalRepoRoot(options.repoRoot), undefined, { env: options.env ?? process.env });
   const server = new ProbefnMcpServer(runtime);
   const toolNames = server.listTools().map((tool) => tool.name);
   const stderr = options.io?.stderr ?? process.stderr;
@@ -1478,6 +1479,7 @@ export async function actOnPage(
     requireDomConfirmation?: boolean;
   },
 ): Promise<ProbefnEnvelope<JsonValue>> {
+  assertPageAction(input.action);
   if (!runtime.isSessionOperation(input.sessionId)) return runtime.withSessionOperation(input.sessionId, () => actOnPage(runtime, input), undefined, true);
   const { scope, session } = await runtime.resolveSessionContext(input.sessionId);
   const playback = await runtime.withPlaybackSession(session, async ({ page, sinkPaths, flushEvents }) =>
@@ -1975,7 +1977,7 @@ async function runBrowserFlow(
       redactedValues = countRedactedPlaceholders(await readFile(path.resolve(repoRoot, report.reportPath), 'utf8'));
     }
   }, eventKinds.size ? async signal => {
-    repoRoot = await realpath(repoRoot);
+    repoRoot = await canonicalRepoRoot(repoRoot);
     await assertEventIntegrity(scope.artifactStore, initial.runId);
     flowStart = await captureFlowEventPositions(repoRoot, sinks, signal);
   } : undefined);
@@ -2020,18 +2022,24 @@ async function unusedFailureCheckpointName(store: ArtifactStore, repoRoot: strin
   }
 }
 
-/** Read a flow as a plain file of the repository. A missing file keeps its own error. */
+/** Read a flow as a plain file of the repository. A link may lead to one. A missing file keeps its own error. */
 async function readFlowFile(root: string, relative: string): Promise<string> {
   try {
-    const handle = await openContainedFile(root, path.join(root, relative));
+    const target = await realpath(path.join(root, relative));
+    if (!isWithinRoot(root, target)) throw new Error('The flow file is outside the repository.');
+    const handle = await openContainedFile(root, target);
     try { return await handle.readFile('utf8'); }
     finally { await handle.close(); }
   } catch (error) {
     if (isMissingPath(error)) throw error;
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
     throw createProbefnError({
       code: 'E_CONFIG_INVALID',
-      message: 'Flow files must be regular files within the repository root, not links.',
+      message: code === 'EACCES' || code === 'EPERM'
+        ? `Flow file ${relative} cannot be opened: permission denied.`
+        : 'Flow files must be regular files within the repository root, or links to one.',
       retryable: false,
+      cause: error,
     });
   }
 }
@@ -2055,7 +2063,7 @@ async function loadFlow(repoRoot: string, file: string): Promise<BrowserFlow> {
       retryable: false,
     });
   }
-  const contents = await readFlowFile(await realpath(repoRoot), relativeToRoot);
+  const contents = await readFlowFile(await canonicalRepoRoot(repoRoot), relativeToRoot);
   let parsed: unknown;
   try {
     parsed = YAML.parse(contents);

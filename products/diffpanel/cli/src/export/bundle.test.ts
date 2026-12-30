@@ -1,8 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { link, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import { AssetStore } from "@diffpanel/storage";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { createReviewDecisions, isDecisionItem, type ReviewRequest } from "diffpanel";
@@ -10,6 +12,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startReviewDaemon } from "../serve/index.js";
 import { TINY_PNGS } from "../testing/tiny-pngs.js";
+import { DownloadPairs } from "./download-pairs.js";
 import { buildExport, writeBundle, writeExport } from "./export.js";
 import { runExport } from "./export-command.js";
 import { clock, decisionId, mondayBundle, otherReport, oversizedRenderer, renderer, reportId } from "./fixture.js";
@@ -454,6 +457,23 @@ describe("the daemon", () => {
     expect(reads).toBe(2);
   });
 
+  it("keeps the completed images for the sheet pair after the preview read expires", async () => {
+    const pair = "revision=1&pair=expiring-preview";
+    const preview = await call(`?format=form&${pair}`);
+    const expected = await preview.json();
+    expect(expected).toMatchObject({ form: "bundle", screenshots: 2 });
+
+    time = "2026-12-20T09:30:00.000Z";
+    const first = await call(`?format=form&download=1&${pair}&attempt=first`);
+    expect(await first.json()).toEqual(expected);
+    expect(reads).toBe(1);
+
+    time = "2026-12-20T09:32:00.000Z";
+    const second = await call(`?format=form&download=1&${pair}&attempt=second`);
+    expect(await second.json()).toEqual(expected);
+    expect(reads).toBe(1);
+  });
+
   it.each(["form", "html"])("retries an incomplete %s read after JSON was downloaded first", async (format) => {
     const pair = "revision=1&pair=json-first";
     await rename(imagePath, `${imagePath}.away`);
@@ -592,4 +612,330 @@ it("keeps both encoded images from the preview when the library declines an over
   } finally {
     await daemon.close();
   }
+});
+
+describe("closing a screenshot form preview", () => {
+  const pair = "pair=closing-preview";
+  const previewQuery = "format=form";
+  const deadline = () => AbortSignal.timeout(8_000);
+
+  async function holdFirstImage() {
+    let unblock!: () => void;
+    const blocked = new Promise<void>((resolve) => { unblock = resolve; });
+    const disconnected = vi.fn();
+    const imagesRead = vi.fn();
+    const libraryClosed = vi.fn();
+    const encoded: Record<string, string>[] = [];
+    const real = await renderer();
+    const daemon = await startReviewDaemon({
+      home, port: 0, linkPort: 0, now: clock(EXPORTED_AT),
+      renderer: async () => ({
+        ...real,
+        async inlineScreenshots(input, open, signal) {
+          const result = await real.inlineScreenshots!(input, async () => {
+            const source = await open();
+            return {
+              ...source,
+              async image(ref) {
+                imagesRead(ref);
+                if (imagesRead.mock.calls.length === 1) await blocked;
+                return source.image(ref);
+              },
+              close() {
+                source.close();
+                libraryClosed();
+              },
+            };
+          }, signal) as { images: Record<string, string> };
+          encoded.push(result.images);
+          return result;
+        },
+      }),
+    });
+    const emit = ServerResponse.prototype.emit;
+    const closes = vi.spyOn(ServerResponse.prototype, "emit").mockImplementation(function (
+      this: ServerResponse, event: string | symbol, ...args: unknown[]
+    ) {
+      const emitted = emit.call(this, event, ...args);
+      if (event === "close" && !this.writableFinished && this.req.url?.includes(previewQuery)) disconnected();
+      return emitted;
+    });
+    const call = (query: string, signal = deadline()) =>
+      fetch(`${daemon.url}/api/reviews/${encodeURIComponent(request.reviewId)}/export?revision=1&${query}`, {
+        headers: { authorization: `Bearer ${daemon.info.token}` }, signal,
+      });
+    return {
+      call, disconnected, unblock, imagesRead, libraryClosed, encoded,
+      async close() {
+        unblock();
+        closes.mockRestore();
+        await daemon.close();
+      },
+    };
+  }
+
+  it.each(["", `&${pair}`])("releases an abandoned read and can start fresh (pair suffix %s)", async (suffix) => {
+    const test = await holdFirstImage();
+    const posts = vi.spyOn(Worker.prototype, "postMessage");
+    const preview = new AbortController();
+    const query = previewQuery + suffix;
+    const closed = test.call(query, AbortSignal.any([preview.signal, deadline()])).catch((error: unknown) => error);
+    try {
+      await vi.waitFor(() => expect(test.imagesRead).toHaveBeenCalledTimes(1));
+      preview.abort();
+      await vi.waitFor(() => expect(test.disconnected).toHaveBeenCalledTimes(1));
+      test.unblock();
+      await vi.waitFor(() => expect(test.libraryClosed).toHaveBeenCalledTimes(1));
+      expect(await closed).toMatchObject({ name: "AbortError" });
+      expect(test.imagesRead).toHaveBeenCalledTimes(1);
+      const encoderMessage = posts.mock.calls.findIndex(([message]) => message?.data instanceof Uint8Array);
+      expect(encoderMessage).toBeGreaterThanOrEqual(0);
+      const encoder = posts.mock.contexts[encoderMessage] as Worker;
+      await vi.waitFor(() => expect(encoder.threadId).toBe(-1));
+
+      const fresh = await test.call(query);
+      expect(fresh.status).toBe(200);
+      expect(await fresh.json()).toEqual({ form: "file", screenshots: 2, imageBytes: expect.any(Number) });
+      expect(test.imagesRead).toHaveBeenCalledTimes(3);
+      expect(test.libraryClosed).toHaveBeenCalledTimes(2);
+    } finally {
+      preview.abort();
+      posts.mockRestore();
+      await test.close();
+    }
+  }, 20_000);
+
+  it.each(["format=html", "format=form&download=1"])("stops an unpaired private download on disconnect (%s)", async (query) => {
+    const test = await holdFirstImage();
+    const download = new AbortController();
+    const closed = test.call(query, AbortSignal.any([download.signal, deadline()])).catch((error: unknown) => error);
+    try {
+      await vi.waitFor(() => expect(test.imagesRead).toHaveBeenCalledTimes(1));
+      download.abort();
+      expect(await closed).toMatchObject({ name: "AbortError" });
+      await vi.waitFor(() => {
+        const emit = vi.mocked(ServerResponse.prototype.emit);
+        expect(emit.mock.calls.some(([event], index) => {
+          const response = emit.mock.contexts[index] as ServerResponse;
+          return event === "close" && !response.writableFinished && response.req.url?.includes(query);
+        })).toBe(true);
+      });
+      test.unblock();
+      await vi.waitFor(() => expect(test.libraryClosed).toHaveBeenCalledTimes(1));
+      expect(test.imagesRead).toHaveBeenCalledTimes(1);
+    } finally {
+      download.abort();
+      await test.close();
+    }
+  }, 20_000);
+
+  it("finishes the shared read for a page download and its form after the preview closes", async () => {
+    const test = await holdFirstImage();
+    const preview = new AbortController();
+    const closed = test.call(`${previewQuery}&${pair}`, AbortSignal.any([preview.signal, deadline()])).catch((error: unknown) => error);
+    const gets = vi.spyOn(DownloadPairs.prototype, "get");
+    try {
+      await vi.waitFor(() => expect(test.imagesRead).toHaveBeenCalledTimes(1));
+      const attempt = `${pair}&attempt=download-click`;
+      const page = test.call(`format=html&${attempt}`);
+      void page.catch(() => undefined);
+      await vi.waitFor(() => expect(gets.mock.calls.some((args) => args[5] === true)).toBe(true), 5_000);
+      preview.abort();
+      await vi.waitFor(() => expect(test.disconnected).toHaveBeenCalledTimes(1));
+      test.unblock();
+      expect(await closed).toMatchObject({ name: "AbortError" });
+
+      const downloaded = await page;
+      expect(downloaded.status).toBe(200);
+      expect(downloaded.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      const html = await downloaded.text();
+      const form = await test.call(`format=form&download=1&${attempt}`);
+      expect(await form.json()).toEqual({ form: "file", screenshots: 2, imageBytes: expect.any(Number) });
+      expect(test.encoded).toHaveLength(1);
+      const images = Object.values(test.encoded[0]!);
+      expect(images).toHaveLength(2);
+      for (const uri of images) expect(html).toContain(`href="${uri}"`);
+      expect(test.imagesRead).toHaveBeenCalledTimes(2);
+      expect(test.libraryClosed).toHaveBeenCalledTimes(1);
+    } finally {
+      preview.abort();
+      gets.mockRestore();
+      await test.close();
+    }
+  }, 20_000);
+
+  it("keeps the preview read alive while the attachment waits for export metadata", async () => {
+    const test = await holdFirstImage();
+    const sheet = new AbortController();
+    const signal = AbortSignal.any([sheet.signal, deadline()]);
+    const preview = test.call(`${previewQuery}&${pair}`, signal).catch((error: unknown) => error);
+    let releaseMetadata!: () => void;
+    const metadata = new Promise<void>((resolve) => { releaseMetadata = resolve; });
+    const getReview = ReviewStore.prototype.getReview;
+    const reads = vi.spyOn(ReviewStore.prototype, "getReview");
+    const uses = vi.spyOn(DownloadPairs.prototype, "use");
+    try {
+      await vi.waitFor(() => expect(test.imagesRead).toHaveBeenCalledTimes(1));
+      reads.mockImplementationOnce(async function (this: ReviewStore, ...args) {
+        await metadata;
+        return getReview.apply(this, args);
+      });
+      const attempt = `${pair}&attempt=waiting-for-metadata`;
+      const page = test.call(`format=html&${attempt}`);
+      void page.catch(() => undefined);
+      await vi.waitFor(() => expect(uses).toHaveBeenCalledTimes(1));
+      const form = test.call(`format=form&download=1&${attempt}`, signal).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(uses).toHaveBeenCalledTimes(2));
+      sheet.abort();
+      await vi.waitFor(() => expect(test.disconnected).toHaveBeenCalledTimes(2));
+      for (const result of await Promise.all([preview, form])) expect(result).toMatchObject({ name: "AbortError" });
+
+      test.unblock();
+      await vi.waitFor(() => expect(test.libraryClosed).toHaveBeenCalledTimes(1));
+      releaseMetadata();
+      const downloaded = await page;
+      const html = await downloaded.text();
+      const images = test.encoded.flatMap((batch) => Object.values(batch));
+      expect({
+        status: downloaded.status,
+        reads: test.imagesRead.mock.calls.length,
+        closes: test.libraryClosed.mock.calls.length,
+        encodes: test.encoded.length,
+        images: images.length,
+      }).toEqual({ status: 200, reads: 2, closes: 1, encodes: 1, images: 2 });
+      for (const image of images) expect(html).toContain(`href="${image}"`);
+    } finally {
+      sheet.abort();
+      releaseMetadata();
+      reads.mockRestore();
+      uses.mockRestore();
+      await test.close();
+    }
+  }, 20_000);
+
+  it("lets an attachment join the live preview after its download form disconnects", async () => {
+    const test = await holdFirstImage();
+    const preview = new AbortController();
+    const form = new AbortController();
+    const gets = vi.spyOn(DownloadPairs.prototype, "get");
+    const attempt = `${pair}&attempt=late-attachment`;
+    const closedPreview = test.call(`${previewQuery}&${pair}`, AbortSignal.any([preview.signal, deadline()])).catch((error: unknown) => error);
+    const attemptCalls = () => gets.mock.calls.filter(([id]) => id === "closing-preview:late-attachment");
+    try {
+      await vi.waitFor(() => expect(test.imagesRead).toHaveBeenCalledTimes(1));
+      const closedForm = test.call(`format=form&download=1&${attempt}`, AbortSignal.any([form.signal, deadline()])).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(gets.mock.calls.some((args) => args[0] === "closing-preview" && args[5])).toBe(true));
+      form.abort();
+      await vi.waitFor(() => expect(attemptCalls()[0]?.[6]?.aborted).toBe(true));
+      expect(await closedForm).toMatchObject({ name: "AbortError" });
+
+      const page = test.call(`format=html&${attempt}`);
+      void page.catch(() => undefined);
+      await vi.waitFor(() => expect(attemptCalls()).toHaveLength(2));
+      preview.abort();
+      await vi.waitFor(() => expect(test.disconnected).toHaveBeenCalledTimes(2));
+      test.unblock();
+      expect(await closedPreview).toMatchObject({ name: "AbortError" });
+
+      const downloaded = await page;
+      expect(downloaded.status).toBe(200);
+      const html = await downloaded.text();
+      expect(test.imagesRead).toHaveBeenCalledTimes(2);
+      expect(test.libraryClosed).toHaveBeenCalledTimes(1);
+      expect(test.encoded).toHaveLength(1);
+      const images = Object.values(test.encoded[0]!);
+      expect(images).toHaveLength(2);
+      for (const uri of images) expect(html).toContain(`href="${uri}"`);
+    } finally {
+      preview.abort();
+      form.abort();
+      gets.mockRestore();
+      await test.close();
+    }
+  }, 20_000);
+
+  it("shares an incomplete read between overlapping paired downloads without an attempt ID", async () => {
+    await rename(imagePath, `${imagePath}.away`);
+    const test = await holdFirstImage();
+    const gets = vi.spyOn(DownloadPairs.prototype, "get");
+    try {
+      const page = test.call(`format=html&${pair}`);
+      void page.catch(() => undefined);
+      await vi.waitFor(() => expect(test.imagesRead).toHaveBeenCalledTimes(1));
+      const form = test.call(`format=form&download=1&${pair}`);
+      void form.catch(() => undefined);
+      await vi.waitFor(() => {
+        const signals = new Set(gets.mock.calls.map((args) => args[6]).filter(Boolean));
+        expect(signals.size).toBe(2);
+      });
+      test.unblock();
+
+      const downloaded = await page;
+      expect(downloaded.status).toBe(200);
+      expect(downloaded.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      const html = await downloaded.text();
+      expect(await (await form).json()).toEqual({ form: "file", screenshots: 1, imageBytes: expect.any(Number) });
+      expect(test.encoded).toHaveLength(1);
+      const [image] = Object.values(test.encoded[0]!);
+      expect(image).toBeDefined();
+      expect(html).toContain(`href="${image}"`);
+      expect(test.imagesRead).toHaveBeenCalledTimes(2);
+      expect(test.libraryClosed).toHaveBeenCalledTimes(1);
+
+      await rename(`${imagePath}.away`, imagePath);
+      const recovered = await test.call(`format=form&download=1&${pair}`);
+      expect(await recovered.json()).toEqual({ form: "file", screenshots: 2, imageBytes: expect.any(Number) });
+      expect(test.libraryClosed).toHaveBeenCalledTimes(2);
+    } finally {
+      gets.mockRestore();
+      await test.close();
+    }
+  }, 20_000);
+
+  it.each(["", "&attempt=download-click"])("stops when the preview, page and download form all close (attempt suffix %s)", async (suffix) => {
+    const test = await holdFirstImage();
+    const requests = new AbortController();
+    const signal = AbortSignal.any([requests.signal, deadline()]);
+    const gets = vi.spyOn(DownloadPairs.prototype, "get");
+    const uses = vi.spyOn(DownloadPairs.prototype, "use");
+    const posts = vi.spyOn(Worker.prototype, "postMessage");
+    const terminations = vi.spyOn(Worker.prototype, "terminate");
+    try {
+      const preview = test.call(`${previewQuery}&${pair}`, signal).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(test.imagesRead).toHaveBeenCalledTimes(1));
+      const page = test.call(`format=html&${pair}${suffix}`, signal).catch((error: unknown) => error);
+      const form = test.call(`format=form&download=1&${pair}${suffix}`, signal).catch((error: unknown) => error);
+      await vi.waitFor(() => {
+        expect(uses).toHaveBeenCalledTimes(2);
+        expect(gets.mock.calls.some((args) => args[5] === true)).toBe(true);
+      }, 5_000);
+      requests.abort();
+      for (const result of await Promise.all([preview, page, form])) expect(result).toMatchObject({ name: "AbortError" });
+      await vi.waitFor(() => {
+        const closed = vi.mocked(ServerResponse.prototype.emit).mock.calls.flatMap(([event], index) => {
+          const response = vi.mocked(ServerResponse.prototype.emit).mock.contexts[index] as ServerResponse;
+          return event === "close" && !response.writableFinished && response.req.url?.includes(pair) ? [response.req.url] : [];
+        });
+        expect(closed).toHaveLength(3);
+      });
+      test.unblock();
+      await vi.waitFor(() => expect(test.libraryClosed).toHaveBeenCalledTimes(1));
+      expect(test.imagesRead).toHaveBeenCalledTimes(1);
+
+      const encoderMessage = posts.mock.calls.findIndex(([message]) => message?.data instanceof Uint8Array);
+      expect(encoderMessage).toBeGreaterThanOrEqual(0);
+      const encoder = posts.mock.contexts[encoderMessage] as Worker;
+      const stopped = terminations.mock.contexts.indexOf(encoder);
+      expect(stopped).toBeGreaterThanOrEqual(0);
+      await terminations.mock.results[stopped]!.value;
+      expect(encoder.threadId).toBe(-1);
+    } finally {
+      requests.abort();
+      await test.close();
+      terminations.mockRestore();
+      posts.mockRestore();
+      uses.mockRestore();
+      gets.mockRestore();
+    }
+  }, 20_000);
 });

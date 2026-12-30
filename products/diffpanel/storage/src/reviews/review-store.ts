@@ -11,7 +11,7 @@ import {
   type ReviewDecision, type ReviewDecisionOperation, type ReviewDecisionResult,
   type ReviewDecisions, type ReviewRequest,
 } from "diffpanel";
-import { defaultDiffpanelHome } from "../paths.js";
+import { assertDiffpanelStorageOwner, defaultDiffpanelHome } from "../paths.js";
 import { findMissingAssetPaths, screenshotRefsInRequest } from "../missing-assets.js";
 import { initializeReviewSchema, reviewJsonSchema, reviewTables } from "./schema.js";
 
@@ -553,6 +553,7 @@ export class ReviewStore {
   ) {}
 
   static async open(home = defaultDiffpanelHome()): Promise<ReviewStore> {
+    home = assertDiffpanelStorageOwner(home);
     await mkdir(home, { recursive: true, mode: 0o700 });
     const resolvedHome = await realpath(home);
     const databasePath = join(resolvedHome, "reviews.sqlite");

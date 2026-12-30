@@ -39,11 +39,14 @@ it.each(['.artifacts', '.artifacts/auth-profiles', '.artifacts/auth-profiles/mem
   await expect(storeAt(repoRoot).initializeSessionStorageFromProfile({ profileId: 'member', runId: 'run' })).rejects.toMatchObject(linked);
 });
 
-it('does not load a linked profile file and replaces it on a save', async () => {
+it('does not load a linked profile file and replaces it on a save', async ({ skip }) => {
   const other = path.join(outside, 'other.json');
   await writeFile(other, '{"cookies":[],"origins":[]}');
   await mkdir(path.join(repoRoot, '.artifacts/auth-profiles/member'), { recursive: true });
-  await symlink(other, path.join(repoRoot, '.artifacts/auth-profiles/member/storage-state.json'));
+  // Windows needs a right of its own for a link to a file, which not every account has.
+  const link = await symlink(other, path.join(repoRoot, '.artifacts/auth-profiles/member/storage-state.json')).catch(error => error as NodeJS.ErrnoException);
+  if (process.platform === 'win32' && link?.code === 'EPERM') skip();
+  expect(link).toBeUndefined();
 
   await expect(storeAt(repoRoot).loadProfile('member')).rejects.toMatchObject(linked);
   await storeAt(repoRoot).saveProfile({ profileId: 'member', storageState: state });
@@ -57,6 +60,23 @@ it('saves and loads when the repository itself is reached through a link', async
   await storeAt(alias).saveProfile({ profileId: 'member', storageState: state });
   expect((await storeAt(alias).loadProfile('member')).storageState).toEqual(state);
   expect((await storeAt(repoRoot).loadProfile('member')).storageState).toEqual(state);
+});
+
+it('finishes a save in the folder it checked when the link to the repository changes', async () => {
+  const alias = path.join(parent, 'alias');
+  const other = path.join(parent, 'other');
+  await mkdir(path.join(other, '.artifacts/auth-profiles/member'), { recursive: true });
+  await symlink(repoRoot, alias, 'junction');
+  const store = storeAt(alias);
+  const relative = store.getProfileStorageStatePath('member');
+  type Writer = { writeProfile(relativePath: string, write: (file: { writeFile(text: string): Promise<void> }) => Promise<void>): Promise<void> };
+  await (store as unknown as Writer).writeProfile(relative, async file => {
+    await rm(alias);
+    await symlink(other, alias, 'junction');
+    await file.writeFile(JSON.stringify(state));
+  });
+  expect(JSON.parse(await readFile(path.join(repoRoot, relative), 'utf8'))).toEqual(state);
+  expect(await readdir(path.join(other, '.artifacts/auth-profiles/member'))).toEqual([]);
 });
 
 it.each([['qa admin', 'qa-admin'], ['qa/admin', 'qa-admin'], [' member', 'member'], ['qa--admin', 'qa-admin'], ['member-', 'member']])('refuses the profile name %j and names %s', async (profileId, usable) => {

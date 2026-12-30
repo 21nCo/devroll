@@ -121,7 +121,8 @@ export type DownResult = (LifecycleReceipt | {
   cleanup: CleanupResult;
 }) & { warnings?: string[] };
 
-export type UpResult = LifecycleReceipt & { alreadyRunning?: true };
+/** `warnings` name ports a started process keeps open beyond loopback without declaring them. */
+export type UpResult = LifecycleReceipt & { alreadyRunning?: true; warnings?: string[] };
 
 export interface UpOptions {
   config: DevFnConfig; root: string; profile?: string; stateDir?: string; allowPublic?: boolean; replace?: boolean;
@@ -141,6 +142,8 @@ export interface UpOptions {
    * ends the start with that error and records it in the failed receipt.
    */
   signal?: AbortSignal;
+  /** Called when the start is complete, before its ports are checked. A deadline of the caller ends here. */
+  onReady?: () => void;
   /**
    * Wraps each task run, e.g. to route interrupts to signal only while a task
    * runs and leave every other phase of the start to the default handling.

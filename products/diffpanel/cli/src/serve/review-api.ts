@@ -1,6 +1,6 @@
 /// <reference lib="es2024.string" />
 import {
-  DaemonHttpError, decodeUtf8, invalidRequest, mediaType, notFound, readBody, sendEmpty, sendJson,
+  daemonOrigin, DaemonHttpError, decodeUtf8, invalidRequest, mediaType, notFound, OPEN_PATH, PROOF_PATH, readBody, sendEmpty, sendJson,
   type LocalDaemonInfo, type LocalRouteContext, type RouteMatch,
 } from "@devroll/local-daemon";
 import type { ConfirmedDecision } from "diffpanel";
@@ -25,6 +25,7 @@ const collectionPath = "/api/reviews";
 const reviewEndpoint = `${collectionPath}/:reviewId`;
 const seriesEndpoint = "/api/series/:seriesId";
 const assetEndpoint = "/assets/_";
+export const ASK_PATH = "/open-here";
 // The "-confirmed" addresses require the owner's confirmation. An older daemon ignores confirmation fields it does
 // not know, but refuses an address it does not know.
 const actions = [
@@ -35,7 +36,8 @@ const actions = [
 type ReviewAction = typeof actions[number];
 type ArchiveRoute = "archive-review" | "unarchive-review" | "archive-series" | "unarchive-series";
 type ApiRoute = "list" | "publish" | "get" | "series" | ArchiveRoute | "download-export" | "write-export" | HostRoute | AssetRoute | ReviewAction;
-export type ReviewRoute = ApiRoute | "stop" | "page" | "asset";
+export type AccessRoute = "open" | "prove" | "ask" | "page-state" | "keep";
+export type ReviewRoute = ApiRoute | AccessRoute | "stop" | "page" | "asset";
 type Context = LocalRouteContext<LocalDaemonInfo>;
 type Body = Record<string, unknown>;
 
@@ -51,6 +53,11 @@ function endpoint(name: ReviewRoute, method: HttpMethod, path: string): Route & 
 const router = createRouter({
   routes: [
     endpoint("stop", "POST", "/shutdown"),
+    endpoint("open", "POST", OPEN_PATH),
+    endpoint("prove", "GET", `${PROOF_PATH}/:value`),
+    endpoint("ask", "POST", ASK_PATH),
+    endpoint("page-state", "GET", "/api/page"),
+    endpoint("keep", "PUT", "/api/page"),
     ...["/", "/r/:reviewId", "/r/:reviewId/r/:itemId", "/r/:reviewId/r/:itemId/a/:anchor", "/schema", "/archive"]
       .flatMap((path) => [endpoint("page", "GET", path), endpoint("page", "HEAD", path)]),
     endpoint("asset", "GET", assetEndpoint),
@@ -100,12 +107,16 @@ function encodeApiReviewId(id: string): string {
   return id === "." || id === ".." ? `:${id}` : encodeURIComponent(id);
 }
 
-function reviewLocator({ host, port }: LocalDaemonInfo, id: string) {
-  const origin = `http://${host}:${port}`;
+/** The origin of links that stay good after a restart: the signpost, or the daemon's own address without one. */
+export function linkOrigin({ host, port, linkPort = port }: LocalDaemonInfo & { linkPort?: number }): string {
+  return daemonOrigin({ host, port: linkPort });
+}
+
+function reviewLocator(info: LocalDaemonInfo, id: string) {
   const pageSegment = encodePageReviewId(id);
   const apiSegment = encodeApiReviewId(id);
   return {
-    links: { url: `${origin}/r/${pageSegment}`, apiUrl: `${origin}${collectionPath}/${apiSegment}` },
+    links: { url: `${linkOrigin(info)}/r/${pageSegment}`, apiUrl: `${daemonOrigin(info)}${collectionPath}/${apiSegment}` },
     encodedLength: Math.max(pageSegment.length, apiSegment.length),
   };
 }
@@ -163,7 +174,7 @@ function searchInteger(raw: string, field: string, minimum = 1): number {
   return integer(Number(raw), field, minimum);
 }
 
-async function readJson(request: Context["request"]): Promise<Body> {
+export async function readJson(request: Context["request"]): Promise<Body> {
   if (mediaType(request) !== "application/json") throw invalidRequest("Expected application/json", 415);
   const input = decodeUtf8(await readBody(request, MAX_BODY_BYTES), "Request body");
   let body: unknown;
@@ -329,36 +340,59 @@ async function dispatch(
     const { downloadPairs, pairScreenshots, attemptScreenshots } = storeQueues(store);
     const pair = pairId === null || revision === undefined ? undefined : { id: pairId, wanted: { ...wanted, revision } };
     // Complete image reads can be shared with the first download. A preview with missing images must be read again.
-    const build = (download: boolean) => buildExport(store, exports.renderer, wanted, exports.now, exports.screenshots,
-      pair && ((read) => pairScreenshots.get(pair.id, pair.wanted, exports.now, read, ({ incomplete }) => !incomplete, download)));
-    // Keep the sheet pair while using it. The click cache also retains incomplete reads so the counterpart cannot retry them.
+    const build = () => buildExport(store, exports.renderer, wanted, exports.now, exports.screenshots, pair
+      ? (read, retryIncomplete, signal) =>
+        pairScreenshots.get(pair.id, pair.wanted, exports.now, read, ({ incomplete }) => !incomplete, retryIncomplete, signal)
+      : undefined);
+    // Keep the sheet pair while using it and track each download response's interest in the image read.
+    if (response.destroyed) return;
+    const connection = new AbortController();
+    const onClose = () => connection.abort();
+    response.once("close", onClose);
     const rendered = async <T>(render: (download: Pick<BuiltExport, "page" | "form">) => Promise<T>) => {
-      const use = (built: BuiltExport) => render(pair && attemptId !== null
-        ? built.downloadAttempt((read) => attemptScreenshots.get(`${pair.id}:${attemptId}`, pair.wanted, exports.now, read))
-        : { page: () => built.page(true), form: () => built.form(true) });
-      return pair ? downloadPairs.use(pair.id, pair.wanted, exports.now, () => build(true), use) : use(await build(true));
+      // The sheet can close while the download is still waiting for review metadata.
+      if (pair) pairScreenshots.retainRunning(pair.id, pair.wanted, connection.signal);
+      const use = (built: BuiltExport) => render(pair
+        ? built.downloadAttempt((read) => attemptScreenshots.get(
+          attemptId === null ? pair.id : `${pair.id}:${attemptId}`, pair.wanted, exports.now, read,
+          // A click retains its answer for a late counterpart. Without a click ID, only overlapping requests share this entry.
+          () => attemptId !== null, false, connection.signal,
+        ))
+        : { page: () => built.page(true, connection.signal), form: () => built.form(true, connection.signal) });
+      return pair ? downloadPairs.use(pair.id, pair.wanted, exports.now, build, use) : use(await build());
     };
-    if (format === "form") {
-      const form = downloading ? await rendered((download) => download.form()) : await (await build(false)).form();
-      return sendJson(response, 200, form, headers);
+    try {
+      if (format === "form") {
+        const form = downloading
+          ? await rendered((download) => download.form())
+          : await (await build()).form(false, connection.signal);
+        if (!connection.signal.aborted) sendJson(response, 200, form, headers);
+        return;
+      }
+      const file = format === "html"
+        ? await rendered((download) => download.page())
+        : await (pair ? downloadPairs.get(pair.id, pair.wanted, exports.now, build) : build())
+          .then((built) => ({ data: built.json, name: built.files.json, form: undefined }));
+      if (connection.signal.aborted) return;
+      const data = Buffer.from(file.data);
+      const pageType = file.form === "bundle" ? "application/zip" : "text/html; charset=utf-8";
+      response.writeHead(200, {
+        ...headers,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "content-type": format === "html" ? pageType : "application/json; charset=utf-8",
+        "content-length": data.byteLength,
+        // A download is data, never a page that runs in the daemon's origin.
+        "content-security-policy": "default-src 'none'; sandbox",
+        "content-disposition": `attachment; filename="${file.name}"`,
+      });
+      response.end(data);
+    } catch (error) {
+      if (!connection.signal.aborted) throw error;
+    } finally {
+      response.off("close", onClose);
+      connection.abort();
     }
-    const file = format === "html"
-      ? await rendered((download) => download.page())
-      : await (pair ? downloadPairs.get(pair.id, pair.wanted, exports.now, () => build(true)) : build(true))
-        .then((built) => ({ data: built.json, name: built.files.json, form: undefined }));
-    const data = Buffer.from(file.data);
-    const pageType = file.form === "bundle" ? "application/zip" : "text/html; charset=utf-8";
-    response.writeHead(200, {
-      ...headers,
-      "cache-control": "no-store",
-      "x-content-type-options": "nosniff",
-      "content-type": format === "html" ? pageType : "application/json; charset=utf-8",
-      "content-length": data.byteLength,
-      // A download is data, never a page that runs in the daemon's origin.
-      "content-security-policy": "default-src 'none'; sandbox",
-      "content-disposition": `attachment; filename="${file.name}"`,
-    });
-    response.end(data);
     return;
   }
   if (route === "write-export") {
@@ -515,7 +549,7 @@ interface StoreQueueState {
   readonly downloadPairs: DownloadPairs;
   /** The images of the exports that an open Export sheet asks for. */
   readonly pairScreenshots: DownloadPairs<ExportScreenshotRead>;
-  /** The result used by both requests for a click, including incomplete reads. */
+  /** Shares download reads and retains incomplete results for requests with the same click ID. */
   readonly attemptScreenshots: DownloadPairs<ExportScreenshotRead>;
 }
 
@@ -526,7 +560,9 @@ function storeQueues(store: ReviewStore): StoreQueueState {
   if (!state) {
     state = {
       queues: new Map(), exportQueues: new Map(), latestSubmitExports: new Map(),
-      downloadPairs: new DownloadPairs(), pairScreenshots: new DownloadPairs(), attemptScreenshots: new DownloadPairs(),
+      downloadPairs: new DownloadPairs(), pairScreenshots: new DownloadPairs(),
+      // A late attachment must be able to join a live preview. Only the image read itself needs time to close.
+      attemptScreenshots: new DownloadPairs({ replaceAbandoned: true }),
     };
     queuesByStore.set(store, state);
   }

@@ -225,6 +225,8 @@ export interface ExportClient {
   writeExport(reviewId: string, revision: number, reportId?: string): Promise<ExportWritten>;
   /** The form of the export at an address from `exportUrl` with the format "form". */
   exportForm?(url: string, signal: AbortSignal): Promise<ExportFormPreview>;
+  /** Saves the file at an address from `exportUrl`. Without it the browser follows the link itself. */
+  downloadExport?(url: string): Promise<void>;
 }
 
 /** The daemon's API path segment for a review ID: a raw colon marks the two dot-segment IDs. */

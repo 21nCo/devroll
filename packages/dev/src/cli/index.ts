@@ -849,10 +849,10 @@ const TERMINAL_HANGUP_GRACE_MS = 5_000;
  * For up and restart, from command dispatch until the command returns: the
  * first SIGINT, SIGTERM or SIGHUP, or the --timeout deadline, aborts the
  * start, which rolls back what it started and fails with DEVFN_START_INTERRUPTED
- * or DEVFN_START_TIMEOUT. A second signal ends DevFn at once (default
+ * or DEVFN_START_TIMEOUT. The deadline ends once the start is complete. A second signal ends DevFn at once (default
  * behavior). Other commands keep default signal handling.
  */
-function startCancellation(args: ParsedArgs, external?: AbortSignal): { signal: AbortSignal; dispose: () => void } {
+function startCancellation(args: ParsedArgs, external?: AbortSignal): { signal: AbortSignal; endDeadline: () => void; dispose: () => void } {
   const controller = new AbortController();
   const handlers = new Map<NodeJS.Signals, () => void>();
   const release = () => { for (const [name, handler] of handlers) process.removeListener(name, handler); handlers.clear(); };
@@ -873,7 +873,8 @@ function startCancellation(args: ParsedArgs, external?: AbortSignal): { signal: 
     release();
     controller.abort(new DevFnError("DEVFN_START_TIMEOUT", `DevFn start did not finish within ${args.timeoutSeconds} s.`, { timeoutSeconds: args.timeoutSeconds }));
   }, args.timeoutSeconds * 1000);
-  return { signal: controller.signal, dispose: () => { release(); external?.removeEventListener("abort", externalAbort); if (timer) clearTimeout(timer); } };
+  const endDeadline = () => { if (timer) clearTimeout(timer); };
+  return { signal: controller.signal, endDeadline, dispose: () => { release(); external?.removeEventListener("abort", externalAbort); endDeadline(); } };
 }
 
 async function setupCommand(args: ParsedArgs, stateDir: string, env: NodeJS.ProcessEnv, options: CliOptions, output: ReturnType<typeof createOutput>): Promise<number> {
@@ -939,7 +940,7 @@ async function doctorAttachDiagnostics(stateDir: string, env: NodeJS.ProcessEnv)
   return { reclaimed, attached, diagnostics };
 }
 
-async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, loaded: LoadedConfig, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<unknown> {
+async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, loaded: LoadedConfig, env: NodeJS.ProcessEnv, signal?: AbortSignal, onReady?: () => void): Promise<unknown> {
   if (args.command === "domains") return await domainsCommand(args, cwd, stateDir, loaded);
   if (args.command === "tunnel") return await tunnelCommand(args, cwd, stateDir, loaded);
   if (args.command === "up" && args.onMachine) {
@@ -956,7 +957,7 @@ async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, l
     await reclaimDeadAttaches(stateDir, { env, ignoreUnreadable: true, ...(signal ? { signal } : {}) }).catch(() => undefined);
     signal?.throwIfAborted();
     return await orchestrator.up({ ...lifecycle, profile: args.profile, allowPublic: args.allowPublic,
-      ...(replace ? { replace } : {}), ...(args.rerunTasks.length ? { rerunTasks: args.rerunTasks } : {}), ...(Object.keys(args.localNames).length ? { localNames: args.localNames } : {}), ...(signal ? { signal } : {}) });
+      ...(replace ? { replace } : {}), ...(args.rerunTasks.length ? { rerunTasks: args.rerunTasks } : {}), ...(Object.keys(args.localNames).length ? { localNames: args.localNames } : {}), ...(signal ? { signal } : {}), ...(onReady ? { onReady } : {}) });
   };
   const handlers: Record<string, () => Promise<unknown>> = {
     up: async () => { const receipt = await start(false); return { ok: receipt.state === "ready", ...receipt }; },
@@ -1072,6 +1073,7 @@ function statusLines(result: Record<string, unknown>): string[] {
   const attached = (Array.isArray(result.attached) ? result.attached : []) as AttachedSummaryItem[];
   const environmentChanged = (Array.isArray(result.environmentChanged) ? result.environmentChanged : []) as Array<{ name: string; variables: string[] }>;
   const remote = result.remote as { machine?: string; expiresAt?: number; reason?: string } | undefined;
+  const warnings = (Array.isArray(result.warnings) ? result.warnings : []) as string[];
   const oneLine = (value: string) => value.replace(new RegExp(String.raw`[\u0000-\u001f\u007f-\u009f\u2028\u2029]`, "g"), (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
   return [
     `runtime ${runtime}: ${String(result.state)}${typeof result.profile === "string" ? ` (profile ${result.profile})` : ""}`,
@@ -1084,6 +1086,7 @@ function statusLines(result: Record<string, unknown>): string[] {
       ...(orphan?.truncated ? ["  More group members omitted."] : []),
       ...(orphan ? ["  Verify the listed PIDs still belong to this runtime before stopping them, then repeat this invocation with down in place of status and all options preserved."] : []),
     ]),
+    ...warnings.map((warning) => `warning: ${warning}`),
     ...environmentChanged.map((item) => `process ${item.name}: environment differs from start (${item.variables.join(", ")}); restarting this runtime applies this shell's values`),
     ...named(result.services, "service", "state"),
     ...named(result.tasks, "task", "status"),
@@ -1134,7 +1137,7 @@ function renderResult(args: ParsedArgs, result: unknown, output: ReturnType<type
     if (lifecycle.cleanup?.publicOutstanding?.length) output.warn(`Public routes awaiting withdrawal: ${lifecycle.cleanup.publicOutstanding.join(", ")}.`);
   }
   else output.success(`${args.command} completed.`, safe);
-  if (args.command === "down") for (const warning of lifecycle.warnings ?? []) output.warn(warning);
+  if (["up", "restart", "down"].includes(args.command)) for (const warning of lifecycle.warnings ?? []) output.warn(warning);
 }
 
 function resultExitCode(command: string, result: { ok?: boolean; state?: string }): number {
@@ -1306,7 +1309,7 @@ async function runCommand(args: ParsedArgs, { cwd, env, stateDir, output }: { cw
           }
         }
         signal?.throwIfAborted();
-        if (loaded) result = await executeCommand(args, cwd, stateDir, loaded, env, signal);
+        if (loaded) result = await executeCommand(args, cwd, stateDir, loaded, env, signal, cancellation?.endDeadline);
       }
       renderResult(args, result, output, options);
       return resultExitCode(args.command, result as { ok?: boolean; state?: string });

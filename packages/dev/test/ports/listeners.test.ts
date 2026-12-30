@@ -1,9 +1,29 @@
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { bindProbe, parseDockerListeners, parseProxyOwner, parseWindowsNetstatListeners, withRoutingLock } from "../../src/ports/index.js";
+import { bindProbe, parseDockerListeners, parseProxyOwner, parseWindowsNetstatListeners, scanListenerState, withRoutingLock } from "../../src/ports/index.js";
+
+it.skipIf(process.platform === "win32")("starts no Docker read after an abort and ends one that runs", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "devfn-listeners-"));
+  const originalPath = process.env.PATH;
+  try {
+    await writeFile(path.join(dir, "docker"), `#!/bin/sh\n: > "${dir}/started"\nexec sleep 8\n`, { mode: 0o700 });
+    process.env.PATH = `${dir}${path.delimiter}${originalPath ?? ""}`;
+    expect((await scanListenerState(true, AbortSignal.abort())).inspection).toEqual({ tcp: false, udp: false, docker: false });
+    expect(existsSync(path.join(dir, "started"))).toBe(false);
+    const controller = new AbortController();
+    const scan = scanListenerState(true, controller.signal);
+    await vi.waitFor(() => expect(existsSync(path.join(dir, "started"))).toBe(true), { timeout: 5000 });
+    controller.abort();
+    expect((await scan).inspection.docker).toBe(false);
+  } finally {
+    process.env.PATH = originalPath;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 describe("Docker listener parsing", () => {
   it("associates published ports with container IDs and names", () => {

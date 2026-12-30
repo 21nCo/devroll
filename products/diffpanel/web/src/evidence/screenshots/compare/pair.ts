@@ -1,3 +1,4 @@
+import { pictureUrl } from "../../../lib/daemon";
 import type { IconName } from "../../../shell/icons";
 import { plural } from "../../../submit/model";
 import type { Evidence } from "../../model";
@@ -78,8 +79,8 @@ export function linkedPair(links: ScreenshotLinks, label: string, before: Librar
 
 /** The addresses `diffpanel serve` answers. */
 export const daemonLinks: ScreenshotLinks = {
-  image: (ref) => `/api/assets/${encodeURIComponent(ref)}`,
-  mask: (before, after) => `/api/assets/diff?${new URLSearchParams({ before, after })}`,
+  image: (ref) => pictureUrl(`/api/assets/${encodeURIComponent(ref)}`),
+  mask: (before, after) => pictureUrl(`/api/assets/diff?${new URLSearchParams({ before, after })}`),
 };
 
 /** The pair as `diffpanel serve` hands it out. */

@@ -7,7 +7,7 @@ import { CHECKPOINT_REDACTION_VERSION, type CheckpointArtifact, type CheckpointM
 import { createSuccessEnvelope } from '../contracts/envelopes.js';
 import { ArtifactStore, ArtifactCapTracker } from '../storage/index.js';
 
-import { redactCheckpointHtml, type CheckpointLiveFormValue, type CheckpointTextCredential } from './checkpoint-html.js';
+import { collectAccessibilityCredentials, redactCheckpointHtml, type CheckpointLiveFormValue, type CheckpointTextCredential } from './checkpoint-html.js';
 import { createCheckpointValueRanges, createCheckpointValueRedactor, createSnapshotRedactor, serializeCheckpointSnapshot } from './checkpoint-redaction.js';
 import type { EventDeltaSummary } from './deltas.js';
 
@@ -151,20 +151,24 @@ export async function createCheckpoint(
     for (const snapshot of [layout, styles]) {
       for (const value of metadataOf(snapshot)?.formValues ?? []) formValues.add(value);
     }
+    const axSnapshot = validateAccessibilitySnapshot(
+      boundAccessibility ? { snapshot: boundAccessibility.marked?.snapshot ?? boundAccessibility.snapshot } : accessibility,
+    );
+    // The rows are only read here. They are masked below, when the values of every snapshot are known.
+    serializeCheckpointSnapshot(axSnapshot, createSnapshotRedactor(
+      collectAccessibilityCredentials(textCredentials, boundAccessibility?.marked?.marker), 'ax',
+    ));
     // The DOM scan below also adds values of hidden inputs and masked attributes. No accessibility
     // row exists for those, so they are matched as copies and do not require a bound capture.
     const controlsSampled = formValues.size > 0;
     const dom = serializeCheckpointSnapshot(
       domSnapshot, text => redactCheckpointHtml(text, formValues, sensitiveFields, textCredentials,
-        values => createCheckpointValueRanges(values, [], { literalMarkers: true }), boundDom?.liveValues),
+        (values, credentials) => createCheckpointValueRanges(values, credentials, { literalMarkers: true }), boundDom?.liveValues),
     );
     const requiresBinding = controlsSampled || sensitiveFields.present;
     if (requiresBinding && !boundAccessibility) {
       throw new Error('Checkpoint source must bind accessibility redaction to the captured sensitive controls');
     }
-    const axSnapshot = validateAccessibilitySnapshot(
-      boundAccessibility ? { snapshot: boundAccessibility.marked?.snapshot ?? boundAccessibility.snapshot } : accessibility,
-    );
 
     const captures: Array<{ kind: 'ax' | 'layout' | 'styles'; path: string; snapshot: unknown }> = [
       { kind: 'ax', path: checkpointPaths.axPath, snapshot: axSnapshot },

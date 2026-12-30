@@ -9,6 +9,7 @@ import {
   ArtifactStore,
   countRedactedPlaceholders,
   filterSensitiveExportData,
+  redactKnownCredentials,
   redactSensitiveData,
 } from '../storage/index.js';
 
@@ -24,6 +25,11 @@ export interface ExportedReport {
   warnings: string[];
   includes: string[];
   reportData: ReportJsonDocument;
+}
+
+/** Mask the fields first, since an authorization value ends with its text. The finished text holds more than one field. */
+function renderRedactedMarkdown(report: ReportJsonDocument): string {
+  return redactKnownCredentials(renderReportMarkdown(redactSensitiveData(report).value));
 }
 
 export class ReportService {
@@ -80,7 +86,7 @@ export class ReportService {
         const rest = Object.fromEntries(Object.entries(redactSensitiveData(metadata).value).filter(([key]) => key !== 'eventIndex'));
         await write(`},${JSON.stringify(rest).slice(1)}\n`);
       } else {
-        await write(redactSensitiveData(renderReportMarkdown(metadata)).value);
+        await write(renderRedactedMarkdown(metadata));
       }
       result = {
         reportPath: target, tracePath: metadata.tracePath, redactedValueCount,
@@ -104,13 +110,11 @@ export class ReportService {
       session: input.session,
     });
     const filteredReport = filterSensitiveExportData(builtReport.report);
-    const reportPath = await this.artifactStore.writeReport(
-      input.session.runId,
-      input.format,
-      input.format === 'json'
-        ? (filteredReport.value as unknown as Record<string, unknown>)
-        : renderReportMarkdown(filteredReport.value),
-    );
+    const { runId } = input.session;
+    const reportPath = input.format === 'json'
+      ? await this.artifactStore.writeReport(runId, 'json', filteredReport.value as unknown as Record<string, unknown>)
+      : await this.artifactStore.writeArtifact(
+        this.artifactStore.getRunPaths(runId).reportMarkdownPath, renderRedactedMarkdown(filteredReport.value));
 
     return {
       reportPath,

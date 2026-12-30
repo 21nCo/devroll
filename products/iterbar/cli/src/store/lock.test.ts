@@ -70,7 +70,7 @@ describe("store lock between processes", () => {
       const winners = results.filter((result) => result.event === "acquired");
       expect(winners).toHaveLength(1);
       const losers = results.filter((result) => result.event === "error");
-      expect(losers.map((result) => [result.code, result.ownerPid])).toEqual(
+      expect(losers.map((result) => [result.code, result.ownerPid]), JSON.stringify(losers)).toEqual(
         Array.from({ length: 3 }, () => ["store_locked", winners[0]?.pid]),
       );
       expect(await readLock()).toMatchObject({ schemaVersion: 2, pid: winners[0]?.pid });

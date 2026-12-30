@@ -378,8 +378,7 @@ export class ArtifactStore {
     if (runId) { await this.writeManaged(normalizedPath, runId, write => write(snapshot), !!scope && !this.runIdForPath(normalizedPath), scope?.requireEventIntegrity, scope?.finalization); return; }
     const bytes = typeof snapshot === 'string' ? Buffer.byteLength(snapshot) : snapshot.byteLength;
     const reservation = this.capTracker.reserve(bytes, normalizedPath);
-    // Also serialize replacements: atomic writer temp names are time based, and two
-    // simultaneous writes to one destination must not share a temporary file.
+    // Also serialize replacements, so the last of several writes to one destination stays.
     const operation = this.writeQueue.then(async () => {
       try {
         await safeDirectory(this.repoRoot, path.posix.dirname(normalizedPath));

@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { ArtifactStore } from '../../src/storage/index.js';
 import type { SessionStateLike } from '../../src/session-reporter/report-json.js';
 import { ReportService } from '../../src/core/report-service.js';
+import { FLOW_ASSERTION_SINK } from '../../src/contracts/flow-expect.js';
 
 async function fixture(legacyNetworkEvents: unknown[] = [], {
   includeChromiumFailure = false, partial = false, includeUnavailableOutcome = false,
@@ -115,6 +116,38 @@ describe('artifact-only reports', () => {
         const metadata = Object.fromEntries(Object.entries(full).filter(([key]) => key !== 'reportData'));
         expect(streamed).toEqual(metadata);
       }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('masks values in Markdown and keeps the lines and sections around them', async () => {
+    const { root, session } = await fixture();
+    try {
+      const assertion = (stepIndex: number, expected: object, actual: unknown) => ({
+        stepIndex, command: 'expect.network', passed: false, expected, actual,
+        evidence: { checkpointId: `chk_${stepIndex}`, events: [{ relativePath: 'events/network.ndjson', lineNumber: stepIndex + 7 }] },
+      });
+      const rows = [
+        assertion(0, { urlContains: 'authorization: "synthetic-a', min: 1 }, { text: 'authorization: [synthetic-b', count: 0 }),
+        assertion(1, { authorization: { scheme: 'Digest', response: 'synthetic-c' }, min: 1 }, null),
+        assertion(2, { first: 'password=', second: 'synthetic-d', min: 1 }, 'token=synthetic-e'),
+      ];
+      await writeFile(path.join(root, session.artifactRoot, 'events', `${FLOW_ASSERTION_SINK}.ndjson`), rows.map(row => `${JSON.stringify(row)}\n`).join(''));
+      const service = new ReportService({ repoRoot: root, artifactStore: new ArtifactStore({ repoRoot: root }) });
+      const texts: string[] = [];
+      for (const write of [service.exportReport.bind(service), service.exportReportArtifact.bind(service)]) {
+        texts.push(await readFile(path.join(root, (await write({ session, format: 'markdown' })).reportPath), 'utf8'));
+      }
+      expect(texts[1]).toBe(texts[0]);
+      expect(texts[0]).not.toContain('synthetic');
+      expect(texts[0]).toContain([
+        '    Expected: {"urlContains":"authorization: [REDACTED]","min":1}',
+        '    Actual: {"text":"authorization: [REDACTED]","count":0}',
+        '    Checkpoint: "chk_0"',
+        '    Event: "events/network.ndjson":7',
+      ].join('\n'));
+      expect(texts[0]).toContain('    Expected: {"authorization":"[REDACTED]","min":1}\n    Actual: null\n    Checkpoint: "chk_1"\n');
+      expect(texts[0]).toContain('    Expected: {"first":"password=[REDACTED]\n    Actual: "token=[REDACTED]\n    Checkpoint: "chk_2"\n');
+      expect(texts[0]).toMatch(/\n## Checkpoints\n[^]*\n## Artifact References\n/);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

@@ -91,7 +91,7 @@ function parseLsof(output: string, protocol: "tcp" | "udp"): ListenerInfo[] {
     const address = columns[8].split("->", 1)[0];
     const match = address.match(/(?:\*|\[[^\]]+\]|[^:]+):(\d+)$/);
     if (!match) continue;
-    listeners.push({ protocol, host: address.slice(0, address.lastIndexOf(":")), port: Number(match[1]), pid: Number(columns[1]), process: columns[0], source: "os" });
+    listeners.push({ protocol, host: address.slice(0, address.lastIndexOf(":")), port: Number(match[1]), pid: Number(columns[1]), process: columns[0], ...(columns[8].includes("->") ? { connected: true as const } : {}), source: "os" });
   }
   return listeners;
 }
@@ -127,29 +127,37 @@ export function parseWindowsNetstatListeners(output: string, protocol: "tcp" | "
   return listeners;
 }
 
-async function scanOsListeners(protocol: "tcp" | "udp"): Promise<{ listeners: ListenerInfo[]; inspected: boolean }> {
+type OsScan = { listeners: ListenerInfo[]; inspected: boolean };
+
+async function scanOsListeners(signal?: AbortSignal): Promise<Record<"tcp" | "udp", OsScan>> {
   if (process.platform === "win32") {
     try {
-      const output = (await execFileAsync(systemProgram("netstat"), ["-ano", "-p", protocol])).stdout;
-      return { listeners: parseWindowsNetstatListeners(output, protocol), inspected: true };
-    } catch { return { listeners: [], inspected: false }; }
+      // One read for both protocols: `-p tcp` and `-p udp` would list IPv4 only.
+      const output = (await execFileAsync(systemProgram("netstat"), ["-ano"], { signal, maxBuffer: 16 * 1024 * 1024 })).stdout;
+      return {
+        tcp: { listeners: parseWindowsNetstatListeners(output, "tcp"), inspected: true },
+        udp: { listeners: parseWindowsNetstatListeners(output, "udp"), inspected: true },
+      };
+    } catch { return { tcp: { listeners: [], inspected: false }, udp: { listeners: [], inspected: false } }; }
   }
-  const args = protocol === "tcp" ? ["-nP", "-iTCP", "-sTCP:LISTEN"] : ["-nP", "-iUDP"];
-  try { return { listeners: parseLsof((await execFileAsync(systemProgram("lsof"), args)).stdout, protocol), inspected: true }; }
-  catch (error) { return { listeners: [], inspected: commandProducedNoMatches(error) }; }
+  const lsof = async (protocol: "tcp" | "udp", args: string[]): Promise<OsScan> => {
+    try { return { listeners: parseLsof((await execFileAsync(systemProgram("lsof"), ["-nP", ...args], { signal })).stdout, protocol), inspected: true }; }
+    catch (error) { return { listeners: [], inspected: commandProducedNoMatches(error) }; }
+  };
+  return { tcp: await lsof("tcp", ["-iTCP", "-sTCP:LISTEN"]), udp: await lsof("udp", ["-iUDP"]) };
 }
 
-/** Native ownership checks need OS listeners only; diagnostics may include Docker. */
-export async function scanListenerState(includeDocker = true): Promise<ListenerScanResult> {
+/** Native ownership checks need OS listeners only; diagnostics may include Docker. An abort of `signal` ends the reads, which then count as not inspected. */
+export async function scanListenerState(includeDocker = true, signal?: AbortSignal): Promise<ListenerScanResult> {
   const results: ListenerInfo[] = [];
   const inspection = { tcp: false, udp: false, docker: false };
+  const scanned = await scanOsListeners(signal);
   for (const protocol of ["tcp", "udp"] as const) {
-    const scanned = await scanOsListeners(protocol);
-    results.push(...scanned.listeners);
-    inspection[protocol] = scanned.inspected;
+    results.push(...scanned[protocol].listeners);
+    inspection[protocol] = scanned[protocol].inspected;
   }
-  if (includeDocker) {
-    try { results.push(...parseDockerListeners((await runHostProgram("docker", ["ps", "--format", String.raw`{{.ID}}\t{{.Names}}\t{{.Ports}}`], { timeout: 10_000 })).stdout)); inspection.docker = true; }
+  if (includeDocker && !signal?.aborted) {
+    try { results.push(...parseDockerListeners((await runHostProgram("docker", ["ps", "--format", String.raw`{{.ID}}\t{{.Names}}\t{{.Ports}}`], { timeout: 10_000, signal })).stdout)); inspection.docker = true; }
     catch { /* Docker is optional */ }
   }
   results.sort((a, b) => {

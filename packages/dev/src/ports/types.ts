@@ -120,6 +120,8 @@ export interface ListenerInfo {
   pid?: number;
   process?: string;
   containerId?: string;
+  /** Set for a UDP socket with a fixed peer, which an outgoing request opens. */
+  connected?: true;
   source: "os" | "docker";
 }
 

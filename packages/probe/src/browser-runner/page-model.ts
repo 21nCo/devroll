@@ -57,9 +57,9 @@ export async function extractPageModel(page: Page, excludeGenericContainers = fa
   };
 }
 
-export async function readFlowPageElements(page: Page) {
-  const { elements, formValues } = await capturePageRows(page, false, false, true, true);
-  return { elements: assignElementIds(elements), formValues };
+export async function readFlowPageElements(page: Page, frameLimitMs?: number) {
+  const { elements, frameFormValues } = await capturePageRows(page, false, false, true, { frameLimitMs });
+  return { elements: assignElementIds(elements), formValues: frameFormValues };
 }
 
 export async function snapshotLocatorElement(locator: Locator): Promise<PageModelElement> {
@@ -148,7 +148,7 @@ interface PageRowArguments {
   excludeGenericContainers: boolean;
 }
 
-async function capturePageRows(page: Page, includeStyles: boolean, redactFormValues: boolean, excludeGenericContainers = false, sampleFormValues = false) {
+async function capturePageRows(page: Page, includeStyles: boolean, redactFormValues: boolean, excludeGenericContainers = false, sampleFormValues?: { frameLimitMs: number | undefined }) {
   const marker = redactFormValues ? randomUUID() : '';
   // Serialized into the page, so it can only use its arguments and browser globals.
   const readPageRows = (_target: unknown, { includeStyles, sensitiveSelector, marker, excludeGenericContainers }: PageRowArguments) => {
@@ -402,8 +402,8 @@ async function capturePageRows(page: Page, includeStyles: boolean, redactFormVal
   };
   const args = { includeStyles, sensitiveSelector: redactFormValues ? sensitiveCheckpointFormSelector : '', marker, excludeGenericContainers };
   if (sampleFormValues) {
-    const { value, formValues } = await readPageWithFormValues(page, ':root', readPageRows, args);
-    return { ...value, formValues, redactionCount: 0, marker };
+    const { value, formValues } = await readPageWithFormValues(page, ':root', readPageRows, args, sampleFormValues.frameLimitMs);
+    return { ...value, frameFormValues: formValues, redactionCount: 0, marker };
   }
   // A page can replace the DOM methods of its own world, but not those of the isolated one.
   const captured = redactFormValues
@@ -425,7 +425,7 @@ async function capturePageRows(page: Page, includeStyles: boolean, redactFormVal
       }
     }
   }
-  return { pageStyles, elements, documentMetrics, redactionCount, formValues, marker };
+  return { pageStyles, elements, documentMetrics, redactionCount, formValues, frameFormValues: undefined, marker };
 }
 
 function assignElementIds(rawElements: RawPageElement[], marker?: string): PageModelElement[] {

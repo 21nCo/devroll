@@ -47,6 +47,8 @@ iterbar check [--root <directory>] [--config <file>] [--mode <mode>]
 - `mcp` runs the MCP server on stdin and stdout. Its tools (`list_feedback`, `get_feedback`, `get_batch`,
   `wait_for_feedback`, `get_slot_picks`, `list_slots`, `reply`, `set_status`) read and answer the feedback through the
   project's daemon (the Vite plugin's, or the one `iterbar dev` runs), and report `daemon_unavailable` until one runs.
+  `list_unacknowledged_feedback` lists the threads with a comment or user reply that no agent has acknowledged, and
+  `acknowledge_feedback` acknowledges a thread that needs no reply or status change.
   `announce_update` announces that an update to the preview is coming; it is not stored as feedback, and the bar
   shows it until it is cleared, it expires or the page loads again.
   `list_controls`, `run_control` and `get_control_state` list, run and read the dev controls of the dev page connected

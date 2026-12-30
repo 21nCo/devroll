@@ -74,7 +74,8 @@ async function installCopy(folder: string, settings: LauncherConfig = config): P
  * A stand-in npm: it logs every call's arguments, folder, pid and settings to FAKE_NPM_LOG, and `install` puts the
  * package in FAKE_NPM_PACKAGE into the folder it runs in. Modes: "fail" fails as npm does when it cannot fetch, "hang"
  * records the stop signal it gets (after setting its handlers, before logging its call), "both" installs only once two
- * starts are fetching, "empty" installs nothing.
+ * starts are fetching, "empty" installs nothing, "shared-install" and "shared-rebuild" let the group
+ * write to the folder in that step.
  */
 const FAKE_NPM = `const fs = require("node:fs");
 const path = require("node:path");
@@ -101,6 +102,7 @@ process.stdout.write("added 1 package\\n");
     process.exit(7);
   }
   if (mode === "hang") return void setTimeout(() => process.exit(98), 5000);
+  if (mode === "shared-" + process.argv[2]) fs.chmodSync(".", 0o775);
   if (process.argv[2] !== "install" || mode === "empty") return;
   for (let wait = 0; mode === "both" && wait < 200 && fs.readFileSync(log, "utf8").trim().split("\\n").length < 2; wait += 1) {
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -123,7 +125,7 @@ async function npmCommand(name: string, npmCli?: string): Promise<string> {
 }
 
 /** Sets the stand-in npm up, which "fetches" a CLI with `script`; `env` is what a command needs to use it. */
-async function fakeNpm(mode: "run" | "fail" | "hang" | "both" | "empty" = "run", script?: string): Promise<{ env: NodeJS.ProcessEnv; log: string }> {
+async function fakeNpm(mode: "run" | "fail" | "hang" | "both" | "empty" | "shared-install" | "shared-rebuild" = "run", script?: string): Promise<{ env: NodeJS.ProcessEnv; log: string }> {
   const folder = await npmCommand("npm");
   const log = join(temporary, "npm-calls.json");
   const published = await fakeCli(join(temporary, "published"), version, script);
@@ -591,6 +593,23 @@ describe("the front door's command", () => {
     await rm(versions(), { recursive: true });
     expect(runBin(bin, [], env).status).toBe(1);
     expect(await npmCalls(log)).toHaveLength(1);
+  });
+
+  it.skipIf(windows).each([["first", "shared-install", 1], ["last", "shared-rebuild", 2]] as const)("starts nothing in a fetched folder that other users can change after npm's %s step", async (_step, mode, count) => {
+    const bin = await installCopy(temporary, {
+      ...config,
+      buildPackages: ["native-module"],
+      verifyInstall: (_cliFile, env) => { process.getBuiltinModule("node:fs").writeFileSync(env.INSTALL_CHECK_MARKER!, ""); },
+    });
+    const { env, log } = await fakeNpm(mode);
+    const marker = join(temporary, "install-checked");
+    const { status, stdout, stderr } = runBin(bin, [], { ...env, INSTALL_CHECK_MARKER: marker });
+    expect([status, stdout]).toEqual([1, ""]);
+    const calls = await npmCalls(log);
+    expect(calls).toHaveLength(count);
+    expect(stderr).toContain(`sample: other users can change ${calls[0]!.cwd}`);
+    expect(existsSync(marker)).toBe(false);
+    expect(await readdir(versions())).toEqual([]);
   });
 
   it("builds the packages it names after fetching the CLI", async () => {

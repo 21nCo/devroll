@@ -1,6 +1,6 @@
-import { access, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ReviewStore } from "@diffpanel/storage/reviews";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -12,7 +12,8 @@ import { exportAndNotify, exportOnSubmit } from "../export/backup.js";
 import { runExport } from "../export/export-command.js";
 import type { ExportRenderer } from "../export/export.js";
 import { clock, mondayBundle, renderer, reportId } from "../export/fixture.js";
-import { startReviewDaemon } from "../serve/index.js";
+import { startReviewDaemon, stopReviewDaemon } from "../serve/index.js";
+import { DaemonClient } from "./daemon-client.js";
 import { createDiffpanelMcpServer } from "./server.js";
 
 const EXPORTED_AT = "2026-12-20T09:21:00.000Z";
@@ -103,6 +104,40 @@ async function withBackupHarness(
 }
 
 describe("Diffpanel backup events and MCP backup_status", () => {
+  it.skipIf(process.platform === "win32").each(["directly", "by MCP"])(
+    "reports exports using the configured home spelling when the daemon starts %s",
+    async (startup) => {
+      const root = await mkdtemp(join(tmpdir(), "diffpanel-backup-alias-"));
+      const library = join(root, "library");
+      const home = join(root, "configured-library");
+      try {
+        await mkdir(library);
+        await symlink(library, home);
+        if (startup === "directly") await startReviewDaemon({ home, port: 0, renderer });
+        const client = new DaemonClient({
+          home,
+          daemonCommand: { command: process.execPath, args: [resolve("dist/index.js"), "serve", "--port", "0"] },
+        });
+        const bundle = await mondayBundle();
+        const collection = "/api/reviews";
+        const review = `${collection}/${encodeURIComponent(bundle.reviewId)}`;
+        await client.request("POST", collection, bundle);
+        const { paths } = await client.request("POST", `${review}/export`, { revision: 1 }) as {
+          paths: { html: string; json: string };
+        };
+        for (const path of [paths.html, paths.json]) {
+          expect(path).toBe(join(home, "exports", basename(path)));
+          await expect(access(path)).resolves.toBeUndefined();
+        }
+        await expect(client.request("GET", review)).resolves.toMatchObject({ lastExport: { paths } });
+      } finally {
+        await stopReviewDaemon(home);
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
   it("releases wait_for_decisions with both paths when an export is written over HTTP or CLI", () =>
     withBackupHarness(async ({ home, bundle, tool, api }) => {
       await tool("publish_review", { request: bundle });

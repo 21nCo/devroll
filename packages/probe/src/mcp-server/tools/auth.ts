@@ -12,7 +12,8 @@ import {
 
 const authProfileSaveSchema = strictObjectSchema({
   sessionId: z.string().trim().min(1),
-  profileId: z.string().trim().min(1),
+  // The store refuses a name it would have to change, and says which one to use.
+  profileId: z.string().min(1),
 });
 
 export function getAuthTools(): ToolDefinition[] {
