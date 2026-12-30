@@ -1,7 +1,8 @@
 import { constants, type BigIntStats } from "node:fs";
 import { open, readlink, stat, type FileHandle } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, sep } from "node:path";
-import { invalidRequest, notFound, type LocalDaemonInfo, type LocalRouteContext } from "@devroll/local-daemon";
+import { DaemonHttpError, invalidRequest, notFound, sendJson, type LocalDaemonInfo, type LocalRouteContext } from "@devroll/local-daemon";
 import { canonicalPath, resolvesInside } from "@diffpanel/storage";
 
 const placeholder = Buffer.from(
@@ -84,6 +85,18 @@ export async function staysInLibrary(home: string, path: string): Promise<boolea
   const library = canonicalHome && await canonicalPath(join(canonicalHome, "assets"));
   if (!canonicalHome || !library || !inside(canonicalHome, library)) return false;
   return resolvesInside(library, join(library, path));
+}
+
+export function sendPageRefusal(
+  request: IncomingMessage, response: ServerResponse, forbiddenHost = false,
+): void {
+  let error: DaemonHttpError = notFound();
+  if (forbiddenHost) error = new DaemonHttpError(403, "forbidden_origin", "Not an address of Diffpanel");
+  else if (request.url?.startsWith("/api/")) error = new DaemonHttpError(410, "moved", "Diffpanel was updated. Reload this page.");
+  // A 404 alone does not remove a service worker in Chromium.
+  sendJson(response, error.status, { schemaVersion: 1, error: { code: error.code, message: error.message } }, {
+    ...(request.headers["service-worker"] !== undefined && { "clear-site-data": '"storage"' }),
+  });
 }
 
 export async function servePage(
