@@ -94,7 +94,7 @@ function refuseSharedProxy(reason: string, ready: boolean) {
   if (ready) {
     fakes.attach.mockResolvedValueOnce({
       name: "diffpanel", hostname: HOSTNAME, url: "http://127.0.0.1:1", urls: ["http://127.0.0.1:1"],
-      targetHost: "127.0.0.1", targetPort: 1, fallback: true,
+      targetHost: "127.0.0.1", targetPort: 1, fallback: true, settingsAccess: "open",
       reason: `${HOSTNAME} is not available: ${reason}`, release: async () => {},
     });
   } else {

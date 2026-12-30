@@ -20,12 +20,13 @@ export function parseProxyOwner(value: string): ProxyOwner {
     ("birthSignature" in owner && (typeof owner.birthSignature !== "string" || owner.birthSignature.length === 0)) ||
     ("startedAt" in owner && typeof owner.startedAt !== "string") ||
     ("protocol" in owner && (!Number.isSafeInteger(owner.protocol) || (owner.protocol as number) < 1)) ||
-    ("version" in owner && typeof owner.version !== "string") ||
-    ("authority" in owner && (typeof owner.authority !== "string" || !path.isAbsolute(owner.authority)))) {
+    ("version" in owner && typeof owner.version !== "string")) {
     throw new Error("Invalid proxy owner record.");
   }
   const ports = parseRecordedProxySettings((owner as { ports?: unknown }).ports);
-  return { ...(owner as ProxyOwner), ...(ports ? { ports } : {}) };
+  // Only an absolute place says anything; without one the running Caddy is asked, as for an older record.
+  const { authority, ...rest } = owner as ProxyOwner & { authority?: unknown };
+  return { ...rest, ...(ports ? { ports } : {}), ...(typeof authority === "string" && path.isAbsolute(authority) ? { authority } : {}) };
 }
 
 export async function proxyOwnerStatus(owner: ProxyOwner): Promise<"active" | "dead" | "identity-mismatch" | "unverified"> {

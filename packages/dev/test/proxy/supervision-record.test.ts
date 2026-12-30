@@ -125,6 +125,17 @@ describe("supervisor record of its own end", () => {
     expect(await ensureProxySupervisor(stateDir, command)).toBe(pid);
   });
 
+  it("gives a supervisor the data directory of the folder it was started from, not of the state directory", async () => {
+    const stateDir = await stateDirectory();
+    const file = path.join(stateDir, "seen");
+    const command = { command: process.execPath, args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(file)}, process.env.XDG_DATA_HOME); setTimeout(() => {}, 15000)`] };
+    await ensureProxySupervisor(stateDir, command, { ...process.env, XDG_DATA_HOME: "data" });
+    const record = (await readSupervisorRecord(stateDir))!;
+    cleanups.push(async () => { await signalFixtureProcess(record, "SIGKILL", true); });
+    await waitFor(async () => await readFile(file, "utf8").then((seen) => seen !== "", () => false));
+    expect(await readFile(file, "utf8")).toBe(path.resolve("data"));
+  });
+
   it.each([false, true])("preserves launcher metadata when the startup lock times out = %s", async (timesOut) => {
     const stateDir = await stateDirectory();
     const launcher = { pid: process.ppid, command: "test-launcher" };

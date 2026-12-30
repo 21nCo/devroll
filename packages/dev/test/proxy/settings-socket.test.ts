@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { caddyRootCertificatePath, isPortAvailable, parseProxyOwner, proxyAdminAddress, proxyAdminSocket, proxyOwnerStatus, readProxyConfig, readProxyRootCertificate, requestedProxySettings, sameProxySettings, scanListenerState, type ProxyOwner } from "../../src/ports/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 import { attach } from "../../src/proxy/attach.js";
-import { CaddyProxyController, proxyPreflight, proxySettingsAccess, PROXY_RESTART_COMMAND, readSupervisorRecord, renderCaddyfile, type ProxyRoute } from "../../src/proxy/index.js";
+import { CaddyProxyController, proxyPreflight, proxySettingsAccess, PROXY_RESTART_COMMAND, renderCaddyfile, type ProxyRoute } from "../../src/proxy/index.js";
 import { ipv6LoopbackAvailable } from "../../src/proxy/domains.js";
 import { prepareSocketFolder, usesOtherAuthority, volumesWithoutOwners } from "../../src/proxy/settings-access.js";
 import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
@@ -60,10 +60,20 @@ describe("the socket file of the proxy settings", () => {
     expect(await usesOtherAuthority({ pid: 1, authority }, here!)).toBe(false);
     await rm(authority);
     expect(await usesOtherAuthority({ pid: 1, authority }, here!)).toBe(false);
-    const silent = net.createServer((connection) => connection.destroy());
-    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
-    cleanups.push(async () => { await new Promise<void>((resolve) => silent.close(() => resolve())); });
-    expect(await usesOtherAuthority({ pid: 1, ports: { ...settings, adminPort: (silent.address() as net.AddressInfo).port } }, here!)).toBe(true);
+    // A relative data directory is the one of the folder this runs in.
+    const relative = { XDG_DATA_HOME: path.relative(process.cwd(), here!.XDG_DATA_HOME) };
+    expect(caddyRootCertificatePath(relative)).toBe(caddyRootCertificatePath(here));
+    expect(await usesOtherAuthority({ pid: 1, authority: caddyRootCertificatePath(here) }, relative)).toBe(false);
+    // An older record names none, so the running Caddy is asked once, and only a certificate is an answer.
+    const same = JSON.stringify({ root_certificate: await readFile(caddyRootCertificatePath(here), "utf8") });
+    const answers: Array<[status: number, body: string | undefined]> = [[200, same], [200, undefined], [200, "{}"], [200, "no JSON"], [404, same]];
+    let asked = 0;
+    const admin = http.createServer((_request, response) => { const [status, body] = answers[asked++]!; response.statusCode = status; if (body === undefined) response.destroy(); else response.end(body); });
+    await new Promise<void>((resolve) => admin.listen(0, "127.0.0.1", resolve));
+    cleanups.push(async () => { admin.closeAllConnections(); await new Promise<void>((resolve) => admin.close(() => resolve())); });
+    const older = { pid: 1, ports: { ...settings, adminPort: (admin.address() as net.AddressInfo).port } };
+    for (const other of [false, true, true, true, true]) expect(await usesOtherAuthority(older, here!)).toBe(other);
+    expect(asked).toBe(answers.length);
     expect(caddyRootCertificatePath({ APPDATA: "/roaming" }, "win32")).toBe(path.join("/roaming", "Caddy", "pki", "authorities", "local", "root.crt"));
   });
 
@@ -83,6 +93,12 @@ describe("the socket file of the proxy settings", () => {
     cleanups.push(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
     expect(await readProxyConfig({ ...settings, adminSocket: socket })).toEqual({ config: {} });
     expect(hosts).toEqual([""]);
+  });
+
+  it("leaves an owner record readable whose authority has no absolute place", () => {
+    const authority = "/data/caddy/pki/authorities/local/root.crt";
+    expect(parseProxyOwner(JSON.stringify({ pid: 1234, authority }))).toEqual({ pid: 1234, authority });
+    for (const unusable of ["~/.local/share/caddy/root.crt", "", 7, null]) expect(parseProxyOwner(JSON.stringify({ pid: 1234, protocol: 2, authority: unusable }))).toEqual({ pid: 1234, protocol: 2 });
   });
 
   it("is refused in an owner record unless its path is absolute", () => {
@@ -365,6 +381,19 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
     expect(await get("one")).toBe(200);
   }, 60_000);
 
+  it("keeps its routes and its authority with a relative data directory, also after a crash and a restart", async () => {
+    const { stateDir, proxy, route, get } = await setup();
+    const authority = caddyRootCertificatePath();
+    process.env.XDG_DATA_HOME = path.relative(process.cwd(), process.env.XDG_DATA_HOME!);
+    await proxy.upsert([route("one")]);
+    await proxy.upsert([route("two")]);
+    expect([await get("one"), await get("two"), (await owner(stateDir)).authority]).toEqual([200, 200, authority]);
+    await stop(stateDir, "SIGKILL");
+    expect(await proxy.restart()).toMatchObject({ outcome: "started" });
+    expect(await proxy.restart()).toMatchObject({ outcome: "started" });
+    expect([await get("one"), await get("two"), (await owner(stateDir)).authority]).toEqual([200, 200, authority]);
+  }, 60_000);
+
   it("does not restart local HTTPS names from a shell in which Caddy has another certificate authority", async () => {
     const { stateDir, proxy, route, get } = await setup();
     const older = await startOlderProxy(stateDir, route("one"));
@@ -384,7 +413,6 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
     await routes("internal");
     await expect(elsewhere.restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_SETTINGS_CONFLICT", message: expect.stringContaining(path.dirname(recorded.authority!)) });
     expect([await proxyOwnerStatus(recorded), await get("one")]).toEqual(["active", 200]);
-    await signalFixtureProcess((await readSupervisorRecord(stateDir))!, "SIGKILL", true);
     await stop(stateDir, "SIGKILL");
     await expect(elsewhere.restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_SETTINGS_CONFLICT", message: expect.stringContaining("Nothing was started") });
   }, 60_000);

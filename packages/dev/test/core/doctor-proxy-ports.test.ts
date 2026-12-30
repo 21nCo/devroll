@@ -5,7 +5,6 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 
 import { validateDevFnConfig } from "../../src/config/index.js";
-import { scanListenerState } from "../../src/ports/index.js";
 import { DevFnOrchestrator } from "../../src/core/index.js";
 
 const SETTINGS = ["DEVFN_PROXY_ADMIN_PORT", "DEVFN_PROXY_HTTP_PORT", "DEVFN_PROXY_HTTPS_PORT"] as const;

@@ -320,7 +320,8 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
   const launcher = await describeSupervisorLauncher();
   // The supervisor runs in the state directory and cannot tell which projects started it, so it gets them and a PATH without them.
   const projects = await hostProjects();
-  const hostEnv = await hostEnvironment(env);
+  // A relative data directory means the one of this folder, where the running Caddy was started too, not one in the state directory.
+  const hostEnv = await hostEnvironment(env.XDG_DATA_HOME ? { ...env, XDG_DATA_HOME: path.resolve(env.XDG_DATA_HOME) } : env);
   // A Caddy runs and holds the log, so it is not renamed here.
   const log = await openCaddyLog(directory, false);
   let child: ChildProcess;

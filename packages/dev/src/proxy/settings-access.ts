@@ -7,7 +7,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { systemProgram } from "../config/system-programs.js";
-import { caddyRootCertificatePath, connectionRefused, defaultProxySettings, parseProxyOwner, proxyAdminAddress, proxyOwnerStatus, readProxyConfig, readProxyRootCertificate, requestProxyAdmin, type ProxyAdminEndpoint, type ProxyOwner } from "../ports/index.js";
+import { caddyRootCertificatePath, connectionRefused, defaultProxySettings, parseProxyOwner, proxyAdminAddress, proxyOwnerStatus, readProxyConfig, readProxyRootCertificate, type ProxyAdminEndpoint, type ProxyOwner } from "../ports/index.js";
 import { ipv6LoopbackAvailable } from "./domains.js";
 
 /** Starts DevFn's Caddy again with this version's settings; the shortest way from an older version's TCP admin port to the socket file. */
@@ -121,10 +121,36 @@ async function fileChangeable(file: string): Promise<string | undefined> {
   return await accessListEntry([file], CHANGING_RIGHTS);
 }
 
-/** Whether only this user can read and change this file. */
-async function secret(file: string): Promise<boolean> {
-  const stats = await lstat(file);
-  return stats.isFile() && stats.uid === uid() && !(stats.mode & GROUP_OR_OTHER) && await accessListEntry([file], new Set([...CHANGING_RIGHTS, "read"])) === undefined;
+/**
+ * Whether other users can read none of the private keys a certificate of this authority can belong to: `root.key` and
+ * `intermediate.key` of the authority, and `certificates/local/<name>/<name>.key` of every name it signed. The folders
+ * count as well, because a new key inherits their access list entries.
+ */
+async function privateKeysClosed(authority: string): Promise<boolean> {
+  const data = path.dirname(path.dirname(path.dirname(authority)));
+  const folders = [data, path.dirname(path.dirname(authority)), path.dirname(authority), authority];
+  const keys = ["root.key", "intermediate.key"].map((name) => path.join(authority, name));
+  // Caddy makes these folders with the first certificate.
+  const certificates = path.join(data, "certificates");
+  for (const folder of [certificates, path.join(certificates, "local")]) {
+    const entries = await readdir(folder, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return undefined; throw error; });
+    if (!entries) break;
+    folders.push(folder);
+    if (folder === certificates) continue;
+    for (const entry of entries.filter((item) => !item.isFile())) {
+      const name = path.join(folder, entry.name);
+      folders.push(name);
+      for (const file of await readdir(name)) if (file.endsWith(".key")) keys.push(path.join(name, file));
+    }
+  }
+  for (const [names, folder] of [[folders, true], [keys, false]] as const) {
+    for (const stats of await Promise.all(names.map(async (name) => await lstat(name)))) {
+      if (!(folder ? stats.isDirectory() : stats.isFile()) || stats.uid !== uid() || (stats.mode & GROUP_OR_OTHER)) return false;
+    }
+  }
+  const all = [...folders, ...keys];
+  for (let index = 0; index < all.length; index += 500) if (await accessListEntry(all.slice(index, index + 500), new Set([...CHANGING_RIGHTS, ...READING_RIGHTS]))) return false;
+  return true;
 }
 
 /** Why this socket file, its folder or the way to it is not only this user's, or undefined. */
@@ -142,15 +168,15 @@ const sameCertificate = (one: string, other: string): boolean => new X509Certifi
 
 /**
  * The root certificate the proxy's own certificates lead to, from the files Caddy keeps for this user. Undefined when it
- * cannot be read, its place is not only this user's to change, somebody else can read the authority's keys, or a proxy
- * with a socket file names another one.
+ * cannot be read, its place is not only this user's to change, somebody else can read one of the private keys behind the
+ * proxy's certificates, or a proxy with a socket file names another one.
  */
 export async function trustedProxyRoot(endpoint: ProxyAdminEndpoint, env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
   try {
     const file = caddyRootCertificatePath(env);
     const folder = path.dirname(file);
     if (await fileChangeable(file) ?? await replaceableThrough(folder)) return undefined;
-    for (const key of ["root.key", "intermediate.key"]) if (!await secret(path.join(folder, key))) return undefined;
+    if (!await privateKeysClosed(folder)) return undefined;
     const root = await readFile(file, "utf8");
     if (endpoint.adminSocket !== undefined) {
       const live = await socketChangeable(endpoint.adminSocket) ? undefined : await readProxyRootCertificate(endpoint);
@@ -162,27 +188,23 @@ export async function trustedProxyRoot(endpoint: ProxyAdminEndpoint, env: NodeJS
 
 /**
  * Whether a Caddy started with this environment would, or could, use another certificate authority than the recorded
- * one. A record of an older version does not say where its authority is, so its running Caddy is asked.
+ * one. A record of an older version does not say where its authority is, so its running Caddy is asked, once; anything
+ * but a certificate for an answer counts as another authority.
  */
 export async function usesOtherAuthority(owner: ProxyOwner, env: NodeJS.ProcessEnv): Promise<boolean> {
   const file = caddyRootCertificatePath(env);
   if (owner.authority === file) return false;
   try {
-    let current: string | undefined;
-    if (owner.authority !== undefined) current = await readFile(owner.authority, "utf8");
-    else {
-      const endpoint = owner.ports ?? defaultProxySettings();
-      if (!await requestProxyAdmin(endpoint, "/pki/ca/local", 2_000)) return true;
-      current = await readProxyRootCertificate(endpoint);
-    }
-    // Without a certificate no browser trusts one yet.
-    return current !== undefined && !sameCertificate(current, await readFile(file, "utf8"));
+    const current = owner.authority !== undefined ? await readFile(owner.authority, "utf8") : await readProxyRootCertificate(owner.ports ?? defaultProxySettings());
+    return current === undefined || !sameCertificate(current, await readFile(file, "utf8"));
   } catch (error) {
+    // Without a certificate at the recorded place no browser trusts one yet.
     const failure = error as NodeJS.ErrnoException;
     return !(failure.code === "ENOENT" && failure.path === owner.authority);
   }
 }
 
+const READING_RIGHTS = ["read", "list", "search", "execute"];
 const CHANGING_RIGHTS = new Set(["write", "append", "add_file", "add_subdirectory", "delete", "delete_child", "writesecurity", "chown"]);
 
 /** macOS: an access list entry that gives somebody else one of these rights to one of these files, which their mode does not show. */

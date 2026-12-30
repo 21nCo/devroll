@@ -554,7 +554,7 @@ describe("@devroll/dev/proxy/attach", () => {
     cleanups.push(async () => { admin.closeAllConnections(); await new Promise<void>((resolve) => admin.close(() => resolve())); });
     const endpoint = { adminPort: (admin.address() as net.AddressInfo).port };
     expect(await trustedProxyRoot(endpoint, env)).toBeUndefined();
-    await mkdir(path.dirname(file), { recursive: true });
+    await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     await writeFile(file, "from the file");
     expect(await trustedProxyRoot(endpoint, env)).toBeUndefined();
     const keys = ["root.key", "intermediate.key"].map((name) => path.join(path.dirname(file), name));
@@ -573,7 +573,7 @@ describe("@devroll/dev/proxy/attach", () => {
     const [own, foreign] = await Promise.all(["own", "foreign"].map(async (name) => (await generateSelfSignedCert("demo.localhost", tempDir(`devfn-root-${name}-`), true)).cert));
     const env = { XDG_DATA_HOME: path.join(root, "data") };
     const file = caddyRootCertificatePath(env);
-    await mkdir(path.dirname(file), { recursive: true });
+    await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     await writeFile(file, own);
     for (const name of ["root.key", "intermediate.key"]) await writeFile(path.join(path.dirname(file), name), "", { mode: 0o600 });
     const folder = path.join(root, "caddy");
@@ -595,9 +595,26 @@ describe("@devroll/dev/proxy/attach", () => {
     expect(await trustedProxyRoot(endpoint, env)).toBeUndefined();
     named = own;
     expect(await trustedProxyRoot(endpoint, env)).toBe(own);
-    if (process.platform !== "darwin") return;
-    execFileSync("/bin/chmod", ["+a", "everyone allow read", path.join(path.dirname(file), "intermediate.key")]);
-    expect(await trustedProxyRoot(endpoint, env)).toBeUndefined();
+    // The keys of the names it signed count like its own, and so do the folders new ones are made in.
+    const data = path.join(root, "data", "caddy");
+    const name = path.join(data, "certificates", "local", "wildcard_.demo.localhost");
+    await mkdir(name, { recursive: true, mode: 0o700 });
+    const key = path.join(name, "wildcard_.demo.localhost.key");
+    await writeFile(key, "", { mode: 0o600 });
+    expect(await trustedProxyRoot(endpoint, env)).toBe(own);
+    const secrets = [key, path.join(path.dirname(file), "root.key"), path.join(path.dirname(file), "intermediate.key")];
+    const folders = [name, path.dirname(name), path.join(data, "certificates"), path.dirname(file), path.join(data, "pki"), data];
+    for (const entry of [...secrets, ...folders]) {
+      const before = secrets.includes(entry) ? 0o600 : 0o700;
+      await chmod(entry, before | 0o040);
+      expect(await trustedProxyRoot(endpoint, env), entry).toBeUndefined();
+      await chmod(entry, before);
+      if (process.platform !== "darwin") continue;
+      execFileSync("/bin/chmod", ["+a", "everyone allow read", entry]);
+      expect(await trustedProxyRoot(endpoint, env), entry).toBeUndefined();
+      execFileSync("/bin/chmod", ["-N", entry]);
+    }
+    expect(await trustedProxyRoot(endpoint, env)).toBe(own);
   });
 
   it("gives the address without a port when a note is all the check has, and does not ask for the forward again when the name answers", async () => {

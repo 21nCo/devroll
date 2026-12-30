@@ -56,7 +56,7 @@ function heldFallback(target: Target, hostname: string, reason: string): AttachF
   const url = `http://${hostname}:${target.port}`;
   return {
     name: target.name, hostname, url, urls: [url], targetHost: "127.0.0.1", targetPort: target.port,
-    fallback: true, reason, release: () => Promise.resolve(),
+    fallback: true, settingsAccess: "open", reason, release: () => Promise.resolve(),
   };
 }
 
