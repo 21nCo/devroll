@@ -729,6 +729,7 @@ describe('checkpoint redaction', () => {
       ['<pre>["Authorization: Digest user:", "test-a"].join("")</pre>', '<pre>["Authorization: [REDACTED]</pre>'],
       ['<pre>Authorization: Token\ntest-a\nHost: test</pre>', '<pre>Authorization: [REDACTED]</pre>'],
       ['<script>h = {Authorization: new\nString("test-a")};</script>', '<script>h = {Authorization: [REDACTED]</script>'],
+      ['<script>a = "<input>"; h.Authorization = "Token " + "test-a";\n\nb()</script>', '<script>a = "<input>"; h.Authorization = [REDACTED]\n\nb()</script>'],
       ['<pre>Authorization: Token\nHost: test</pre>', '<pre>Authorization: [REDACTED]\nHost: test</pre>'],
       ['<pre>Authorization: AWS4-HMAC-SHA256 \nCredential=test-a/2026, \nSignature=test-b</pre>', '<pre>Authorization: [REDACTED]</pre>'],
       ['<pre>Authorization: Digest\nresponse="test-a"</pre>', '<pre>Authorization: [REDACTED]</pre>'],
@@ -752,7 +753,15 @@ describe('checkpoint redaction', () => {
         '<iframe srcdoc="<p>x</p><img authorization: abc>"></iframe>', '<iframe srcdoc="<img authorization: abc />"></iframe>',
         `<iframe srcdoc="<div authorization: abc class='b'>Public</div authorization: abc>"></iframe>`,
         '<noscript><div authorization: abc>Public</div></noscript>', '<div authorization: abc title="b">Public</div>',
+        '<noscript><title><iframe title="a > b" authorization: abc></title><p>Public</p></noscript>',
+        `<noscript><p title='<input authorization: abc d'>Public</p></noscript>`,
+        '<noscript><textarea><input name="Authorization: abc"></textarea><p>Public</p></noscript>',
+        `<noscript><textarea><input value='{"Authorization": "abc"}'></textarea><p>Public</p></noscript>`,
+        '<noscript><!-- <input name="Authorization: abc"> --><p>Public</p></noscript>',
+        '<noscript><p title="<input name=authorization:">Public</p></noscript>',
       ].map(html => [html, html]),
+      ['<noscript><title><iframe name=authorization:</title><p>test-a</p></noscript>', '<noscript><title><iframe name=authorization:</title><p>[REDACTED]</p></noscript>'],
+      ['<pre>&lt;input> Authorization: Token test-a</pre>', '<pre>&lt;input> Authorization: [REDACTED]</pre>'],
     ])('ends with its quotes or with the line that the page shows: %s', async (html, expected) => {
       expect(await savedDom(html)).toBe(expected);
       expect(await savedDom(expected)).toBe(expected);
@@ -784,11 +793,21 @@ describe('checkpoint redaction', () => {
       ['Kerberos', `<p>&amp;quot;Authorization&amp;quot;: &amp;quot;Kerberos ${key}&amp;quot;</p>`],
       ['HMAC-SHA256', `<pre>["Authorization: HMAC-SHA256", "${key}", "authorization_header"]</pre>`],
       ['authorization_header', `<pre>["Authorization: HMAC-SHA256", "${key}", "authorization_header"]</pre>`],
+      ['Negotiate', `<p>Authorization: %4Eegotiate ${key}</p>`],
     ])('leaves its scheme and header names readable elsewhere: %s', (word, html) => {
       const { result, redact } = scanCheckpointHtml(html);
       expect(result.value).toContain('[REDACTED]');
       expect(result.value).not.toContain(key);
       expect(redact(`Use ${word} here`).value).toBe(`Use ${word} here`);
+    });
+
+    it.each([
+      ['test-credential-value', ''], ['TestCredentialValue', ''], ['test-hmac-value', ''], ['testtoken2026', ' (expires soon)'], ['ApiKey authorization-t3st-1', ''],
+    ])('is found in its copies when it reads like a scheme: %s', (value, after) => {
+      const { result, redact } = scanCheckpointHtml(`<p>Authorization: <code>${value}</code>${after}</p>`);
+      expect(result.value).not.toContain(value);
+      // A value next to other text of the header can take the blank after it along.
+      expect(redact(`Copy ${value.replace('ApiKey ', '')} ready`).value).toMatch(/^Copy \[REDACTED\] ?ready$/);
     });
 
     it('does not stop a snapshot whose property names repeat words of the header', async () => {

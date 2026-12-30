@@ -228,6 +228,8 @@ type JoinedTextSpan = DecodedSpan & {
   lineEnd: boolean;
   controls: number;
   sensitive: boolean;
+  // Whether it is noscript text that spells out a form control.
+  spellsControl: boolean;
   scope: TextScope | undefined;
   joinedStart: number;
 };
@@ -300,7 +302,7 @@ interface HtmlRedactionContext {
   tolerant?: boolean;
 }
 
-type CredentialSink = Pick<HtmlRedactionContext, 'textCredentials' | 'knownCredentials'>;
+type CredentialSink = Pick<HtmlRedactionContext, 'textCredentials' | 'knownCredentials' | 'noscriptFragment'>;
 
 export function redactCheckpointHtml(
   html: string, formValues: Set<string>, sensitiveFields = { present: false },
@@ -561,9 +563,14 @@ function credentialForms(match: string, delimiters: ValueDelimiters, added = fal
 
 const AUTHORIZATION_NAME = /authorization/i;
 const PLAIN_PARAMETER = /(?<![\w-])[\w-]+\*?\s*=\s*([^\s,;"']+)/g;
-// The first word of a value is its scheme or, when it does not read like one, the credential.
-const SCHEME = /^(?=.{1,24}$)(?:[a-z]+(?:-[a-z]+)*|(?=[\w-]*(?:AWS4|HMAC|SHA-?\d|OAuth))[\w-]+)$/i;
-const NAME_ALONE = /^(?=[^]{1,64}$)\W*[\w-]*authorization[\w-]*\W*$/i;
+// The first word of a value is its scheme or, when it does not read like a word, the credential.
+const SCHEME = /^[A-Z]?[a-z]+$/;
+// The names of schemes, which a page can also show without a credential.
+const KNOWN_SCHEME = new RegExp(`^(?:${[
+  '(?:klaviyo-)?api-?key|aws|basic|bearer|bot|concealed|digest|dpop|geniekey|gnap|googlelogin|hawk|hoba|jwt|kerberos|mac|msauth[\\d.]*|mutual|negotiate|ntlm|oauth\\d?',
+  'privatetoken|sapisidhash|sharedaccesssignature|sharedkey(?:lite)?|signature|splunk|ssws|token|vapid|wsse|x509|zoho-oauthtoken|(?:[a-z\\d]{2,5}-)?(?:hmac-)?sha-?\\d{1,3}',
+].join('|')})$`, 'i');
+const NAME_ALONE = /^(?=[^]{1,64}$)\W*[a-z_-]*authorization[a-z_-]*\W*$/i;
 
 // Between any two quotes, and between two of one kind, a value can hold a string that the page repeats.
 const STRING_ENDS = [/(?<!\\)\\*["'`]|[“”‘’]|&(?:quot|apos|#(?:3[49]|96|x2[27]|x60));/i, /(?<!\\)\\*"/, /(?<!\\)\\*'/, /(?<!\\)\\*`/];
@@ -581,8 +588,8 @@ function rememberHeader(
   context: CredentialSink, prefix: string, match: string, delimiters: ValueDelimiters,
   fragments?: CheckpointTextCredential['fragments'], joined?: boolean,
 ) {
-  // Masks alone are not a value, and a scheme alone is not a credential.
-  if (!context.textCredentials || !match.replaceAll(REDACTED, '').trim() || SCHEME.test(match.trim())) return;
+  // Masks alone are not a value.
+  if (!context.textCredentials || !match.replaceAll(REDACTED, '').trim()) return;
   const forms = new Set<string>();
   // The value can run on into other headers.
   const headers = [match];
@@ -592,20 +599,18 @@ function rememberHeader(
     headerStart = start;
   }
   if (headerStart) headers.push(match.slice(headerStart));
-  const schemes = new Set<string>();
   for (const header of headers) {
-    const [, word = '', more] = /^\W*([\w.-]+)(\W+\w)?/.exec(withoutOpening(header.trimStart(), ASSIGNED_VALUE_OPENING)) ?? [];
-    if (SCHEME.test(word) || (more && word.length <= 32 && SCHEME.test(word.replace(/[\d.]+$/, '')))) schemes.add(word);
     for (const [form] of credentialForms(header, delimiters)) {
       forms.add(form);
-      const [, first = '', credentials] = /^\s*([^\s,;=:"']+)\s+(\S[^]*)$/.exec(form) ?? [];
+      const [, scheme = '', credentials] = /^\s*([^\s,;=:"']+)\s+(\S[^]*)$/.exec(form) ?? [];
       // The forms of these two schemes are complete.
       if (!credentials || /^\W*(?:Basic|Bearer)\s/i.test(header)) continue;
-      forms.add(credentials).add(/^[^\s,;]+/.exec(credentials)?.[0] ?? '').add(first);
+      forms.add(credentials).add(/^[^\s,;]+/.exec(credentials)?.[0] ?? '');
+      if (!SCHEME.test(scheme)) forms.add(scheme);
     }
   }
-  const isCredential = (text: string) => !schemes.has(text.trim()) && !NAME_ALONE.test(text) && !isMask(text);
-  if (joined) rememberCredential(context, prefix, match, fragments?.filter(({ value }) => isCredential(value)), 'apart');
+  const isCredential = (text: string) => !KNOWN_SCHEME.test(text.trim()) && !NAME_ALONE.test(text) && !isMask(text);
+  if (joined && isCredential(match)) rememberCredential(context, prefix, match, fragments?.filter(({ value }) => isCredential(value)), 'apart');
   for (const form of forms) if (isCredential(form) && normalizeLabel(form).length >= ASSIGNED_COPY_LENGTH) rememberCredential(context, prefix, form, undefined, 'apart');
   const texts = [...headers, ...(fragments ?? []).map(({ value }) => value)].flatMap(header => header.includes('\\') ? [header, header.replace(/\\(.)/g, '$1')] : [header]);
   for (const parameter of texts.flatMap(text => [
@@ -782,7 +787,9 @@ function scanCheckpointCredentials(
 
 /** Find and record the credentials in one decoded attribute, comment or other markup span. */
 function scanMarkupCredentials(
-  value: string, context: CredentialSink, enclosed = false, line?: CredentialCollector['line'],
+  value: string, context: CredentialSink, enclosed = false,
+  // Another pass reads a form control that noscript text spells out as a tag, which a masked line could leave open.
+  line: CredentialCollector['line'] = context.noscriptFragment && value.search(CONTROL_CANDIDATE) >= 0 ? () => undefined : undefined,
 ): RedactionRange[] {
   const credentials: CredentialSpan[] | undefined = context.textCredentials && [];
   const ranges = scanCheckpointCredentials(value, [], undefined, { ranges: credentials, ...(line && { line }) });
@@ -931,7 +938,8 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
   }
 
   // A tag shows no line of text, so an authorization header in it would end neither with its attribute nor with the tag.
-  const scanTag = (start: number, end: number) => scanSpan(start, end, value => scanMarkupCredentials(value, context, false, () => undefined));
+  const noLine = () => undefined;
+  const scanTag = (start: number, end: number) => scanSpan(start, end, value => scanMarkupCredentials(value, context, false, noLine));
 
   function resolveLabel(label: Label): Field | undefined {
     const field = label.target === undefined ? label.implicit : ids.get(label.target);
@@ -1038,6 +1046,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       const first = spanAt?.[payloadStart] ?? 0;
       // The text after an empty form control is not the value of the name before the control.
       if (spanAt && textRun[first]!.controls > textRun[spanAt[prefixStart]!]!.controls) return undefined;
+      if (textRun[first]!.spellsControl) return undefined;
       const close = scopeEnd && quotedAt(payloadStart, scopeEnd(prefixStart, payloadStart))?.end;
       const { scope, joinedStart, value: text } = textRun[first]!;
       // A button can stand between a name and its value. After the value it ends the line.
@@ -1099,7 +1108,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       local.length = 0;
       // A node-local match can end where the joined text has no word boundary.
       const copied = propagate ? shortCopyRanges(value, propagate) ?? [] : [];
-      const spanMatches = scanCheckpointCredentials(value, mergeRedactions(joined, copied), undefined, { ranges: textCredentials && local, line: () => ({ end: value.length, node: { start: 0, end: value.length }, wraps: !span.scope?.lineBreaks }) });
+      const spanMatches = scanCheckpointCredentials(value, mergeRedactions(joined, copied), undefined, { ranges: textCredentials && local, line: () => span.spellsControl ? undefined : ({ end: value.length, node: { start: 0, end: value.length }, wraps: !span.scope?.lineBreaks }) });
       for (const credential of local) recordCredential(value, credential, context, { joined: true });
       addTextEdits(span, spanMatches);
     }
@@ -1133,7 +1142,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
         return;
       }
       textRun.push({
-        value, sensitive, sourceStart: start + sourceOffset, boundary: joinedTextRun.boundary, lineEnd: joinedTextRun.lineEnd, controls: joinedTextRun.controls,
+        value, sensitive, spellsControl: Boolean(fallback) && html.slice(start, end).search(CONTROL_CANDIDATE) >= 0, sourceStart: start + sourceOffset, boundary: joinedTextRun.boundary, lineEnd: joinedTextRun.lineEnd, controls: joinedTextRun.controls,
         project: project && fallback ? (point, endBias) => sourceOffset + project(point, endBias) : project,
         scope: textScopes.at(-1) ?? fallback?.scope, joinedStart: joinedTextRun.length,
       });
@@ -1199,7 +1208,8 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
           if (propagate) return (readableAttributes.has(attr.name) && shortCopyRanges(value, propagate)) || propagate(value, false);
           rememberAttribute(attr.name, value);
           // A sensitive name masks the whole value, which can still contain a recognized credential.
-          return snapshotAttributeRedactions(attr.name, value, scanMarkupCredentials(value, context, true));
+          // An attribute of a control candidate can go on after the element that holds its text.
+          return snapshotAttributeRedactions(attr.name, value, scanMarkupCredentials(value, context, true, controlsOnly ? noLine : undefined));
         });
       }
       offset = end;
