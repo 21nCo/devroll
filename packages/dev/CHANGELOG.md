@@ -7,6 +7,7 @@
 ### Added
 
 - `attach()` returns `settingsAccess`: `"owner"` when the running proxy takes its settings only through a socket file with this user's permissions, `"open"` in every other case.
+- The fallback answer of `attach({ plainNames })` has `code`, the code of the error behind `reason`, such as `DEVFN_LOCAL_NAME_HELD`.
 - `devroll dev proxy restart` starts the shared proxy again with the same routes and ports. It changes a proxy that an earlier release started over to the socket file.
 - `devroll doctor` reports a running proxy from an earlier release as `DEVFN_PROXY_SETTINGS_PORT` (info).
 

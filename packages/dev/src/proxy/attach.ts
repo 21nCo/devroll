@@ -147,6 +147,8 @@ export interface AttachFallback {
   settingsAccess: "open";
   /** Why the app has no plain name, and how to get one, in one line. */
   reason: string;
+  /** The code of the error behind `reason`, such as `DEVFN_LOCAL_NAME_HELD`; absent when plain names are not set up. */
+  code?: string;
   release(): Promise<void>;
 }
 
@@ -612,7 +614,7 @@ export async function attach(options: AttachOptions & { plainNames?: PlainNames 
   validateRouteOptions(rest); // Also when the fallback would not use them, so a mistake shows on every machine.
   if (rest.signal?.aborted) throw new AttachError("DEVFN_ROUTE_UNHEALTHY", `Attach for ${hostname} was cancelled before starting.`, { hostname });
   const url = `http://${hostname}:${targetPort}`;
-  const fallback = (reason: string): AttachFallback => ({ name, hostname, url, urls: [url], targetHost, targetPort, fallback: true, settingsAccess: "open", reason, release: () => Promise.resolve() });
+  const fallback = (reason: string, code?: unknown): AttachFallback => ({ name, hostname, url, urls: [url], targetHost, targetPort, fallback: true, settingsAccess: "open", reason, ...(typeof code === "string" ? { code } : {}), release: () => Promise.resolve() });
   if (!plainNames.ready) return fallback(plainNames.reason);
   const env = rest.env ?? process.env;
   try {
@@ -622,7 +624,7 @@ export async function attach(options: AttachOptions & { plainNames?: PlainNames 
   } catch (error) {
     // An option this call got wrong; a refusal with details is about the machine's state instead.
     if (rest.signal?.aborted || (error instanceof AttachError && error.code === "DEVFN_ATTACH_INVALID" && !error.details)) throw error;
-    return fallback(`${hostname} is not available: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]!}`);
+    return fallback(`${hostname} is not available: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]!}`, (error as { code?: unknown } | null | undefined)?.code);
   }
 }
 
