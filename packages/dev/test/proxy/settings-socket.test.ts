@@ -219,6 +219,18 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
     return { stateDir, upstream, route, get, proxy: new CaddyProxyController(stateDir) };
   }
 
+  /** Takes the HTTP port as soon as the stopped Caddy lets go of it, until released. */
+  function takeHttpPort(): () => Promise<void> {
+    const taker = net.createServer((connection) => connection.destroy());
+    let waiting = true;
+    taker.on("error", () => { if (waiting) setTimeout(take, 2); });
+    const take = () => { if (waiting) taker.listen(settings.httpPort, "127.0.0.1"); };
+    const release = async () => { waiting = false; if (taker.listening) await new Promise<void>((resolve) => taker.close(() => resolve())); };
+    cleanups.push(release);
+    take();
+    return release;
+  }
+
   /** A proxy as the versions before protocol 2 start it: a TCP admin port and an owner record without a protocol. */
   async function startOlderProxy(stateDir: string, route: Omit<ProxyRoute, "updatedAt">): Promise<ProxyOwner> {
     const routes = [{ ...route, updatedAt: "now" }];
@@ -389,19 +401,13 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
   it("says how to start the proxy again when a restart cannot, and then starts it with its routes", async () => {
     const { stateDir, proxy, route, get } = await setup();
     await proxy.upsert([route("one")]);
-    // Takes the port as soon as the stopped Caddy lets go of it.
-    const taker = net.createServer((connection) => connection.destroy());
-    let waiting = true;
-    taker.on("error", () => { if (waiting) setTimeout(take, 2); });
-    const take = () => { taker.listen(settings.httpPort, "127.0.0.1"); };
-    cleanups.push(async () => { waiting = false; if (taker.listening) await new Promise<void>((resolve) => taker.close(() => resolve())); });
-    take();
+    const release = takeHttpPort();
     // The next shell may not have the port settings of the one that started the proxy.
     const other = new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env: { ...process.env, DEVFN_PROXY_HTTP_PORT: String(settings.httpsPort), DEVFN_PROXY_HTTPS_PORT: String(settings.httpPort) } });
     const invalid = new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env: { ...process.env, DEVFN_PROXY_HTTP_PORT: "abc" } });
     await expect(other.restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED", message: expect.stringContaining(`the programs behind them still run. To start it again, run: ${PROXY_RESTART_COMMAND}`) });
     await expect(invalid.restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED" });
-    await new Promise<void>((resolve) => taker.close(() => resolve()));
+    await release();
     expect(await invalid.restart()).toMatchObject({ outcome: "started" });
     expect(await get("one")).toBe(200);
   }, 60_000);
@@ -560,6 +566,23 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
     expect([await proxyOwnerStatus(older), await get("one")]).toEqual(["active", 200]);
     expect(await from("data").restart()).toMatchObject({ outcome: "started" });
     expect([(await owner(stateDir)).authority, await get("one")]).toEqual([caddyRootCertificatePath(), 200]);
+  }, 60_000);
+
+  it("keeps the compared authority of an older version's proxy when the start after it fails, and stops nothing it cannot record", async () => {
+    const { stateDir, proxy, route, get } = await setup();
+    const older = await startOlderProxy(stateDir, route("one"));
+    await mkdir(path.join(stateDir, "proxy-owner.json.new"));
+    await expect(proxy.restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED", message: expect.stringContaining("nothing was stopped") });
+    expect([await proxyOwnerStatus(older), await get("one")]).toEqual(["active", 200]);
+    await rm(path.join(stateDir, "proxy-owner.json.new"), { recursive: true });
+    const release = takeHttpPort();
+    await expect(proxy.restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED", message: expect.stringContaining("is stopped now") });
+    await release();
+    // The next try comes from a shell with another data directory, and nobody is left to ask.
+    const other = new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env: { ...process.env, XDG_DATA_HOME: path.join(path.dirname(stateDir), "other") } });
+    expect(await other.restart()).toMatchObject({ outcome: "started" });
+    const { authority, ports } = await owner(stateDir);
+    expect([authority, await readProxyRootCertificate(ports!), await get("one")]).toEqual([caddyRootCertificatePath(), await readFile(caddyRootCertificatePath(), "utf8"), 200]);
   }, 60_000);
 
   it("leaves no Caddy running when its owner record cannot be written or cleaned up", async () => {

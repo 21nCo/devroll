@@ -162,8 +162,10 @@ const [EXACT_ENTRY, FOLDED_ENTRY] = [new RegExp(STATE_DIRECTORY_ENTRY), new RegE
  * Whether a path in a state directory is DevFn's entry there: in DevFn's spelling, or in another case that the directory
  * itself resolves to the same entry, as where it folds case. Decided in that directory, never by platform or a parent.
  */
-export async function isStateDirectoryEntry(file: string): Promise<boolean> {
+export async function isStateDirectoryEntry(file: string, platform: NodeJS.Platform = process.platform): Promise<boolean> {
   const name = path.basename(file);
+  // Caddy has no socket file on Windows, so a folder of this name there is not DevFn's.
+  if (platform === "win32" && name.toLowerCase() === "caddy") return false;
   if (EXACT_ENTRY.test(name)) return true;
   if (!FOLDED_ENTRY.test(name)) return false;
   const swapped = [...name].map((letter) => letter === letter.toUpperCase() ? letter.toLowerCase() : letter.toUpperCase()).join("");

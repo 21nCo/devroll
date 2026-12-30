@@ -1101,15 +1101,12 @@ export class CaddyProxyController implements SupervisorController {
           `A Caddy process DevFn started (PID ${child.pid}) did not exit after a failed start; stop it before retrying.`, { pid: child.pid });
         if (child.pid && birthSignature) {
           const build = this.options.build ?? currentProxyBuild();
-          const record = `${this.ownerPath}.new`;
           try {
-            await rm(record, { force: true });
-            await writeFile(record, `${JSON.stringify({ pid: child.pid, birthSignature, startedAt: new Date().toISOString(), ports: settings, protocol: settings.adminSocket === undefined ? 1 : build.protocol, authority: caddyRootCertificatePath(this.caddyEnv), ...(build.version ? { version: build.version } : {}) })}\n`, { mode: 0o600 });
-            await rename(record, this.ownerPath);
+            await this.writeOwner({ pid: child.pid, birthSignature, startedAt: new Date().toISOString(), ports: settings, protocol: settings.adminSocket === undefined ? 1 : build.protocol, authority: caddyRootCertificatePath(this.caddyEnv), ...(build.version ? { version: build.version } : {}) });
           } catch (error) {
             // Caddy goes first: a record that cannot be removed either must not leave it running.
             const stopped = await stopSpawnedChild();
-            await rm(record, { force: true }).catch(() => undefined);
+            await rm(this.newOwnerPath, { force: true }).catch(() => undefined);
             await rm(candidate, { force: true });
             // A Caddy that did not exit may serve the candidate.
             if (!stopped) await this.settleUncertainReload(unstoppable(), false);
@@ -1201,6 +1198,14 @@ export class CaddyProxyController implements SupervisorController {
         if (socket !== undefined && await lstat(socket).then((entry) => !entry.isSocket(), () => false)) {
           throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", `${socket} is not Caddy's socket file any more, and Caddy would remove it when it stops, so nothing was stopped. Move it to another place, then run: ${PROXY_RESTART_COMMAND}`, { socket });
         }
+        // The authority was compared above. Should the start fail, the next one has nobody left to ask for it.
+        if (owner.authority === undefined) {
+          try { await this.writeOwner({ ...owner, authority: caddyRootCertificatePath(this.caddyEnv) }); }
+          catch (error) {
+            await rm(this.newOwnerPath, { force: true }).catch(() => undefined);
+            throw new ProxyError("DEVFN_PROXY_RELOAD_FAILED", "Unable to update the DevFn Caddy owner record, so nothing was stopped.", { cause: error instanceof Error ? error.message : String(error) });
+          }
+        }
         // The supervisor goes first: an older version's would start Caddy its own way.
         await stopProxySupervisor(this.stateDir);
         // Caddy closes its listeners at once; open streams can keep it from ending until it is forced.
@@ -1231,6 +1236,15 @@ export class CaddyProxyController implements SupervisorController {
       await this.assertProxyShareable();
       return await this.startStopped(ports, { proceed, onNoRoutes });
     });
+  }
+
+  private get newOwnerPath(): string { return `${this.ownerPath}.new`; }
+
+  /** Publish an owner record in one step, so a reader sees the old one or the new one. */
+  private async writeOwner(owner: ProxyOwner): Promise<void> {
+    await rm(this.newOwnerPath, { force: true });
+    await writeFile(this.newOwnerPath, `${JSON.stringify(owner)}\n`, { mode: 0o600 });
+    await rename(this.newOwnerPath, this.ownerPath);
   }
 
   private async ownerPid(): Promise<number | undefined> {
