@@ -7,7 +7,7 @@ import net from "node:net";
 import { lookup } from "node:dns/promises";
 import { promisify } from "node:util";
 
-import { bindProbe, caddyRootCertificatePath, clientHttpsPort, connectionRefused, defaultProxySettings, describeProxyAdmin, effectiveProxySettings, forwardTargetPortFor, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyAdminAddress, proxyAdminSocket, proxyOwnerStatus, proxySettingsConflict, ProxySettingsError, readProxyConfig, requestedProxySettings, requestProxyAdmin, sameProxySettings, scanListenerState, socketFileFree, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type ProxyOwner, type ProxySettings } from "../ports/index.js";
+import { bindProbe, caddyEnvironment, caddyRootCertificatePath, clientHttpsPort, connectionRefused, defaultProxySettings, describeProxyAdmin, effectiveProxySettings, forwardTargetPortFor, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyAdminAddress, proxyAdminSocket, proxyOwnerStatus, proxySettingsConflict, ProxySettingsError, readProxyConfig, requestedProxySettings, requestProxyAdmin, sameProxySettings, scanListenerState, socketFileFree, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type ProxyOwner, type ProxySettings } from "../ports/index.js";
 import { matchesProcessIdentity, processGroupStatus, startedProcessBirthSignature, stopProcessGroup } from "../processes/index.js";
 import { domainContains, DomainError, ipv6LoopbackAvailable, readRegisteredDomains, verifyCertificate, verifyLocalDns } from "./domains.js";
 import { currentProxyBuild, describeProtocolMismatch, unsupportedProxy, type ProxyBuild } from "./bundled/compat.js";
@@ -431,6 +431,7 @@ export class CaddyProxyController implements SupervisorController {
   private readonly certificateDir: string;
   /** The ports of the stopped Caddy a restart replaces, so its routes come back where they were. */
   private restartSettings: ProxySettings | undefined;
+  private restartAuthority?: string;
 
   public constructor(private readonly stateDir: string, private readonly resolveDns: typeof lookup = lookup, private readonly dnsTimeoutMs = 5_000,
     private readonly acceptsListener: (port: number, host: string) => Promise<boolean> = listenerAccepts,
@@ -453,8 +454,11 @@ export class CaddyProxyController implements SupervisorController {
     if (mismatch) throw new ProxyError("DEVFN_PROXY_PROTOCOL_UNSUPPORTED", describeProtocolMismatch(mismatch, this.options.build), { ...mismatch });
   }
 
-  /** What Caddy is found with and runs in: its data directory, which holds the local CA, follows HOME and XDG_DATA_HOME. */
-  private get caddyEnv(): NodeJS.ProcessEnv { return this.options.env ?? process.env; }
+  /** What Caddy is found with. */
+  private get env(): NodeJS.ProcessEnv { return this.options.env ?? process.env; }
+
+  /** What Caddy runs in: its data directory, which holds the local CA, follows HOME and XDG_DATA_HOME, and the stopped Caddy's while it is started again. */
+  private get caddyEnv(): NodeJS.ProcessEnv { return caddyEnvironment(this.env, this.restartAuthority); }
 
   /** A stopped Caddy's ports with this version's admin endpoint. */
   private startSettings({ adminPort, httpPort, httpsPort }: ProxySettings): ProxySettings {
@@ -523,7 +527,7 @@ export class CaddyProxyController implements SupervisorController {
   }
 
   public async available(): Promise<boolean> {
-    try { await execFileAsync(await caddyCommand(this.caddyEnv), ["version"], { timeout: 5000, env: this.caddyEnv }); return true; } catch { return false; }
+    try { await execFileAsync(await caddyCommand(this.env), ["version"], { timeout: 5000, env: this.caddyEnv }); return true; } catch { return false; }
   }
 
   /**
@@ -644,7 +648,7 @@ export class CaddyProxyController implements SupervisorController {
       const candidate = `${this.configPath}.preflight.${process.pid}.${randomUUID()}`;
       try {
         await writeFile(candidate, config, { mode: 0o600, flag: "wx" });
-        await execFileAsync(await caddyCommand(this.caddyEnv), ["validate", "--config", candidate, "--adapter", "caddyfile"], { timeout: 10_000, env: this.caddyEnv });
+        await execFileAsync(await caddyCommand(this.env), ["validate", "--config", candidate, "--adapter", "caddyfile"], { timeout: 10_000, env: this.caddyEnv });
       } catch (error) {
         throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", "Caddy rejected the proposed route configuration before replacement.",
           { cause: error instanceof Error ? error.message : String(error) });
@@ -661,7 +665,7 @@ export class CaddyProxyController implements SupervisorController {
     const live = (await readProxyConfig(settings))?.config;
     if (live === undefined) return false;
     try {
-      const adapted: unknown = JSON.parse((await execFileAsync(await caddyCommand(this.caddyEnv), ["adapt", "--config", this.configPath, "--adapter", "caddyfile"], { timeout: 10_000, env: this.caddyEnv })).stdout);
+      const adapted: unknown = JSON.parse((await execFileAsync(await caddyCommand(this.env), ["adapt", "--config", this.configPath, "--adapter", "caddyfile"], { timeout: 10_000, env: this.caddyEnv })).stdout);
       return canonicalJson(live) === canonicalJson(adapted);
     } catch { return false; }
   }
@@ -923,7 +927,7 @@ export class CaddyProxyController implements SupervisorController {
     if (!await this.available()) throw new ProxyError("DEVFN_PROXY_UNAVAILABLE", "Caddy is required for this profile but is unavailable.");
     // One binary validates, reloads and runs this configuration.
     let caddy: string;
-    try { caddy = await caddyCommand(this.caddyEnv); }
+    try { caddy = await caddyCommand(this.env); }
     catch { throw new ProxyError("DEVFN_PROXY_UNAVAILABLE", "Caddy is required for this profile but is unavailable."); }
     for (const route of next.routes) {
       if (route.tls !== "certificate" || route.certificateDigest) continue;
@@ -1152,8 +1156,8 @@ export class CaddyProxyController implements SupervisorController {
     await rm(this.uncertainPath, { force: true });
     await this.pruneCertificateSnapshots(next.routes).catch(() => undefined);
     // Supervision is best effort: a supervisor that cannot start leaves the routes served, and status shows it not running.
-    if (next.routes.length && (this.options.supervise ?? supervisionEnabled(this.caddyEnv))) {
-      await ensureProxySupervisor(this.stateDir, this.options.supervisorCommand, this.caddyEnv).catch(() => undefined);
+    if (next.routes.length && (this.options.supervise ?? supervisionEnabled(this.env))) {
+      await ensureProxySupervisor(this.stateDir, this.options.supervisorCommand, this.env).catch(() => undefined);
     }
   }
 
@@ -1241,6 +1245,7 @@ export class CaddyProxyController implements SupervisorController {
     if (proceed && !await proceed()) return { outcome: "cancelled" };
     const stopped = await readFile(this.ownerPath, "utf8").then(parseProxyOwner, () => undefined);
     this.restartSettings = stopped?.ports ?? ports;
+    this.restartAuthority = stopped?.authority;
     try {
       // A pending journal is settled first; recovering it already starts Caddy.
       const state = await this.read();
@@ -1252,7 +1257,7 @@ export class CaddyProxyController implements SupervisorController {
       const started = await this.ownerPid();
       if (started === undefined) throw new ProxyError("DEVFN_PROXY_RELOAD_FAILED", "Caddy started but no live DevFn Caddy is recorded.");
       return { outcome: "started", pid: started };
-    } finally { this.restartSettings = undefined; }
+    } finally { this.restartSettings = undefined; this.restartAuthority = undefined; }
   }
 
   public async upsert(routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId?: string): Promise<ProxyRoute[]> {

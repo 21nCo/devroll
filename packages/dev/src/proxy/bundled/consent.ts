@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 
-import { caddyRootCertificatePath, defaultStateDir, effectiveProxySettings, FORWARD_TARGET_PORT, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, probeForward, requestedProxySettings, withFileLock, type ProxySettings } from "../../ports/index.js";
+import { caddyEnvironment, caddyRootCertificatePath, defaultStateDir, effectiveProxySettings, FORWARD_TARGET_PORT, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, probeForward, requestedProxySettings, withFileLock, type ProxySettings } from "../../ports/index.js";
 
 import { findHostProgram } from "../../config/host-programs.js";
 import { describeProtocolMismatch, unsupportedProxy } from "./compat.js";
@@ -134,7 +134,7 @@ interface Context { env: NodeJS.ProcessEnv; stateDir: string; system: SetupSyste
 
 const context = (options: SetupOptions): Context => {
   const env = options.env ?? process.env;
-  return { env, stateDir: path.resolve(options.stateDir ?? defaultStateDir(env)), system: { ...defaultSystem(env), ...options.system } };
+  return { env, stateDir: path.resolve(options.stateDir ?? defaultStateDir(env)), system: { ...defaultSystem(caddyEnvironment(env)), ...options.system } };
 };
 const home = (env: NodeJS.ProcessEnv): string => env.HOME || homedir();
 const quote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;

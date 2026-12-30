@@ -1,11 +1,12 @@
 import { execFileSync, spawn } from "node:child_process";
-import { chmod, lstat, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
+import { homedir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { caddyRootCertificatePath, isPortAvailable, parseProxyOwner, proxyAdminAddress, proxyAdminSocket, proxyOwnerStatus, readProxyConfig, readProxyRootCertificate, requestedProxySettings, sameProxySettings, scanListenerState, type ProxyOwner } from "../../src/ports/index.js";
+import { caddyEnvironment, caddyRootCertificatePath, isPortAvailable, parseProxyOwner, proxyAdminAddress, proxyAdminSocket, proxyOwnerStatus, readProxyConfig, readProxyRootCertificate, requestedProxySettings, sameProxySettings, scanListenerState, type ProxyOwner } from "../../src/ports/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 import { attach } from "../../src/proxy/attach.js";
 import { CaddyProxyController, proxyPreflight, proxySettingsAccess, PROXY_RESTART_COMMAND, renderCaddyfile, type ProxyRoute } from "../../src/proxy/index.js";
@@ -75,6 +76,28 @@ describe("the socket file of the proxy settings", () => {
     for (const other of [false, true, true, true, true]) expect(await usesOtherAuthority(older, here!)).toBe(other);
     expect(asked).toBe(answers.length);
     expect(caddyRootCertificatePath({ APPDATA: "/roaming" }, "win32")).toBe(path.join("/roaming", "Caddy", "pki", "authorities", "local", "root.crt"));
+  });
+
+  it.skipIf(process.platform === "win32")("starts Caddy with one absolute data directory, and leaves an environment alone that names one", () => {
+    const linux = "/home/a/.local/share/caddy/pki/authorities/local/root.crt";
+    const mac = "/home/a/Library/Application Support/Caddy/pki/authorities/local/root.crt";
+    for (const env of [{ HOME: "/home/a", PATH: "/bin" }, { HOME: "/home/a", XDG_DATA_HOME: "/data" }]) {
+      for (const platform of ["darwin", "linux"] as const) expect(caddyEnvironment(env, undefined, platform)).toEqual(env);
+    }
+    expect([caddyRootCertificatePath({ HOME: "/home/a" }, "linux"), caddyRootCertificatePath({ HOME: "/home/a" }, "darwin")]).toEqual([linux, mac]);
+    // Without either variable the user's own home directory counts, not the folder this runs in.
+    for (const env of [{}, { HOME: "" }]) expect(caddyEnvironment(env)).toEqual({ HOME: homedir() });
+    expect(caddyRootCertificatePath({})).toBe(caddyRootCertificatePath({ HOME: homedir() }));
+    expect(caddyEnvironment({ HOME: "/home/a", XDG_DATA_HOME: "data" })).toEqual({ HOME: "/home/a", XDG_DATA_HOME: path.resolve("data") });
+    // A recorded authority leads back to the data directory it lies in.
+    for (const env of [{}, { HOME: "/home/b" }, { HOME: "/home/b", XDG_DATA_HOME: "/other" }]) {
+      expect(caddyRootCertificatePath(caddyEnvironment(env, linux, "linux"), "linux")).toBe(linux);
+      expect(caddyRootCertificatePath(caddyEnvironment(env, mac, "darwin"), "darwin")).toBe(mac);
+      const named = "/data/caddy/pki/authorities/local/root.crt";
+      for (const platform of ["darwin", "linux"] as const) expect(caddyRootCertificatePath(caddyEnvironment(env, named, platform), platform)).toBe(named);
+    }
+    const windows = { Path: "C:\\bin" };
+    expect(caddyEnvironment(windows, linux, "win32")).toBe(windows);
   });
 
   it("makes the admin port setting irrelevant, but not the other ports", () => {
@@ -156,7 +179,7 @@ describe.skipIf(process.platform === "win32")("settings access without a proxy t
 });
 
 describe.skipIf(!real)("a real Caddy with proxy settings through a socket file", () => {
-  const environment = { XDG_DATA_HOME: process.env.XDG_DATA_HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+  const environment = { HOME: process.env.HOME, XDG_DATA_HOME: process.env.XDG_DATA_HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
   afterEach(() => {
     for (const [key, value] of Object.entries(environment)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
   });
@@ -392,6 +415,57 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
     expect(await proxy.restart()).toMatchObject({ outcome: "started" });
     expect(await proxy.restart()).toMatchObject({ outcome: "started" });
     expect([await get("one"), await get("two"), (await owner(stateDir)).authority]).toEqual([200, 200, authority]);
+  }, 60_000);
+
+  it.each(["HOME", "XDG_DATA_HOME"])("keeps the authority of an older version's proxy that %s leads to", async (variable) => {
+    const { stateDir, proxy, route, get } = await setup();
+    const root = path.dirname(stateDir);
+    if (variable === "HOME") { process.env.HOME = path.join(root, "home"); delete process.env.XDG_DATA_HOME; }
+    await startOlderProxy(stateDir, route("one"));
+    const before = await readProxyRootCertificate(settings);
+    expect(before).toContain("BEGIN CERTIFICATE");
+    expect(await proxy.restart()).toMatchObject({ outcome: "started" });
+    const { authority, ports } = await owner(stateDir);
+    expect(authority!.startsWith(path.join(root, variable === "HOME" ? "home" : "data"))).toBe(true);
+    expect([await get("one"), await readProxyRootCertificate(ports!), await readFile(authority!, "utf8")]).toEqual([200, before, before]);
+  }, 60_000);
+
+  it.each(["neither variable", "a relative path"])("keeps one authority with %s, also when it is started again from another folder and shell", async (kind) => {
+    const { stateDir, route, get } = await setup();
+    const root = path.dirname(stateDir);
+    const [here, there] = [path.join(root, "here"), path.join(root, "there")];
+    await Promise.all([mkdir(here), mkdir(there)]);
+    const saved = process.cwd();
+    process.env.HOME = path.join(root, "home");
+    const env = { ...process.env };
+    delete env.HOME;
+    delete env.XDG_DATA_HOME;
+    if (kind === "a relative path") env.XDG_DATA_HOME = "data";
+    const controller = (own: NodeJS.ProcessEnv) => new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env: own });
+    try {
+      process.chdir(here);
+      const expected = kind === "a relative path" ? path.join(process.cwd(), "data", "caddy") : path.join(root, "home");
+      await controller(env).upsert([route("one")]);
+      const first = await owner(stateDir);
+      expect(first.authority!.startsWith(expected)).toBe(true);
+      const certificate = await readProxyRootCertificate(first.ports!);
+      expect(certificate).toBe(await readFile(first.authority!, "utf8"));
+      expect((await readdir(here)).filter((name) => name === "caddy")).toEqual([]);
+
+      // As a supervisor does it that a shell with another data directory started later.
+      process.chdir(there);
+      await stop(stateDir, "SIGKILL");
+      expect(await controller({ ...env, XDG_DATA_HOME: path.join(root, "other") }).restartIfStopped()).toMatchObject({ outcome: "started" });
+      const second = await owner(stateDir);
+      expect([second.authority, await readProxyRootCertificate(second.ports!), await get("one")]).toEqual([first.authority, certificate, 200]);
+
+      // From here a relative path is another directory, and the user's home directory still the same one.
+      await writeFile(path.join(stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: [{ ...route("one"), tls: "internal", updatedAt: "now" }] }), { mode: 0o600 });
+      if (kind === "a relative path") {
+        await expect(controller(env).restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_SETTINGS_CONFLICT", message: expect.stringContaining(path.dirname(first.authority!)) });
+        expect(await get("one")).toBe(200);
+      } else expect(await usesOtherAuthority(second, env)).toBe(false);
+    } finally { process.chdir(saved); }
   }, 60_000);
 
   it("does not restart local HTTPS names from a shell in which Caddy has another certificate authority", async () => {

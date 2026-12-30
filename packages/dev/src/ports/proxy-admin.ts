@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import http from "node:http";
 import net from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import path from "node:path";
 
 import type { ProxySettings } from "./proxy-settings.js";
@@ -75,13 +75,36 @@ export async function readProxyRootCertificate(endpoint: ProxyAdminEndpoint, tim
   return typeof root === "string" && root.includes("BEGIN CERTIFICATE") ? root : undefined;
 }
 
+/** The home directory of this environment, else this user's, also when HOME is empty. */
+function homeDirectory(env: NodeJS.ProcessEnv): string {
+  if (env.HOME) return env.HOME;
+  try { return homedir() || userInfo().homedir; } catch { return "."; }
+}
+
+/**
+ * The environment Caddy runs in: this one, naming its data directory with an absolute path, which Caddy would otherwise
+ * take from the folder it is started in. With `authority`, the recorded place of a Caddy's root certificate, it is the
+ * data directory of that Caddy. Windows names Caddy's data directory itself.
+ */
+export function caddyEnvironment(env: NodeJS.ProcessEnv = process.env, authority?: string, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  if (platform === "win32") return env;
+  const { XDG_DATA_HOME: named, ...rest } = env;
+  const own: NodeJS.ProcessEnv = { ...rest, HOME: path.resolve(homeDirectory(env)), ...(named ? { XDG_DATA_HOME: path.resolve(named) } : {}) };
+  if (authority === undefined || caddyRootCertificatePath(own, platform) === authority) return own;
+  const data = path.resolve(authority, "..", "..", "..", "..");
+  const unnamed = { ...own };
+  delete unnamed.XDG_DATA_HOME;
+  // macOS writes the folder below the home directory with a capital letter, so only HOME leads to it.
+  return [{ ...own, XDG_DATA_HOME: path.dirname(data) }, { ...unnamed, HOME: path.resolve(data, "..", "..", "..") }]
+    .find((candidate) => caddyRootCertificatePath(candidate, platform) === authority) ?? own;
+}
+
 /** Where Caddy keeps the root certificate of the authority it creates for this user; its private key lies beside it, for the user only. */
 export function caddyRootCertificatePath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
-  const home = env.HOME || homedir();
+  const home = homeDirectory(env);
   const data = env.XDG_DATA_HOME ? path.join(env.XDG_DATA_HOME, "caddy")
     : platform === "darwin" ? path.join(home, "Library", "Application Support", "Caddy")
     : platform === "win32" && env.APPDATA ? path.join(env.APPDATA, "Caddy") : path.join(home, ".local", "share", "caddy");
-  // Caddy takes a relative data directory from the folder it is started in, which is this one.
   return path.resolve(data, "pki", "authorities", "local", "root.crt");
 }
 

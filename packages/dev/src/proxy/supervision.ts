@@ -8,7 +8,7 @@ import { hostEnvironment, hostProjects } from "../config/host-programs.js";
 import { PS } from "../config/system-programs.js";
 import { PROXY_PROTOCOL } from "./bundled/compat.js";
 import { usesOtherAuthority } from "./settings-access.js";
-import { isProcessId, parseProxyOwner, PortRegistryError, proxyOwnerStatus, type ProxyOwner, type ProxySettings } from "../ports/index.js";
+import { caddyEnvironment, isProcessId, parseProxyOwner, PortRegistryError, proxyOwnerStatus, type ProxyOwner, type ProxySettings } from "../ports/index.js";
 import { processBirthSignature, processIdentityStatus, stopProcessGroup } from "../processes/index.js";
 
 /** Caddy's stdout and stderr, and the supervisor's own lines, appended in the state directory. */
@@ -303,8 +303,8 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
   // An older version's supervisor starts Caddy its own way, and none at all for routes of a newer protocol.
   const older = previous && !supervisionEnded(previous) && process.platform !== "win32" && (previous.protocol ?? 1) < PROXY_PROTOCOL;
   // With another data directory than the running Caddy's, a successor would start it with another certificate authority.
-  const owner = older ? await readOwner(directory) : undefined;
-  const keep = owner !== undefined && (owner.protocol ?? 1) <= (previous?.protocol ?? 1) && await usesOtherAuthority(owner, env);
+  const owner = await readOwner(directory);
+  const keep = older && owner !== undefined && (owner.protocol ?? 1) <= (previous?.protocol ?? 1) && await usesOtherAuthority(owner, env);
   if (older && !keep) {
     await stopProxySupervisor(directory);
     previous = await readSupervisorRecord(directory) ?? previous;
@@ -320,8 +320,9 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
   const launcher = await describeSupervisorLauncher();
   // The supervisor runs in the state directory and cannot tell which projects started it, so it gets them and a PATH without them.
   const projects = await hostProjects();
-  // A relative data directory means the one of this folder, where the running Caddy was started too, not one in the state directory.
-  const hostEnv = await hostEnvironment(env.XDG_DATA_HOME ? { ...env, XDG_DATA_HOME: path.resolve(env.XDG_DATA_HOME) } : env);
+  // The recorded authority leads it to Caddy's data directory. Without one, a directory named relative to this folder is made
+  // absolute here, because the supervisor runs in the state directory.
+  const hostEnv = await hostEnvironment(owner?.authority === undefined ? caddyEnvironment(env) : env);
   // A Caddy runs and holds the log, so it is not renamed here.
   const log = await openCaddyLog(directory, false);
   let child: ChildProcess;

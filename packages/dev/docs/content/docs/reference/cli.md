@@ -37,7 +37,7 @@ npx devroll dev proxy restart
 
 `forward-443` (macOS only) redirects loopback port 443 to a dedicated loopback forward target port (8445) so previews use plain `https://<name>.localhost`: `install` and `undo` each make one `sudo` call, `check` needs no privileges, `--dry-run` prints the privileged script, and `--ipv6`/`--no-ipv6` and `--check-host` adjust them. It uses its own pf anchor and a boot-time LaunchDaemon, never edits `/etc/pf.conf` and flushes only its anchor; see [ports and localhost routes](/docs/ports-and-proxy).
 
-`proxy restart` stops the shared local proxy and starts it again with the same routes and ports, so that a proxy an earlier release started takes its settings through a socket file from then on. Local names do not answer for a moment meanwhile. `--json` prints `ok`, `outcome`, `pid`, `settingsAccess` and, when that is `open`, `reason`.
+`proxy restart` stops the shared local proxy and starts it again with the same routes and ports, so that on macOS and Linux a proxy an earlier release started takes its settings through a socket file from then on; Windows keeps the TCP admin port. Local names do not answer for a moment meanwhile. `--json` prints `ok` and `outcome`. With `started` it adds `pid`, `settingsAccess` and, when that is `open`, `reason`; `no-routes` means that no route was left to serve, so the proxy stays stopped until one is added.
 
 Registering a domain requires it to resolve already, and only to loopback addresses (`127.0.0.1`, or `::1` where available). A reserved name such as `dev.example.test` does not resolve until you configure local DNS for it yourself; registering it never edits resolver, hosts or trust-store configuration.
 
