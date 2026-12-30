@@ -28,7 +28,7 @@ import { pageRoutes } from "./page-routes.js";
 import { ASK_PATH, handleReviewRoute, linkOrigin, matchRoute, type ReviewRoute } from "./review-api.js";
 import { startSignpost } from "./signpost.js";
 import { webDirectory } from "../web-directory.js";
-import { servePage } from "./web.js";
+import { sendPageRefusal, servePage } from "./web.js";
 import { attachToDevFn, type Attached } from "./devfn-proxy.js";
 import { startAutoArchive, type AutoArchiveSchedule } from "./auto-archive.js";
 
@@ -187,6 +187,7 @@ export async function startReviewDaemon({
       return { ...address, lockOwnerToken: owner.token, ...(linkPort !== undefined && { linkPort }) };
     },
     readToken: (request) => access.readToken(request),
+    refuseServiceWorker: sendPageRefusal,
     async onClose() {
       streams.abort();
       autoArchive?.stop();

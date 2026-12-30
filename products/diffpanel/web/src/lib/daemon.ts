@@ -28,7 +28,9 @@ export async function daemonFetch(input: string, init: RequestInit = {}): Promis
   gone = !holds;
   onlost(gone);
   if (!holds) throw new TypeError("Diffpanel has stopped or started again");
-  return fetch(input, { ...init, credentials: "omit", headers: { ...init.headers, authorization: `Bearer ${key}` } });
+  const headers = new Headers(init.headers);
+  headers.set("authorization", `Bearer ${key}`);
+  return fetch(input, { ...init, credentials: "omit", headers: Object.fromEntries(headers) });
 }
 
 /** An `EventSource` that sends the key, which the browser's own cannot. It ends with the connection. */

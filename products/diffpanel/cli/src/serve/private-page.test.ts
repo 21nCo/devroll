@@ -183,6 +183,31 @@ it("opens a posted link from a terminal, and never gives the browser's program m
   expect(opened).toEqual([]);
 }, 40_000);
 
+it("tells a browser to drop a service worker on the app address", async () => {
+  await writeFile(join(home, "web", "assets", "app.js"), "export {};");
+  for (const path of ["/r/rollout", "/assets/app.js"]) {
+    const normal = await page(path, { headers: SAME_ORIGIN });
+    expect(normal.status, path).toBe(200);
+    expect(normal.headers).not.toHaveProperty("clear-site-data");
+  }
+  const headers = { ...SAME_ORIGIN, "service-worker": "script" };
+  for (const [path, status] of [["/r/rollout", 404], ["/assets/app.js", 404], ["/sw.js", 404], ["/r/", 404], ["/api/sw.js", 410]] as const) {
+    const answer = await page(path, { headers });
+    expect(answer.status, path).toBe(status);
+    expect(answer.headers).toMatchObject({
+      "clear-site-data": '"storage"',
+      "content-type": "application/json; charset=utf-8",
+    });
+    const lasting = await link(path, { headers });
+    expect(answer.body, path).toBe(lasting.body);
+    expect(answer.status, path).toBe(lasting.status);
+    expect(answer.headers["clear-site-data"]).toBe(lasting.headers["clear-site-data"]);
+  }
+  const foreign = await page("/sw.js", { headers: { ...headers, host: "foreign.example" } });
+  expect(foreign.status).toBe(403);
+  expect(foreign.headers).not.toHaveProperty("clear-site-data");
+});
+
 describe("the lasting address", () => {
   it("sends a link on and keeps nothing itself", async () => {
     expect(daemon.info.linkPort).not.toBe(daemon.info.port);

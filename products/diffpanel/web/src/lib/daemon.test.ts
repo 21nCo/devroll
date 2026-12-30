@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { daemonLinks } from "../evidence/screenshots/compare/pair";
+import { createHostClient } from "../settings/api";
 
 const KEY = "0".repeat(64);
 const PASS = "1".repeat(64);
@@ -38,6 +39,22 @@ it("sends the key in a header alone, and nothing at all to a program that cannot
   await expect(daemonFetch("/api/reviews/a/decide", { method: "POST", body: "private" })).rejects.toThrow("stopped or started again");
   expect(asked).toHaveLength(1);
   expect(lost).toBe(true);
+});
+
+it("sends the settings client's JSON headers along with the daemon key", async () => {
+  const { daemonFetch } = await connected();
+  const client = createHostClient(daemonFetch as typeof fetch);
+  answers = () => Response.json({ appearance: "dark" });
+
+  expect(await client.setAppearance!("dark")).toBe("dark");
+  expect(asked).toHaveLength(1);
+  const { url, init } = asked[0]!;
+  expect({ url, method: init.method }).toEqual({ url: "/api/settings", method: "PUT" });
+  expect(Object.fromEntries(new Headers(init.headers))).toEqual({
+    accept: "application/json",
+    "content-type": "application/json",
+    authorization: `Bearer ${KEY}`,
+  });
 });
 
 it("reads events with the key and ends when the daemon does", async () => {
