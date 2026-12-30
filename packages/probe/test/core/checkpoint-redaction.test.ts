@@ -680,6 +680,15 @@ describe('checkpoint redaction', () => {
       ["<pre>'Authorization': 'Basic ' + btoa('test:test-a')\nPublic</pre>", "<pre>'Authorization': [REDACTED]\nPublic</pre>"],
       ['<pre>headers["Authorization"] = "Token " +\n"test-a";\nPublic</pre>', '<pre>headers["Authorization"] = [REDACTED]\nPublic</pre>'],
       ['<script>f("Authorization: Token " + "test-a");\ng()</script>', '<script>f("Authorization: [REDACTED]\ng()</script>'],
+      ['<pre>"Authorization:" + " Token test-a"\nPublic</pre>', '<pre>"Authorization:" + "[REDACTED]"\nPublic</pre>'],
+      ['<pre>"Authorization: " + key + "/test-a"\nPublic</pre>', '<pre>"Authorization: " + [REDACTED]\nPublic</pre>'],
+      ['<p>“Authorization”: “Token test-a”, Public</p>', '<p>“Authorization”: “[REDACTED]”, Public</p>'],
+      ['<p>&amp;quot;Authorization&amp;quot;: &amp;quot;Token test-a&amp;quot;, Public</p>', '<p>&amp;quot;Authorization&amp;quot;: &amp;quot;[REDACTED]&amp;quot;, Public</p>'],
+      ['<pre>"Authorization": "Token " \\\n"test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
+      ['<pre>Authorization: ApiKey test-b "X-Authorization": "Token " \\\n"test-a"\nPublic</pre>', '<pre>Authorization: [REDACTED]\nPublic</pre>'],
+      ['<pre>"Authorization": "Token " /* a */ + "test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
+      ['<pre>"Authorization": "Token " + // a\n"test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
+      ['<pre>-H "Authorization: Token test-a" \\\n-H "Accept: text/html"</pre>', '<pre>-H "Authorization: [REDACTED]" \\\n-H "Accept: text/html"</pre>'],
       ['<p>Authorization is required</p><p>Authorization:</p>', '<p>Authorization is required</p><p>Authorization:</p>'],
     ])('ends with its quotes or with the line that the page shows: %s', async (html, expected) => {
       expect(await savedDom(html)).toBe(expected);
@@ -689,6 +698,8 @@ describe('checkpoint redaction', () => {
     it.each([
       `Authorization: ${key} now`, `x_authorization: Digest response='${key}'`, `authorization=id=${key}&view=1`, `Authorization: Token id=${key}}, [`,
       `Authorization: Digest id="test-first-value", Proxy-Authorization: ApiKey ${key}`, `Authorization: ApiKey a=1\n  X-Authorization: Token id="${key}"`,
+      `say "Authorization = "Token " + f("${key}")`, `Authorization: ApiKey test-first-value "X-Authorization:" + " Token ${key}"`,
+      `"Authorization: " + "${key}"`, `“Authorization”: “Token ${key}”`, `"Authorization": "Token " /* a */ + "${key}"`,
       `Authorization: "Token " + "${key}"`, `Authorization: 'Basic ' + btoa('${key}')`,
       JSON.stringify({ authorization: `Token a="test-first-value";id="${key}";token="test-last-value"`, ok: 1 }),
       JSON.stringify({ authorization: `Digest response="${key}"` }),
@@ -722,6 +733,10 @@ describe('checkpoint redaction', () => {
       ['open typographic quotes', (count: number) => `<pre>${'Authorization: “test-a\n'.repeat(count)}</pre>`],
       ['typographic quotes with one end', (count: number) => `<pre>${'Authorization: “test-a\n'.repeat(count)}”x</pre>`],
       ['joined strings', (count: number) => `<pre>${'Authorization: "a" +\n'.repeat(count)}</pre>`],
+      ['a run of blanks', (count: number) => `<pre>Authorization: a${' '.repeat(count * 10)}b</pre>`],
+      ['a run of backslashes', (count: number) => `<pre>Authorization: a${'\\'.repeat(count * 10)}b</pre>`],
+      ['empty lines in a joined value', (count: number) => `<pre>Authorization: "a"${'\n'.repeat(count * 10)}+ "b"</pre>`],
+      ['open comments', (count: number) => `<pre>${'Authorization: "a" /* // '.repeat(count)}\n${'Authorization: "a" /*\n'.repeat(count)}</pre>`],
       ['names without a gap', (count: number) => `<p>Authorization: ${'authorization'.repeat(count)}</p>`],
       ['values of many lengths with one beginning', (count: number) => {
         const lengths = Math.round(Math.sqrt(count * 20));

@@ -515,23 +515,27 @@ const PLAIN_PARAMETER = /(?<![\w-])[\w-]+\*?\s*=\s*([^\s,;"']+)/g;
 // The first word of a value is its scheme or, when it does not read like a word, the credential.
 const SCHEME = /^[A-Z]?[a-z]+$/;
 
-// The second one also finds the parameters inside another string.
-const STRING_OPENINGS = [/\\*["'`]/g, /(?<==\s*)\\*["'`]/g];
-
-/** The strings in quotes of a text. */
-function quotedStrings(text: string, opening: RegExp): string[] {
+/** The strings in quotes of a text, or those after an equals sign, which can stand inside another string. */
+function quotedStrings(text: string, parameters: boolean): string[] {
   const strings: string[] = [];
-  const quotes = new RegExp(opening);
+  const quotes = /["'`]/g;
   const unclosed = new Set<string>();
+  let last = 0;
   for (let quote = quotes.exec(text); quote; quote = quotes.exec(text)) {
-    if (unclosed.has(quote[0])) continue;
-    const quoted = quotedText(text, quote.index)!;
+    let start = quote.index;
+    while (start > last && text[start - 1] === '\\') start--;
+    let before = start;
+    while (parameters && before > last && /\s/.test(text[before - 1]!)) before--;
+    last = quotes.lastIndex;
+    const mark = text.slice(start, last);
+    if (unclosed.has(mark) || (parameters && text[before - 1] !== '=')) continue;
+    const quoted = quotedText(text, start)!;
     if (quoted.end === undefined) {
-      unclosed.add(quote[0]);
+      unclosed.add(mark);
       continue;
     }
     strings.push(text.slice(quoted.start, quoted.end));
-    quotes.lastIndex = quoted.close!;
+    last = quotes.lastIndex = quoted.close!;
   }
   return strings;
 }
@@ -553,6 +557,11 @@ function rememberHeader(
     headerStart = start;
   }
   if (headerStart) headers.push(match.slice(headerStart));
+  // Quotes can close right after a name, before a string that is joined to it.
+  for (const header of headers.slice(1)) {
+    const value = header.replace(/^\\*["'`][\s,]*(?:[+.%]|\|\||\?\?)?\s*/, '');
+    if (value !== header) headers.push(value);
+  }
   for (const header of headers) {
     for (const [form] of credentialForms(header, delimiters)) {
       forms.add(form);
@@ -566,7 +575,9 @@ function rememberHeader(
   for (const form of forms) if (!/^[\w-]*authorization$/i.test(form) && normalizeLabel(form).length >= ASSIGNED_COPY_LENGTH) rememberCredential(context, prefix, form, undefined, 'apart');
   const texts = headers.flatMap(header => header.includes('\\') ? [header, header.replace(/\\(.)/g, '$1')] : [header]);
   for (const parameter of texts.flatMap(text => [
-    ...STRING_OPENINGS.flatMap(opening => quotedStrings(text, opening)), ...Array.from(text.matchAll(PLAIN_PARAMETER), found => found[1]!),
+    ...quotedStrings(text, false), ...quotedStrings(text, true),
+    // The first quote can also be the end of a string before the value.
+    ...quotedStrings(text.slice(text.search(/["'`]/) + 1), false), ...Array.from(text.matchAll(PLAIN_PARAMETER), found => found[1]!),
   ])) {
     for (const value of [parameter, parameter.split(/[&#<>()[\]{}|`\\]/, 1)[0]!]) {
       if (normalizeLabel(value).length >= DISTINCTIVE_ATTRIBUTE_LENGTH) rememberCredential(context, prefix, value, undefined, 'apart');
