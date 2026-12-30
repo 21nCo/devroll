@@ -1,6 +1,6 @@
 import { ErrorCodes, foreignContent, html as htmlNames, Token, Tokenizer, TokenizerMode } from 'parse5';
 import {
-  appendRedaction, applyRedactions, decodeBasicPair, isSensitiveAttributeName, authorizationValueStarts, firstOperand, quotedText, quotedTextReader, snapshotAttributeRedactions, snapshotTextRedactions,
+  appendRedaction, applyRedactions, decodeBasicPair, isSensitiveAttributeName, authorizationValueStarts, quotedText, snapshotAttributeRedactions, snapshotTextRedactions,
   spanKey, type RedactionRange, type ShownLine, type SnapshotCredentialSpan,
 } from '../storage/index.js';
 
@@ -362,6 +362,23 @@ function rememberCredential(
   textCredentials.push({ prefix, payload, matching, fragments: fragments ?? [] });
 }
 
+/** `quotedText` for many positions of one text, which looks for each closing typographic quote only once. */
+function quotedTextReader(text: string) {
+  // The last search for the quote that closes each opening one: nothing closes it from `start` up to `end`.
+  const searched = new Map<string, { start: number; end: number; closed: boolean }>();
+  return (start: number, bound: number): ReturnType<typeof quotedText> => {
+    const quote = text.charAt(start);
+    const known = searched.get(quote);
+    if (known && start >= known.start && start < Math.min(bound, known.end)) {
+      if (bound <= known.end) return { start: start + 1 };
+      if (known.closed) return { start: start + 1, end: known.end, close: known.end + 1 };
+    }
+    const quoted = quotedText(text, start, bound);
+    if (quoted && /[“‘]/.test(quote)) searched.set(quote, { start, end: quoted.end ?? bound, closed: quoted.end !== undefined });
+    return quoted;
+  };
+}
+
 /** The text inside the quotes that open a value, without the closing quote and what follows it. */
 function unquote(value: string): string | undefined {
   const quoted = quotedText(value, 0);
@@ -515,54 +532,11 @@ const PLAIN_PARAMETER = /(?<![\w-])[\w-]+\*?\s*=\s*([^\s,;"']+)/g;
 // The first word of a value is its scheme or, when it does not read like a word, the credential.
 const SCHEME = /^[A-Z]?[a-z]+$/;
 
-const PLAIN_QUOTES = /["'`]/g;
-const SHOWN_QUOTES = /[“”‘’]|&(?:quot|apos|#(?:3[49]|96|x2[27]|x60));/gi;
+// Between any two quotes, and between two of one kind, a value can hold a string that the page repeats.
+const STRING_ENDS = [/(?<!\\)\\*["'`]|[“”‘’]|&(?:quot|apos|#(?:3[49]|96|x2[27]|x60));/i, /(?<!\\)\\*"/, /(?<!\\)\\*'/, /(?<!\\)\\*`/];
 
-/**
- * The strings in quotes of a text, also those after an equals sign, which can stand inside another string, and those
- * that start at the second quote, because the first one can be the end of a string before the value.
- */
-function quotedStrings(text: string, pattern: RegExp): string[] {
-  const quotes: Array<{ start: number; mark: number; end: number; opens: string | undefined; closes: string[]; assigned: boolean }> = [];
-  let last = 0;
-  for (const { 0: quote, index: mark } of text.matchAll(pattern)) {
-    const end = mark + quote.length;
-    let start = mark;
-    while (pattern === PLAIN_QUOTES && start > last && text[start - 1] === '\\') start--;
-    let before = start;
-    while (before > last && /\s/.test(text[before - 1]!)) before--;
-    const escapes = mark - start;
-    const plain = pattern === PLAIN_QUOTES;
-    quotes.push({
-      start, mark, end, assigned: text[before - 1] === '=',
-      // A string without escapes at its quote ends at the next quote that is not escaped, any other at an equal mark.
-      opens: plain ? quote + (escapes || '') : { '“': '”', '‘': '’', '”': undefined, '’': undefined }[quote] ?? (quote.length > 1 ? quote : undefined),
-      closes: plain ? [quote + (escapes || ''), ...(escapes && escapes % 2 === 0 ? [quote] : [])] : [quote],
-    });
-    last = end;
-  }
-  const closing: Array<number | undefined> = [];
-  const next = new Map<string, number>();
-  for (let index = quotes.length - 1; index >= 0; index--) {
-    const { opens, closes } = quotes[index]!;
-    closing[index] = opens === undefined ? undefined : next.get(opens);
-    for (const mark of closes) next.set(mark, index);
-  }
-  const strings: string[] = [];
-  const read = (first: number, parameters: boolean) => {
-    for (let index = first; index < quotes.length; index++) {
-      const close = parameters && !quotes[index]!.assigned ? undefined : closing[index];
-      if (close === undefined) continue;
-      const escaped = quotes[index]!.mark > quotes[index]!.start;
-      strings.push(text.slice(quotes[index]!.end, escaped ? quotes[close]!.start : quotes[close]!.mark));
-      index = close;
-    }
-  };
-  read(0, false);
-  read(0, true);
-  read(1, false);
-  return strings;
-}
+// The text between two strings, such as an operator or the name of the next property.
+const BETWEEN_STRINGS = /^\s*(?:\n|[,;:)\]}?]|[+&|.]\s|\.\w+\()/;
 
 /** Whether a text is a mask or a part of one. */
 const isMask = (text: string) => !/[\p{L}\p{N}]/u.test(text.replace(/\[?REDACTED\]?/g, ''));
@@ -584,8 +558,6 @@ function rememberHeader(
     headerStart = start;
   }
   if (headerStart) headers.push(match.slice(headerStart));
-  // Comments, or the quotes around a name, can stand before the first string of a value.
-  headers.push(...headers.map(firstOperand).filter((value, index) => value !== headers[index]));
   for (const header of headers) {
     for (const [form] of credentialForms(header, delimiters)) {
       forms.add(form);
@@ -597,11 +569,12 @@ function rememberHeader(
     }
   }
   for (const form of forms) if (!/^[\w-]*authorization\W*$/i.test(form) && !isMask(form) && normalizeLabel(form).length >= ASSIGNED_COPY_LENGTH) rememberCredential(context, prefix, form, undefined, 'apart');
-  const texts = headers.flatMap(header => header.includes('\\') ? [header, header.replace(/\\(.)/g, '$1')] : [header]);
+  const texts = [...headers, ...(fragments ?? []).map(({ value }) => value)].flatMap(header => header.includes('\\') ? [header, header.replace(/\\(.)/g, '$1')] : [header]);
   for (const parameter of texts.flatMap(text => [
-    ...quotedStrings(text, PLAIN_QUOTES), ...quotedStrings(text, SHOWN_QUOTES), ...Array.from(text.matchAll(PLAIN_PARAMETER), found => found[1]!),
+    ...STRING_ENDS.flatMap(ends => text.split(ends)).filter(part => !BETWEEN_STRINGS.test(part)), ...Array.from(text.matchAll(PLAIN_PARAMETER), found => found[1]!),
   ])) {
-    for (const value of [parameter, parameter.split(/[&#<>()[\]{}|`\\]/, 1)[0]!]) {
+    // A string can also hold a scheme and one word.
+    for (const value of [parameter, parameter.split(/[&#<>()[\]{}|`\\\n]/, 1)[0]!, /^\s*[\w-]+\s+(\S+)\s*$/.exec(parameter)?.[1] ?? '']) {
       if (normalizeLabel(value).length >= DISTINCTIVE_ATTRIBUTE_LENGTH && !isMask(value)) rememberCredential(context, prefix, value, undefined, 'apart');
     }
   }

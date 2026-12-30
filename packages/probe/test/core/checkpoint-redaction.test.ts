@@ -669,7 +669,7 @@ describe('checkpoint redaction', () => {
       ['<p>Authorization: Digest <b>a=test-a,</b>\nb=test-b</p><p>Public</p>', '<p>Authorization: [REDACTED]<b>[REDACTED]</b>[REDACTED]</p><p>Public</p>'],
       ['<script>f({"Authorization":"ApiKey test-a","accept":"text/html"});g()</script>', '<script>f({"Authorization":"[REDACTED]","accept":"text/html"});g()</script>'],
       ['<script>f("Authorization: ApiKey test-a");g()</script>', '<script>f("Authorization: [REDACTED]");g()</script>'],
-      ['<script>f("Authorization: Digest a="test-a", b="test-b"");\ng()</script>', '<script>f("Authorization: [REDACTED]\ng()</script>'],
+      ['<script>f("Authorization: Digest a="test-a", b="test-b"");\ng()</script>', '<script>f("Authorization: [REDACTED]</script>'],
       ['<p>Learn authorization</p><p>Authorization: ApiKey test-a</p>', '<p>Learn authorization</p><p>Authorization: [REDACTED]</p>'],
       ['<button>Authorization: ApiKey test-a</button><i>Public</i>', '<button>Authorization: [REDACTED]</button><i>Public</i>'],
       ["<p><b>'Authorization:</b> test-a' next</p>", "<p><b>'Authorization:</b> [REDACTED]</p>"],
@@ -677,33 +677,53 @@ describe('checkpoint redaction', () => {
       ['<p>password="test-b, {"Authorization":"Token test-a","ok":1} next</p>', '<p>password=[REDACTED] next</p>'],
       ['<p>Authorization:</p><p><input type="hidden" value="3">ApiKey test-a</p>', '<p>Authorization:</p><p><input type="hidden" value="3">[REDACTED]</p>'],
       ['<label>Authorization:</label><select><option>ApiKey test-a</option></select><p>Public</p>', '<label>Authorization:</label><select><option>[REDACTED]</option></select><p>Public</p>'],
-      ["<pre>'Authorization': 'Basic ' + btoa('test:test-a')\nPublic</pre>", "<pre>'Authorization': [REDACTED]\nPublic</pre>"],
-      ['<pre>headers["Authorization"] = "Token " +\n"test-a";\nPublic</pre>', '<pre>headers["Authorization"] = [REDACTED]\nPublic</pre>'],
-      ['<script>f("Authorization: Token " + "test-a");\ng()</script>', '<script>f("Authorization: [REDACTED]\ng()</script>'],
-      ['<pre>"Authorization:" + " Token test-a"\nPublic</pre>', '<pre>"Authorization:" + "[REDACTED]"\nPublic</pre>'],
-      ['<pre>"Authorization: " + key + "/test-a"\nPublic</pre>', '<pre>"Authorization: " + [REDACTED]\nPublic</pre>'],
+      ["<pre>'Authorization': 'Basic ' + btoa('test:test-a')\nPublic</pre>", "<pre>'Authorization': [REDACTED]</pre>"],
+      ['<pre>headers["Authorization"] = "Token " +\n"test-a";\nPublic</pre>', '<pre>headers["Authorization"] = [REDACTED]</pre>'],
+      ['<script>f("Authorization: Token " + "test-a");\ng()</script>', '<script>f("Authorization: [REDACTED]</script>'],
+      ['<pre>"Authorization:" + " Token test-a"\nPublic</pre>', '<pre>"Authorization:[REDACTED]</pre>'],
+      ['<pre>"Authorization: " + key + "/test-a"\nPublic</pre>', '<pre>"Authorization: [REDACTED]</pre>'],
       ['<p>“Authorization”: “Token test-a”, Public</p>', '<p>“Authorization”: “[REDACTED]”, Public</p>'],
       ['<p>&amp;quot;Authorization&amp;quot;: &amp;quot;Token test-a&amp;quot;, Public</p>', '<p>&amp;quot;Authorization&amp;quot;: &amp;quot;[REDACTED]&amp;quot;, Public</p>'],
-      ['<pre>"Authorization": "Token " \\\n"test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
-      ['<pre>Authorization: ApiKey test-b "X-Authorization": "Token " \\\n"test-a"\nPublic</pre>', '<pre>Authorization: [REDACTED]\nPublic</pre>'],
-      ['<pre>"Authorization": "Token " /* a */ + "test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
-      ['<pre>"Authorization": "Token " + // a\n"test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
+      ['<pre>"Authorization": "Token " \\\n"test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]</pre>'],
+      ['<pre>Authorization: ApiKey test-b "X-Authorization": "Token " \\\n"test-a"\nPublic</pre>', '<pre>Authorization: [REDACTED]</pre>'],
+      ['<pre>"Authorization": "Token " /* a */ + "test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]</pre>'],
+      ['<pre>"Authorization": "Token " + // a\n"test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]</pre>'],
       ['<pre>-H "Authorization: Token test-a" \\\n-H "Accept: text/html"</pre>', '<pre>-H "Authorization: [REDACTED]" \\\n-H "Accept: text/html"</pre>'],
-      ['<pre>/* Authorization: "Token test-a" /* open</pre>', '<pre>/* Authorization: "[REDACTED]" /* open</pre>'],
-      ['<pre>"x"\nAuthorization: "Token test-a"\n/* open\nPublic</pre>', '<pre>"x"\nAuthorization: "[REDACTED]"\n/* open\nPublic</pre>'],
-      ['<pre>"Authorization": "Basic " +\r\nbtoa("test:test-a")\r\nPublic</pre>', '<pre>"Authorization": [REDACTED]\r\nPublic</pre>'],
-      ['<pre>"Authorization": "Token ".\n\nPublic</pre>', '<pre>"Authorization": [REDACTED]\n\nPublic</pre>'],
+      ['<pre>/* Authorization: "Token test-a" /* open</pre>', '<pre>/* Authorization: [REDACTED]</pre>'],
+      ['<pre>"x"\nAuthorization: "Token test-a"\n/* open\nPublic</pre>', '<pre>"x"\nAuthorization: [REDACTED]</pre>'],
+      ['<pre>"Authorization": "Basic " +\r\nbtoa("test:test-a")\r\nPublic</pre>', '<pre>"Authorization": [REDACTED]</pre>'],
+      ['<pre>"Authorization": "Token ".\n\nPublic</pre>', '<pre>"Authorization": [REDACTED]</pre>'],
       [String.raw`<pre>{\"Authorization\": \"Token \"\n  + \"test-a\"}</pre>`, String.raw`<pre>{\"Authorization\": [REDACTED]</pre>`],
-      ['<pre>"Authorization": "Token " f"test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
-      ['<pre>"Authorization": "Token "\nf"test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
-      ['<pre>"Authorization": "Token " &amp; "test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
-      ['<pre>"Authorization": "Token " ~ "test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
-      ['<pre>"Authorization": "Token " &lt;&lt; "test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
-      ['<pre>"Authorization:" /* Authorization: Token test-a */ + "x"\nPublic</pre>', '<pre>"Authorization:" [REDACTED]\nPublic</pre>'],
-      ['<pre>"Authorization": /* a */\n"ApiKey test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
-      ['<pre>"Authorization": // a\n"ApiKey test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
-      ['<pre>h = "Authorization:" \\\n    "ApiKey test-value-1"</pre><p>Copy ApiKey test-value-1 ready</p>', '<pre>h = "Authorization:" \\\n    [REDACTED]</pre><p>Copy [REDACTED] ready</p>'],
+      ['<pre>"Authorization": "Token " f"test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]</pre>'],
+      ['<pre>"Authorization": "Token "\nf"test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]</pre>'],
+      ['<pre>"Authorization": "Token " &amp; "test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]</pre>'],
+      ['<pre>"Authorization": "Token " ~ "test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]</pre>'],
+      ['<pre>"Authorization": "Token " &lt;&lt; "test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]</pre>'],
+      ['<pre>"Authorization:" /* Authorization: Token test-a */ + "x"\nPublic</pre>', '<pre>"Authorization:[REDACTED]</pre>'],
+      ['<pre>"Authorization": /* a */\n"ApiKey test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]</pre>'],
+      ['<pre>"Authorization": // a\n"ApiKey test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]</pre>'],
+      ['<pre>h = "Authorization:" \\\n    "ApiKey test-value-1"</pre><p>Copy ApiKey test-value-1 ready</p>', '<pre>h = "Authorization:[REDACTED]</pre><p>Copy [REDACTED] ready</p>'],
       ['<p>Authorization is required</p><p>Authorization:</p>', '<p>Authorization is required</p><p>Authorization:</p>'],
+      // Text that clearly starts something else.
+      ['<pre>curl -H "Authorization: Token test-a" https://example.test</pre>', '<pre>curl -H "Authorization: [REDACTED]" https://example.test</pre>'],
+      ['<pre>Authorization: "Token test-a"\nHost: test</pre>', '<pre>Authorization: "[REDACTED]"\nHost: test</pre>'],
+      ['<pre>{\n  "Authorization": "Token test-a"\n}\n\nResponse: ok</pre>', '<pre>{\n  "Authorization": "[REDACTED]"\n}\n\nResponse: ok</pre>'],
+      ['<pre>f({\n  authorization: a,\n});\ng()</pre>', '<pre>f({\n  authorization: [REDACTED]\n});\ng()</pre>'],
+      ['<pre>Authorization: ApiKey test-a\n\n{"ok":1}</pre>', '<pre>Authorization: [REDACTED]\n\n{"ok":1}</pre>'],
+      ['<pre>{ Authorization: "", ok: 1 }</pre>', '<pre>{ Authorization: "", ok: 1 }</pre>'],
+      // An empty line after a statement.
+      ['<pre>h.Authorization = "Token " + "test-a";\ng();\n\nPublic</pre>', '<pre>h.Authorization = [REDACTED]\n\nPublic</pre>'],
+      ['<p>h.Authorization = "Token " + f(a);\n\n"test-a"</p>', '<p>h.Authorization = [REDACTED]</p>'],
+      ['<pre>h.Authorization = “Token;\n\ntest-a”\nPublic</pre>', '<pre>h.Authorization = [REDACTED]</pre>'],
+      // Text that can belong to the value.
+      ['<pre>Authorization: Digest a=test-a,\nb=test-b\nPublic</pre>', '<pre>Authorization: [REDACTED]</pre>'],
+      ['<pre>Authorization: a + // b\nf("test-a")\nPublic</pre>', '<pre>Authorization: [REDACTED]</pre>'],
+      ['<pre>Authorization: a\n+ "test-a"\nPublic</pre>', '<pre>Authorization: [REDACTED]</pre>'],
+      ['<pre>f("Authorization: Token %s\\n", "test-a")\nPublic</pre>', '<pre>f("Authorization: [REDACTED]</pre>'],
+      ['<pre>["Authorization: Token ", "test-a"].join("")</pre>', '<pre>["Authorization: [REDACTED]</pre>'],
+      ['<pre>["Authorization: Token", "test-a"].join(" ")</pre>', '<pre>["Authorization: [REDACTED]</pre>'],
+      ['<pre>(("Authorization: Token")) + "test-a"</pre>', '<pre>(("Authorization: [REDACTED]</pre>'],
+      ['<pre>"Authorization": "Token" unknown "test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]</pre>'],
     ])('ends with its quotes or with the line that the page shows: %s', async (html, expected) => {
       expect(await savedDom(html)).toBe(expected);
       expect(await savedDom(expected)).toBe(expected);
@@ -723,6 +743,18 @@ describe('checkpoint redaction', () => {
       const { result, redact } = scanCheckpointHtml(`<p>${escapeHtml(text)}</p>`);
       expect(result.value).not.toContain(key);
       expect(redact(`Copy ${key} ready`).value).toBe('Copy [REDACTED] ready');
+    });
+
+    it('is found in the copy of a part when its joined strings stand in two elements', () => {
+      const { result, redact } = scanCheckpointHtml(`<p>"Authorization: " <b>+ "${key}</b>-end"</p>`);
+      expect(result.value).not.toContain('test-');
+      expect(redact(`Copy ${key} ready`).value).toBe('Copy [REDACTED] ready');
+    });
+
+    it('does not record the code after it', () => {
+      const { result, redact } = scanCheckpointHtml(`<pre>h.Authorization = "Token " + "${key}";\n${'a();\n'.repeat(250)}b("Public words");</pre>`);
+      expect(result.value).toBe('<pre>h.Authorization = [REDACTED]</pre>');
+      expect(redact(`Copy ${key}, Public words`).value).toBe('Copy [REDACTED], Public words');
     });
 
     it('is found as a word of a sentence when it is short and has letters and digits', () => {
@@ -763,6 +795,9 @@ describe('checkpoint redaction', () => {
       ['open typographic quotes', (count: number) => `<pre>${'Authorization: “test-a\n'.repeat(count)}</pre>`],
       ['typographic quotes with one end', (count: number) => `<pre>${'Authorization: “test-a\n'.repeat(count)}”x</pre>`],
       ['joined strings', (count: number) => `<pre>${'Authorization: "a" +\n'.repeat(count)}</pre>`],
+      ['joined strings in many elements', (count: number) => '<pre>"Authorization": "a" + b;\n\nc</pre>'.repeat(count)],
+      ['open quotes before empty lines', (count: number) => `<pre>${'Authorization: “a;\n\nb '.repeat(count)}”x</pre>`],
+      ['open brackets before empty lines', (count: number) => `<pre>${'Authorization: x [;\n\nb '.repeat(count)}</pre>`],
       ['a run of blanks', (count: number) => `<pre>Authorization: a${' '.repeat(count * 10)}b</pre>`],
       ['a run of backslashes', (count: number) => `<pre>Authorization: a${'\\'.repeat(count * 10)}b</pre>`],
       ['empty lines in a joined value', (count: number) => `<pre>Authorization: "a"${'\n'.repeat(count * 10)}+ "b"</pre>`],
