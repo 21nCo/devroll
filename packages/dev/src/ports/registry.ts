@@ -126,12 +126,13 @@ async function proxyClaimHasNoBoundListener(stateDir: string, ports: readonly nu
   }
   if (unproven) return false;
   // For an absent/dead/reused owner, an answering socket file or an occupied admin port is ambiguous.
-  for (const socket of new Set([proxyAdminSocket(stateDir), owner?.ports?.adminSocket])) if (socket !== undefined && !await socketFileFree(socket)) return false;
-  let adminPort: number;
-  try { adminPort = requestedProxySettings().adminPort; } catch { return false; }
+  const ownSocket = proxyAdminSocket(stateDir);
+  for (const socket of new Set([ownSocket, owner?.ports?.adminSocket])) if (socket !== undefined && !await socketFileFree(socket)) return false;
+  let adminPort: number | undefined;
+  try { adminPort = ownSocket === undefined ? requestedProxySettings().adminPort : undefined; } catch { return false; }
   // A reused PID proves nothing about the old Caddy, so its recorded admin port still counts after a settings change; a verified-dead owner holds nothing.
-  const recordedAdmin = owner && status === "identity-mismatch" ? owner.ports?.adminPort ?? defaultProxySettings().adminPort : undefined;
-  return await isPortAvailable(adminPort, "tcp", "127.0.0.1") && (recordedAdmin === undefined || await isPortAvailable(recordedAdmin, "tcp", "127.0.0.1"));
+  const recordedAdmin = owner && status === "identity-mismatch" && owner.ports?.adminSocket === undefined ? owner.ports?.adminPort ?? defaultProxySettings().adminPort : undefined;
+  return (adminPort === undefined || await isPortAvailable(adminPort, "tcp", "127.0.0.1")) && (recordedAdmin === undefined || await isPortAvailable(recordedAdmin, "tcp", "127.0.0.1"));
 }
 
 /**

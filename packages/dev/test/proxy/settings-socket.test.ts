@@ -9,7 +9,8 @@ import { isPortAvailable, parseProxyOwner, proxyAdminAddress, proxyAdminSocket, 
 import { processBirthSignature } from "../../src/processes/index.js";
 import { attach } from "../../src/proxy/attach.js";
 import { CaddyProxyController, proxyPreflight, proxySettingsAccess, PROXY_RESTART_COMMAND, renderCaddyfile, type ProxyRoute } from "../../src/proxy/index.js";
-import { prepareSocketFolder } from "../../src/proxy/settings-access.js";
+import { ipv6LoopbackAvailable } from "../../src/proxy/domains.js";
+import { prepareSocketFolder, volumesWithoutOwners } from "../../src/proxy/settings-access.js";
 import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { waitFor } from "./supervision-fixture.js";
 import { cleanups, createProxyFixture, requestThroughProxy, startUpstreamServer, tempDir } from "./attach-fixture.js";
@@ -79,6 +80,15 @@ describe.skipIf(process.platform === "win32")("settings access without a proxy t
     await chmod(shared, 0o1777);
     await prepareSocketFolder(path.join(shared, "devfn", "admin.sock"), stateDir);
     expect(await mode(path.join(shared, "devfn"))).toBe(0o700);
+  });
+
+  it("knows the volumes that ignore ownership from the list of mounted ones", () => {
+    expect(volumesWithoutOwners([
+      "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)",
+      "/dev/disk8s1 on /Volumes/My disk (1) (apfs, local, nodev, nosuid, journaled, noowners, nobrowse)",
+      "/dev/disk9s1 on /Volumes/noowners (apfs, local, journaled)",
+      "//user@host/on share on /Volumes/share (smbfs, noowners)",
+    ].join("\n"))).toEqual(["/Volumes/My disk (1)", "/Volumes/share"]);
   });
 
   it("is open without a running proxy, for the proxy of an older version, and for one that does not answer", async () => {
@@ -193,11 +203,23 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
     await chmod(stateDir, 0o1777);
     expect(await access()).toMatchObject({ access: "open", reason: expect.stringContaining("mode 1777") });
     await chmod(stateDir, 0o700);
-    const listener = net.createServer((connection) => connection.destroy());
-    await new Promise<void>((resolve) => listener.listen(settings.adminPort, "127.0.0.1", resolve));
-    expect(await access()).toMatchObject({ access: "open", reason: expect.stringContaining(String(settings.adminPort)) });
-    await new Promise<void>((resolve) => listener.close(() => resolve()));
-    expect(await access()).toEqual({ access: "owner" });
+    // These exist only at times, and count as soon as they do.
+    for (const name of ["proxy-routes.pending.json", "domains.json"]) {
+      const file = path.join(stateDir, name);
+      await writeFile(file, "{}");
+      await chmod(file, 0o666);
+      expect(await access()).toMatchObject({ access: "open", reason: expect.stringContaining(name) });
+      await chmod(file, 0o600);
+      expect(await access()).toEqual({ access: "owner" });
+      await rm(file);
+    }
+    for (const address of ["127.0.0.1", ...(await ipv6LoopbackAvailable() ? ["::1"] : [])]) {
+      const listener = net.createServer((connection) => connection.destroy());
+      await new Promise<void>((resolve) => listener.listen(settings.adminPort, address, resolve));
+      expect(await access(), address).toMatchObject({ access: "open", reason: expect.stringContaining(String(settings.adminPort)) });
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+      expect(await access()).toEqual({ access: "owner" });
+    }
     // A Caddy that was told to listen elsewhere says so itself.
     const load = http.request({ socketPath: socket, path: "/load", method: "POST", headers: { Host: "", "Content-Type": "application/json" } });
     const loaded = new Promise<void>((resolve, reject) => { load.once("response", (response) => { response.resume(); response.once("end", resolve); }); load.once("error", reject); });
@@ -262,6 +284,14 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
     expect(await readProxyConfig(settings)).toMatchObject({ config: { admin: { listen: proxyAdminAddress(settings) } } });
     expect([await get("old"), await get("demo")]).toEqual([200, 200]);
 
+    // A socket file somebody else uses is noticed before anything is stopped.
+    const holder = net.createServer((connection) => connection.destroy());
+    await mkdir(path.dirname(proxyAdminSocket(stateDir)!), { recursive: true, mode: 0o700 });
+    await new Promise<void>((resolve) => holder.listen(proxyAdminSocket(stateDir)!, resolve));
+    await expect(proxy.restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT", message: expect.stringContaining("nothing was stopped") });
+    await new Promise<void>((resolve) => holder.close(() => resolve()));
+    expect([await proxyOwnerStatus(older), await get("old"), await get("demo")]).toEqual(["active", 200, 200]);
+
     expect(await proxy.restart()).toMatchObject({ outcome: "started" });
     expect(await proxyOwnerStatus(older)).not.toBe("active");
     expect([await get("old"), await get("demo")]).toEqual([200, 200]);
@@ -284,6 +314,18 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
     await expect(other.restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED", message: expect.stringContaining(`the programs behind them still run. To start it again, run: ${PROXY_RESTART_COMMAND}`) });
     await new Promise<void>((resolve) => taker.close(() => resolve()));
     expect(await other.restart()).toMatchObject({ outcome: "started" });
+    expect(await get("one")).toBe(200);
+  }, 60_000);
+
+  it("restarts on the ports it had, whatever the port settings of the shell say", async () => {
+    const { stateDir, proxy, route, get } = await setup();
+    await proxy.upsert([route("one")]);
+    const before = await owner(stateDir);
+    const other = new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env: { ...process.env, DEVFN_PROXY_HTTP_PORT: "abc" } });
+    expect(await other.restart()).toMatchObject({ outcome: "started" });
+    const after = await owner(stateDir);
+    expect(after.pid).not.toBe(before.pid);
+    expect(after.ports).toEqual(before.ports);
     expect(await get("one")).toBe(200);
   }, 60_000);
 

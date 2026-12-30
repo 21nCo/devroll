@@ -15,7 +15,7 @@ import { findCaddy } from "./bundled/provision.js";
 import { prepareSocketFolder, PROXY_RESTART_COMMAND, restrictSocketFile, restrictStateDirectory } from "./settings-access.js";
 import { ensureProxySupervisor, openCaddyLog, stopProxySupervisor, supervisionEnabled, type ProxyRestartOutcome, type SupervisorController } from "./supervision.js";
 export { CADDY_LOG_FILE, CADDY_LOG_MAX_BYTES, PROXY_SUPERVISOR_ENV, PROXY_SUPERVISOR_FILE, RESTART_LIMIT, caddyLogPath, describeSupervisorLauncher, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor, supervisionEnabled, type ProxyExitEvent, type SupervisorLauncher, type ProxySupervisionStatus, type ProxySupervisorRecord, type ProxyRestartOutcome, type SupervisorController, type SupervisorOptions } from "./supervision.js";
-export { PROXY_RESTART_COMMAND, proxySettingsAccess, type SettingsAccess } from "./settings-access.js";
+export { PROXY_RESTART_COMMAND, proxySettingsAccess, trustedProxyRoot, type SettingsAccess } from "./settings-access.js";
 export { DomainError, domainContains, normalizeDomain, readRegisteredDomains, registerDomain, unregisterDomain, verifyCertificate, verifyLocalDns, type RegisteredDomain } from "./domains.js";
 
 const execFileAsync = promisify(execFile);
@@ -347,6 +347,9 @@ const adminAnswers = async (settings: ProxySettings): Promise<boolean> => await 
 /** Whether nothing holds the admin endpoint of these settings. */
 const adminFree = async (settings: ProxySettings): Promise<boolean> =>
   settings.adminSocket === undefined ? await isPortAvailable(settings.adminPort, "tcp", "127.0.0.1") : await socketFileFree(settings.adminSocket);
+
+/** Whether a process accepts connections on this socket file; anything else at its path is refused when its folder is prepared. */
+const socketHeld = async (socket: string): Promise<boolean> => await lstat(socket).then((entry) => entry.isSocket(), () => false) && !await socketFileFree(socket);
 
 /** Set the umask for files a child creates; undefined in a worker thread, which cannot change it. */
 const setUmask = (mask: number): number | undefined => { try { return process.umask(mask); } catch { return undefined; } };
@@ -930,8 +933,10 @@ export class CaddyProxyController implements SupervisorController {
     if (process.platform !== "win32") await restrictStateDirectory(this.stateDir);
     const candidate = `${this.configPath}.candidate`;
     // A running DevFn Caddy keeps the ports it started with; only a start uses the requested ones.
-    const effective = await effectiveProxySettings(this.stateDir, this.options.env);
-    const settings = !effective.running && this.restartSettings ? this.startSettings(this.restartSettings) : effective.settings;
+    // A restart keeps the ports of the stopped one, so an environment nobody can use does not matter to it.
+    const restarted = this.restartSettings && this.startSettings(this.restartSettings);
+    const effective = await effectiveProxySettings(this.stateDir, this.options.env).catch((error: unknown) => { if (restarted) return { running: false, settings: restarted }; throw error; });
+    const settings = !effective.running && restarted ? restarted : effective.settings;
     await writeFile(candidate, this.renderState(next, await ipv6LoopbackAvailable(), settings), { encoding: "utf8", mode: 0o600 });
     try { await execFileAsync(caddy, ["validate", "--config", candidate, "--adapter", "caddyfile"], { timeout: 10_000, env: this.caddyEnv }); }
     catch (error) { await rm(candidate, { force: true }); throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", "Caddy rejected the generated route configuration.", { cause: error instanceof Error ? error.message : String(error) }); }
@@ -943,7 +948,8 @@ export class CaddyProxyController implements SupervisorController {
     }
     if (owner) {
       const status = await proxyOwnerStatus(owner);
-      if (status === "dead") { await rm(this.ownerPath, { force: true }); owner = null; }
+      // During a restart the record keeps the ports until the new Caddy's record replaces it.
+      if (status === "dead") { if (!restarted) await rm(this.ownerPath, { force: true }); owner = null; }
       else if (status === "identity-mismatch") {
         // A reused PID cannot own this Caddy. The admin endpoint is the
         // independent proof that its old Caddy has also stopped.
@@ -961,7 +967,7 @@ export class CaddyProxyController implements SupervisorController {
     }
     if (!owner) {
       // A program that accepts connections on the socket file without speaking HTTP holds it too.
-      const externalAdmin = await adminAnswers(settings) || (settings.adminSocket !== undefined && await lstat(settings.adminSocket).then((entry) => entry.isSocket(), () => false) && !await socketFileFree(settings.adminSocket));
+      const externalAdmin = await adminAnswers(settings) || (settings.adminSocket !== undefined && await socketHeld(settings.adminSocket));
       if (externalAdmin) {
         await rm(candidate, { force: true });
         const holder = describeAdminHolder((await scanListenerState(false)).listeners, settings);
@@ -1161,7 +1167,11 @@ export class CaddyProxyController implements SupervisorController {
       await this.assertProxyShareable();
       if (!await this.available()) throw new ProxyError("DEVFN_PROXY_UNAVAILABLE", "Caddy is not available, so DevFn's proxy was left running.");
       const { settings, running, owner } = await effectiveProxySettings(this.stateDir, this.options.env);
-      await this.prepareAdmin(this.startSettings(settings));
+      const next = this.startSettings(settings);
+      await this.prepareAdmin(next);
+      if (next.adminSocket !== undefined && (!running || next.adminSocket !== settings.adminSocket) && await socketHeld(next.adminSocket)) {
+        throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", `Another program holds Caddy's admin ${describeProxyAdmin(next)}, so nothing was stopped. ${adminRemedy(next)}`, adminDetails(next));
+      }
       if (running && owner) {
         if (!owner.birthSignature || await proxyOwnerStatus(owner) !== "active") {
           throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", `The recorded DevFn Caddy (pid ${owner.pid}) cannot be verified, so it was left running.`);

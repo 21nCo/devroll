@@ -299,8 +299,8 @@ async function describeLauncherFacts(signal: AbortSignal): Promise<SupervisorLau
 export async function ensureProxySupervisor(stateDir: string, command = defaultSupervisorCommand(), env: NodeJS.ProcessEnv = process.env): Promise<number | undefined> {
   const directory = path.resolve(stateDir);
   let previous = await readSupervisorRecord(directory);
-  // An older version's supervisor would leave a Caddy with a newer protocol stopped after its next exit.
-  if (previous && !supervisionEnded(previous) && (previous.protocol ?? 1) < ((await readOwner(directory))?.protocol ?? 1)) {
+  // An older version's supervisor starts Caddy its own way, and none at all for routes of a newer protocol.
+  if (previous && !supervisionEnded(previous) && process.platform !== "win32" && (previous.protocol ?? 1) < PROXY_PROTOCOL) {
     await stopProxySupervisor(directory);
     previous = await readSupervisorRecord(directory) ?? previous;
   } else if (previous && !supervisionEnded(previous)) {

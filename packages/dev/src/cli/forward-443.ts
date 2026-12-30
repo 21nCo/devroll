@@ -9,11 +9,11 @@ import {
   parseListeners443,
   parseNetstat443,
   probeForward,
-  trustedProxyRoot,
   type ForwardCheckResult,
   type ForwardProbe,
   type Listener,
 } from "../ports/index.js";
+import { trustedProxyRoot } from "../proxy/index.js";
 import { ANCHOR, privilegedPlan, renderAnchorRules, renderInstallScript, renderUndoScript, type PrivilegedPlan } from "../proxy/bundled/forward-443.js";
 
 export { parseListeners443, parseNetstat443, type ForwardCheckResult, type ForwardProbe, type Listener };

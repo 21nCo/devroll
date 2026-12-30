@@ -16,7 +16,8 @@
 - Proxy settings through a socket file: on macOS and Linux, Caddy takes its settings through `caddy/admin.sock` in the state directory and opens no TCP admin port. Windows is unchanged.
 - A proxy that an earlier release started keeps its admin port and keeps serving until `devroll dev proxy restart` or its next start.
 - `DEVFN_PROXY_ADMIN_PORT` opens no port on macOS and Linux any more. It only names the admin port of a proxy that an earlier release started. On Windows it keeps its meaning.
-- Another program on port 2019 no longer keeps the proxy from starting on macOS and Linux.
+- Another program on port 2019 no longer keeps the proxy from starting on macOS and Linux, nor keeps the ports of a proxy that has ended reserved.
+- Activating routes replaces the supervisor of an earlier release and leaves its Caddy running.
 - The shared proxy has protocol 2 when it uses the socket file. `@devroll/dev` 0.1.x and `@devfn/proxy` 0.3.0 leave such a proxy and its routes alone and fail with `DEVFN_PROXY_PROTOCOL_UNSUPPORTED`; `@devfn/proxy` 0.2.x fails with `DEVFN_PROXY_RELOAD_FAILED`. Update projects that use them beside this release.
 - Activating routes removes group and other write permission from the state directory.
 

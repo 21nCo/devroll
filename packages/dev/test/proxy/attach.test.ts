@@ -1,16 +1,16 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { allocateEphemeralPort, FilePortRegistry, caddyRootCertificatePath, probeForward, trustedProxyRoot, withRoutingLock } from "../../src/ports/index.js";
+import { allocateEphemeralPort, FilePortRegistry, caddyRootCertificatePath, probeForward, withRoutingLock } from "../../src/ports/index.js";
 import { processBirthSignature, processExists } from "../../src/processes/index.js";
 import { stopChild } from "../../test-support/child-processes.mjs";
-import { CaddyProxyController, type ProxyRoute } from "../../src/proxy/index.js";
+import { CaddyProxyController, trustedProxyRoot, type ProxyRoute } from "../../src/proxy/index.js";
 import { attach, AttachError, listAttachedNames, reclaimDeadAttaches, validateAttachName, validateAttachTarget, type Forward443Check } from "../../src/proxy/attach.js";
 import { cleanups, createProxyFixture, generateSelfSignedCert, requestThroughProxy, spawnSleeper, startUpstreamServer, tempDir } from "./attach-fixture.js";
 
@@ -544,7 +544,7 @@ describe("@devroll/dev/proxy/attach", () => {
     }
   });
 
-  it("takes the proxy's root certificate from this user's files while the proxy has an admin port", async () => {
+  it.skipIf(process.platform === "win32")("takes the proxy's root certificate from this user's files while the proxy has an admin port", async () => {
     const data = tempDir("devfn-attach-root-");
     const env = { XDG_DATA_HOME: data };
     const file = caddyRootCertificatePath(env);
@@ -557,6 +557,31 @@ describe("@devroll/dev/proxy/attach", () => {
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, "from the file");
     expect(await trustedProxyRoot(endpoint, env)).toBe("from the file");
+    for (const [name, wide, before] of [[file, 0o666, 0o600], [path.dirname(file), 0o777, 0o700], [data, 0o777, 0o700]] as const) {
+      await chmod(name, wide);
+      expect(await trustedProxyRoot(endpoint, env), name).toBeUndefined();
+      await chmod(name, before);
+    }
+    expect(await trustedProxyRoot(endpoint, env)).toBe("from the file");
+  });
+
+  it.skipIf(process.platform === "win32")("takes the root certificate through a socket file only while the file and its folder are the user's alone", async () => {
+    const folder = path.join(tempDir("devfn-root-"), "caddy");
+    await mkdir(folder, { mode: 0o700 });
+    const adminSocket = path.join(folder, "admin.sock");
+    const certificate = "-----BEGIN CERTIFICATE-----\nfrom the socket\n";
+    const admin = http.createServer((_request, response) => { response.end(JSON.stringify({ root_certificate: certificate })); });
+    await new Promise<void>((resolve) => admin.listen(adminSocket, resolve));
+    cleanups.push(async () => { admin.closeAllConnections(); await new Promise<void>((resolve) => admin.close(() => resolve())); });
+    await chmod(adminSocket, 0o600);
+    const endpoint = { adminPort: 1, adminSocket };
+    expect(await trustedProxyRoot(endpoint)).toBe(certificate);
+    for (const [name, wide, before] of [[adminSocket, 0o666, 0o600], [folder, 0o755, 0o700], [path.dirname(folder), 0o777, 0o700]] as const) {
+      await chmod(name, wide);
+      expect(await trustedProxyRoot(endpoint), name).toBeUndefined();
+      await chmod(name, before);
+    }
+    expect(await trustedProxyRoot(endpoint)).toBe(certificate);
   });
 
   it("gives the address without a port when a note is all the check has, and does not ask for the forward again when the name answers", async () => {

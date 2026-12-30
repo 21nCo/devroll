@@ -4,7 +4,7 @@ import path from "node:path";
 const SYSTEM_FOLDERS = ["/bin", "/usr/bin", "/sbin", "/usr/sbin", "/run/current-system/sw/bin"];
 
 /** A program that belongs to the system, by its full path. PATH is never asked. */
-export function systemProgram(name: "ps" | "lsof" | "netstat" | "ls" | "chmod"): string {
+export function systemProgram(name: "ps" | "lsof" | "netstat" | "ls" | "chmod" | "mount"): string {
   if (process.platform === "win32") return windowsSystemProgram(`${name}.exe`);
   return SYSTEM_FOLDERS.map((folder) => path.join(folder, name)).find((file) => existsSync(file)) ?? path.join("/usr/bin", name);
 }

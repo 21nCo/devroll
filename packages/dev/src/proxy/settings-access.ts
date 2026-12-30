@@ -6,7 +6,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { systemProgram } from "../config/system-programs.js";
-import { connectionRefused, parseProxyOwner, proxyAdminAddress, proxyOwnerStatus, readProxyConfig, type ProxyOwner } from "../ports/index.js";
+import { caddyRootCertificatePath, connectionRefused, parseProxyOwner, proxyAdminAddress, proxyOwnerStatus, readProxyConfig, readProxyRootCertificate, type ProxyAdminEndpoint, type ProxyOwner } from "../ports/index.js";
+import { ipv6LoopbackAvailable } from "./domains.js";
 
 /** Starts DevFn's Caddy again with this version's settings; the shortest way from an older version's TCP admin port to the socket file. */
 export const PROXY_RESTART_COMMAND = "npx devroll dev proxy restart";
@@ -15,6 +16,8 @@ export const PROXY_RESTART_COMMAND = "npx devroll dev proxy restart";
 export type SettingsAccess = "owner" | "open";
 
 const SETTINGS_FILES = ["proxy-owner.json", "proxy-routes.json", "Caddyfile"];
+/** Read as settings too whenever they exist. */
+const OPTIONAL_SETTINGS_FILES = ["proxy-routes.pending.json", "domains.json"];
 const GROUP_OR_OTHER = 0o077;
 const GROUP_OR_OTHER_WRITE = 0o022;
 const STICKY = 0o1000;
@@ -36,7 +39,7 @@ export async function prepareSocketFolder(socketPath: string, stateDir: string):
   if ((stats.mode & 0o7777) !== 0o700) await chmod(folder, 0o700);
   // The mode does not show entries inherited from a parent folder, and the socket file would inherit them too.
   if (process.platform === "darwin") await execFileAsync(systemProgram("chmod"), ["-N", folder], { timeout: 5_000 });
-  // Whoever can replace the state directory holds the routes as well, so its own subfolder adds nothing.
+  // A subfolder of the state directory stands and falls with the state directory, which settingsAccess looks at.
   if (path.dirname(folder) !== path.resolve(stateDir)) {
     const replaceable = await replaceableThrough(folder);
     if (replaceable) throw new Error(`${replaceable}, so another user could replace ${folder}. Set TMPDIR to a folder of your own.`);
@@ -87,7 +90,57 @@ async function replaceableThrough(folder: string): Promise<string | undefined> {
     // A link has no permissions of its own. In a sticky folder only the owner of an entry can replace it.
     if (!stats.isSymbolicLink() && (stats.mode & GROUP_OR_OTHER_WRITE) && !(stats.mode & STICKY)) return `${name} has mode ${permissions(stats)}`;
   }
-  return await writableByAccessList(passed.map(({ name }) => name));
+  return await withoutOwners(passed.map(({ stats }) => stats)) ?? await writableByAccessList(passed.map(({ name }) => name));
+}
+
+/** macOS: a volume that ignores ownership shows every file as the asking user's own, so neither owner nor mode says anything there. */
+async function withoutOwners(entries: readonly Stats[]): Promise<string | undefined> {
+  if (process.platform !== "darwin") return undefined;
+  const { stdout } = await execFileAsync(systemProgram("mount"), [], { timeout: 5_000, maxBuffer: 4 * 1024 * 1024 });
+  if (!stdout.includes(" on / (")) throw new Error("The mounted volumes could not be listed");
+  for (const mounted of volumesWithoutOwners(stdout)) {
+    const { dev } = await lstat(mounted);
+    if (entries.some((entry) => entry.dev === dev)) return `The volume ${mounted} ignores ownership`;
+  }
+  return undefined;
+}
+
+/** The mount points that `mount` lists with the option `noowners`. */
+export function volumesWithoutOwners(output: string): string[] {
+  return output.split("\n").flatMap((line) => {
+    const match = /^.*? on (\/.*) \(([^()]*)\)$/.exec(line);
+    return match && match[2]!.split(", ").includes("noowners") ? [match[1]!] : [];
+  });
+}
+
+/** Why this file is not only this user's to change, or undefined. */
+async function fileChangeable(file: string): Promise<string | undefined> {
+  const stats = await lstat(file);
+  if (!stats.isFile() || stats.uid !== uid() || (stats.mode & GROUP_OR_OTHER_WRITE)) return `${file} can be written by another user`;
+  return await writableByAccessList([file]);
+}
+
+/** Why this socket file, its folder or the way to it is not only this user's, or undefined. */
+async function socketChangeable(socket: string): Promise<string | undefined> {
+  const folder = path.dirname(socket);
+  const [fileStats, folderStats] = await Promise.all([lstat(socket), lstat(folder)]);
+  for (const [stats, name, kind] of [[fileStats, socket, fileStats.isSocket()], [folderStats, folder, folderStats.isDirectory()]] as const) {
+    if (!kind || stats.uid !== uid()) return `${name} is not this user's`;
+    if (stats.mode & GROUP_OR_OTHER) return `${name} has mode ${permissions(stats)}`;
+  }
+  return await replaceableThrough(folder) ?? await writableByAccessList([socket]);
+}
+
+/**
+ * The root certificate the proxy's own certificates lead to: from the socket file of a proxy that has one, else from the
+ * file Caddy keeps for this user. Undefined when it cannot be read or its place is not only this user's to change.
+ */
+export async function trustedProxyRoot(endpoint: ProxyAdminEndpoint, env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
+  try {
+    if (endpoint.adminSocket !== undefined) return await socketChangeable(endpoint.adminSocket) ? undefined : await readProxyRootCertificate(endpoint);
+    const file = caddyRootCertificatePath(env);
+    return await fileChangeable(file) ?? await replaceableThrough(path.dirname(file)) ? undefined : await readFile(file, "utf8");
+  } catch { return undefined; }
 }
 
 const CHANGING_RIGHTS = new Set(["write", "append", "add_file", "add_subdirectory", "delete", "delete_child", "writesecurity", "chown"]);
@@ -112,26 +165,27 @@ async function openReason(stateDir: string): Promise<string | undefined> {
   if (!owner || await proxyOwnerStatus(owner) !== "active") return "No running DevFn Caddy is recorded";
   const socket = owner.ports?.adminSocket;
   if (!owner.ports || socket === undefined) return "The running Caddy was started by an older DevFn version and takes its settings on a TCP port";
-  const [file, folder] = await Promise.all([lstat(socket), lstat(path.dirname(socket))]);
-  for (const [stats, name, kind] of [[file, socket, file.isSocket()], [folder, path.dirname(socket), folder.isDirectory()]] as const) {
-    if (!kind || stats.uid !== uid()) return `${name} is not this user's`;
-    if (stats.mode & GROUP_OR_OTHER) return `${name} has mode ${permissions(stats)}`;
-  }
+  const socketReason = await socketChangeable(socket);
+  if (socketReason) return socketReason;
   // The routes are settings too: DevFn loads them from these files at every start and change.
-  for (const name of SETTINGS_FILES) {
-    const stats = await lstat(path.join(stateDir, name));
-    if (!stats.isFile() || stats.uid !== uid() || (stats.mode & GROUP_OR_OTHER_WRITE)) return `${path.join(stateDir, name)} can be written by another user`;
+  for (const name of [...SETTINGS_FILES, ...OPTIONAL_SETTINGS_FILES]) {
+    const file = path.join(stateDir, name);
+    const reason = await fileChangeable(file).catch(async (error: unknown) => {
+      const missing = await lstat(file).then(() => false, (failure: NodeJS.ErrnoException) => failure.code === "ENOENT");
+      if (missing && OPTIONAL_SETTINGS_FILES.includes(name)) return undefined;
+      throw error;
+    });
+    if (reason) return reason;
   }
   // A new file in the state directory can be a setting as well, so the sticky bit is not enough there.
   const state = await lstat(await realpath(stateDir));
   if (state.mode & GROUP_OR_OTHER_WRITE) return `${stateDir} has mode ${permissions(state)}`;
-  const replaceable = await replaceableThrough(path.dirname(socket)) ?? await replaceableThrough(stateDir)
-    ?? await writableByAccessList([socket, ...SETTINGS_FILES.map((name) => path.join(stateDir, name))]);
+  const replaceable = await replaceableThrough(stateDir);
   if (replaceable) return replaceable;
   const admin = ((await readProxyConfig(owner.ports))?.config as { admin?: Record<string, unknown> } | null | undefined)?.admin;
   // DevFn sets nothing but the address; any other key, such as `remote` or `config`, can open a second way in.
   if (admin?.listen !== proxyAdminAddress(owner.ports) || Object.keys(admin).length !== 1) return "The running Caddy does not confirm that it takes settings only through its socket file";
-  if (!await connectionRefused(owner.ports.adminPort)) return `Something still answers on the admin port ${owner.ports.adminPort}`;
+  if (!await connectionRefused(owner.ports.adminPort) || (await ipv6LoopbackAvailable() && !await connectionRefused(owner.ports.adminPort, "::1"))) return `Something still answers on the admin port ${owner.ports.adminPort}`;
   return undefined;
 }
 

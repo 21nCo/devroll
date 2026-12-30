@@ -21,7 +21,6 @@ import {
   readLocalNameClaims as readSharedLocalNameClaims,
   requestedProxySettings,
   sameProxySettings,
-  trustedProxyRoot,
   withRoutingLock,
   writeLocalNameClaims,
   type ForwardCheckResult,
@@ -34,7 +33,7 @@ import { unsupportedProxy } from "./bundled/compat.js";
 import { ensureSetup, FORWARD_COMMAND, planSetup, SETUP_COMMAND, type PlainNames, type SetupOptions, type SetupPlan, type SetupStep, type SetupSystem } from "./bundled/consent.js";
 import { CaddyProxyController, proxyListenerPortsFor, type ProxyRoute } from "./index.js";
 import { waitForRouteHealth } from "./route-health.js";
-import { PROXY_RESTART_COMMAND, proxySettingsAccess, type SettingsAccess } from "./settings-access.js";
+import { PROXY_RESTART_COMMAND, proxySettingsAccess, trustedProxyRoot, type SettingsAccess } from "./settings-access.js";
 
 const SINGLE_LOCAL_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const DEFAULT_HEALTH_TIMEOUT_MS = 10_000;

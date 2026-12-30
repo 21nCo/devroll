@@ -94,7 +94,7 @@ describe("supervisor record of its own end", () => {
     expect(record.launcher!.command).not.toContain("=");
   });
 
-  it("replaces a running supervisor that cannot start the recorded proxy again, and keeps any other", async () => {
+  it.skipIf(process.platform === "win32")("replaces a running supervisor of an older version and keeps one of this version", async () => {
     const stateDir = await stateDirectory();
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: process.platform !== "win32", stdio: "ignore" });
     cleanups.push(async () => { await stopChild(child); });
@@ -102,11 +102,9 @@ describe("supervisor record of its own end", () => {
     const now = new Date().toISOString();
     const event = { at: now, pid: 1, code: 1, signal: null, detail: "earlier" };
     await writeFile(path.join(stateDir, "proxy-supervisor.json"), JSON.stringify({ pid: older.pid, birthSignature: older.birthSignature, startedAt: now, state: "watching", updatedAt: now, events: [event] }));
-    const owner = async (protocol: number) => { await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, protocol })); };
+    // The proxy itself may still be the older version's; it keeps running.
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, protocol: 1 }));
     const command = { command: process.execPath, args: ["-e", "setTimeout(() => {}, 15000)"] };
-    await owner(1);
-    expect(await ensureProxySupervisor(stateDir, command)).toBe(older.pid);
-    await owner(2);
     const pid = (await ensureProxySupervisor(stateDir, command))!;
     const record = (await readSupervisorRecord(stateDir))!;
     cleanups.push(async () => { await signalFixtureProcess(record, "SIGKILL", true); });
