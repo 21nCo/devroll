@@ -7,7 +7,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { systemProgram } from "../config/system-programs.js";
-import { caddyRootCertificatePath, connectionRefused, parseProxyOwner, proxyAdminAddress, proxyOwnerStatus, readProxyConfig, readProxyRootCertificate, type ProxyAdminEndpoint, type ProxyOwner } from "../ports/index.js";
+import { caddyRootCertificatePath, connectionRefused, defaultProxySettings, parseProxyOwner, proxyAdminAddress, proxyOwnerStatus, readProxyConfig, readProxyRootCertificate, requestProxyAdmin, type ProxyAdminEndpoint, type ProxyOwner } from "../ports/index.js";
 import { ipv6LoopbackAvailable } from "./domains.js";
 
 /** Starts DevFn's Caddy again with this version's settings; the shortest way from an older version's TCP admin port to the socket file. */
@@ -160,12 +160,27 @@ export async function trustedProxyRoot(endpoint: ProxyAdminEndpoint, env: NodeJS
   } catch { return undefined; }
 }
 
-/** Whether a Caddy started with this environment would use another certificate authority than the running one. */
-export async function usesOtherAuthority(running: ProxyAdminEndpoint, env: NodeJS.ProcessEnv): Promise<boolean> {
-  const live = await readProxyRootCertificate(running);
-  if (live === undefined) return false;
-  const own = await readFile(caddyRootCertificatePath(env), "utf8").catch(() => undefined);
-  try { return own === undefined || !sameCertificate(live, own); } catch { return true; }
+/**
+ * Whether a Caddy started with this environment would, or could, use another certificate authority than the recorded
+ * one. A record of an older version does not say where its authority is, so its running Caddy is asked.
+ */
+export async function usesOtherAuthority(owner: ProxyOwner, env: NodeJS.ProcessEnv): Promise<boolean> {
+  const file = caddyRootCertificatePath(env);
+  if (owner.authority === file) return false;
+  try {
+    let current: string | undefined;
+    if (owner.authority !== undefined) current = await readFile(owner.authority, "utf8");
+    else {
+      const endpoint = owner.ports ?? defaultProxySettings();
+      if (!await requestProxyAdmin(endpoint, "/pki/ca/local", 2_000)) return true;
+      current = await readProxyRootCertificate(endpoint);
+    }
+    // Without a certificate no browser trusts one yet.
+    return current !== undefined && !sameCertificate(current, await readFile(file, "utf8"));
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException;
+    return !(failure.code === "ENOENT" && failure.path === owner.authority);
+  }
 }
 
 const CHANGING_RIGHTS = new Set(["write", "append", "add_file", "add_subdirectory", "delete", "delete_child", "writesecurity", "chown"]);

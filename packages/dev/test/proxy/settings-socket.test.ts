@@ -5,15 +5,15 @@ import net from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { isPortAvailable, parseProxyOwner, proxyAdminAddress, proxyAdminSocket, proxyOwnerStatus, readProxyConfig, readProxyRootCertificate, requestedProxySettings, sameProxySettings, scanListenerState, type ProxyOwner } from "../../src/ports/index.js";
+import { caddyRootCertificatePath, isPortAvailable, parseProxyOwner, proxyAdminAddress, proxyAdminSocket, proxyOwnerStatus, readProxyConfig, readProxyRootCertificate, requestedProxySettings, sameProxySettings, scanListenerState, type ProxyOwner } from "../../src/ports/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 import { attach } from "../../src/proxy/attach.js";
-import { CaddyProxyController, proxyPreflight, proxySettingsAccess, PROXY_RESTART_COMMAND, renderCaddyfile, type ProxyRoute } from "../../src/proxy/index.js";
+import { CaddyProxyController, proxyPreflight, proxySettingsAccess, PROXY_RESTART_COMMAND, readSupervisorRecord, renderCaddyfile, type ProxyRoute } from "../../src/proxy/index.js";
 import { ipv6LoopbackAvailable } from "../../src/proxy/domains.js";
-import { prepareSocketFolder, volumesWithoutOwners } from "../../src/proxy/settings-access.js";
+import { prepareSocketFolder, usesOtherAuthority, volumesWithoutOwners } from "../../src/proxy/settings-access.js";
 import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { waitFor } from "./supervision-fixture.js";
-import { cleanups, createProxyFixture, requestThroughProxy, startUpstreamServer, tempDir } from "./attach-fixture.js";
+import { cleanups, createProxyFixture, generateSelfSignedCert, requestThroughProxy, startUpstreamServer, tempDir } from "./attach-fixture.js";
 
 const real = process.env.DEVFN_REAL_PROXY === "1" && process.platform !== "win32";
 const mode = async (file: string): Promise<number> => (await lstat(file)).mode & 0o777;
@@ -43,6 +43,28 @@ describe("the socket file of the proxy settings", () => {
     const config = renderCaddyfile([], false, { ...settings, adminSocket: "/home/a user/caddy/admin.sock" });
     expect(config).toContain('  admin "unix//home/a user/caddy/admin.sock"\n');
     expect(config).not.toContain(String(settings.adminPort));
+  });
+
+  it("tells an authority the record does not name from the one of this environment, and an unanswered question from both", async () => {
+    const root = tempDir("devfn-authority-");
+    const [here, there] = ["here", "there"].map((name) => ({ XDG_DATA_HOME: path.join(root, name) }));
+    for (const env of [here!, there!]) {
+      await mkdir(path.dirname(caddyRootCertificatePath(env)), { recursive: true });
+      await writeFile(caddyRootCertificatePath(env), (await generateSelfSignedCert("authority.localhost", root, true)).cert);
+    }
+    const authority = caddyRootCertificatePath(there);
+    expect(await usesOtherAuthority({ pid: 1, authority }, there!)).toBe(false);
+    expect(await usesOtherAuthority({ pid: 1, authority }, here!)).toBe(true);
+    // The same certificate reached another way, and none yet.
+    await writeFile(authority, await readFile(caddyRootCertificatePath(here)));
+    expect(await usesOtherAuthority({ pid: 1, authority }, here!)).toBe(false);
+    await rm(authority);
+    expect(await usesOtherAuthority({ pid: 1, authority }, here!)).toBe(false);
+    const silent = net.createServer((connection) => connection.destroy());
+    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+    cleanups.push(async () => { await new Promise<void>((resolve) => silent.close(() => resolve())); });
+    expect(await usesOtherAuthority({ pid: 1, ports: { ...settings, adminPort: (silent.address() as net.AddressInfo).port } }, here!)).toBe(true);
+    expect(caddyRootCertificatePath({ APPDATA: "/roaming" }, "win32")).toBe(path.join("/roaming", "Caddy", "pki", "authorities", "local", "root.crt"));
   });
 
   it("makes the admin port setting irrelevant, but not the other ports", () => {
@@ -352,9 +374,19 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
     await writeFile(path.join(stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: [{ ...route("one"), tls: "internal", updatedAt: "now" }] }), { mode: 0o600 });
     await expect(elsewhere.restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_SETTINGS_CONFLICT", message: expect.stringContaining("Nothing was stopped") });
     expect([await proxyOwnerStatus(older), await get("one")]).toEqual(["active", 200]);
-    await writeFile(path.join(stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: [{ ...route("one"), updatedAt: "now" }] }), { mode: 0o600 });
+    const routes = async (tls: "off" | "internal") => { await writeFile(path.join(stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: [{ ...route("one"), tls, updatedAt: "now" }] }), { mode: 0o600 }); };
+    await routes("off");
     expect(await proxy.restart()).toMatchObject({ outcome: "started" });
     expect(await get("one")).toBe(200);
+    // This version's record says where the authority is, also after Caddy has stopped.
+    const recorded = await owner(stateDir);
+    expect(recorded.authority).toBe(caddyRootCertificatePath());
+    await routes("internal");
+    await expect(elsewhere.restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_SETTINGS_CONFLICT", message: expect.stringContaining(path.dirname(recorded.authority!)) });
+    expect([await proxyOwnerStatus(recorded), await get("one")]).toEqual(["active", 200]);
+    await signalFixtureProcess((await readSupervisorRecord(stateDir))!, "SIGKILL", true);
+    await stop(stateDir, "SIGKILL");
+    await expect(elsewhere.restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_SETTINGS_CONFLICT", message: expect.stringContaining("Nothing was started") });
   }, 60_000);
 
   it("rolls back the journal an older version leaves when it cannot reach the socket file", async () => {

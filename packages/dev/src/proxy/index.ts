@@ -1100,7 +1100,7 @@ export class CaddyProxyController implements SupervisorController {
           const record = `${this.ownerPath}.new`;
           try {
             await rm(record, { force: true });
-            await writeFile(record, `${JSON.stringify({ pid: child.pid, birthSignature, startedAt: new Date().toISOString(), ports: settings, protocol: settings.adminSocket === undefined ? 1 : build.protocol, ...(build.version ? { version: build.version } : {}) })}\n`, { mode: 0o600 });
+            await writeFile(record, `${JSON.stringify({ pid: child.pid, birthSignature, startedAt: new Date().toISOString(), ports: settings, protocol: settings.adminSocket === undefined ? 1 : build.protocol, authority: caddyRootCertificatePath(this.caddyEnv), ...(build.version ? { version: build.version } : {}) })}\n`, { mode: 0o600 });
             await rename(record, this.ownerPath);
           } catch (error) {
             await rm(record, { force: true });
@@ -1182,13 +1182,13 @@ export class CaddyProxyController implements SupervisorController {
       if (next.adminSocket !== undefined && (!running || next.adminSocket !== settings.adminSocket) && await socketHeld(next.adminSocket)) {
         throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", `Another program holds Caddy's admin ${describeProxyAdmin(next)}, so nothing was stopped. ${adminRemedy(next)}`, adminDetails(next));
       }
+      const committed = await this.readState(this.statePath);
+      if (recorded && (running || recorded.authority !== undefined) && committed?.routes.some((route) => route.tls === "internal") && await usesOtherAuthority(recorded, this.caddyEnv)) {
+        throw new ProxySettingsError("DEVFN_PROXY_SETTINGS_CONFLICT", `DevFn's Caddy does not provably use the certificate authority in ${path.dirname(caddyRootCertificatePath(this.caddyEnv))}, so browsers might not trust the local names after a restart from here. Nothing was ${running ? "stopped" : "started"}. Run this command with the HOME and XDG_DATA_HOME ${recorded.authority === undefined ? `the proxy was started with, or stop Caddy (pid ${recorded.pid}) yourself first` : `that lead to ${path.dirname(recorded.authority)}`}.`);
+      }
       if (running && owner) {
         if (!owner.birthSignature || await proxyOwnerStatus(owner) !== "active") {
           throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", `The recorded DevFn Caddy (pid ${owner.pid}) cannot be verified, so it was left running.`);
-        }
-        const committed = await this.readState(this.statePath);
-        if (committed?.routes.some((route) => route.tls === "internal") && await usesOtherAuthority(settings, this.caddyEnv)) {
-          throw new ProxySettingsError("DEVFN_PROXY_SETTINGS_CONFLICT", `DevFn's running Caddy keeps its certificate authority in another data directory than ${path.dirname(caddyRootCertificatePath(this.caddyEnv))}, so browsers would not trust the local names after a restart from here. Nothing was stopped. Run this command with the HOME and XDG_DATA_HOME the proxy was started with, or stop Caddy (pid ${owner.pid}) yourself first.`);
         }
         // The supervisor goes first: an older version's would start Caddy its own way.
         await stopProxySupervisor(this.stateDir);

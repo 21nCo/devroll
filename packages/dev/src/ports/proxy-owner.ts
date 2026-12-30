@@ -10,8 +10,9 @@ import { isProcessId } from "./proxy-state.js";
 /**
  * `ports` records the admin and listener ports DevFn started its Caddy with; an owner without it started with the platform defaults.
  * `protocol` is the shared-proxy protocol of the DevFn that started it (1 when absent), and `version` its package version, for messages.
+ * `authority` is where that Caddy keeps the root certificate of its own authority; absent in the records of older versions.
  */
-export interface ProxyOwner { pid: number; birthSignature?: string; startedAt?: string; ports?: ProxySettings; protocol?: number; version?: string }
+export interface ProxyOwner { pid: number; birthSignature?: string; startedAt?: string; ports?: ProxySettings; protocol?: number; version?: string; authority?: string }
 
 export function parseProxyOwner(value: string): ProxyOwner {
   const owner: unknown = JSON.parse(value);
@@ -19,7 +20,8 @@ export function parseProxyOwner(value: string): ProxyOwner {
     ("birthSignature" in owner && (typeof owner.birthSignature !== "string" || owner.birthSignature.length === 0)) ||
     ("startedAt" in owner && typeof owner.startedAt !== "string") ||
     ("protocol" in owner && (!Number.isSafeInteger(owner.protocol) || (owner.protocol as number) < 1)) ||
-    ("version" in owner && typeof owner.version !== "string")) {
+    ("version" in owner && typeof owner.version !== "string") ||
+    ("authority" in owner && (typeof owner.authority !== "string" || !path.isAbsolute(owner.authority)))) {
     throw new Error("Invalid proxy owner record.");
   }
   const ports = parseRecordedProxySettings((owner as { ports?: unknown }).ports);

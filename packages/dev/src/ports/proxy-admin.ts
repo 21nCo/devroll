@@ -79,7 +79,8 @@ export async function readProxyRootCertificate(endpoint: ProxyAdminEndpoint, tim
 export function caddyRootCertificatePath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
   const home = env.HOME || homedir();
   const data = env.XDG_DATA_HOME ? path.join(env.XDG_DATA_HOME, "caddy")
-    : platform === "darwin" ? path.join(home, "Library", "Application Support", "Caddy") : path.join(home, ".local", "share", "caddy");
+    : platform === "darwin" ? path.join(home, "Library", "Application Support", "Caddy")
+    : platform === "win32" && env.APPDATA ? path.join(env.APPDATA, "Caddy") : path.join(home, ".local", "share", "caddy");
   return path.join(data, "pki", "authorities", "local", "root.crt");
 }
 

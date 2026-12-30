@@ -304,7 +304,7 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
   const older = previous && !supervisionEnded(previous) && process.platform !== "win32" && (previous.protocol ?? 1) < PROXY_PROTOCOL;
   // With another data directory than the running Caddy's, a successor would start it with another certificate authority.
   const owner = older ? await readOwner(directory) : undefined;
-  const keep = owner?.ports !== undefined && (owner.protocol ?? 1) <= (previous?.protocol ?? 1) && await usesOtherAuthority(owner.ports, env);
+  const keep = owner !== undefined && (owner.protocol ?? 1) <= (previous?.protocol ?? 1) && await usesOtherAuthority(owner, env);
   if (older && !keep) {
     await stopProxySupervisor(directory);
     previous = await readSupervisorRecord(directory) ?? previous;
