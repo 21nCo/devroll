@@ -96,7 +96,7 @@ export async function startRemote(options: StartOptions) {
   const identity = await resolveInstanceIdentity(config.project.id, cwd, runtime);
   const instanceId = identity.instanceId;
   const root = await realpath(cwd);
-  const manifest = path.resolve(root, path.relative(cwd, options.manifest));
+  const requestedManifest = path.resolve(root, path.relative(cwd, options.manifest));
   const stateRoot = await realpath(stateDir).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
     return path.resolve(stateDir);
@@ -122,7 +122,7 @@ export async function startRemote(options: StartOptions) {
     if (previous && !previous.remote) {
       throw new DevFnError("DEVFN_RUNTIME_INVALID", "This runtime is already local. Run devroll down before selecting a machine.");
     }
-    if (previous?.remote && !await matchesRemoteManifest(previous.remote.manifest, manifest)) {
+    if (previous?.remote && !await matchesRemoteManifest(previous.remote.manifest, requestedManifest)) {
       throw new DevFnError("DEVFN_RUNTIME_INVALID", "This remote runtime belongs to another manifest. Select that manifest or use a different runtime.");
     }
     if (previous?.remote && (previous.remote.machine !== machine || previous.remote.cleanupPending ||
@@ -155,6 +155,7 @@ export async function startRemote(options: StartOptions) {
         }
       } finally { await close(); }
     }
+    const manifest = previous?.remote?.manifest ?? await realpath(requestedManifest);
     const preview = await remoteProfile(config, root, manifest, profile ?? previous?.profile, names, identity);
     if (previous?.remote && (JSON.stringify(previous.localNames ?? {}) !== JSON.stringify(preview.names) ||
         previous.routes.some((route) => route.hostname.toLowerCase() !== preview.hostname))) {
@@ -172,11 +173,16 @@ export async function startRemote(options: StartOptions) {
       signal?.throwIfAborted();
       if (!previous.routes.some((route) => route.remotePreview && (!route.remoteSocket || route.targetPort !== REMOTE_LEGACY_TARGET_PORT))) {
         await writeRemoteInput(path.join(previous.runtimeDir, "remote-refresh.json"), { operationId: authorization });
-        return waitForRemote(config, previous, authorization, signal);
+        return waitForRemote(config, previous, authorization, proxy, signal);
       }
       await stopProcessGroup(previous.remote.controller!, "legacy remote preview controller", 5000);
       previous = await readStableRemoteReceipt(root, selectRuntime(runtime)) ?? previous;
       signal?.throwIfAborted();
+    }
+    const obsoleteInvocation = previous?.invocationId;
+    const oldController = previous?.remote?.controller;
+    if (obsoleteInvocation && oldController && await processIdentityStatus(oldController.pid, oldController.birthSignature, oldController.startedAt) === "exited") {
+      await withRoutingLock(stateDir, () => registry.release({ instanceId, invocationId: obsoleteInvocation }), { signal });
     }
     const runtimeDir = await secureRuntimeDirectory(config, root, instanceId);
     await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
@@ -228,7 +234,7 @@ export async function startRemote(options: StartOptions) {
       await new Promise<void>((resolve, reject) => child.send(authorization, (error) => error ? reject(error) : resolve()));
       child.disconnect();
       child.unref();
-      return await waitForRemote(config, receipt, authorization, signal);
+      return await waitForRemote(config, receipt, authorization, proxy, signal);
     } catch (error) {
       if (child.connected) child.disconnect();
       if (signal?.aborted && !previous) {
@@ -249,12 +255,19 @@ export async function startRemote(options: StartOptions) {
   }
 }
 
-async function waitForRemote(config: DevFnConfig, receipt: LifecycleReceipt, authorization: string, signal?: AbortSignal) {
+async function waitForRemote(config: DevFnConfig, receipt: LifecycleReceipt, authorization: string, proxy: CaddyProxyController, signal?: AbortSignal) {
   for (;;) {
     signal?.throwIfAborted();
     const current = await readReceipt(config, receipt.root, receipt.instanceId, receipt.runtime);
     if (current?.remote?.lastRefreshId === authorization && current.state === "ready") {
-      return { ok: true, ...current, routes: routeReports(current) };
+      const route = current.routes[0];
+      if (route?.remoteSocket) {
+        const routed = await proxy.remoteRouteUsesSocket(route).catch(() => undefined);
+        signal?.throwIfAborted();
+        if (routed === true) return { ok: true, ...current, routes: routeReports(current) };
+        if (routed === false) await proxy.repairRemoteRoute(route, signal);
+        else await proxy.restartIfStopped({ proceed: async () => !signal?.aborted });
+      }
     }
     if (current?.state === "failed" &&
         (current.invocationId === authorization || current.remote?.lastRefreshId === authorization)) {
@@ -286,10 +299,12 @@ export async function remoteStatus(receipt: LifecycleReceipt) {
   const expired = remote.expiresAt !== undefined && remote.expiresAt <= Date.now();
   const live = !expired && await controllerLive(receipt);
   const route = receipt.routes[0];
-  const reconnecting = live && receipt.state === "ready" && route?.remoteSocket && receipt.stateDir &&
-    await new CaddyProxyController(receipt.stateDir).remoteRouteUsesSocket(route).catch(() => undefined) !== true;
-  const state = (live && !reconnecting) || receipt.state === "failed" ? receipt.state : "degraded";
-  const reason = reconnecting ? "The local proxy is reconnecting this preview." : expired ? `Preview expired. Run devroll up --on ${remote.machine}.`
+  const routed = live && receipt.state === "ready" && route?.remoteSocket && receipt.stateDir
+    ? await new CaddyProxyController(receipt.stateDir).remoteRouteUsesSocket(route).catch(() => undefined) : true;
+  const state = (live && routed === true) || receipt.state === "failed" ? receipt.state : "degraded";
+  const reason = routed === false ? "The local proxy is reconnecting this preview."
+    : routed === undefined ? `The local proxy is unavailable. Run devroll up --on ${remote.machine}.`
+    : expired ? `Preview expired. Run devroll up --on ${remote.machine}.`
     : !live && state !== "failed" && !remote.cleanupPending ? `Preview paused. Run devroll up --on ${remote.machine} to reconnect.` : remote.reason;
   if (!live && receipt.state === "ready" && reason) await recordEndedController(receipt, reason);
   return { ...receipt, state, ok: state === "ready", remote: { ...remote, reason }, routes: routeReports(receipt, state, reason),
@@ -384,12 +399,18 @@ export async function recoverRemote(stateDir: string, instanceId: string, announ
       finally { await close(); }
       if (keptPath) announce(`Retained files on ${machine} at ${keptPath}. To remove them, run on ${machine}: rm -r -- '${keptPath}'`);
       await new CaddyProxyController(stateDir).removeInstance(instanceId);
+      await releaseRemotePorts(stateDir, instanceId);
     } catch {
       throw new DevFnError("DEVFN_REMOTE_STOP_UNCONFIRMED", `Cleanup unconfirmed. Retry devroll dev machine recover ${instanceId}.`);
     }
     await releaseClaim(stateDir, instanceId, reservation);
     return { ok: true, instanceId, machine, projectName, root, ...(keptPath && { keptPath }) };
   });
+}
+
+async function releaseRemotePorts(stateDir: string, instanceId: string, invocationId?: string) {
+  const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
+  await withRoutingLock(stateDir, () => registry.release({ instanceId, invocationId }));
 }
 
 async function stopRemoteLocked(current: LifecycleReceipt, stateDir: string) {
@@ -429,6 +450,9 @@ async function stopRemoteLocked(current: LifecycleReceipt, stateDir: string) {
   const now = new Date().toISOString();
   const errors = [];
   if (controllerPending) errors.push("Local helper group cleanup is unconfirmed. Retry devroll down.");
+  else await releaseRemotePorts(stateDir, instanceId, current.invocationId).catch(() => {
+    errors.push("Could not release the local port lease. Retry devroll down.");
+  });
   if (!stopped) errors.push(`Stop unconfirmed. Retry devroll down. Machine expiry: ${deadline}.`);
   if (!routeRemoved) errors.push("Could not remove the local route. Retry devroll down.");
   const next: LifecycleReceipt = {

@@ -148,11 +148,15 @@ function staged(
   };
 }
 
+function assertDeltaLimit(delta: Pick<RemoteSourceDelta, "updates" | "deletes">) {
+  assertRemoteTransferLimit(delta.updates.length + delta.deletes.length,
+    delta.updates.reduce((bytes, file) => bytes + BigInt(file.bytes.byteLength), 0n));
+}
+
 function stageDelta(
   delta: RemoteSourceDelta, baseDigest: string, digest: string, bootId: string, signal: AbortSignal,
 ): RemoteSourcePending {
-  assertRemoteTransferLimit(delta.updates.length + delta.deletes.length,
-    delta.updates.reduce((bytes, file) => bytes + BigInt(file.bytes.byteLength), 0n));
+  assertDeltaLimit(delta);
   const operationId = randomUUID();
   const { updates, deletes } = prepareWorkspaceApply({
     operationId, baseDigest, digest, signal, updates: delta.updates, deletes: delta.deletes,
@@ -329,6 +333,7 @@ export function createRemoteSourceSync(options: RemoteSourceSyncOptions): Remote
         bootId = state.acknowledged.bootId!;
       }
       if (hasShapeChange(delta)) {
+        assertDeltaLimit({ updates: delta.updates, deletes: [] });
         const deletes = new Set(delta.deletes);
         const digest = manifestDigest([...previous.files.values()].filter(({ path }) => !deletes.has(path)));
         await apply({ updates: [], deletes: delta.deletes, changedPaths: delta.deletes }, digest, before);

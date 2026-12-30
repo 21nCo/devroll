@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -18,7 +18,16 @@ import { machineInUse, readRecoveryClaim, recordMachineClaim, withMachineClaimLo
 const mocks = vi.hoisted(() => ({
   stopByOperation: vi.fn(), removeInstance: vi.fn(), stopGroup: vi.fn(), registration: vi.fn(), close: vi.fn(),
   readSource: vi.fn(), releaseClaim: vi.fn(),
+  proxyHasSocket: vi.fn(), repairRoute: vi.fn(), restartProxy: vi.fn(), spawnRemote: vi.fn(),
 }));
+vi.mock("node:child_process", async (original) => {
+  const childProcess = await original<typeof import("node:child_process")>();
+  return { ...childProcess, spawn: (...args: Parameters<typeof childProcess.spawn>) => {
+    const command = args[1];
+    if (Array.isArray(command) && command[0]?.endsWith("/remote/runner.js")) mocks.spawnRemote(command);
+    return childProcess.spawn(...args);
+  } };
+});
 vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof import("node:fs/promises")>();
   return { ...fs, async unlink(file: string) {
@@ -35,6 +44,9 @@ vi.mock("../../src/proxy/index.js", async (original) => ({
   ...await original<typeof import("../../src/proxy/index.js")>(),
   CaddyProxyController: class {
     removeInstance = mocks.removeInstance;
+    remoteRouteUsesSocket = mocks.proxyHasSocket;
+    repairRemoteRoute = mocks.repairRoute;
+    restartIfStopped = mocks.restartProxy;
     async assertRouteOwnershipAvailable() {}
   },
 }));
@@ -164,6 +176,42 @@ it("reports the original app failure after a second up instead of waiting for it
   ]);
 });
 
+it.each(["stopped", "legacy"])("checks the private route before reporting ready with a %s local proxy", async (proxyState) => {
+  const inputs = await prepareFailedPreview();
+  const identity = await resolveInstanceIdentity(receipt.projectId, receipt.root);
+  const preview = await remoteProfile(inputs.config, receipt.root, inputs.manifest, undefined, {}, identity);
+  receipt.localNames = preview.names;
+  receipt.routes = [{ id: receipt.instanceId + ":web", instanceId: receipt.instanceId, tls: "internal", updatedAt: date,
+    hostname: preview.hostname, targetHost: "127.0.0.1", targetPort: 1, remotePreview: true,
+    remoteSocket: "/tmp/devroll-gates-0/gate-abcdef/http.sock" }];
+  receipt.remote!.controller = {
+    pid: process.pid, birthSignature: (await processBirthSignature(process.pid))!, startedAt: new Date().toISOString(),
+  };
+  await writeReceipt(receipt);
+  mocks.proxyHasSocket.mockResolvedValueOnce(proxyState === "legacy" ? false : undefined).mockResolvedValue(true);
+  const refresh = path.join(receipt.runtimeDir, "remote-refresh.json");
+  const start = startRemote({ ...inputs, localNames: receipt.localNames, signal: AbortSignal.timeout(3_000) });
+  const acknowledge = async () => {
+    await expect.poll(() => readFile(refresh, "utf8").catch(() => undefined), { timeout: 2_000 }).toBeTypeOf("string");
+    receipt.state = "ready";
+    receipt.remote!.lastRefreshId = JSON.parse(await readFile(refresh, "utf8")).operationId;
+    await writeReceipt(receipt);
+  };
+  await Promise.all([expect(start).resolves.toMatchObject({ ok: true, state: "ready" }), acknowledge()]);
+  expect(proxyState === "legacy" ? mocks.repairRoute : mocks.restartProxy).toHaveBeenCalledOnce();
+  expect(mocks.proxyHasSocket).toHaveBeenCalledTimes(2);
+});
+
+it("starts a replacement helper with the recorded manifest when the requested path is an alias", async () => {
+  const inputs = await prepareFailedPreview();
+  await writeReceipt(receipt);
+  const alias = path.join(receipt.root, "ignored-preview-config.json");
+  await symlink(inputs.manifest, alias);
+  mocks.spawnRemote.mockImplementationOnce(() => { throw new Error("Reached helper launch"); });
+  await expect(startRemote({ ...inputs, manifest: alias })).rejects.toThrow("Reached helper launch");
+  expect(mocks.spawnRemote.mock.calls[0]?.[0][2]).toBe(inputs.manifest);
+});
+
 it.each([false, true])("uses a corrected registration only before any create attempt (attempted: %s)", async (attempted) => {
   const inputs = await prepareFailedPreview();
   receipt.remote!.createRequested = attempted;
@@ -222,6 +270,25 @@ it("retries a failed claim release through down without repeating confirmed clea
   expect(await machineInUse(stateDir, machine)).toBe(false);
   expect(mocks.removeInstance).toHaveBeenCalledTimes(1);
   expect(mocks.stopByOperation).toHaveBeenCalledTimes(1);
+});
+
+it("releases the recorded gate lease without releasing a different invocation", async () => {
+  await prepareFailedPreview();
+  await writeReceipt(receipt);
+  const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
+  for (const invocationId of [receipt.invocationId, "test-other-invocation"]) {
+    await registry.reserve({
+      projectId: receipt.projectId, instanceId: receipt.instanceId, invocationId, profile: receipt.profile,
+      requests: [{ name: "app", spec: { ephemeral: true } }],
+    });
+    await registry.markActive(invocationId);
+  }
+  await expect(stopRemote(receipt, stateDir)).resolves.toMatchObject({ ok: true });
+  const { allocations } = await registry.read();
+  expect(allocations).toEqual(expect.arrayContaining([
+    expect.objectContaining({ invocationId: receipt.invocationId, state: "released" }),
+    expect.objectContaining({ invocationId: "test-other-invocation", state: "active" }),
+  ]));
 });
 
 it.each(["runtime", "instance", "machine claim"])("ends the %s lock wait when startup expires", async (lock) => {

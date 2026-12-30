@@ -73,6 +73,20 @@ describe("remote source sync", () => {
     await sync.close();
   });
 
+  it("leaves a file in place if the directory replacing it exceeds the transfer limit", async () => {
+    const fake = fixture();
+    const sync = createRemoteSourceSync(fake.options);
+    fake.setSource({ config: "keep" });
+    await sync.sync();
+    fake.options.saveState.mockClear();
+    fake.options.workspace.apply.mockClear();
+    fake.setSource(Object.fromEntries(Array.from({ length: 10_001 }, (_, index) => [`config/new-${index}.txt`, "add"])));
+    await expect(sync.sync()).rejects.toThrow("has 10001 files, exceeding the RunFn limit of 10000 entries per transfer");
+    expect(fake.options.saveState).not.toHaveBeenCalled();
+    expect(fake.options.workspace.apply).not.toHaveBeenCalled();
+    await sync.close();
+  });
+
   it("replaces a nested directory with a file after a separately verified deletion", async () => {
     const fake = fixture();
     const cleared = vi.fn(async () => {});

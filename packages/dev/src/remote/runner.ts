@@ -80,7 +80,7 @@ async function run() {
   const sourceOptions = { runtimeDir: loaded.config.runtimeDir, stateDir };
   await readRemoteSource(root, { ...sourceOptions, signal, incremental: !!remote.ref });
   const proxy = new CaddyProxyController(stateDir);
-  const gate = await createFreshnessGate({ privateSocket: true });
+  let gate = await createFreshnessGate({ privateSocket: true });
   gate.setState({ state: "disconnected" });
   let sdk: Awaited<ReturnType<typeof remoteProvider>> | undefined;
   let machine: Machine | undefined;
@@ -91,7 +91,16 @@ async function run() {
   let repairingRoute: Promise<void> | undefined;
   let ownsRoutes = false;
   let registeredController = false;
-  const registry = new FilePortRegistry(path.join(stateDir, "registry.json"), async () => gate.port);
+  let triedGatePort = false;
+  const registry = new FilePortRegistry(path.join(stateDir, "registry.json"), async () => {
+    signal.throwIfAborted();
+    if (triedGatePort) {
+      await gate.close();
+      gate = await createFreshnessGate({ privateSocket: true });
+    }
+    triedGatePort = true;
+    return gate.port;
+  });
   let ready = false;
   let published = false;
   let refreshDone = remote.lastRefreshId === invocation;
