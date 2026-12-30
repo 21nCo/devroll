@@ -881,6 +881,27 @@ describe('checkpoint redaction', () => {
       expect(time(2_000)).toBeLessThan(14 * Math.max(time(500), 100_000));
     });
 
+    it('takes time in line with the length of the page for backslashes without a quote', () => {
+      const time = (count: number) => {
+        const markup = `<p>a<b>token=\\"x</b> ${'\\'.repeat(count)}</p>`;
+        const start = process.cpuUsage();
+        scanCheckpointHtml(markup);
+        const { user, system } = process.cpuUsage(start);
+        return user + system;
+      };
+      time(1_000);
+      // The page is 16 times as long.
+      expect(time(128_000)).toBeLessThan(40 * Math.max(time(8_000), 5_000));
+    });
+
+    it.each([
+      ['Authorization: ', '('], ['Authorization: ', '\\'], ['authorization=', '('],
+    ])('is masked after "%s" and several million times "%s"', (name, opening) => {
+      const { result } = scanCheckpointHtml(`<pre>${name}${opening.repeat(9_000_000)}\nx y</pre>`);
+      expect(result.value).toMatch(/^<pre>authorization[:=] ?\[REDACTED\]/i);
+      expect(result.value.length).toBeLessThan(100);
+    });
+
     it('is masked on a line of several million characters with hyphens', () => {
       const { result } = scanCheckpointHtml(`<pre>Authorization: ${'a-'.repeat(6_000_000)}a\nPublic words</pre>`);
       expect(result.value).toBe('<pre>Authorization: [REDACTED]\nPublic words</pre>');

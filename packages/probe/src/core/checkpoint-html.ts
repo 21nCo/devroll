@@ -47,8 +47,8 @@ const DISTINCTIVE_ATTRIBUTE_LENGTH = 8;
 const ASSIGNED_COPY_LENGTH = 4;
 // An assignment match runs to the next whitespace. Any of these can end its value in a URL, script or tag.
 const ASSIGNED_VALUE_ENDS = [/["'`\\]/, /[&#]/, /;/, /,/, /[<>()[\]{}|]/, /[“”‘’…]/];
-const PLAIN_VALUE_OPENING = /^(?:&(?:quot|apos|lt|#\w+);|\\u[\da-f]{4}|\\x[\da-f]{2}|[\\"'`<([{])+/i;
-const ASSIGNED_VALUE_OPENING = /^(?:&(?:quot|apos|lt|#\w+);|\\u[\da-f]{4}|\\x[\da-f]{2}|[=\\"'`<([{“‘])+/i;
+const PLAIN_VALUE_OPENING = /&(?:quot|apos|lt|#\w+);|\\u[\da-f]{4}|\\x[\da-f]{2}|[\\"'`<([{]/iy;
+const ASSIGNED_VALUE_OPENING = /&(?:quot|apos|lt|#\w+);|\\u[\da-f]{4}|\\x[\da-f]{2}|[=\\"'`<([{“‘]/iy;
 const AFTER_OPENING_QUOTE = /(?:["'`“‘]|&(?:quot|apos|#\w+);)$/i;
 // What can stand between a name and a string that it is given or compared with: operators, conditions and calls.
 const VALUE_OPERATOR = /\b(\w+)(?:\s*[!|?]{0,2}={1,3}|\s+\?(?![.?]))\s*/g;
@@ -379,7 +379,7 @@ function quotedTextReader(text: string) {
     if (opening && start + opening.length <= bound) {
       if (!escaped) {
         escaped = new Map();
-        for (const { 0: found, index } of text.matchAll(/\\+["'`]/g)) escaped.set(found, escaped.get(found) ?? []).get(found)!.push(index);
+        for (const { 0: found, index } of text.matchAll(/(?<!\\)\\+["'`]/g)) escaped.set(found, escaped.get(found) ?? []).get(found)!.push(index);
       }
       const inner = start + opening.length;
       const places = escaped.get(opening) ?? [];
@@ -407,6 +407,14 @@ function quotedTextReader(text: string) {
 function unquote(value: string): string | undefined {
   const quoted = quotedText(value, 0);
   return quoted?.end === undefined ? undefined : value.slice(quoted.start, quoted.end);
+}
+
+/** The value after the characters that open it. A repeated group in the pattern would fail on millions of them. */
+function withoutOpening(value: string, opening: RegExp): string {
+  let start = 0;
+  opening.lastIndex = 0;
+  while (opening.test(value)) start = opening.lastIndex;
+  return value.slice(start);
 }
 
 function decodePercent(value: string): string {
@@ -455,7 +463,7 @@ function plainForms(match: string, delimited = false): Set<string> {
   const forms = new Set([match]);
   const bases = /^[\w.~/-]*\w$/.test(match) ? [] : [match];
   if (bases.length && !delimited && inQuotes(match) === undefined) {
-    const value = match.replace(PLAIN_VALUE_OPENING, '');
+    const value = withoutOpening(match, PLAIN_VALUE_OPENING);
     for (const end of ASSIGNED_VALUE_ENDS) {
       const index = value.search(end);
       bases.push(index < 0 ? value : value.slice(0, index));
@@ -507,7 +515,7 @@ function credentialForms(match: string, delimiters: ValueDelimiters, added = fal
   if (inner && /\\\\|^\s|\s$/.test(inner)) bases.push(inner.trim(), decodeQuotedEscapes(inner));
   if (bases.length && !delimited && (whole === undefined || !/^["'`]/.test(match))) {
     // Inside quotes an escape at the start can also belong to the value, as can an equals sign or a typographic quote.
-    const opened = [ASSIGNED_VALUE_OPENING, PLAIN_VALUE_OPENING].map(opening => match.replace(opening, ''));
+    const opened = [ASSIGNED_VALUE_OPENING, PLAIN_VALUE_OPENING].map(opening => withoutOpening(match, opening));
     for (const value of quoted ? [match, ...opened] : opened) {
       for (const end of ASSIGNED_VALUE_ENDS) {
         const index = value.search(end);
