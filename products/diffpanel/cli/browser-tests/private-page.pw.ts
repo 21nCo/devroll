@@ -96,6 +96,26 @@ test("a key of an earlier start on the same port is replaced", async ({ context 
   expect(await page.evaluate((name) => localStorage.getItem(name), STORAGE_KEY)).toBe(daemon.info.token);
 });
 
+test("an appearance chosen in Settings is still selected after reloading", async ({ page, context }) => {
+  openPage = () => void openFile(context);
+  await page.goto(posted());
+  await page.getByRole("button", { name: "Open this review" }).click();
+  await expect(title(page)).toBeVisible();
+
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  const appearance = page.getByRole("dialog", { name: "Settings" }).getByRole("radiogroup", { name: "Appearance" });
+  const dark = appearance.getByRole("radio", { name: "Dark" });
+  await settings.click();
+  await expect(appearance.getByRole("radio", { name: "System" })).toBeChecked();
+
+  const saved = page.waitForResponse((response) => response.url() === `${daemon.url}/api/settings` && response.request().method() === "PUT");
+  await dark.check();
+  expect((await saved).status()).toBe(200);
+  await page.reload();
+  await settings.click();
+  await expect(dark).toBeChecked();
+});
+
 test("another browser profile gets nothing, and a web site cannot make a tab open", async ({ context, browser }) => {
   const asked: string[] = [];
   openPage = (file) => void asked.push(file);
