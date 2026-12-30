@@ -1166,7 +1166,12 @@ export class CaddyProxyController implements SupervisorController {
         // Some Caddy versions leave their socket file behind.
         if (settings.adminSocket !== undefined) await rm(settings.adminSocket, { force: true });
       }
-      return await this.startStopped(settings);
+      try { return await this.startStopped(settings); }
+      catch (error) {
+        throw new ProxyError(error instanceof ProxyError ? error.code : "DEVFN_PROXY_RELOAD_FAILED",
+          `${error instanceof Error ? error.message : String(error)} The shared Caddy is stopped now, so its local names do not answer; the programs behind them still run. To start it again, run: ${PROXY_RESTART_COMMAND}`,
+          error instanceof ProxyError ? error.details : undefined);
+      }
     });
   }
 

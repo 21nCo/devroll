@@ -257,6 +257,22 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
     expect(await proxySettingsAccess(stateDir)).toEqual({ access: "owner" });
   }, 60_000);
 
+  it("says how to start the proxy again when a restart cannot, and then starts it with its routes", async () => {
+    const { proxy, route, get } = await setup();
+    await proxy.upsert([route("one")]);
+    // Takes the port as soon as the stopped Caddy lets go of it.
+    const taker = net.createServer((connection) => connection.destroy());
+    let waiting = true;
+    taker.on("error", () => { if (waiting) setTimeout(take, 2); });
+    const take = () => { taker.listen(settings.httpPort, "127.0.0.1"); };
+    cleanups.push(async () => { waiting = false; if (taker.listening) await new Promise<void>((resolve) => taker.close(() => resolve())); });
+    take();
+    await expect(proxy.restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED", message: expect.stringContaining(`the programs behind them still run. To start it again, run: ${PROXY_RESTART_COMMAND}`) });
+    await new Promise<void>((resolve) => taker.close(() => resolve()));
+    expect(await proxy.restart()).toMatchObject({ outcome: "started" });
+    expect(await get("one")).toBe(200);
+  }, 60_000);
+
   it("rolls back the journal an older version leaves when it cannot reach the socket file", async () => {
     const { stateDir, proxy, route, get } = await setup();
     await proxy.upsert([route("one")]);
