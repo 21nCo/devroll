@@ -3,10 +3,13 @@ import { spawnSync } from "node:child_process";
 import { DevFnError } from "../core/index.js";
 import {
   checkForward as checkForwardUnprivileged,
+  effectiveProxySettings,
   FORWARD_TARGET_PORT,
   isPortAvailable,
   parseListeners443,
   parseNetstat443,
+  readProxyRootCertificate,
+  servesWithRoot,
   type ForwardCheckResult,
   type ForwardProbe,
   type Listener,
@@ -45,22 +48,27 @@ function runPrivileged(plan: PrivilegedPlan, json: boolean): number {
   return result.status ?? 1;
 }
 
-/** Runs without privileges. The IPv4 probe and the listener scan decide; `::1` is reported but only the IPv4 forward is required. */
+/** `checkForward` of the ports module, with this command's error for a wrong host. */
 export async function checkForward(
   host: string,
   probe?: (address: string, host: string) => Promise<ForwardProbe>,
   scan?: () => Promise<{ listeners: Listener[]; error?: string }>,
+  isProxy?: (address: string, host: string) => Promise<boolean>,
 ): Promise<ForwardCheckResult> {
   if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i.test(host)) {
     throw new DevFnError("DEVFN_RUNTIME_INVALID", "--check-host must be a hostname such as rhombus.localhost.");
   }
-  return await checkForwardUnprivileged(host, probe, scan);
+  return await checkForwardUnprivileged(host, probe, scan, isProxy);
 }
 
 export async function forwardCommand(input: ForwardCommandInput): Promise<{ result: Record<string, unknown>; exitCode: number }> {
   const action = input.action;
   if (action === "check") {
-    const result = await checkForward(input.checkHost ?? DEFAULT_CHECK_HOST);
+    const result = await checkForward(input.checkHost ?? DEFAULT_CHECK_HOST, undefined, undefined, async (address, host) => {
+      const { settings, running } = await effectiveProxySettings(input.stateDir, input.env);
+      const root = running ? await readProxyRootCertificate(settings) : undefined;
+      return root !== undefined && await servesWithRoot(address, host, root);
+    });
     return { result: { ...result }, exitCode: result.ok ? 0 : 1 };
   }
   if (action !== "install" && action !== "undo" && action !== "print") {

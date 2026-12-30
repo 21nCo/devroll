@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmod, lstat, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
@@ -177,6 +177,10 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
       expect(await access(), file).toMatchObject({ access: "open", reason: expect.stringContaining(path.basename(file)) });
       await chmod(file, before);
     }
+    // The sticky bit protects the files that exist, not against new ones.
+    await chmod(stateDir, 0o1777);
+    expect(await access()).toMatchObject({ access: "open", reason: expect.stringContaining("mode 1777") });
+    await chmod(stateDir, 0o700);
     const listener = net.createServer((connection) => connection.destroy());
     await new Promise<void>((resolve) => listener.listen(settings.adminPort, "127.0.0.1", resolve));
     expect(await access()).toMatchObject({ access: "open", reason: expect.stringContaining(String(settings.adminPort)) });
@@ -188,6 +192,40 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
     load.end(JSON.stringify({ admin: { listen: `127.0.0.1:${settings.adminPort}` } }));
     await loaded.catch(() => undefined);
     expect((await access()).access).toBe("open");
+  }, 60_000);
+
+  it("answers open when a link on the way to the state directory lies where others can replace it", async () => {
+    const { stateDir, proxy, route } = await setup();
+    await proxy.upsert([route("one")]);
+    const shared = path.join(path.dirname(stateDir), "shared");
+    await mkdir(shared);
+    await symlink(stateDir, path.join(shared, "link"));
+    expect(await proxySettingsAccess(path.join(shared, "link"))).toEqual({ access: "owner" });
+    await chmod(shared, 0o777);
+    expect(await proxySettingsAccess(path.join(shared, "link"))).toMatchObject({ access: "open", reason: expect.stringContaining("shared has mode 0777") });
+    await chmod(shared, 0o1777);
+    expect(await proxySettingsAccess(path.join(shared, "link"))).toEqual({ access: "owner" });
+  }, 60_000);
+
+  it.runIf(process.platform === "darwin")("sees access list entries that the mode does not show", async () => {
+    const { stateDir, proxy, route } = await setup();
+    const list = (change: string, entry: string, file: string) => execFileSync("/bin/chmod", [change, entry, file]);
+    const inherited = "everyone allow write,add_file,delete_child,file_inherit,directory_inherit";
+    list("+a", inherited, stateDir);
+    await proxy.upsert([route("one")]);
+    const socket = proxyAdminSocket(stateDir)!;
+    expect(execFileSync("/bin/ls", ["-lde", path.dirname(socket), socket], { encoding: "utf8" })).not.toContain("everyone");
+    expect(await mode(stateDir)).toBe(0o700);
+    expect(await proxySettingsAccess(stateDir)).toMatchObject({ access: "open", reason: expect.stringContaining("access list entry for group:everyone") });
+    execFileSync("/bin/chmod", ["-N", stateDir, ...["proxy-owner.json", "proxy-routes.json", "Caddyfile"].map((name) => path.join(stateDir, name))]);
+    expect(await proxySettingsAccess(stateDir)).toEqual({ access: "owner" });
+    for (const file of [socket, path.join(stateDir, "Caddyfile")]) {
+      list("+a", "everyone allow write", file);
+      expect(await proxySettingsAccess(stateDir), file).toMatchObject({ access: "open", reason: expect.stringContaining(path.basename(file)) });
+      list("-a", "everyone allow write", file);
+    }
+    list("+a", "everyone allow read", stateDir);
+    expect(await proxySettingsAccess(stateDir)).toEqual({ access: "owner" });
   }, 60_000);
 
   it("starts again over a socket file left by a killed Caddy", async () => {

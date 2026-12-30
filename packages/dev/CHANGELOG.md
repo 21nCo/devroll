@@ -20,6 +20,10 @@
 - The shared proxy has protocol 2 when it uses the socket file. `@devroll/dev` 0.1.x and `@devfn/proxy` 0.3.0 leave such a proxy and its routes alone and fail with `DEVFN_PROXY_PROTOCOL_UNSUPPORTED`; `@devfn/proxy` 0.2.x fails with `DEVFN_PROXY_RELOAD_FAILED`. Update projects that use them beside this release.
 - Activating routes removes group and other write permission from the state directory.
 
+### Fixed
+
+- Port 443 on macOS: when `netstat` lists nothing, as it can on macOS 27 for a program started by Node, `attach()` and `devroll dev forward-443 check` no longer treat the forward as broken. The address has no port when the program that answers on port 443 proves with its certificate that it is Devroll's proxy; the unread list is a note (`notes`). When it does not prove that, the address keeps its port and the reason says so, without asking to install the forward again.
+
 ## DevFn releases
 
 These entries cover the `@devfn/*` packages, which were released together. A package that is not listed under a release did not change.

@@ -4,7 +4,7 @@ import net from "node:net";
 import path from "node:path";
 import tls from "node:tls";
 
-import { defaultStateDir, effectiveProxySettings, requestProxyAdmin, withFileLock, type ProxyAdminEndpoint } from "../../ports/index.js";
+import { defaultStateDir, effectiveProxySettings, readProxyRootCertificate, withFileLock, type ProxyAdminEndpoint } from "../../ports/index.js";
 import { ProcessError, ProcessSupervisor, processGroupStatus, processLogsDirectory, processIdentityStatus, stopProcessGroup, type ProcessGroupStatus } from "../../processes/index.js";
 
 import { PUBLIC_ORIGIN_HEADER, PUBLIC_ORIGIN_PORT } from "../index.js";
@@ -101,9 +101,8 @@ const isPem = (text: string | undefined): text is string => /-----BEGIN CERTIFIC
 /** The DevFn Caddy's internal root certificate, read from its admin endpoint: the given one (a number is a TCP port), else that of the default state directory. */
 export async function caddyInternalRoot(admin?: number | ProxyAdminEndpoint): Promise<string> {
   const endpoint = typeof admin === "number" ? { adminPort: admin } : admin ?? (await effectiveProxySettings(defaultStateDir())).settings;
-  const answer = await requestProxyAdmin(endpoint, "/pki/ca/local", 2_000);
-  const root = (() => { try { return (JSON.parse(answer?.status === 200 ? answer.body : "") as { root_certificate?: unknown }).root_certificate; } catch { return undefined; } })();
-  if (typeof root !== "string" || !root.includes("BEGIN CERTIFICATE")) throw new TunnelError("DEVFN_TUNNEL_UNAVAILABLE", "The DevFn Caddy internal root is unavailable; public routes need an active DevFn proxy.");
+  const root = await readProxyRootCertificate(endpoint);
+  if (root === undefined) throw new TunnelError("DEVFN_TUNNEL_UNAVAILABLE", "The DevFn Caddy internal root is unavailable; public routes need an active DevFn proxy.");
   return root;
 }
 

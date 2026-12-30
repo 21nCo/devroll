@@ -1212,7 +1212,8 @@ async function runCommand(args: ParsedArgs, { cwd, env, stateDir, output }: { cw
       else if (args.positionals[0] === "check") {
         const check = result as unknown as import("./forward-443.js").ForwardCheckResult;
         for (const probe of check.probes) output.info(`${probe.address}:443 -> https://${check.host}: ${probe.ok ? `HTTP ${probe.status}${probe.trusted === false ? " (certificate not trusted by Node; curl uses the system keychain)" : ""}` : `failed (${probe.error})`}`);
-        output.info(check.listeners.length ? `Listeners on 443: ${check.listeners.map((listener) => `${listener.command} ${listener.address}`).join(", ")}` : "Listeners on 443: none (the redirect is a packet-filter rule, not a listener).");
+        output.info(check.listeners.length ? `Listeners on 443: ${check.listeners.map((listener) => `${listener.command} ${listener.address}`).join(", ")}` : check.listenersError ? "Listeners on 443: not known." : "Listeners on 443: none (the redirect is a packet-filter rule, not a listener).");
+        for (const note of check.notes ?? []) output.info(note);
         for (const problem of check.problems) output.error(problem);
         if (check.ok) output.success(`Forward works; try: ${check.curl}`);
       } else if ((result as { ok?: boolean }).ok) output.success(`forward-443 ${args.positionals[0]} completed.`);

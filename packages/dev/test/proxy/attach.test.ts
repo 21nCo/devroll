@@ -1,16 +1,17 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
+import https from "node:https";
 import net from "node:net";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { allocateEphemeralPort, FilePortRegistry, probeForward, withRoutingLock } from "../../src/ports/index.js";
+import { allocateEphemeralPort, FilePortRegistry, probeForward, servesWithRoot, withRoutingLock } from "../../src/ports/index.js";
 import { processBirthSignature, processExists } from "../../src/processes/index.js";
 import { stopChild } from "../../test-support/child-processes.mjs";
 import { CaddyProxyController, type ProxyRoute } from "../../src/proxy/index.js";
-import { attach, AttachError, listAttachedNames, reclaimDeadAttaches, validateAttachName, validateAttachTarget } from "../../src/proxy/attach.js";
-import { cleanups, createProxyFixture, requestThroughProxy, spawnSleeper, startUpstreamServer, tempDir } from "./attach-fixture.js";
+import { attach, AttachError, listAttachedNames, reclaimDeadAttaches, validateAttachName, validateAttachTarget, type Forward443Check } from "../../src/proxy/attach.js";
+import { cleanups, createProxyFixture, generateSelfSignedCert, requestThroughProxy, spawnSleeper, startUpstreamServer, tempDir } from "./attach-fixture.js";
 
 describe("@devroll/dev/proxy/attach", () => {
   it("routes https://demo.localhost:<httpsPort> through the fixture proxy to the upstream and cleans up on release()", async () => {
@@ -508,6 +509,37 @@ describe("@devroll/dev/proxy/attach", () => {
     const port = fixture.ports.httpsPort;
     expect(await probeForward("127.0.0.1", "demo.localhost", { port, handshakeOnly: true })).toMatchObject({ ok: true });
     expect(await probeForward("127.0.0.1", "demo.localhost", { port, signal: AbortSignal.timeout(200) })).toMatchObject({ ok: false, error: "cancelled" });
+  });
+
+  it("accepts port 443 only from a program with a certificate of the proxy's own authority", async () => {
+    const [own, foreign] = await Promise.all(["own", "foreign"].map(async (name) => await generateSelfSignedCert("demo.localhost", tempDir(`devfn-attach-${name}-`), true)));
+    const server = https.createServer(own, (_request, response) => { response.end(); });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanups.push(async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
+    const { port } = server.address() as net.AddressInfo;
+    expect(await probeForward("127.0.0.1", "demo.localhost", { port })).toMatchObject({ ok: true });
+    expect(await servesWithRoot("127.0.0.1", "demo.localhost", own.cert, { port })).toBe(true);
+    expect(await servesWithRoot("127.0.0.1", "demo.localhost", foreign.cert, { port })).toBe(false);
+    expect(await servesWithRoot("127.0.0.1", "other.localhost", own.cert, { port })).toBe(false);
+  });
+
+  it("gives the address without a port when a note is all the check has, and does not ask for the forward again when the name answers", async () => {
+    const fixture = await createProxyFixture();
+    const upstream = await startUpstreamServer();
+    const anchorFile = path.join(fixture.root, "pf.anchor");
+    await writeFile(anchorFile, "rdr on lo0 inet proto tcp from any to 127.0.0.1 port 443 -> 127.0.0.1 port 8445\n");
+    const attached = async (check: Forward443Check) => {
+      const handle = await attach({ name: "demo", port: upstream.port, stateDir: fixture.stateDir, env: { ...process.env, DEVFN_FORWARD_ANCHOR_FILE: anchorFile }, plainNames: { ready: true }, checkForward443: async () => check });
+      cleanups.push(() => handle.release());
+      await handle.release();
+      return handle;
+    };
+    const noted = await attached({ ok: true, problems: [], notes: ["The list could not be read."] });
+    expect(noted).toMatchObject({ url: "https://demo.localhost", forward443: { active: true, problems: [], notes: ["The list could not be read."] } });
+    expect(noted.reason).toBeUndefined();
+    const probes = [{ address: "127.0.0.1", ok: true }];
+    expect((await attached({ ok: false, problems: ["Another program may answer there."], probes })).reason).toBe("The address keeps its port. Another program may answer there.");
+    expect((await attached({ ok: false, problems: ["No answer."], probes: [{ address: "127.0.0.1", ok: false }] })).reason).toMatch(/^Port 443 does not reach DevFn's proxy: No answer\. To set the forward up again/);
   });
 
   it("refuses a malformed or exited holder", async () => {

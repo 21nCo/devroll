@@ -19,10 +19,13 @@ import {
   probeForward,
   proxySettingsConflict,
   readLocalNameClaims as readSharedLocalNameClaims,
+  readProxyRootCertificate,
   requestedProxySettings,
   sameProxySettings,
+  servesWithRoot,
   withRoutingLock,
   writeLocalNameClaims,
+  type ForwardCheckResult,
   type ProxySettings,
   type StoredLocalNameClaim,
 } from "../ports/index.js";
@@ -64,7 +67,14 @@ export interface Forward443Status {
   installed: boolean;
   active: boolean;
   problems: string[];
+  /** What the check found that does not speak against the forward. */
+  notes?: string[];
+  /** The name answers through port 443 although `problems` keep its URL on the port of the proxy. */
+  answers?: boolean;
 }
+
+/** The part of `checkForward`'s result that attach uses. */
+export type Forward443Check = Pick<ForwardCheckResult, "ok" | "problems" | "notes"> & Partial<Pick<ForwardCheckResult, "probes">>;
 
 export interface AttachHolderIdentity {
   pid: number;
@@ -104,7 +114,7 @@ export interface AttachOptions {
   /** Optional holder process identity override (defaults to current process). */
   holder?: AttachHolderIdentity;
   /** Optional unprivileged forward-443 verification override (for tests). */
-  checkForward443?: (hostname: string) => Promise<{ ok: boolean; problems: string[] }>;
+  checkForward443?: (hostname: string) => Promise<Forward443Check>;
 }
 
 export interface AttachHandle {
@@ -441,7 +451,7 @@ export async function listAttachedNames(
     proxy?: CaddyProxyController;
     env?: NodeJS.ProcessEnv;
     ignoreUnreadable?: boolean;
-    checkForward443?: (hostname: string) => Promise<{ ok: boolean; problems: string[] }>;
+    checkForward443?: (hostname: string) => Promise<Forward443Check>;
   } = {},
 ): Promise<AttachedName[]> {
   const env = options.env ?? process.env;
@@ -620,6 +630,8 @@ export async function attach(options: AttachOptions & { plainNames?: PlainNames 
   try {
     const handle = await attachRoute({ ...rest, env: await sharedProxyEnv(path.resolve(rest.stateDir ?? defaultStateDir(env)), env) });
     if (handle.tls === "none" || handle.url === `https://${hostname}`) return handle;
+    // Installing the forward again would change nothing where the name already answers.
+    if (handle.forward443.answers) return { ...handle, reason: `The address keeps its port. ${handle.forward443.problems.join(" ")}` };
     return { ...handle, reason: `Port 443 does not reach DevFn's proxy${handle.forward443.problems.length ? `: ${handle.forward443.problems[0]!.replace(/\.$/, "")}` : ""}. To set the forward up again, run: ${process.platform === "darwin" ? FORWARD_COMMAND : SETUP_COMMAND}` };
   } catch (error) {
     // An option this call got wrong; a refusal with details is about the machine's state instead.
@@ -896,9 +908,13 @@ async function attachRoute(options: AttachOptions): Promise<AttachHandle> {
 
     if (tlsMode === "internal" && settings.httpsPort !== 443 && forwardInstalled) {
       // Nothing may listen on the port yet when the caller does not wait for health, so only the proxy's own handshake can answer.
+      const signal = options.signal ? { signal: options.signal } : {};
       const check = await (options.checkForward443 ?? ((host) => checkForward(host, (address, name) =>
-        probeForward(address, name, { handshakeOnly: options.waitForHealth === false, ...(options.signal ? { signal: options.signal } : {}) }))))(hostname);
-      forward443 = { installed: true, active: check.ok, problems: check.problems };
+        probeForward(address, name, { handshakeOnly: options.waitForHealth === false, ...signal }), undefined, async (address, name) => {
+        const root = await readProxyRootCertificate(settings);
+        return root !== undefined && await servesWithRoot(address, name, root, signal);
+      })))(hostname);
+      forward443 = { installed: true, active: check.ok, problems: check.problems, ...(check.notes ? { notes: check.notes } : {}), ...(!check.ok && check.probes?.[0]?.ok ? { answers: true } : {}) };
       if (check.ok) {
         url = `https://${hostname}`;
         // On macOS a legacy forward targeting settings.httpsPort makes direct connections to that port hang.

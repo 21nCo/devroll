@@ -67,6 +67,14 @@ export async function readProxyConfig(endpoint: ProxyAdminEndpoint): Promise<{ c
   try { return answer?.status === 200 ? { config: JSON.parse(answer.body) as unknown } : undefined; } catch { return undefined; }
 }
 
+/** The root certificate of the running Caddy's local authority, or undefined when the endpoint gives none. */
+export async function readProxyRootCertificate(endpoint: ProxyAdminEndpoint, timeoutMs = 2_000): Promise<string | undefined> {
+  const answer = await requestProxyAdmin(endpoint, "/pki/ca/local", timeoutMs);
+  let root: unknown;
+  try { root = (JSON.parse(answer?.status === 200 ? answer.body : "") as { root_certificate?: unknown } | null)?.root_certificate; } catch { return undefined; }
+  return typeof root === "string" && root.includes("BEGIN CERTIFICATE") ? root : undefined;
+}
+
 /** Whether no process accepts connections on a socket file. A file its process left behind counts as free: Caddy replaces it. */
 export async function socketFileFree(socketPath: string, timeoutMs = 500): Promise<boolean> {
   return await new Promise<boolean>((resolve) => {

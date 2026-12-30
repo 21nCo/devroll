@@ -1,7 +1,11 @@
+import { execFile } from "node:child_process";
 import type { Stats } from "node:fs";
-import { chmod, lstat, mkdir, readFile, realpath } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, readlink, realpath } from "node:fs/promises";
+import { userInfo } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 
+import { systemProgram } from "../config/system-programs.js";
 import { connectionRefused, parseProxyOwner, proxyAdminAddress, proxyOwnerStatus, readProxyConfig, type ProxyOwner } from "../ports/index.js";
 
 /** Starts DevFn's Caddy again with this version's settings; the shortest way from an older version's TCP admin port to the socket file. */
@@ -10,19 +14,24 @@ export const PROXY_RESTART_COMMAND = "npx devroll dev proxy restart";
 /** "owner": the running Caddy takes settings only through a socket file of this user. "open": anything else, also what cannot be proved. */
 export type SettingsAccess = "owner" | "open";
 
+const SETTINGS_FILES = ["proxy-owner.json", "proxy-routes.json", "Caddyfile"];
 const GROUP_OR_OTHER = 0o077;
 const GROUP_OR_OTHER_WRITE = 0o022;
 const STICKY = 0o1000;
+const MAX_LINKS = 40;
+const execFileAsync = promisify(execFile);
 const uid = (): number | undefined => process.getuid?.();
 const permissions = (stats: Stats): string => (stats.mode & 0o7777).toString(8).padStart(4, "0");
 
-/** Create the socket file's folder, or bring an existing one of this user to mode 0700. Another user's folder, or a link, is refused. */
+/** Create the socket file's folder, or bring an existing one of this user to mode 0700 without access list entries (macOS). Another user's folder, or a link, is refused. */
 export async function prepareSocketFolder(socketPath: string): Promise<void> {
   const folder = path.dirname(socketPath);
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const stats = await lstat(folder);
   if (!stats.isDirectory() || stats.uid !== uid()) throw new Error(`${folder} is not a folder of this user.`);
   if ((stats.mode & 0o7777) !== 0o700) await chmod(folder, 0o700);
+  // The mode does not show entries inherited from a parent folder, and the socket file would inherit them too.
+  if (process.platform === "darwin") await execFileAsync(systemProgram("chmod"), ["-N", folder], { timeout: 5_000 });
 }
 
 /** Caddy before 2.7 creates its socket file by the umask alone. */
@@ -37,14 +46,53 @@ export async function restrictStateDirectory(stateDir: string): Promise<void> {
   if (stats.isDirectory() && stats.uid === uid() && (stats.mode & GROUP_OR_OTHER_WRITE)) await chmod(stateDir, stats.mode & 0o7777 & ~GROUP_OR_OTHER_WRITE);
 }
 
-/** The first folder on this path that is not only this user's or root's to change, or undefined. */
-async function replaceableThrough(folder: string): Promise<string | undefined> {
-  for (let current = await realpath(folder); ; current = path.dirname(current)) {
-    const stats = await lstat(current);
-    if (stats.uid !== 0 && stats.uid !== uid()) return `${current} belongs to another user`;
-    if ((stats.mode & GROUP_OR_OTHER_WRITE) && !(stats.mode & STICKY)) return `${current} has mode ${permissions(stats)}`;
-    if (current === path.dirname(current)) return undefined;
+/** Every folder and link the system passes through to reach this absolute path, the path itself included. */
+async function passedThrough(target: string): Promise<Array<{ name: string; stats: Stats }>> {
+  const root = path.parse(target).root;
+  const split = (value: string): string[] => value.split(path.sep).filter((part) => part !== "" && part !== ".");
+  const passed = [{ name: root, stats: await lstat(root) }];
+  const left = split(target);
+  let current = root;
+  for (let links = 0; left.length;) {
+    const part = left.shift()!;
+    if (part === "..") { current = path.dirname(current); continue; }
+    const name = path.join(current, part);
+    const stats = await lstat(name);
+    passed.push({ name, stats });
+    if (!stats.isSymbolicLink()) { current = name; continue; }
+    if ((links += 1) > MAX_LINKS) throw new Error(`${target} has too many links`);
+    const destination = await readlink(name);
+    if (path.isAbsolute(destination)) current = root;
+    left.unshift(...split(destination));
   }
+  return passed;
+}
+
+/** What on this path another user than this one or root could replace, or undefined. */
+async function replaceableThrough(folder: string): Promise<string | undefined> {
+  const passed = await passedThrough(folder);
+  for (const { name, stats } of passed) {
+    if (stats.uid !== 0 && stats.uid !== uid()) return `${name} belongs to another user`;
+    // A link has no permissions of its own. In a sticky folder only the owner of an entry can replace it.
+    if (!stats.isSymbolicLink() && (stats.mode & GROUP_OR_OTHER_WRITE) && !(stats.mode & STICKY)) return `${name} has mode ${permissions(stats)}`;
+  }
+  return await writableByAccessList(passed.map(({ name }) => name));
+}
+
+const CHANGING_RIGHTS = new Set(["write", "append", "add_file", "add_subdirectory", "delete", "delete_child", "writesecurity", "chown"]);
+
+/** macOS: an access list entry that lets somebody else change one of these files, which their mode does not show. */
+async function writableByAccessList(files: readonly string[]): Promise<string | undefined> {
+  if (process.platform !== "darwin") return undefined; // Linux shows the rights of such entries in the group's mode.
+  const { stdout } = await execFileAsync(systemProgram("ls"), ["-lde", ...files], { timeout: 5_000, maxBuffer: 4 * 1024 * 1024 });
+  const self = `user:${userInfo().username}`;
+  let name = "";
+  for (const line of stdout.split("\n")) {
+    const entry = /^ \d+: (.+?)(?: inherited)? (allow|deny) (.*)$/.exec(line);
+    if (!entry) { name = line.slice(Math.max(0, line.indexOf("/"))); continue; }
+    if (entry[2] === "allow" && entry[1] !== self && entry[3]!.split(",").some((right) => CHANGING_RIGHTS.has(right))) return `${name} has an access list entry for ${entry[1]}`;
+  }
+  return undefined;
 }
 
 async function openReason(stateDir: string): Promise<string | undefined> {
@@ -59,14 +107,19 @@ async function openReason(stateDir: string): Promise<string | undefined> {
     if (stats.mode & GROUP_OR_OTHER) return `${name} has mode ${permissions(stats)}`;
   }
   // The routes are settings too: DevFn loads them from these files at every start and change.
-  for (const name of ["proxy-owner.json", "proxy-routes.json", "Caddyfile"]) {
+  for (const name of SETTINGS_FILES) {
     const stats = await lstat(path.join(stateDir, name));
     if (!stats.isFile() || stats.uid !== uid() || (stats.mode & GROUP_OR_OTHER_WRITE)) return `${path.join(stateDir, name)} can be written by another user`;
   }
-  const replaceable = await replaceableThrough(path.dirname(socket)) ?? await replaceableThrough(stateDir);
+  // A new file in the state directory can be a setting as well, so the sticky bit is not enough there.
+  const state = await lstat(await realpath(stateDir));
+  if (state.mode & GROUP_OR_OTHER_WRITE) return `${stateDir} has mode ${permissions(state)}`;
+  const replaceable = await replaceableThrough(path.dirname(socket)) ?? await replaceableThrough(stateDir)
+    ?? await writableByAccessList([socket, ...SETTINGS_FILES.map((name) => path.join(stateDir, name))]);
   if (replaceable) return replaceable;
-  const admin = (await readProxyConfig(owner.ports))?.config as { admin?: { listen?: unknown; remote?: unknown } } | null | undefined;
-  if (admin?.admin?.listen !== proxyAdminAddress(owner.ports) || admin.admin.remote !== undefined) return "The running Caddy does not confirm that it takes settings only through its socket file";
+  const admin = ((await readProxyConfig(owner.ports))?.config as { admin?: Record<string, unknown> } | null | undefined)?.admin;
+  // DevFn sets nothing but the address; any other key, such as `remote` or `config`, can open a second way in.
+  if (admin?.listen !== proxyAdminAddress(owner.ports) || Object.keys(admin).length !== 1) return "The running Caddy does not confirm that it takes settings only through its socket file";
   if (!await connectionRefused(owner.ports.adminPort)) return `Something still answers on the admin port ${owner.ports.adminPort}`;
   return undefined;
 }
