@@ -689,6 +689,20 @@ describe('checkpoint redaction', () => {
       ['<pre>"Authorization": "Token " /* a */ + "test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
       ['<pre>"Authorization": "Token " + // a\n"test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
       ['<pre>-H "Authorization: Token test-a" \\\n-H "Accept: text/html"</pre>', '<pre>-H "Authorization: [REDACTED]" \\\n-H "Accept: text/html"</pre>'],
+      ['<pre>/* Authorization: "Token test-a" /* open</pre>', '<pre>/* Authorization: "[REDACTED]" /* open</pre>'],
+      ['<pre>"x"\nAuthorization: "Token test-a"\n/* open\nPublic</pre>', '<pre>"x"\nAuthorization: "[REDACTED]"\n/* open\nPublic</pre>'],
+      ['<pre>"Authorization": "Basic " +\r\nbtoa("test:test-a")\r\nPublic</pre>', '<pre>"Authorization": [REDACTED]\r\nPublic</pre>'],
+      ['<pre>"Authorization": "Token ".\n\nPublic</pre>', '<pre>"Authorization": [REDACTED]\n\nPublic</pre>'],
+      [String.raw`<pre>{\"Authorization\": \"Token \"\n  + \"test-a\"}</pre>`, String.raw`<pre>{\"Authorization\": [REDACTED]</pre>`],
+      ['<pre>"Authorization": "Token " f"test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
+      ['<pre>"Authorization": "Token "\nf"test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
+      ['<pre>"Authorization": "Token " &amp; "test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
+      ['<pre>"Authorization": "Token " ~ "test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
+      ['<pre>"Authorization": "Token " &lt;&lt; "test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
+      ['<pre>"Authorization:" /* Authorization: Token test-a */ + "x"\nPublic</pre>', '<pre>"Authorization:" [REDACTED]\nPublic</pre>'],
+      ['<pre>"Authorization": /* a */\n"ApiKey test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
+      ['<pre>"Authorization": // a\n"ApiKey test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]\nPublic</pre>'],
+      ['<pre>h = "Authorization:" \\\n    "ApiKey test-value-1"</pre><p>Copy ApiKey test-value-1 ready</p>', '<pre>h = "Authorization:" \\\n    [REDACTED]</pre><p>Copy [REDACTED] ready</p>'],
       ['<p>Authorization is required</p><p>Authorization:</p>', '<p>Authorization is required</p><p>Authorization:</p>'],
     ])('ends with its quotes or with the line that the page shows: %s', async (html, expected) => {
       expect(await savedDom(html)).toBe(expected);
@@ -700,6 +714,8 @@ describe('checkpoint redaction', () => {
       `Authorization: Digest id="test-first-value", Proxy-Authorization: ApiKey ${key}`, `Authorization: ApiKey a=1\n  X-Authorization: Token id="${key}"`,
       `say "Authorization = "Token " + f("${key}")`, `Authorization: ApiKey test-first-value "X-Authorization:" + " Token ${key}"`,
       `"Authorization: " + "${key}"`, `“Authorization”: “Token ${key}”`, `"Authorization": "Token " /* a */ + "${key}"`,
+      `"Authorization": “Token ” + “${key}”`, `“Authorization: ” + “${key}”`, `Authorization: Digest response=“${key}”`,
+      `&quot;Authorization&quot;: &quot;Token &quot; + &quot;${key}&quot;`, `"Authorization": /* a */\n"Token ${key}"`,
       `Authorization: "Token " + "${key}"`, `Authorization: 'Basic ' + btoa('${key}')`,
       JSON.stringify({ authorization: `Token a="test-first-value";id="${key}";token="test-last-value"`, ok: 1 }),
       JSON.stringify({ authorization: `Digest response="${key}"` }),
@@ -707,6 +723,19 @@ describe('checkpoint redaction', () => {
       const { result, redact } = scanCheckpointHtml(`<p>${escapeHtml(text)}</p>`);
       expect(result.value).not.toContain(key);
       expect(redact(`Copy ${key} ready`).value).toBe('Copy [REDACTED] ready');
+    });
+
+    it('is found as a word of a sentence when it is short and has letters and digits', () => {
+      const { redact } = scanCheckpointHtml('<p>Authorization: ApiKey abc123</p><p>Authorization: Token public</p>');
+      expect(redact('Copy abc123, xabc123, abc123- and public').value).toBe('Copy [REDACTED], xabc123, [REDACTED]- and public');
+      expect(redact(`${'a-'.repeat(6_000_000)} abc123`).value.endsWith(' [REDACTED]')).toBe(true);
+    });
+
+    it('is found inside many other assigned values', () => {
+      const values = Array.from({ length: 2_600 }, (_, index) => `test-${index}-`.padEnd(900, 'yz'));
+      const { result, redact } = scanCheckpointHtml(values.map(value => `<p>token="Authorization=ApiKey ${value}"</p>`).join(''));
+      expect(result.value).not.toContain('test-');
+      expect(redact(`Copy ${values.at(-1)!} ready`).value).toBe('Copy [REDACTED] ready');
     });
 
     it.each([40, 400])('is found in its copies on a page with 4.5 million characters of values of %i characters', length => {
@@ -720,6 +749,7 @@ describe('checkpoint redaction', () => {
       ['a parameter', (value: string) => `<p>Authorization: Digest a="${value}"</p>`],
       ['a name', (value: string) => `<p>authorization${value}: test-a</p>`],
       ['a string after the value', (value: string) => `<script>f({Authorization:t});var a="${value}"</script>`],
+      ['blanks after the value', (value: string) => `<pre>Authorization: "test-a"${value.replaceAll('x', ' ')}b</pre>`],
     ])('is masked beside %s of 12 million characters', (_, markup) => {
       expect(scanCheckpointHtml(markup('x'.repeat(12_000_000))).result.value).toContain('[REDACTED]');
     });
@@ -737,6 +767,9 @@ describe('checkpoint redaction', () => {
       ['a run of backslashes', (count: number) => `<pre>Authorization: a${'\\'.repeat(count * 10)}b</pre>`],
       ['empty lines in a joined value', (count: number) => `<pre>Authorization: "a"${'\n'.repeat(count * 10)}+ "b"</pre>`],
       ['open comments', (count: number) => `<pre>${'Authorization: "a" /* // '.repeat(count)}\n${'Authorization: "a" /*\n'.repeat(count)}</pre>`],
+      ['comment lines after an operator', (count: number) => `<pre>Authorization: "a" +\n${'// a +\n'.repeat(count)}x</pre>`],
+      ['comment lines with headers', (count: number) => `<pre>${'// Authorization: "a"\n'.repeat(count)}</pre>`],
+      ['a line of comment marks with a carriage return', (count: number) => `<pre>Authorization: "a"${'.//x'.repeat(count)}\r z\nq</pre>`],
       ['names without a gap', (count: number) => `<p>Authorization: ${'authorization'.repeat(count)}</p>`],
       ['values of many lengths with one beginning', (count: number) => {
         const lengths = Math.round(Math.sqrt(count * 20));
@@ -752,6 +785,18 @@ describe('checkpoint redaction', () => {
       };
       time(2_000);
       expect(time(32_000)).toBeLessThan(10 * Math.max(time(8_000), 50_000));
+    });
+
+    it('takes time in line with the length of a value with quotes after more and more backslashes', () => {
+      const time = (quotes: number) => {
+        const markup = `<pre>Authorization: Digest ${Array.from({ length: quotes }, (_, index) => `p=${'\\'.repeat(index)}"`).join(' ')}${'x'.repeat(quotes ** 2)}</pre>`;
+        const start = process.cpuUsage();
+        scanCheckpointHtml(markup);
+        const { user, system } = process.cpuUsage(start);
+        return user + system;
+      };
+      time(100);
+      expect(time(2_400)).toBeLessThan(60 * Math.max(time(400), 50_000));
     });
   });
 

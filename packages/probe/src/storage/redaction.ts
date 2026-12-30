@@ -241,44 +241,96 @@ export function* authorizationValueStarts(value: string): Iterable<{ index: numb
   }
 }
 
-/** Finds the next `text` from positions that mostly grow, or the end of the value. */
+/** Finds the next `text` at or after a position, or the end of the value. */
 function nextText(value: string, text: string) {
-  let from = 0;
-  let found = -1;
+  let found: number[] | undefined;
   return (position: number) => {
-    if (position < from || position > found) {
-      from = position;
-      found = value.indexOf(text, position);
-      if (found < 0) found = value.length;
+    if (!found) {
+      found = [];
+      for (let index = value.indexOf(text); index >= 0; index = value.indexOf(text, index + text.length)) found.push(index);
     }
-    return found;
+    let low = 0;
+    for (let high = found.length; low < high;) {
+      const middle = (low + high) >> 1;
+      if (found[middle]! < position) low = middle + 1;
+      else high = middle;
+    }
+    return found[low] ?? value.length;
   };
 }
 
-/** Finds where text goes on that is joined to the string before a position, over blanks, comments and continued lines. */
+// What joins the text before it to the text after it.
+const JOIN = String.raw`[+.%~]|\|\||\?\?|<<|&(?!&)(?=\s)`;
+// Two strings that follow each other are also joined. Letters right before a quote belong to the string.
+const JOINED_TEXT = String.raw`${JOIN}|\\*["'${'`'}]|[“‘]|[A-Za-z$@]{1,3}(?=["'${'`'}])`;
+const ESCAPED_BREAK = /\\(?:\r?\n|\\*[nrt])/y;
+
+/** Reads what stands between the strings of a joined value. */
 function joinedTextReader(value: string) {
-  const joins = /[+.%]|\|\||\?\?|\\*["'`]/y;
-  const blanks = /(?:\s|\\\r?\n)*/y;
+  const joins = new RegExp(JOINED_TEXT, 'y');
+  const text = /\S/g;
   const commentEnd = nextText(value, '*/');
   const lineEnd = nextText(value, '\n');
-  return (position: number): number | undefined => {
+  const skipped = new Map<number, number>();
+  /** Where the text goes on after blanks, comments and continued lines. */
+  const skip = (position: number): number => {
+    const passed: number[] = [];
     let next = position;
     while (true) {
-      blanks.lastIndex = next;
-      blanks.test(value);
-      next = blanks.lastIndex;
-      if (value.startsWith('/*', next)) next = commentEnd(next + 2) + 2;
-      else if (value.startsWith('//', next) || value[next] === '#') next = lineEnd(next);
-      else break;
+      text.lastIndex = next;
+      next = text.exec(value)?.index ?? value.length;
+      const known = skipped.get(next);
+      if (known !== undefined) {
+        next = known;
+        break;
+      }
+      ESCAPED_BREAK.lastIndex = next;
+      let end = next;
+      if (value.startsWith('/*', next)) end = Math.min(commentEnd(next + 2) + 2, value.length);
+      else if (value.startsWith('//', next) || value[next] === '#') end = lineEnd(next);
+      else if (ESCAPED_BREAK.test(value)) end = ESCAPED_BREAK.lastIndex;
+      if (end === next) break;
+      passed.push(next);
+      next = end;
     }
-    joins.lastIndex = next;
+    for (const start of passed) skipped.set(start, next);
+    return next;
+  };
+  /** Where text goes on that is joined to the string before a position. */
+  const joinedAt = (position: number): number | undefined => {
+    joins.lastIndex = skip(position);
+    const next = joins.lastIndex;
     return joins.test(value) ? next : undefined;
   };
+  return { skip, joinedAt };
 }
 
-const AFTER_NAME = /[\s,]*(?:(?:[+.%]|\|\||\?\?)\s*)?/y;
+const AFTER_NAME = new RegExp(String.raw`[\s,]*(?:(${JOIN})\s*)?`, 'y');
+const STRING_START = /\\*["'`]|[“‘]/y;
+const COMMENT = /\/[/*]|#/;
 // A line that goes on in the next one, also with a comment at its end.
-const CONTINUED_LINE = /[+.%|?(\\]\s*(?:(?:\/\/|\/\*|#).*)?$/;
+const CONTINUED_LINE = /(?:[+.%|?(\\~&]|<<)(?:\s+_)?\s*(?:(?:\/\/|\/\*|#)[^\n]*)?$/;
+
+/** Whether the end of a line joins the text after the `gap` that follows it. After a full stop or a question mark, an empty line ends the text. */
+const continuesAfter = (line: string, gap: string) => CONTINUED_LINE.test(line)
+  && !(/[.?]\s*$/.test(line) && !gap.trim() && gap.indexOf('\n') !== gap.lastIndexOf('\n'));
+
+const NAME_CLOSING = /(?:\\*["'`]|[“”‘’]|&(?:quot|apos|#(?:3[49]|96|x2[27]|x60));)?/iy;
+
+/** The text of an authorization value without the comments, operators and quotes before its first string. */
+export function firstOperand(value: string): string {
+  if (/^\w/.test(value)) return value;
+  const { skip } = joinedTextReader(value);
+  const read = (pattern: RegExp, position: number) => {
+    pattern.lastIndex = position;
+    pattern.test(value);
+    return pattern.lastIndex;
+  };
+  // The first quote can be the one that closes around the name.
+  let start = skip(read(NAME_CLOSING, skip(0)));
+  start = skip(read(AFTER_NAME, start));
+  return value.slice(read(NAME_CLOSING, start));
+}
 // A quote that opens or closes a value inside the text does not end it.
 const closesText = (value: string, end: number, close: number) => value[end - 1] !== '=' && !/[\w"'`]/.test(value.charAt(close));
 
@@ -298,7 +350,7 @@ function* authorizationValueRanges(
   let wordEnd = 0;
   const unclosed = new Map<string, number>();
   const quoted = assigned.filter(({ start, end }) => /["']/.test(value.charAt(end)) && value[start - 1] === value[end]);
-  const joinedAt = joinedTextReader(value);
+  const { skip, joinedAt } = joinedTextReader(value);
   const ends = (text: ReturnType<typeof quotedText>, start: number): text is { start: number; end: number; close: number } => {
     if (text?.end === undefined || text.end <= start || !closesText(value, text.end, text.close!) || joinedAt(text.close!) !== undefined) return false;
     // A mask that takes in the closing quote leaves none for another pass.
@@ -314,13 +366,21 @@ function* authorizationValueRanges(
     if (opening > last && /["'`]/.test(value[opening - 1]!)) opening--;
     while (opening < nameStart && opening > last && value[opening - 1] === '\\') opening--;
     const mark = value.slice(opening, nameStart);
+    // The mask starts at `start`, and the first string of the value at `operand`.
     let start = found;
+    let operand = found;
     if (mark && !quotedName && value.startsWith(mark, start)) {
       // The quotes hold only the name. Its value follows them.
       const after = start + mark.length;
-      AFTER_NAME.lastIndex = joinedAt(after) ?? after;
-      AFTER_NAME.test(value);
-      start = AFTER_NAME.lastIndex;
+      const next = skip(after);
+      AFTER_NAME.lastIndex = joinedAt(after) ?? (value.startsWith(REDACTED, next) ? next : after);
+      const joined = AFTER_NAME.exec(value)?.[1];
+      operand = joined ? skip(AFTER_NAME.lastIndex) : AFTER_NAME.lastIndex;
+      // A comment can hold a value too.
+      start = COMMENT.test(value.slice(after, operand)) ? after + value.slice(after, operand).search(/\S/) : operand;
+    } else {
+      STRING_START.lastIndex = skip(start);
+      if (STRING_START.lastIndex > start && STRING_START.test(value)) operand = skip(start);
     }
     if (start >= value.length) return;
     const shown = line ? line(index, start) : { end: value.length, node: { start: 0, end: value.length }, wraps: false };
@@ -333,19 +393,21 @@ function* authorizationValueRanges(
     let range = { start, end: bound };
     const header = mark && opening >= shown.node.start && unclosed.get(mark) !== bound ? quotedText(value, opening, bound) : undefined;
     if (header && header.end === undefined) unclosed.set(mark, bound);
-    const own = quotedAt(start, bound);
+    const own = operand < bound ? quotedAt(operand, bound) : undefined;
     if (ends(header, start) && header.close <= shown.node.end) range.end = header.end;
-    else if (ends(own, start) && own.close <= shown.node.end) range = { start: own.start, end: own.end };
+    else if (operand === start && ends(own, start) && own.close <= shown.node.end) range = { start: own.start, end: own.end };
     else {
       // The quotes in the value are counted from the one that opens its header.
       const from = header?.end === undefined ? start : opening;
       range.end = from + authorizationEnd(value.slice(from, bound), 0, shown.wraps);
       if (range.end <= start) range.end = start + authorizationEnd(value.slice(start, bound), 0, shown.wraps);
+      if (range.end <= operand && operand < bound) range.end = operand + authorizationEnd(value.slice(operand, bound), 0, shown.wraps);
       // Strings that are joined over lines are one value.
       while (range.end < bound) {
         const line = value.slice(Math.max(start, value.lastIndexOf('\n', range.end - 1) + 1), range.end);
         if (own?.end === undefined && start === found && !/["'`]/.test(line)) break;
-        const next = joinedAt(range.end) ?? (CONTINUED_LINE.test(line) ? range.end + 1 : undefined);
+        const following = skip(range.end);
+        const next = joinedAt(range.end) ?? (continuesAfter(line, value.slice(range.end, following)) ? following : undefined);
         if (next === undefined || next >= bound) break;
         range.end = next + authorizationEnd(value.slice(next, bound), 0);
         if (range.end === next) range.end++;

@@ -250,6 +250,10 @@ function evenSpacing(text: string): { value: string; starts: Uint32Array } {
   return { value: chunks.join(''), starts };
 }
 
+// A short authorization value with letters and digits is also found as a word of a sentence. Other short values read like words.
+const CODE_WORD = /^(?!oauth\d$)(?=.*[a-z])(?=.*\d)\w{4,}(?:-\w+)*$/i;
+const WORDS = /\w[\w-]*/g;
+
 function shortFragmentLength(text: string, fragments: ReadonlySet<string>, edge: 'start' | 'end'): number {
   if (!fragments.size) return 0;
   for (let length = Math.min(DISTINCTIVE_VALUE_LENGTH - 1, text.length); length > 0; length--) {
@@ -277,6 +281,7 @@ export function createCheckpointValueRanges(
   const knownValues = new Set<string>();
   const variants = new Set<string>();
   const apart = new Set<string>();
+  const shortWords = new Set<string>();
   const knownContexts = new Map<string, Set<string>>();
   let maxShortLength = 0;
 
@@ -350,6 +355,7 @@ export function createCheckpointValueRanges(
       const normalized = normalizeAriaText(value);
       if (normalized.length >= DISTINCTIVE_VALUE_LENGTH) addLongValue(value, normalized, apart);
       else if (normalized) {
+        if (position === 'whole' && CODE_WORD.test(normalized)) shortWords.add(normalized);
         (position === 'start' ? startFragments : position === 'end' ? endFragments : exactShortValues).add(normalized);
         maxShortLength = Math.max(maxShortLength, normalized.length);
       }
@@ -466,6 +472,15 @@ export function createCheckpointValueRanges(
 
   return (text, allowShort = true) => {
     let matches = scan(text, allowShort);
+    if (shortWords.size) {
+      const words: RedactionRange[] = [];
+      for (const { 0: word, index } of text.matchAll(WORDS)) {
+        let end = word.length;
+        while (word[end - 1] === '-') end--;
+        if (end < DISTINCTIVE_VALUE_LENGTH && shortWords.has(word.slice(0, end))) words.push({ start: index, end: index + end });
+      }
+      matches = mergeRedactions(matches, words);
+    }
     if (!hasLongValues) return matches;
     matches = mergeRedactions(matches, scanEvenSpacing(text));
     const encoded = /%[0-9a-f]{2}/i.test(text);
