@@ -759,7 +759,18 @@ describe('checkpoint redaction', () => {
         `<noscript><textarea><input value='{"Authorization": "abc"}'></textarea><p>Public</p></noscript>`,
         '<noscript><!-- <input name="Authorization: abc"> --><p>Public</p></noscript>',
         '<noscript><p title="<input name=authorization:">Public</p></noscript>',
+        '<noscript><b title="Authorization: ApiKey test-a">Public</b></noscript>', '<!-- <b title="Authorization: ApiKey test-a"> -->',
+        `<script>s = '<input title="Authorization&#58; ApiKey test-a">'; go()</script>`, `<style>/* <b title='Authorization: ApiKey test-a'> */</style>`,
+        String.raw`<script>s = "<b class=\"a > b\" title=\"Authorization: ApiKey test-a\">"; go()</script>`,
       ].map(html => [html, html]),
+      // In a tag that text spells out, only tokens and assigned values are masked.
+      [`<script>s = '<input title="Authorization: Bearer test-a">'; go()</script>`, `<script>s = '<input title="Authorization: Bearer [REDACTED]">'; go()</script>`],
+      [
+        '<noscript><!-- <input authorization="authorization=tok-377-xy" x-authorization="Authorization: tok-377-xy"> --><p>Public</p></noscript>',
+        '<noscript><!-- <input authorization="[REDACTED]" x-authorization=[REDACTED] --><p>Public</p></noscript>',
+      ],
+      [`<script>s = '<b title="a">x</b>'; h.Authorization = "Token " + "test-a";</script>`, `<script>s = '<b title="a">x</b>'; h.Authorization = [REDACTED]</script>`],
+      [`<!-- <b title="a"> Authorization: ApiKey test-a -->`, '<!-- <b title="a"> Authorization: [REDACTED] -->'],
       ['<noscript><title><iframe name=authorization:</title><p>test-a</p></noscript>', '<noscript><title><iframe name=authorization:</title><p>[REDACTED]</p></noscript>'],
       ['<pre>&lt;input> Authorization: Token test-a</pre>', '<pre>&lt;input> Authorization: [REDACTED]</pre>'],
     ])('ends with its quotes or with the line that the page shows: %s', async (html, expected) => {
@@ -784,6 +795,17 @@ describe('checkpoint redaction', () => {
       const { result, redact } = scanCheckpointHtml(`<p>${escapeHtml(text)}</p>`);
       expect(result.value).not.toContain(key);
       expect(redact(`Copy ${key} ready`).value).toBe('Copy [REDACTED] ready');
+    });
+
+    it('leaves the copies of a value in a tag that text spells out, unless it is assigned', () => {
+      const { redact } = scanCheckpointHtml(`<script>s = '<b title="Authorization: ApiKey ${key}" data-authorization="ApiKey test-assigned-value">';</script>`);
+      expect(redact(`Copy ${key} ready`).value).toBe(`Copy ${key} ready`);
+      expect(redact('Copy ApiKey test-assigned-value ready').value).toBe('Copy [REDACTED] ready');
+    });
+
+    it('finds the copies of a value that starts like a scheme', () => {
+      const { redact } = scanCheckpointHtml('<p>Authorization: ApiKey msauth123456789012345678</p>');
+      expect(redact('Copy msauth123456789012345678 ready').value).toBe('Copy [REDACTED] ready');
     });
 
     it.each([
