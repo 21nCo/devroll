@@ -12,7 +12,7 @@ const faults = vi.hoisted(() => ({ ownerWrite: false }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const writeFile: typeof actual.writeFile = async (file, ...rest) => {
-    if (faults.ownerWrite && String(file).endsWith("proxy-owner.json")) throw Object.assign(new Error("EACCES: owner record"), { code: "EACCES" });
+    if (faults.ownerWrite && path.basename(String(file)).startsWith("proxy-owner.json")) throw Object.assign(new Error("EACCES: owner record"), { code: "EACCES" });
     return await actual.writeFile(file, ...rest);
   };
   return { ...actual, default: { ...actual, writeFile }, writeFile };
