@@ -1,7 +1,7 @@
 import { ErrorCodes, foreignContent, html as htmlNames, Token, Tokenizer, TokenizerMode } from 'parse5';
 import {
-  appendRedaction, applyRedactions, decodeBasicPair, isSensitiveAttributeName, snapshotAttributeRedactions, snapshotTextRedactions,
-  spanKey, type RedactionRange, type SnapshotCredentialSpan,
+  appendRedaction, applyRedactions, decodeBasicPair, isSensitiveAttributeName, quotedText, snapshotAttributeRedactions, snapshotTextRedactions,
+  spanKey, type RedactionRange, type ShownLine, type SnapshotCredentialSpan,
 } from '../storage/index.js';
 
 const REDACTED = '[REDACTED]';
@@ -34,6 +34,8 @@ const blockTag = /^(?:address|article|aside|blockquote|dd|div|dl|dt|fieldset|fig
 const closesParagraph = /^(?:address|article|aside|blockquote|center|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hgroup|hr|li|listing|main|menu|nav|ol|p|plaintext|pre|search|section|summary|table|ul|xmp)$/;
 // An assigned value ends at these elements, also when they are empty.
 const endsValue = (tag: string) => tag === 'br' || tag === 'button' || blockTag.test(tag) || closesParagraph.test(tag);
+// A line break in the text of these elements is shown.
+const keepsLineBreaks = /^(?:listing|plaintext|pre|textarea|xmp)$/;
 const normalizeLabel = (value: string) => value.trim().replace(/\s+/g, ' ');
 type FormValueRanges = (value: string, allowShort: boolean) => RedactionRange[];
 const MAX_SHORT_COPY_LENGTH = 64;
@@ -45,8 +47,6 @@ const ASSIGNED_COPY_LENGTH = 4;
 const ASSIGNED_VALUE_ENDS = [/["'`\\]/, /[&#]/, /;/, /,/, /[<>()[\]{}|]/, /[“”‘’…]/];
 const PLAIN_VALUE_OPENING = /^(?:&(?:quot|apos|lt|#\w+);|\\u[\da-f]{4}|\\x[\da-f]{2}|[\\"'`<([{])+/i;
 const ASSIGNED_VALUE_OPENING = /^(?:&(?:quot|apos|lt|#\w+);|\\u[\da-f]{4}|\\x[\da-f]{2}|[=\\"'`<([{“‘])+/i;
-// A quote can be written as itself, typographically, or as an escape or entity in a string that holds code.
-const OPENING_QUOTE = /\\*["'`]|[“‘]|&(?:quot|apos|#(?:3[49]|96|x2[27]|x60));/iy;
 const AFTER_OPENING_QUOTE = /(?:["'`“‘]|&(?:quot|apos|#\w+);)$/i;
 // What can stand between a name and a string that it is given or compared with: operators, conditions and calls.
 const VALUE_OPERATOR = /\b(\w+)(?:\s*[!|?]{0,2}={1,3}|\s+\?(?![.?]))\s*/g;
@@ -216,11 +216,15 @@ interface TextScope {
   previous: number | undefined;
   template: number;
   block: number;
+  lineBreaks: boolean;
+  button: boolean;
   label: Label | undefined;
 }
 
 type JoinedTextSpan = DecodedSpan & {
   boundary: boolean;
+  lineEnd: boolean;
+  controls: number;
   sensitive: boolean;
   scope: TextScope | undefined;
   joinedStart: number;
@@ -230,6 +234,10 @@ interface JoinedText {
   spans: JoinedTextSpan[];
   // Whether an element that ends a value precedes the next text, also across a noscript fallback.
   boundary: boolean;
+  // The same without buttons.
+  lineEnd: boolean;
+  // How many form controls precede the next text.
+  controls: number;
   length: number;
 }
 
@@ -250,8 +258,11 @@ interface ControlFragment {
 
 type HtmlFragment = ControlFragment | { kind: 'fallback'; text: FallbackText };
 
-/** A short value found `anywhere` in a text, or a long form that is `optional` when the matcher is full. */
-type CredentialMatching = 'anywhere' | 'optional' | undefined;
+/**
+ * A short value found `anywhere` in a text, a long form that is `optional` when the matcher is full, or a form of an
+ * authorization header, which is found `apart` from the matcher.
+ */
+type CredentialMatching = 'anywhere' | 'optional' | 'apart' | undefined;
 
 export interface CheckpointTextCredential {
   prefix: string;
@@ -349,25 +360,6 @@ function rememberCredential(
     payloads.add(payload);
   }
   textCredentials.push({ prefix, payload, matching, fragments: fragments ?? [] });
-}
-
-/** Where the text inside the quotes that open at `start` begins and, when they close before `bound`, ends. */
-function quotedText(text: string, start: number, bound = text.length): { start: number; end?: number; close?: number } | undefined {
-  OPENING_QUOTE.lastIndex = start;
-  const opening = OPENING_QUOTE.exec(text)?.[0];
-  if (!opening || start + opening.length > bound) return undefined;
-  const inner = start + opening.length;
-  if (/^["'`]$/.test(opening)) {
-    let end = inner;
-    while (end < bound && text[end] !== opening) end += text[end] === '\\' ? 2 : 1;
-    return end < bound ? { start: inner, end, close: end + 1 } : { start: inner };
-  }
-  const closing = opening === '“' ? '”' : opening === '‘' ? '’' : opening;
-  const body = text.slice(inner, bound);
-  let end = body.indexOf(closing);
-  // A longer run of backslashes writes a quote inside the value.
-  while (end > 0 && closing[0] === '\\' && body[end - 1] === '\\') end = body.indexOf(closing, end + 1);
-  return end < 0 ? { start: inner } : { start: inner, end: inner + end, close: inner + end + closing.length };
 }
 
 /** `quotedText` for many positions of one text, which looks for each closing typographic quote only once. */
@@ -535,19 +527,59 @@ function credentialForms(match: string, delimiters: ValueDelimiters, added = fal
   return [...[...plain].map((form): [string, CredentialMatching] => [form, undefined]), ...others];
 }
 
+const AUTHORIZATION_NAME = /authorization/i;
+const NEXT_HEADER = /(?<![\w-])[\w-]*authorization[\w-]*\\*["'`]?\]?\s*(?:=>|:=|[:=])\s*/i;
+// The first word of a value is its scheme or, when it does not read like a word, the credential.
+const SCHEME = /^[A-Z]?[a-z]+$/;
+const HEADER_PARAMETER = /(?<![\w-])[\w-]+\*?\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\s,;"']+))/g;
+
+/** Record the forms in which a page can repeat an authorization value, also without its scheme, and its long parameters. */
+function rememberHeader(
+  context: CredentialSink, prefix: string, match: string, delimiters: ValueDelimiters,
+  fragments?: CheckpointTextCredential['fragments'], joined?: boolean,
+) {
+  // Masks alone are not a value.
+  if (!context.textCredentials || !match.replaceAll(REDACTED, '').trim()) return;
+  if (joined) rememberCredential(context, prefix, match, fragments, 'apart');
+  const forms = new Set<string>();
+  // The value can run on into other headers.
+  const parts = match.split(NEXT_HEADER);
+  const headers = parts.length > 1 ? [match, ...parts] : parts;
+  for (const header of headers) {
+    for (const [form] of credentialForms(header, delimiters)) {
+      forms.add(form);
+      const [, scheme = '', credentials] = /^\s*([^\s,;=:"']+)\s+(\S[^]*)$/.exec(form) ?? [];
+      // The forms of these two schemes are complete.
+      if (!credentials || /^\W*(?:Basic|Bearer)\s/i.test(header)) continue;
+      forms.add(credentials).add(/^[^\s,;]+/.exec(credentials)?.[0] ?? '');
+      if (!SCHEME.test(scheme)) forms.add(scheme);
+    }
+  }
+  for (const form of forms) if (!/^[\w-]*authorization$/i.test(form) && normalizeLabel(form).length >= ASSIGNED_COPY_LENGTH) rememberCredential(context, prefix, form, undefined, 'apart');
+  const texts = headers.flatMap(header => header.includes('\\') ? [header, header.replace(/\\(.)/g, '$1')] : [header]);
+  for (const [, double, single, plain] of texts.flatMap(text => [...text.matchAll(HEADER_PARAMETER)])) {
+    const parameter = double ?? single ?? plain!;
+    for (const value of [parameter, parameter.split(/[&#<>()[\]{}|`\\]/, 1)[0]!]) {
+      if (normalizeLabel(value).length >= DISTINCTIVE_ATTRIBUTE_LENGTH) rememberCredential(context, prefix, value, undefined, 'apart');
+    }
+  }
+}
+
 /**
  * Record one recognized credential, so that copies without its prefix are masked too. Every scan
  * records through this function. Joined text also keeps a short match, and the fragments of a split one.
  * With `enclosed`, the quotes of an attribute end the text.
  */
 function recordCredential(
-  text: string, { prefixStart, start, end, added }: CredentialSpan, context: CredentialSink,
+  text: string, { prefixStart, start, end, added, header }: CredentialSpan, context: CredentialSink,
   { joined, enclosed, fragments }: {
     joined?: boolean; enclosed?: boolean; fragments?: CheckpointTextCredential['fragments'] | undefined;
   } = {},
 ) {
   const prefix = text.slice(prefixStart, start).trimEnd();
   const match = text.slice(start, end);
+  if (AUTHORIZATION_NAME.test(prefix)) rememberHeader(context, prefix, match, { quoted: AFTER_OPENING_QUOTE.test(prefix) }, fragments, joined);
+  if (header) return;
   const assigned = prefix.includes('=') || AFTER_OPENING_QUOTE.test(prefix);
   const delimitersAt = (source: string, name: string, nameStart: number, last: boolean): ValueDelimiters => ({
     enclosed: enclosed === true && last,
@@ -594,6 +626,7 @@ interface CredentialCollector {
   limit?(prefixStart: number, payloadStart: number): number;
   /** The end of the element that holds the value. A value in quotes goes on up to it. */
   scopeEnd?(prefixStart: number, payloadStart: number): number;
+  line?(prefixStart: number, payloadStart: number): ShownLine | undefined;
 }
 
 /** Find values that do not directly follow the equals sign, or whose quotes the shared scan does not read. */
@@ -666,7 +699,9 @@ function scanCheckpointCredentials(
 ): RedactionRange[] {
   const credentials = collector?.ranges;
   // The shared scan with its own limits always counts. Everything below only adds to what it finds.
-  const shared = snapshotTextRedactions(value, existing, edges, collector && { ranges: credentials, ...(collector.scopeEnd && { limit: collector.scopeEnd }) });
+  const shared = snapshotTextRedactions(value, existing, edges, collector && {
+    ranges: credentials, ...(collector.line && { line: collector.line }), ...(collector.scopeEnd && { limit: collector.scopeEnd }),
+  });
   if (!/[=?]|Basic\s|Bearer/i.test(value)) return shared;
   let joinedPrefixes: Set<number> | undefined;
   for (const match of value.matchAll(/Bearer(?=sk_(?:live|test)_|ghp_|xox[baprs]-)/gi)) {
@@ -760,7 +795,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
   const textEdits: RedactionRange[] = [];
   const fallback = fragment?.kind === 'fallback' ? fragment.text : undefined;
   const controlsOnly = fragment?.kind === 'control';
-  const joinedTextRun = fallback?.joinedText ?? { spans: [], boundary: false, length: 0 };
+  const joinedTextRun = fallback?.joinedText ?? { spans: [], boundary: false, lineEnd: false, controls: 0, length: 0 };
   const textRun = joinedTextRun.spans;
   const sourceOffset = fallback?.sourceOffset ?? 0;
   const textScopes: TextScope[] = [];
@@ -878,6 +913,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
   // The whole attribute is masked, so text that repeats it has no prefix to recognize.
   function rememberAttribute(name: string, value: string) {
     if (!isSensitiveAttributeName(name)) return;
+    if (/authorization/i.test(name)) rememberHeader(context, '', value, { delimited: true });
     for (const [form, matching] of credentialForms(value, { delimited: true })) {
       if (matching) rememberCredential(context, '', form, undefined, matching);
       else if (normalizeLabel(form).length >= DISTINCTIVE_ATTRIBUTE_LENGTH) context.unrenderedValues.add(form);
@@ -905,9 +941,12 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
     const credentials: CredentialSpan[] | undefined = textCredentials && [];
     // Where the next element that ends a value starts, for each text node. Copies are still searched across it.
     const ends = new Uint32Array(spanAt ? textRun.length : 0);
-    for (let index = ends.length - 1, end = joinedLength; index >= 0; index--) {
+    const lineEnds = new Uint32Array(ends.length);
+    for (let index = ends.length - 1, end = joinedLength, lineEnd = joinedLength; index >= 0; index--) {
       ends[index] = end;
+      lineEnds[index] = lineEnd;
       if (textRun[index]!.boundary) end = textRun[index]!.joinedStart;
+      if (textRun[index]!.lineEnd) lineEnd = textRun[index]!.joinedStart;
     }
     const valueScope = (prefixStart: number, payloadStart: number) => {
       const scope = textRun[spanAt![prefixStart]!]!.scope;
@@ -932,13 +971,26 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       const close = quotedAt(/["']$/.test(prefix) ? payloadStart - 1 : payloadStart, end)?.end;
       return Math.min(ends[spanAt[close ?? payloadStart]!]!, end);
     });
+    const line = (prefixStart: number, payloadStart: number) => {
+      const first = spanAt?.[payloadStart] ?? 0;
+      // The text after an empty form control is not the value of the name before the control.
+      if (spanAt && textRun[first]!.controls > textRun[spanAt[prefixStart]!]!.controls) return undefined;
+      const close = scopeEnd && quotedAt(payloadStart, scopeEnd(prefixStart, payloadStart))?.end;
+      const { scope, joinedStart, value: text } = textRun[first]!;
+      // A button can stand between a name and its value. After the value it ends the line.
+      const shown = scope?.button && !textRun[spanAt?.[prefixStart] ?? 0]!.scope?.button ? lineEnds : ends;
+      return {
+        end: spanAt ? shown[spanAt[close ?? payloadStart]!]! : joinedLength,
+        node: { start: joinedStart, end: joinedStart + text.length }, wraps: !scope?.lineBreaks,
+      };
+    };
     const propagate = context.formValueRanges;
     const ranges = propagate ? blockStarts.flatMap((start, index) => {
       const block = joinedText.slice(start, blockStarts[index + 1]);
       return (shortCopyRanges(block, propagate) ?? propagate(block, false))
         .map(range => ({ start: start + range.start, end: start + range.end }));
     })
-      : scanCheckpointCredentials(joinedText, [], edges, { ranges: credentials, ...(limit && { limit, scopeEnd }) });
+      : scanCheckpointCredentials(joinedText, [], edges, { ranges: credentials, line, ...(limit && { limit, scopeEnd }) });
     for (const credential of credentials ?? []) {
       let fragments: CheckpointTextCredential['fragments'] | undefined;
       if (spanAt) {
@@ -984,7 +1036,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       local.length = 0;
       // A node-local match can end where the joined text has no word boundary.
       const copied = propagate ? shortCopyRanges(value, propagate) ?? [] : [];
-      const spanMatches = scanCheckpointCredentials(value, mergeRedactions(joined, copied), undefined, textCredentials && { ranges: local });
+      const spanMatches = scanCheckpointCredentials(value, mergeRedactions(joined, copied), undefined, { ranges: textCredentials && local, line: () => ({ end: value.length, node: { start: 0, end: value.length }, wraps: !span.scope?.lineBreaks }) });
       for (const credential of local) recordCredential(value, credential, context, { joined: true });
       addTextEdits(span, spanMatches);
     }
@@ -1018,11 +1070,11 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
         return;
       }
       textRun.push({
-        value, sensitive, sourceStart: start + sourceOffset, boundary: joinedTextRun.boundary,
+        value, sensitive, sourceStart: start + sourceOffset, boundary: joinedTextRun.boundary, lineEnd: joinedTextRun.lineEnd, controls: joinedTextRun.controls,
         project: project && fallback ? (point, endBias) => sourceOffset + project(point, endBias) : project,
         scope: textScopes.at(-1) ?? fallback?.scope, joinedStart: joinedTextRun.length,
       });
-      joinedTextRun.boundary = false;
+      joinedTextRun.boundary = joinedTextRun.lineEnd = false;
       joinedTextRun.length += value.length;
     });
     offset = textEnd;
@@ -1038,7 +1090,11 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
 
   function tag(token: Token.TagToken, sensitive: boolean, type: string, field?: Field, label?: Label) {
     flushText();
-    if (endsValue(token.tagName)) joinedTextRun.boundary = true;
+    if (endsValue(token.tagName)) {
+      joinedTextRun.boundary = true;
+      if (token.tagName !== 'button') joinedTextRun.lineEnd = true;
+    }
+    if (token.type === Token.TokenType.END_TAG ? token.tagName === 'textarea' : /^(?:input|select)$/.test(token.tagName)) joinedTextRun.controls++;
     const { startOffset, endOffset } = token.location!;
     scanText(offset, startOffset);
     offset = startOffset;
@@ -1236,6 +1292,8 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
         textScopes.push({
           parent: outerScope, tag: tagName, end: Infinity, previous, template: tagName === 'template' ? token.location!.startOffset + 1 : template,
           block: blockTag.test(tagName) ? token.location!.startOffset + 1 : outerScope?.block ?? 0,
+          button: outerScope?.button || tagName === 'button',
+          lineBreaks: outerScope?.lineBreaks || keepsLineBreaks.test(tagName),
           label: tagName === 'template' ? undefined : label ?? enclosing,
         });
       }

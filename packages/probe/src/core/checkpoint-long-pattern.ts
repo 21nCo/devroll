@@ -55,6 +55,48 @@ export function compileAnchoredCheckpointPatterns(patterns: readonly string[]) {
   };
 }
 
+/** The shortest pattern that `compileCheckpointForms` can find. */
+const FORM_START_LENGTH = 8;
+
+/**
+ * Find any number of patterns by their hashes alone. The hash of each part of the text comes from the hashes of the
+ * text up to its two ends, so a pattern takes the same time whatever its length. Two texts with one hash mask too much.
+ */
+export function compileCheckpointForms(patterns: readonly string[]) {
+  const FACTOR = 0x5bd1e995;
+  const hashes = new Map<number, Set<number>>();
+  const lengthsByStart = new Map<number, Set<number>>();
+  for (const pattern of patterns) {
+    let hash = 0;
+    let start = 0;
+    for (let index = 0; index < pattern.length; index++) {
+      if (index === FORM_START_LENGTH) start = hash;
+      hash = (Math.imul(hash, FACTOR) + pattern.charCodeAt(index)) | 0;
+    }
+    if (pattern.length === FORM_START_LENGTH) start = hash;
+    if (!hashes.has(pattern.length)) hashes.set(pattern.length, new Set());
+    hashes.get(pattern.length)!.add(hash);
+    if (!lengthsByStart.has(start)) lengthsByStart.set(start, new Set());
+    lengthsByStart.get(start)!.add(pattern.length);
+  }
+  const candidates = new Map([...lengthsByStart].map(([start, lengths]) => [start, [...lengths].sort((left, right) => right - left)]));
+  const longest = Math.max(...hashes.keys());
+  return (text: string, from: number, to: number, matches: RedactionRange[]) => {
+    if (to - from < FORM_START_LENGTH) return;
+    const upTo = new Int32Array(to - from + 1);
+    const powers = new Int32Array(Math.min(longest, to - from) + 1);
+    powers[0] = 1;
+    for (let index = 1; index < powers.length; index++) powers[index] = Math.imul(powers[index - 1]!, FACTOR);
+    for (let index = from; index < to; index++) upTo[index - from + 1] = (Math.imul(upTo[index - from]!, FACTOR) + text.charCodeAt(index)) | 0;
+    const hashAt = (start: number, length: number) => (upTo[start + length]! - Math.imul(upTo[start]!, powers[length]!)) | 0;
+    for (let start = 0; start + FORM_START_LENGTH <= to - from; start++) {
+      const length = candidates.get(hashAt(start, FORM_START_LENGTH))
+        ?.find(length => start + length <= to - from && hashes.get(length)!.has(hashAt(start, length)));
+      if (length) appendRedaction(matches, { start: from + start, end: from + start + length });
+    }
+  };
+}
+
 export function compileEscapedCheckpointPattern(value: string) {
   const chunks: Array<{ start: number; end: number; offset: number }> = [];
   const buckets: number[] = [];

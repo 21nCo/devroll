@@ -157,7 +157,7 @@ function* authorizationRanges(value: string, others: readonly RedactionRange[]):
   }
 }
 
-function authorizationEnd(value: string, start: number): number {
+function authorizationEnd(value: string, start: number, wraps = false): number {
   const marks = /\\+|["'`[\]{}\n]/g;
   marks.lastIndex = start;
   let quote: { mark: string; escapes: number } | undefined;
@@ -175,12 +175,102 @@ function authorizationEnd(value: string, start: number): number {
       // Each level of quoting doubles the backslashes, so an inner quote has more of them than the one it stands in.
       else if (mark === quote.mark && count % (2 * (quote.escapes + 1)) === quote.escapes) quote = undefined;
     } else if (mark === '\n') {
-      if (!quote && !brackets && !/[ \t]/.test(value.charAt(marks.lastIndex))) {
+      if (!quote && !brackets && !wraps && !/[ \t]/.test(value.charAt(marks.lastIndex))) {
         return value[match.index - 1] === '\r' ? match.index - 1 : match.index;
       }
     } else if (!quote) brackets = /[[{]/.test(mark) ? brackets + 1 : Math.max(0, brackets - 1);
   }
   return value.length;
+}
+
+// A quote can be written as itself, typographically, or as an escape or entity in a string that holds code.
+const OPENING_QUOTE = /\\*["'`]|[“‘]|&(?:quot|apos|#(?:3[49]|96|x2[27]|x60));/iy;
+
+/** Where the text inside the quotes that open at `start` begins and, when they close before `bound`, ends. */
+export function quotedText(text: string, start: number, bound = text.length): { start: number; end?: number; close?: number } | undefined {
+  OPENING_QUOTE.lastIndex = start;
+  const opening = OPENING_QUOTE.exec(text)?.[0];
+  if (!opening || start + opening.length > bound) return undefined;
+  const inner = start + opening.length;
+  if (/^["'`]$/.test(opening)) {
+    let end = inner;
+    while (end < bound && text[end] !== opening) end += text[end] === '\\' ? 2 : 1;
+    return end < bound ? { start: inner, end, close: end + 1 } : { start: inner };
+  }
+  const closing = opening === '“' ? '”' : opening === '‘' ? '’' : opening;
+  const body = text.slice(inner, bound);
+  let end = body.indexOf(closing);
+  // A longer run of backslashes writes a quote inside the value.
+  while (end > 0 && closing[0] === '\\' && body[end - 1] === '\\') end = body.indexOf(closing, end + 1);
+  return end < 0 ? { start: inner } : { start: inner, end: inner + end, close: inner + end + closing.length };
+}
+
+// Names of two elements can stand side by side. The separator belongs to the last one.
+const LAST_AUTHORIZATION_NAME = /authorization(?:(?!authorization)[\w-])*/gi;
+// A quote that opens or closes a value inside the text does not end it.
+const closesText = (value: string, end: number, close: number) => value[end - 1] !== '=' && !/[\w"'`\\]/.test(value.charAt(close));
+
+/**
+ * Find the whole value of each name with "authorization" and its `:` or `=` in the text of a snapshot. It goes on as in
+ * `authorizationRanges`, but ends with the quotes around it or around its header, and with the line that the page shows.
+ * `assigned` holds what the assignment rules mask, in order.
+ */
+function* authorizationValueRanges(
+  value: string, assigned: readonly RedactionRange[], { limit, line }: Pick<SnapshotCredentialCollector, 'limit' | 'line'> = {},
+): Iterable<CredentialRange> {
+  let last = 0;
+  let next = 0;
+  let crossing = 0;
+  let covering = 0;
+  let covered = 0;
+  let wordEnd = 0;
+  const unclosed = new Map<string, number>();
+  const quoted = assigned.filter(({ start, end }) => /["']/.test(value.charAt(end)) && value[start - 1] === value[end]);
+  const ends = (text: ReturnType<typeof quotedText>, start: number): text is { start: number; end: number; close: number } => {
+    if (text?.end === undefined || text.end <= start || !closesText(value, text.end, text.close!)) return false;
+    // A mask that takes in the closing quote leaves none for another pass.
+    while (crossing < assigned.length && assigned[crossing]!.end <= text.end) crossing++;
+    return crossing === assigned.length || assigned[crossing]!.start >= text.end;
+  };
+  for (const { index, 0: name } of value.matchAll(LAST_AUTHORIZATION_NAME)) {
+    if (index < last) continue;
+    NAME_SEPARATOR.lastIndex = index + name.length;
+    if (!NAME_SEPARATOR.test(value)) continue;
+    const start = NAME_SEPARATOR.lastIndex;
+    if (start >= value.length) return;
+    const shown = line ? line(index, start) : { end: value.length, node: { start: 0, end: value.length }, wraps: false };
+    if (!shown) continue;
+    let bound = shown.end;
+    while (next < quoted.length && quoted[next]!.end <= index) next++;
+    if (next < quoted.length && quoted[next]!.start <= index) bound = Math.min(bound, quoted[next]!.end);
+    if (bound <= start) continue;
+
+    let range = { start, end: bound };
+    let opening = index;
+    while (opening > last && /[\w-]/.test(value[opening - 1]!)) opening--;
+    const nameStart = opening;
+    if (opening > last && /["'`]/.test(value[opening - 1]!)) opening--;
+    while (opening < nameStart && opening > last && value[opening - 1] === '\\') opening--;
+    const mark = value.slice(opening, nameStart);
+    const header = mark && opening >= shown.node.start && unclosed.get(mark) !== bound ? quotedText(value, opening, bound) : undefined;
+    if (header && header.end === undefined) unclosed.set(mark, bound);
+    const own = quotedText(value, start, bound);
+    if (ends(header, start) && header.close <= shown.node.end) range.end = header.end;
+    else if (ends(own, start) && own.close <= shown.node.end) range = { start: own.start, end: own.end };
+    else range.end = start + authorizationEnd(value.slice(start, bound), 0, shown.wraps);
+    last = range.end;
+    range.end = range.start + value.slice(range.start, range.end).trimEnd().length;
+    if (range.end <= range.start) continue;
+    let maskEnd = range.end;
+    for (; covering < assigned.length && assigned[covering]!.start <= range.start; covering++) covered = Math.max(covered, assigned[covering]!.end);
+    if ((range.start === start && value[start - 1] === '=') || (covered > range.start && covered < range.end)) {
+      // Another pass reads the assignment around the mask up to the next blank, also over an element.
+      if (wordEnd < maskEnd) for (wordEnd = maskEnd; wordEnd < value.length && !/\s/.test(value[wordEnd]!);) wordEnd++;
+      maskEnd = Math.max(maskEnd, Math.min(wordEnd, limit?.(index, range.start) ?? value.length));
+    }
+    covered = Math.max(covered, maskEnd);
+    yield { ...range, prefixStart: index, header: true, maskEnd };
+  }
 }
 
 /** Mask the credentials of known forms only: bearer tokens, assignments to a sensitive name, and known key prefixes. */
@@ -235,14 +325,29 @@ interface CredentialRange extends RedactionRange {
   payloadStart?: number;
   /** Where a token ends without the characters that fill it up. */
   wordEnd?: number;
+  header?: boolean;
+  /** Where the mask ends when it goes on after the value. */
+  maskEnd?: number;
 }
 
 export interface SnapshotCredentialSpan extends RedactionRange {
   prefixStart: number;
+  /** The whole value of an authorization header. */
+  header?: boolean;
+}
+
+export interface ShownLine {
+  end: number;
+  /** The text node in which the value starts. Quotes in other nodes do not end the value. */
+  node: RedactionRange;
+  /** Whether a line break is shown as a blank. */
+  wraps: boolean;
 }
 
 interface SnapshotCredentialCollector {
   limit?(prefixStart: number, payloadStart: number): number;
+  /** The line that shows an authorization value, or undefined when no value follows. */
+  line?(prefixStart: number, payloadStart: number): ShownLine | undefined;
   ranges: SnapshotCredentialSpan[] | undefined;
 }
 
@@ -371,7 +476,7 @@ function* secretRanges(value: string): Iterable<CredentialRange> {
 }
 
 /** Identifies a credential by its place in the text. */
-export const spanKey = ({ prefixStart, start, end }: SnapshotCredentialSpan) => `${prefixStart} ${start} ${end}`;
+export const spanKey = ({ prefixStart, start, end, header }: SnapshotCredentialSpan) => `${prefixStart} ${start} ${end}${header ? ' header' : ''}`;
 
 /** Collects the credentials of a text, which are added in the order in which they start. */
 function credentialSpans(value: string) {
@@ -382,7 +487,7 @@ function credentialSpans(value: string) {
     if (end <= start || (end - start === REDACTED.length && value.startsWith(REDACTED, start))) return;
     // Source edits are merged, but a copy can repeat any one of the overlapping matches.
     const last = spans.at(-1);
-    if (last?.start === start && last.end === end) return;
+    if (last?.start === start && last.end === end && (span.header || !last.header)) return;
     if (/^bearer\s*$/i.test(value.slice(prefixStart, start))) {
       // Only the first match keeps an end that several share. A later one ends at the next prefix.
       if (bearer?.end !== end) bearer = { end };
@@ -401,11 +506,12 @@ export function snapshotTextRedactions(
   value: string, formValueRanges: readonly RedactionRange[] = [], spanEdges?: ReadonlySet<number>,
   collector?: SnapshotCredentialCollector,
 ): RedactionRange[] {
-  const hasCredentialPrefix = /(?:=|bearer|sk_|ghp_|xox)/i.test(value);
+  const hasCredentialPrefix = /(?:=|bearer|sk_|ghp_|xox|authorization)/i.test(value);
   if (!formValueRanges.length && !hasCredentialPrefix) return [];
   const sources: Iterable<CredentialRange>[] = [formValueRanges];
+  const assignments = hasCredentialPrefix ? [...assignmentRanges(value, true, collector?.limit, KNOWN_ASSIGNMENT_KEY)] : [];
   if (hasCredentialPrefix) {
-    sources.unshift(bearerRanges(value), assignmentRanges(value, true, collector?.limit, KNOWN_ASSIGNMENT_KEY), secretRanges(value));
+    sources.unshift(bearerRanges(value), assignments, secretRanges(value));
   }
   if (hasCredentialPrefix && spanEdges?.size) {
     sources.push(
@@ -415,7 +521,11 @@ export function snapshotTextRedactions(
     );
   }
   // Last, so that a known form that starts at the same place is recorded first.
-  if (hasCredentialPrefix) sources.push(assignmentRanges(value, true, collector?.limit, AUTHORIZATION_KEY));
+  if (hasCredentialPrefix) {
+    const authorizations = [...assignmentRanges(value, true, collector?.limit, AUTHORIZATION_KEY)];
+    const assigned = [...assignments, ...authorizations].sort((left, right) => left.start - right.start);
+    sources.push(authorizations, authorizationValueRanges(value, assigned, collector));
+  }
   const ranges = sources.map(source => source[Symbol.iterator]());
   const next = ranges.map(range => range.next().value as CredentialRange | undefined);
   const merged: RedactionRange[] = [];
@@ -435,13 +545,14 @@ export function snapshotTextRedactions(
     if (index < 0) break;
     const range = next[index]!;
     const { start, prefixStart, payloadStart = start, wordEnd = range.end } = range;
-    const end = prefixStart === undefined
+    const end = prefixStart === undefined || range.header
       ? range.end : Math.min(range.end, collector?.limit?.(prefixStart, payloadStart) ?? range.end);
     if (end > start) {
-      appendRedaction(merged, { start, end });
+      appendRedaction(merged, { start, end: range.maskEnd ?? end });
       if (prefixStart !== undefined && collector?.ranges) {
-        words.add({ start, end: Math.min(wordEnd, end), prefixStart });
-        filled.add({ start, end, prefixStart });
+        const header = range.header && { header: true };
+        words.add({ start, end: Math.min(wordEnd, end), prefixStart, ...header });
+        filled.add({ start, end, prefixStart, ...header });
       }
     }
     next[index] = ranges[index]!.next().value;

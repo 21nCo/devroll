@@ -5,7 +5,7 @@ import {
 
 import { mergeRedactions, type CheckpointTextCredential, type RedactedText } from './checkpoint-html.js';
 import {
-  compileAnchoredCheckpointPatterns, compileEscapedCheckpointPattern, compileLiteralCheckpointPattern, FORM_ANCHOR_LENGTH,
+  compileAnchoredCheckpointPatterns, compileCheckpointForms, compileEscapedCheckpointPattern, compileLiteralCheckpointPattern, FORM_ANCHOR_LENGTH,
 } from './checkpoint-long-pattern.js';
 
 const REDACTED = '[REDACTED]';
@@ -276,15 +276,16 @@ export function createCheckpointValueRanges(
   const endFragments = new Set<string>();
   const knownValues = new Set<string>();
   const variants = new Set<string>();
+  const apart = new Set<string>();
   const knownContexts = new Map<string, Set<string>>();
   let maxShortLength = 0;
 
-  const addLongValue = (raw: string, normalizedAria: string) => {
+  const addLongValue = (raw: string, normalizedAria: string, into = variants) => {
     if (knownValues.has(raw)) return;
     knownValues.add(raw);
     const normalized = ARIA_INVISIBLE.test(raw) ? raw.trim().replace(/\s+/g, ' ') : normalizedAria;
     for (const variant of [raw, normalized, normalizedAria]) {
-      if (variant && variant !== REDACTED) variants.add(variant);
+      if (variant && variant !== REDACTED) into.add(variant);
     }
   };
 
@@ -304,7 +305,7 @@ export function createCheckpointValueRanges(
     else if (normalized.length >= FIELD_COPY_LENGTH) exactShortValues.add(normalized);
   }
   for (const { prefix, payload, fragments, matching } of textCredentials) {
-    if (matching === 'optional') continue;
+    if (matching === 'optional' || matching === 'apart') continue;
     const normalized = normalizeAriaText(payload);
     const distinctive = normalized.length >= DISTINCTIVE_VALUE_LENGTH;
     if (matching === 'anywhere' || distinctive) addLongValue(payload, normalized);
@@ -342,6 +343,19 @@ export function createCheckpointValueRanges(
     if (matching === 'optional') addLongValue(payload, normalizeAriaText(payload));
   }
 
+  // Last, so that a value which is compared in another way keeps its place there.
+  for (const { payload, fragments, matching } of textCredentials) {
+    if (matching !== 'apart') continue;
+    for (const { value, position } of [{ value: payload, position: 'whole' }, ...fragments]) {
+      const normalized = normalizeAriaText(value);
+      if (normalized.length >= DISTINCTIVE_VALUE_LENGTH) addLongValue(value, normalized, apart);
+      else if (normalized) {
+        (position === 'start' ? startFragments : position === 'end' ? endFragments : exactShortValues).add(normalized);
+        maxShortLength = Math.max(maxShortLength, normalized.length);
+      }
+    }
+  }
+
   // Cap the independent scans so the number of captured form values does
   // not multiply scan time. The shared matcher handles the other values.
   const large: ReturnType<typeof compileLiteralCheckpointPattern>[] = [];
@@ -368,6 +382,9 @@ export function createCheckpointValueRanges(
     }
   }
   if (remaining.length) large.push(compileAnchoredCheckpointPatterns(remaining));
+  if (apart.size) {
+    large.push(compileCheckpointForms([...apart].flatMap(value => NEEDS_JSON_ESCAPE.test(value) ? [value, JSON.stringify(value).slice(1, -1)] : [value])));
+  }
   const long = longValues.compile();
   const short = shortContexts.compile();
   const hasShortValues = Boolean(short || exactShortValues.size || startFragments.size || endFragments.size);
@@ -439,7 +456,7 @@ export function createCheckpointValueRanges(
     return matches;
   };
   const hasLongValues = Boolean(long || large.length);
-  const hasSpacedValues = [...variants].some(value => value.includes(' '));
+  const hasSpacedValues = [...variants, ...apart].some(value => value.includes(' '));
 
   const scanEvenSpacing = (text: string): RedactionRange[] => {
     if (!ARIA_INVISIBLE.test(text) && !(hasSpacedValues && UNEVEN_SPACING.test(text))) return [];
