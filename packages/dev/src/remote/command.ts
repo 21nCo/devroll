@@ -308,7 +308,7 @@ export async function remoteStatus(receipt: LifecycleReceipt) {
     : !live && state !== "failed" && !remote.cleanupPending ? `Preview paused. Run devroll up --on ${remote.machine} to reconnect.` : remote.reason;
   if (!live && receipt.state === "ready" && reason) await recordEndedController(receipt, reason);
   return { ...receipt, state, ok: state === "ready", remote: { ...remote, reason }, routes: routeReports(receipt, state, reason),
-    ...(remote.process && { processes: [{ name: remote.process, state: state === "ready" || reconnecting ? "running" : state }] }) };
+    ...(remote.process && { processes: [{ name: remote.process, state: state === "ready" || routed !== true ? "running" : state }] }) };
 }
 
 export async function remoteLogs(receipt: LifecycleReceipt, tail = 100, name?: string) {
