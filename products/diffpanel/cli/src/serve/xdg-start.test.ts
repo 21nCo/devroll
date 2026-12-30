@@ -55,7 +55,7 @@ it.skipIf(process.platform !== "linux")("starts the library below XDG_DATA_HOME 
       vi.waitFor(() => expect(stdout).toContain("\n"), { timeout: 4_000 }),
     ]);
     expect(existsSync(ignored)).toBe(false);
-    const { port } = JSON.parse(await readFile(join(folder, "daemon.json"), "utf8")) as { port: number };
+    const { linkPort: port } = JSON.parse(await readFile(join(folder, "daemon.json"), "utf8")) as { linkPort: number };
     expect(stdout).toBe(`http://127.0.0.1:${port}\n`);
   } finally {
     // Both folders, so that a start that ignored the variable leaves no daemon either, however late it comes.

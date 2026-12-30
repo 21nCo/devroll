@@ -766,7 +766,7 @@ describe("Diffpanel review HTTP contract", () => {
     await expectNoReviews();
   });
 
-  it("opens a posted page and serves packaged assets and the API to its own origin", async () => {
+  it("opens a posted page and serves packaged assets and refuses the API without the key", async () => {
     const shell = await raw(reviewerPath, {
       "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document",
     });
@@ -796,12 +796,12 @@ describe("Diffpanel review HTTP contract", () => {
     await symlink("target.js", join(build, "assets", "nested", "linked.js"));
     expect(await (await call("/assets/nested/linked.js", { headers: pageHeaders }, false)).text())
       .toBe("export const linked = true;");
-    await expectNoReviews({ headers: pageHeaders }, false);
+    expect((await call(collection, { headers: pageHeaders }, false)).status).toBe(401);
     const published = await call(collection, {
       method: "POST", headers: { ...pageHeaders, origin: daemon.url, "content-type": "application/json" },
       body: JSON.stringify(fixture()),
     }, false);
-    expect(published.status).toBe(200);
+    expect(published.status).toBe(401);
     const stop = await call("/shutdown", { method: "POST", headers: { ...pageHeaders, origin: daemon.url } }, false);
     expect(stop.status).toBe(401);
   });

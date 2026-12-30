@@ -520,6 +520,9 @@ importers:
       '@21n/fonts':
         specifier: 1.0.1
         version: 1.0.1
+      '@devroll/local-daemon':
+        specifier: workspace:*
+        version: link:../../../packages/local-daemon
       '@jsquash/webp':
         specifier: 1.5.0
         version: 1.5.0

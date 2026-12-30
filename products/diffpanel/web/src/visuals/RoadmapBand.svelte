@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { StoredReview } from "../lib/api";
+  import { keep } from "../lib/daemon";
   import { decisionsByItem } from "../review/model";
   import ReleaseGraph from "./ReleaseGraph.svelte";
   import ReleaseTimeline from "./ReleaseTimeline.svelte";
@@ -32,11 +33,7 @@
 
   function toggle() {
     open = !open;
-    try {
-      localStorage.setItem(storageKey, String(open));
-    } catch {
-      // The disclosure still works when storage is disabled.
-    }
+    keep(storageKey, String(open));
   }
 </script>
 

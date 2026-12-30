@@ -628,7 +628,7 @@ describe("closing a screenshot form preview", () => {
     const encoded: Record<string, string>[] = [];
     const real = await renderer();
     const daemon = await startReviewDaemon({
-      home, port: 0, now: clock(EXPORTED_AT),
+      home, port: 0, linkPort: 0, now: clock(EXPORTED_AT),
       renderer: async () => ({
         ...real,
         async inlineScreenshots(input, open, signal) {
@@ -701,6 +701,30 @@ describe("closing a screenshot form preview", () => {
     } finally {
       preview.abort();
       posts.mockRestore();
+      await test.close();
+    }
+  }, 20_000);
+
+  it.each(["format=html", "format=form&download=1"])("stops an unpaired private download on disconnect (%s)", async (query) => {
+    const test = await holdFirstImage();
+    const download = new AbortController();
+    const closed = test.call(query, AbortSignal.any([download.signal, deadline()])).catch((error: unknown) => error);
+    try {
+      await vi.waitFor(() => expect(test.imagesRead).toHaveBeenCalledTimes(1));
+      download.abort();
+      expect(await closed).toMatchObject({ name: "AbortError" });
+      await vi.waitFor(() => {
+        const emit = vi.mocked(ServerResponse.prototype.emit);
+        expect(emit.mock.calls.some(([event], index) => {
+          const response = emit.mock.contexts[index] as ServerResponse;
+          return event === "close" && !response.writableFinished && response.req.url?.includes(query);
+        })).toBe(true);
+      });
+      test.unblock();
+      await vi.waitFor(() => expect(test.libraryClosed).toHaveBeenCalledTimes(1));
+      expect(test.imagesRead).toHaveBeenCalledTimes(1);
+    } finally {
+      download.abort();
       await test.close();
     }
   }, 20_000);

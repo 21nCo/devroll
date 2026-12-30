@@ -1,4 +1,5 @@
 import { COMPARE_MODES, daemonLinks, type CompareMode, type PairDiff, type ScreenshotLinks, type ScreenshotsEvidence } from "./compare/pair";
+import { daemonFetch, keep } from "../../lib/daemon";
 
 export type Shot = ScreenshotsEvidence["shots"][number];
 
@@ -52,9 +53,7 @@ export function rememberedMode(): CompareMode | undefined {
 }
 
 export function rememberMode(mode: CompareMode): void {
-  try {
-    localStorage.setItem(MODE_KEY, mode);
-  } catch { /* The current block can still keep the choice when storage is blocked. */ }
+  keep(MODE_KEY, mode);
 }
 
 export function shotKey({ id, before, after }: Shot): string {
@@ -109,7 +108,7 @@ export function tabLabels(shots: readonly Shot[]): string[] {
 
 /** Fetch one comparison. Without one, the individual sides still show. */
 export async function loadDiff(before: string, after: string, signal: AbortSignal): Promise<LibraryDiff | null> {
-  const response = await fetch(`/api/assets/diff.json?${new URLSearchParams({ before, after })}`, { signal });
+  const response = await daemonFetch(`/api/assets/diff.json?${new URLSearchParams({ before, after })}`, { signal });
   if (response.status === 404) return null;
   // A pair over the pixel limit cannot change, but damaged files can be repaired.
   if (response.status === 422 && (await response.json().catch(() => null))?.error?.code === "diff_too_large") return null;
