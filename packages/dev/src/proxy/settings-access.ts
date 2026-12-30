@@ -1,6 +1,7 @@
+import { X509Certificate } from "node:crypto";
 import { execFile } from "node:child_process";
 import type { Stats } from "node:fs";
-import { chmod, lstat, mkdir, readFile, readlink, realpath } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, readdir, readlink, realpath } from "node:fs/promises";
 import { userInfo } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -90,7 +91,7 @@ async function replaceableThrough(folder: string): Promise<string | undefined> {
     // A link has no permissions of its own. In a sticky folder only the owner of an entry can replace it.
     if (!stats.isSymbolicLink() && (stats.mode & GROUP_OR_OTHER_WRITE) && !(stats.mode & STICKY)) return `${name} has mode ${permissions(stats)}`;
   }
-  return await withoutOwners(passed.map(({ stats }) => stats)) ?? await writableByAccessList(passed.map(({ name }) => name));
+  return await withoutOwners(passed.map(({ stats }) => stats)) ?? await accessListEntry(passed.map(({ name }) => name), CHANGING_RIGHTS);
 }
 
 /** macOS: a volume that ignores ownership shows every file as the asking user's own, so neither owner nor mode says anything there. */
@@ -117,7 +118,13 @@ export function volumesWithoutOwners(output: string): string[] {
 async function fileChangeable(file: string): Promise<string | undefined> {
   const stats = await lstat(file);
   if (!stats.isFile() || stats.uid !== uid() || (stats.mode & GROUP_OR_OTHER_WRITE)) return `${file} can be written by another user`;
-  return await writableByAccessList([file]);
+  return await accessListEntry([file], CHANGING_RIGHTS);
+}
+
+/** Whether only this user can read and change this file. */
+async function secret(file: string): Promise<boolean> {
+  const stats = await lstat(file);
+  return stats.isFile() && stats.uid === uid() && !(stats.mode & GROUP_OR_OTHER) && await accessListEntry([file], new Set([...CHANGING_RIGHTS, "read"])) === undefined;
 }
 
 /** Why this socket file, its folder or the way to it is not only this user's, or undefined. */
@@ -128,25 +135,43 @@ async function socketChangeable(socket: string): Promise<string | undefined> {
     if (!kind || stats.uid !== uid()) return `${name} is not this user's`;
     if (stats.mode & GROUP_OR_OTHER) return `${name} has mode ${permissions(stats)}`;
   }
-  return await replaceableThrough(folder) ?? await writableByAccessList([socket]);
+  return await replaceableThrough(folder) ?? await accessListEntry([socket], CHANGING_RIGHTS);
 }
 
+const sameCertificate = (one: string, other: string): boolean => new X509Certificate(one).fingerprint256 === new X509Certificate(other).fingerprint256;
+
 /**
- * The root certificate the proxy's own certificates lead to: from the socket file of a proxy that has one, else from the
- * file Caddy keeps for this user. Undefined when it cannot be read or its place is not only this user's to change.
+ * The root certificate the proxy's own certificates lead to, from the files Caddy keeps for this user. Undefined when it
+ * cannot be read, its place is not only this user's to change, somebody else can read the authority's keys, or a proxy
+ * with a socket file names another one.
  */
 export async function trustedProxyRoot(endpoint: ProxyAdminEndpoint, env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
   try {
-    if (endpoint.adminSocket !== undefined) return await socketChangeable(endpoint.adminSocket) ? undefined : await readProxyRootCertificate(endpoint);
     const file = caddyRootCertificatePath(env);
-    return await fileChangeable(file) ?? await replaceableThrough(path.dirname(file)) ? undefined : await readFile(file, "utf8");
+    const folder = path.dirname(file);
+    if (await fileChangeable(file) ?? await replaceableThrough(folder)) return undefined;
+    for (const key of ["root.key", "intermediate.key"]) if (!await secret(path.join(folder, key))) return undefined;
+    const root = await readFile(file, "utf8");
+    if (endpoint.adminSocket !== undefined) {
+      const live = await socketChangeable(endpoint.adminSocket) ? undefined : await readProxyRootCertificate(endpoint);
+      if (live === undefined || !sameCertificate(live, root)) return undefined;
+    }
+    return root;
   } catch { return undefined; }
+}
+
+/** Whether a Caddy started with this environment would use another certificate authority than the running one. */
+export async function usesOtherAuthority(running: ProxyAdminEndpoint, env: NodeJS.ProcessEnv): Promise<boolean> {
+  const live = await readProxyRootCertificate(running);
+  if (live === undefined) return false;
+  const own = await readFile(caddyRootCertificatePath(env), "utf8").catch(() => undefined);
+  try { return own === undefined || !sameCertificate(live, own); } catch { return true; }
 }
 
 const CHANGING_RIGHTS = new Set(["write", "append", "add_file", "add_subdirectory", "delete", "delete_child", "writesecurity", "chown"]);
 
-/** macOS: an access list entry that lets somebody else change one of these files, which their mode does not show. */
-async function writableByAccessList(files: readonly string[]): Promise<string | undefined> {
+/** macOS: an access list entry that gives somebody else one of these rights to one of these files, which their mode does not show. */
+async function accessListEntry(files: readonly string[], rights: ReadonlySet<string>): Promise<string | undefined> {
   if (process.platform !== "darwin") return undefined; // Linux shows the rights of such entries in the group's mode.
   const { stdout } = await execFileAsync(systemProgram("ls"), ["-lde", ...files], { timeout: 5_000, maxBuffer: 4 * 1024 * 1024 });
   const self = `user:${userInfo().username}`;
@@ -154,7 +179,7 @@ async function writableByAccessList(files: readonly string[]): Promise<string | 
   for (const line of stdout.split("\n")) {
     const entry = /^ \d+: (.+?)(?: inherited)? (allow|deny) (.*)$/.exec(line);
     if (!entry) { name = line.slice(Math.max(0, line.indexOf("/"))); continue; }
-    if (entry[2] === "allow" && entry[1] !== self && entry[3]!.split(",").some((right) => CHANGING_RIGHTS.has(right))) return `${name} has an access list entry for ${entry[1]}`;
+    if (entry[2] === "allow" && entry[1] !== self && entry[3]!.split(",").some((right) => rights.has(right))) return `${name} has an access list entry for ${entry[1]}`;
   }
   return undefined;
 }
@@ -176,6 +201,17 @@ async function openReason(stateDir: string): Promise<string | undefined> {
       throw error;
     });
     if (reason) return reason;
+  }
+  // Caddy reads the copies of the registered domains' certificates at every start.
+  const certificates = path.join(stateDir, "certificates");
+  const copies = await readdir(certificates).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return undefined; throw error; });
+  if (copies) {
+    const reason = await replaceableThrough(certificates);
+    if (reason) return reason;
+    for (const name of copies) {
+      const changeable = await fileChangeable(path.join(certificates, name));
+      if (changeable) return changeable;
+    }
   }
   // A new file in the state directory can be a setting as well, so the sticky bit is not enough there.
   const state = await lstat(await realpath(stateDir));

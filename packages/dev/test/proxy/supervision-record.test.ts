@@ -1,12 +1,15 @@
 import { spawn } from "node:child_process";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { PortRegistryError } from "../../src/ports/index.js";
+import { caddyRootCertificatePath, PortRegistryError } from "../../src/ports/index.js";
 import { matchesProcessIdentity, processBirthSignature } from "../../src/processes/index.js";
 import { describeSupervisorLauncher, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor } from "../../src/proxy/index.js";
 
+import { generateSelfSignedCert } from "./attach-fixture.js";
 import { fixtureProcess, signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { route, stopChild, supervisionFixture, waitFor, writeRoutes } from "./supervision-fixture.js";
 
@@ -102,10 +105,18 @@ describe("supervisor record of its own end", () => {
     const now = new Date().toISOString();
     const event = { at: now, pid: 1, code: 1, signal: null, detail: "earlier" };
     await writeFile(path.join(stateDir, "proxy-supervisor.json"), JSON.stringify({ pid: older.pid, birthSignature: older.birthSignature, startedAt: now, state: "watching", updatedAt: now, events: [event] }));
-    // The proxy itself may still be the older version's; it keeps running.
-    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, protocol: 1 }));
     const command = { command: process.execPath, args: ["-e", "setTimeout(() => {}, 15000)"] };
-    const pid = (await ensureProxySupervisor(stateDir, command))!;
+    // Started from here, Caddy would use another certificate authority than the running one.
+    const authority = await generateSelfSignedCert("authority.localhost", stateDir, true);
+    const admin = http.createServer((_request, response) => { response.end(JSON.stringify({ root_certificate: authority.cert })); });
+    await new Promise<void>((resolve) => admin.listen(0, "127.0.0.1", resolve));
+    cleanups.push(async () => { admin.closeAllConnections(); await new Promise<void>((resolve) => admin.close(() => resolve())); });
+    const env = { ...process.env, XDG_DATA_HOME: path.join(stateDir, "data") };
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, protocol: 1, ports: { adminPort: (admin.address() as AddressInfo).port, httpPort: 1, httpsPort: 2 } }));
+    expect(await ensureProxySupervisor(stateDir, command, env)).toBe(older.pid);
+    await mkdir(path.dirname(caddyRootCertificatePath(env)), { recursive: true });
+    await writeFile(caddyRootCertificatePath(env), authority.cert);
+    const pid = (await ensureProxySupervisor(stateDir, command, env))!;
     const record = (await readSupervisorRecord(stateDir))!;
     cleanups.push(async () => { await signalFixtureProcess(record, "SIGKILL", true); });
     expect(pid).not.toBe(older.pid);

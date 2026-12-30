@@ -7,6 +7,7 @@ import path from "node:path";
 import { hostEnvironment, hostProjects } from "../config/host-programs.js";
 import { PS } from "../config/system-programs.js";
 import { PROXY_PROTOCOL } from "./bundled/compat.js";
+import { usesOtherAuthority } from "./settings-access.js";
 import { isProcessId, parseProxyOwner, PortRegistryError, proxyOwnerStatus, type ProxyOwner, type ProxySettings } from "../ports/index.js";
 import { processBirthSignature, processIdentityStatus, stopProcessGroup } from "../processes/index.js";
 
@@ -300,7 +301,11 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
   const directory = path.resolve(stateDir);
   let previous = await readSupervisorRecord(directory);
   // An older version's supervisor starts Caddy its own way, and none at all for routes of a newer protocol.
-  if (previous && !supervisionEnded(previous) && process.platform !== "win32" && (previous.protocol ?? 1) < PROXY_PROTOCOL) {
+  const older = previous && !supervisionEnded(previous) && process.platform !== "win32" && (previous.protocol ?? 1) < PROXY_PROTOCOL;
+  // With another data directory than the running Caddy's, a successor would start it with another certificate authority.
+  const owner = older ? await readOwner(directory) : undefined;
+  const keep = owner?.ports !== undefined && (owner.protocol ?? 1) <= (previous?.protocol ?? 1) && await usesOtherAuthority(owner.ports, env);
+  if (older && !keep) {
     await stopProxySupervisor(directory);
     previous = await readSupervisorRecord(directory) ?? previous;
   } else if (previous && !supervisionEnded(previous)) {

@@ -5,7 +5,7 @@ import net from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { isPortAvailable, parseProxyOwner, proxyAdminAddress, proxyAdminSocket, proxyOwnerStatus, readProxyConfig, requestedProxySettings, sameProxySettings, scanListenerState, type ProxyOwner } from "../../src/ports/index.js";
+import { isPortAvailable, parseProxyOwner, proxyAdminAddress, proxyAdminSocket, proxyOwnerStatus, readProxyConfig, readProxyRootCertificate, requestedProxySettings, sameProxySettings, scanListenerState, type ProxyOwner } from "../../src/ports/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 import { attach } from "../../src/proxy/attach.js";
 import { CaddyProxyController, proxyPreflight, proxySettingsAccess, PROXY_RESTART_COMMAND, renderCaddyfile, type ProxyRoute } from "../../src/proxy/index.js";
@@ -203,6 +203,18 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
     await chmod(stateDir, 0o1777);
     expect(await access()).toMatchObject({ access: "open", reason: expect.stringContaining("mode 1777") });
     await chmod(stateDir, 0o700);
+    // Caddy reads the certificates from here at every start.
+    const copies = path.join(stateDir, "certificates");
+    await mkdir(copies, { mode: 0o700 });
+    await writeFile(path.join(copies, "copy.crt.pem"), "", { mode: 0o600 });
+    expect(await access()).toEqual({ access: "owner" });
+    for (const file of [copies, path.join(copies, "copy.crt.pem")]) {
+      const before = await mode(file);
+      await chmod(file, 0o777);
+      expect(await access(), file).toMatchObject({ access: "open", reason: expect.stringContaining(path.basename(file)) });
+      await chmod(file, before);
+    }
+    await rm(copies, { recursive: true });
     // These exist only at times, and count as soon as they do.
     for (const name of ["proxy-routes.pending.json", "domains.json"]) {
       const file = path.join(stateDir, name);
@@ -311,9 +323,11 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
     take();
     // The next shell may not have the port settings of the one that started the proxy.
     const other = new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env: { ...process.env, DEVFN_PROXY_HTTP_PORT: String(settings.httpsPort), DEVFN_PROXY_HTTPS_PORT: String(settings.httpPort) } });
+    const invalid = new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env: { ...process.env, DEVFN_PROXY_HTTP_PORT: "abc" } });
     await expect(other.restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED", message: expect.stringContaining(`the programs behind them still run. To start it again, run: ${PROXY_RESTART_COMMAND}`) });
+    await expect(invalid.restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED" });
     await new Promise<void>((resolve) => taker.close(() => resolve()));
-    expect(await other.restart()).toMatchObject({ outcome: "started" });
+    expect(await invalid.restart()).toMatchObject({ outcome: "started" });
     expect(await get("one")).toBe(200);
   }, 60_000);
 
@@ -326,6 +340,20 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
     const after = await owner(stateDir);
     expect(after.pid).not.toBe(before.pid);
     expect(after.ports).toEqual(before.ports);
+    expect(await get("one")).toBe(200);
+  }, 60_000);
+
+  it("does not restart local HTTPS names from a shell in which Caddy has another certificate authority", async () => {
+    const { stateDir, proxy, route, get } = await setup();
+    const older = await startOlderProxy(stateDir, route("one"));
+    // Caddy makes its authority when it is asked for it.
+    expect(await readProxyRootCertificate(settings)).toContain("BEGIN CERTIFICATE");
+    const elsewhere = new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env: { ...process.env, XDG_DATA_HOME: path.join(path.dirname(stateDir), "elsewhere") } });
+    await writeFile(path.join(stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: [{ ...route("one"), tls: "internal", updatedAt: "now" }] }), { mode: 0o600 });
+    await expect(elsewhere.restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_SETTINGS_CONFLICT", message: expect.stringContaining("Nothing was stopped") });
+    expect([await proxyOwnerStatus(older), await get("one")]).toEqual(["active", 200]);
+    await writeFile(path.join(stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes: [{ ...route("one"), updatedAt: "now" }] }), { mode: 0o600 });
+    expect(await proxy.restart()).toMatchObject({ outcome: "started" });
     expect(await get("one")).toBe(200);
   }, 60_000);
 

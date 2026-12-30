@@ -7,12 +7,12 @@ import net from "node:net";
 import { lookup } from "node:dns/promises";
 import { promisify } from "node:util";
 
-import { bindProbe, clientHttpsPort, connectionRefused, defaultProxySettings, describeProxyAdmin, effectiveProxySettings, forwardTargetPortFor, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyAdminAddress, proxyAdminSocket, proxyOwnerStatus, proxySettingsConflict, readProxyConfig, requestedProxySettings, requestProxyAdmin, sameProxySettings, scanListenerState, socketFileFree, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type ProxyOwner, type ProxySettings } from "../ports/index.js";
+import { bindProbe, caddyRootCertificatePath, clientHttpsPort, connectionRefused, defaultProxySettings, describeProxyAdmin, effectiveProxySettings, forwardTargetPortFor, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyAdminAddress, proxyAdminSocket, proxyOwnerStatus, proxySettingsConflict, ProxySettingsError, readProxyConfig, requestedProxySettings, requestProxyAdmin, sameProxySettings, scanListenerState, socketFileFree, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type ProxyOwner, type ProxySettings } from "../ports/index.js";
 import { matchesProcessIdentity, processGroupStatus, startedProcessBirthSignature, stopProcessGroup } from "../processes/index.js";
 import { domainContains, DomainError, ipv6LoopbackAvailable, readRegisteredDomains, verifyCertificate, verifyLocalDns } from "./domains.js";
 import { currentProxyBuild, describeProtocolMismatch, unsupportedProxy, type ProxyBuild } from "./bundled/compat.js";
 import { findCaddy } from "./bundled/provision.js";
-import { prepareSocketFolder, PROXY_RESTART_COMMAND, restrictSocketFile, restrictStateDirectory } from "./settings-access.js";
+import { prepareSocketFolder, PROXY_RESTART_COMMAND, restrictSocketFile, restrictStateDirectory, usesOtherAuthority } from "./settings-access.js";
 import { ensureProxySupervisor, openCaddyLog, stopProxySupervisor, supervisionEnabled, type ProxyRestartOutcome, type SupervisorController } from "./supervision.js";
 export { CADDY_LOG_FILE, CADDY_LOG_MAX_BYTES, PROXY_SUPERVISOR_ENV, PROXY_SUPERVISOR_FILE, RESTART_LIMIT, caddyLogPath, describeSupervisorLauncher, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor, supervisionEnabled, type ProxyExitEvent, type SupervisorLauncher, type ProxySupervisionStatus, type ProxySupervisorRecord, type ProxyRestartOutcome, type SupervisorController, type SupervisorOptions } from "./supervision.js";
 export { PROXY_RESTART_COMMAND, proxySettingsAccess, trustedProxyRoot, type SettingsAccess } from "./settings-access.js";
@@ -958,7 +958,7 @@ export class CaddyProxyController implements SupervisorController {
           await rm(candidate, { force: true });
           throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", `The recorded DevFn Caddy PID belongs to a different live process and a Caddy admin endpoint (${describeProxyAdmin(old)} recorded, ${describeProxyAdmin(settings)} requested) is occupied.`);
         }
-        await rm(this.ownerPath, { force: true });
+        if (!restarted) await rm(this.ownerPath, { force: true });
         owner = null;
       } else if (status === "unverified") {
         await rm(candidate, { force: true });
@@ -1097,8 +1097,13 @@ export class CaddyProxyController implements SupervisorController {
           `A Caddy process DevFn started (PID ${child.pid}) did not exit after a failed start; stop it before retrying.`, { pid: child.pid });
         if (child.pid && birthSignature) {
           const build = this.options.build ?? currentProxyBuild();
-          try { await writeFile(this.ownerPath, `${JSON.stringify({ pid: child.pid, birthSignature, startedAt: new Date().toISOString(), ports: settings, protocol: settings.adminSocket === undefined ? 1 : build.protocol, ...(build.version ? { version: build.version } : {}) })}\n`, { mode: 0o600 }); }
-          catch (error) {
+          const record = `${this.ownerPath}.new`;
+          try {
+            await rm(record, { force: true });
+            await writeFile(record, `${JSON.stringify({ pid: child.pid, birthSignature, startedAt: new Date().toISOString(), ports: settings, protocol: settings.adminSocket === undefined ? 1 : build.protocol, ...(build.version ? { version: build.version } : {}) })}\n`, { mode: 0o600 });
+            await rename(record, this.ownerPath);
+          } catch (error) {
+            await rm(record, { force: true });
             const stopped = await stopSpawnedChild();
             await rm(candidate, { force: true });
             // A Caddy that did not exit may serve the candidate.
@@ -1123,7 +1128,8 @@ export class CaddyProxyController implements SupervisorController {
         }
         if (!ready || !child.pid || !birthSignature) {
           const stopped = await stopSpawnedChild();
-          if (stopped) await rm(this.ownerPath, { force: true });
+          // The record of a failed restart names the ports for the next one.
+          if (stopped && !restarted) await rm(this.ownerPath, { force: true });
           await rm(candidate, { force: true });
           if (!stopped) await this.settleUncertainReload(unstoppable(), false);
           await discardJournal();
@@ -1166,7 +1172,11 @@ export class CaddyProxyController implements SupervisorController {
     return await this.whileRoutingLocked(async () => {
       await this.assertProxyShareable();
       if (!await this.available()) throw new ProxyError("DEVFN_PROXY_UNAVAILABLE", "Caddy is not available, so DevFn's proxy was left running.");
-      const { settings, running, owner } = await effectiveProxySettings(this.stateDir, this.options.env);
+      // A stopped Caddy's record names its ports, whatever the environment asks for.
+      const recorded = await readFile(this.ownerPath, "utf8").then(parseProxyOwner, () => undefined);
+      const { settings: effective, running, owner } = await effectiveProxySettings(this.stateDir, this.options.env)
+        .catch((error: unknown) => { if (recorded?.ports) return { settings: recorded.ports, running: false, owner: recorded }; throw error; });
+      const settings = !running && recorded?.ports || effective;
       const next = this.startSettings(settings);
       await this.prepareAdmin(next);
       if (next.adminSocket !== undefined && (!running || next.adminSocket !== settings.adminSocket) && await socketHeld(next.adminSocket)) {
@@ -1176,6 +1186,10 @@ export class CaddyProxyController implements SupervisorController {
         if (!owner.birthSignature || await proxyOwnerStatus(owner) !== "active") {
           throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", `The recorded DevFn Caddy (pid ${owner.pid}) cannot be verified, so it was left running.`);
         }
+        const committed = await this.readState(this.statePath);
+        if (committed?.routes.some((route) => route.tls === "internal") && await usesOtherAuthority(settings, this.caddyEnv)) {
+          throw new ProxySettingsError("DEVFN_PROXY_SETTINGS_CONFLICT", `DevFn's running Caddy keeps its certificate authority in another data directory than ${path.dirname(caddyRootCertificatePath(this.caddyEnv))}, so browsers would not trust the local names after a restart from here. Nothing was stopped. Run this command with the HOME and XDG_DATA_HOME the proxy was started with, or stop Caddy (pid ${owner.pid}) yourself first.`);
+        }
         // The supervisor goes first: an older version's would start Caddy its own way.
         await stopProxySupervisor(this.stateDir);
         // Caddy closes its listeners at once; open streams can keep it from ending until it is forced.
@@ -1183,11 +1197,8 @@ export class CaddyProxyController implements SupervisorController {
         // Some Caddy versions leave their socket file behind.
         if (settings.adminSocket !== undefined) await rm(settings.adminSocket, { force: true });
       }
-      const stopped = await readFile(this.ownerPath, "utf8").catch(() => undefined);
       try { return await this.startStopped(settings); }
       catch (error) {
-        // The record of the stopped Caddy names the ports its routes were served on, for the next try.
-        if (stopped !== undefined && await this.ownerPid() === undefined) await writeFile(this.ownerPath, stopped, { mode: 0o600 }).catch(() => undefined);
         throw new ProxyError(error instanceof ProxyError ? error.code : "DEVFN_PROXY_RELOAD_FAILED",
           `${error instanceof Error ? error.message : String(error)} The shared Caddy is stopped now, so its local names do not answer; the programs behind them still run. To start it again, run: ${PROXY_RESTART_COMMAND}`,
           error instanceof ProxyError ? error.details : undefined);

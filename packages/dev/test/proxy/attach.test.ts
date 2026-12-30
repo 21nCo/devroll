@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -556,8 +556,11 @@ describe("@devroll/dev/proxy/attach", () => {
     expect(await trustedProxyRoot(endpoint, env)).toBeUndefined();
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, "from the file");
+    expect(await trustedProxyRoot(endpoint, env)).toBeUndefined();
+    const keys = ["root.key", "intermediate.key"].map((name) => path.join(path.dirname(file), name));
+    for (const key of keys) await writeFile(key, "", { mode: 0o600 });
     expect(await trustedProxyRoot(endpoint, env)).toBe("from the file");
-    for (const [name, wide, before] of [[file, 0o666, 0o600], [path.dirname(file), 0o777, 0o700], [data, 0o777, 0o700]] as const) {
+    for (const [name, wide, before] of [[keys[0], 0o640, 0o600], [keys[1], 0o604, 0o600], [file, 0o666, 0o600], [path.dirname(file), 0o777, 0o700], [data, 0o777, 0o700]] as const) {
       await chmod(name, wide);
       expect(await trustedProxyRoot(endpoint, env), name).toBeUndefined();
       await chmod(name, before);
@@ -565,23 +568,36 @@ describe("@devroll/dev/proxy/attach", () => {
     expect(await trustedProxyRoot(endpoint, env)).toBe("from the file");
   });
 
-  it.skipIf(process.platform === "win32")("takes the root certificate through a socket file only while the file and its folder are the user's alone", async () => {
-    const folder = path.join(tempDir("devfn-root-"), "caddy");
+  it.skipIf(process.platform === "win32")("trusts the root certificate beside a socket file only while the file and its folder are the user's alone and the proxy names the same one", async () => {
+    const root = tempDir("devfn-root-");
+    const [own, foreign] = await Promise.all(["own", "foreign"].map(async (name) => (await generateSelfSignedCert("demo.localhost", tempDir(`devfn-root-${name}-`), true)).cert));
+    const env = { XDG_DATA_HOME: path.join(root, "data") };
+    const file = caddyRootCertificatePath(env);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, own);
+    for (const name of ["root.key", "intermediate.key"]) await writeFile(path.join(path.dirname(file), name), "", { mode: 0o600 });
+    const folder = path.join(root, "caddy");
     await mkdir(folder, { mode: 0o700 });
     const adminSocket = path.join(folder, "admin.sock");
-    const certificate = "-----BEGIN CERTIFICATE-----\nfrom the socket\n";
-    const admin = http.createServer((_request, response) => { response.end(JSON.stringify({ root_certificate: certificate })); });
+    let named = own;
+    const admin = http.createServer((_request, response) => { response.end(JSON.stringify({ root_certificate: named })); });
     await new Promise<void>((resolve) => admin.listen(adminSocket, resolve));
     cleanups.push(async () => { admin.closeAllConnections(); await new Promise<void>((resolve) => admin.close(() => resolve())); });
     await chmod(adminSocket, 0o600);
     const endpoint = { adminPort: 1, adminSocket };
-    expect(await trustedProxyRoot(endpoint)).toBe(certificate);
-    for (const [name, wide, before] of [[adminSocket, 0o666, 0o600], [folder, 0o755, 0o700], [path.dirname(folder), 0o777, 0o700]] as const) {
+    expect(await trustedProxyRoot(endpoint, env)).toBe(own);
+    for (const [name, wide, before] of [[adminSocket, 0o666, 0o600], [folder, 0o755, 0o700], [root, 0o777, 0o700]] as const) {
       await chmod(name, wide);
-      expect(await trustedProxyRoot(endpoint), name).toBeUndefined();
+      expect(await trustedProxyRoot(endpoint, env), name).toBeUndefined();
       await chmod(name, before);
     }
-    expect(await trustedProxyRoot(endpoint)).toBe(certificate);
+    named = foreign;
+    expect(await trustedProxyRoot(endpoint, env)).toBeUndefined();
+    named = own;
+    expect(await trustedProxyRoot(endpoint, env)).toBe(own);
+    if (process.platform !== "darwin") return;
+    execFileSync("/bin/chmod", ["+a", "everyone allow read", path.join(path.dirname(file), "intermediate.key")]);
+    expect(await trustedProxyRoot(endpoint, env)).toBeUndefined();
   });
 
   it("gives the address without a port when a note is all the check has, and does not ask for the forward again when the name answers", async () => {
