@@ -1,6 +1,6 @@
 import { ErrorCodes, foreignContent, html as htmlNames, Token, Tokenizer, TokenizerMode } from 'parse5';
 import {
-  appendRedaction, applyRedactions, decodeBasicPair, isSensitiveAttributeName, quotedText, snapshotAttributeRedactions, snapshotTextRedactions,
+  appendRedaction, applyRedactions, decodeBasicPair, isSensitiveAttributeName, authorizationValueStarts, quotedText, quotedTextReader, snapshotAttributeRedactions, snapshotTextRedactions,
   spanKey, type RedactionRange, type ShownLine, type SnapshotCredentialSpan,
 } from '../storage/index.js';
 
@@ -34,8 +34,8 @@ const blockTag = /^(?:address|article|aside|blockquote|dd|div|dl|dt|fieldset|fig
 const closesParagraph = /^(?:address|article|aside|blockquote|center|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hgroup|hr|li|listing|main|menu|nav|ol|p|plaintext|pre|search|section|summary|table|ul|xmp)$/;
 // An assigned value ends at these elements, also when they are empty.
 const endsValue = (tag: string) => tag === 'br' || tag === 'button' || blockTag.test(tag) || closesParagraph.test(tag);
-// A line break in the text of these elements is shown.
-const keepsLineBreaks = /^(?:listing|plaintext|pre|textarea|xmp)$/;
+// A line break in the text of these elements ends a line.
+const keepsLineBreaks = /^(?:listing|plaintext|pre|script|style|textarea|xmp)$/;
 const normalizeLabel = (value: string) => value.trim().replace(/\s+/g, ' ');
 type FormValueRanges = (value: string, allowShort: boolean) => RedactionRange[];
 const MAX_SHORT_COPY_LENGTH = 64;
@@ -362,23 +362,6 @@ function rememberCredential(
   textCredentials.push({ prefix, payload, matching, fragments: fragments ?? [] });
 }
 
-/** `quotedText` for many positions of one text, which looks for each closing typographic quote only once. */
-function quotedTextReader(text: string) {
-  // The last search for the quote that closes each opening one: nothing closes it from `start` up to `end`.
-  const searched = new Map<string, { start: number; end: number; closed: boolean }>();
-  return (start: number, bound: number): ReturnType<typeof quotedText> => {
-    const quote = text.charAt(start);
-    const known = searched.get(quote);
-    if (known && start >= known.start && start < Math.min(bound, known.end)) {
-      if (bound <= known.end) return { start: start + 1 };
-      if (known.closed) return { start: start + 1, end: known.end, close: known.end + 1 };
-    }
-    const quoted = quotedText(text, start, bound);
-    if (quoted && /[“‘]/.test(quote)) searched.set(quote, { start, end: quoted.end ?? bound, closed: quoted.end !== undefined });
-    return quoted;
-  };
-}
-
 /** The text inside the quotes that open a value, without the closing quote and what follows it. */
 function unquote(value: string): string | undefined {
   const quoted = quotedText(value, 0);
@@ -528,10 +511,30 @@ function credentialForms(match: string, delimiters: ValueDelimiters, added = fal
 }
 
 const AUTHORIZATION_NAME = /authorization/i;
-const NEXT_HEADER = /(?<![\w-])[\w-]*authorization[\w-]*\\*["'`]?\]?\s*(?:=>|:=|[:=])\s*/i;
+const PLAIN_PARAMETER = /(?<![\w-])[\w-]+\*?\s*=\s*([^\s,;"']+)/g;
 // The first word of a value is its scheme or, when it does not read like a word, the credential.
 const SCHEME = /^[A-Z]?[a-z]+$/;
-const HEADER_PARAMETER = /(?<![\w-])[\w-]+\*?\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\s,;"']+))/g;
+
+// The second one also finds the parameters inside another string.
+const STRING_OPENINGS = [/\\*["'`]/g, /(?<==\s*)\\*["'`]/g];
+
+/** The strings in quotes of a text. */
+function quotedStrings(text: string, opening: RegExp): string[] {
+  const strings: string[] = [];
+  const quotes = new RegExp(opening);
+  const unclosed = new Set<string>();
+  for (let quote = quotes.exec(text); quote; quote = quotes.exec(text)) {
+    if (unclosed.has(quote[0])) continue;
+    const quoted = quotedText(text, quote.index)!;
+    if (quoted.end === undefined) {
+      unclosed.add(quote[0]);
+      continue;
+    }
+    strings.push(text.slice(quoted.start, quoted.end));
+    quotes.lastIndex = quoted.close!;
+  }
+  return strings;
+}
 
 /** Record the forms in which a page can repeat an authorization value, also without its scheme, and its long parameters. */
 function rememberHeader(
@@ -543,8 +546,13 @@ function rememberHeader(
   if (joined) rememberCredential(context, prefix, match, fragments, 'apart');
   const forms = new Set<string>();
   // The value can run on into other headers.
-  const parts = match.split(NEXT_HEADER);
-  const headers = parts.length > 1 ? [match, ...parts] : parts;
+  const headers = [match];
+  let headerStart = 0;
+  for (const { index, start } of authorizationValueStarts(match)) {
+    headers.push(match.slice(headerStart, index));
+    headerStart = start;
+  }
+  if (headerStart) headers.push(match.slice(headerStart));
   for (const header of headers) {
     for (const [form] of credentialForms(header, delimiters)) {
       forms.add(form);
@@ -557,8 +565,9 @@ function rememberHeader(
   }
   for (const form of forms) if (!/^[\w-]*authorization$/i.test(form) && normalizeLabel(form).length >= ASSIGNED_COPY_LENGTH) rememberCredential(context, prefix, form, undefined, 'apart');
   const texts = headers.flatMap(header => header.includes('\\') ? [header, header.replace(/\\(.)/g, '$1')] : [header]);
-  for (const [, double, single, plain] of texts.flatMap(text => [...text.matchAll(HEADER_PARAMETER)])) {
-    const parameter = double ?? single ?? plain!;
+  for (const parameter of texts.flatMap(text => [
+    ...STRING_OPENINGS.flatMap(opening => quotedStrings(text, opening)), ...Array.from(text.matchAll(PLAIN_PARAMETER), found => found[1]!),
+  ])) {
     for (const value of [parameter, parameter.split(/[&#<>()[\]{}|`\\]/, 1)[0]!]) {
       if (normalizeLabel(value).length >= DISTINCTIVE_ATTRIBUTE_LENGTH) rememberCredential(context, prefix, value, undefined, 'apart');
     }
@@ -1094,7 +1103,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       joinedTextRun.boundary = true;
       if (token.tagName !== 'button') joinedTextRun.lineEnd = true;
     }
-    if (token.type === Token.TokenType.END_TAG ? token.tagName === 'textarea' : /^(?:input|select)$/.test(token.tagName)) joinedTextRun.controls++;
+    if (token.type === Token.TokenType.END_TAG ? /^(?:select|textarea)$/.test(token.tagName) : token.tagName === 'input' && type !== 'hidden') joinedTextRun.controls++;
     const { startOffset, endOffset } = token.location!;
     scanText(offset, startOffset);
     offset = startOffset;

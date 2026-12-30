@@ -59,39 +59,60 @@ export function compileAnchoredCheckpointPatterns(patterns: readonly string[]) {
 const FORM_START_LENGTH = 8;
 
 /**
- * Find any number of patterns by their hashes alone. The hash of each part of the text comes from the hashes of the
- * text up to its two ends, so a pattern takes the same time whatever its length. Two texts with one hash mask too much.
+ * Find any number of patterns by their hashes alone. The hash of each part of a text comes from the hashes of the text
+ * up to its two ends. The longest pattern at a position is found by a binary search over the lengths of all patterns:
+ * each pattern leaves its beginning at the shorter lengths that lead to its own, with the longest pattern that starts it.
+ * Two texts with one hash mask too much.
  */
 export function compileCheckpointForms(patterns: readonly string[]) {
   const FACTOR = 0x5bd1e995;
-  const hashes = new Map<number, Set<number>>();
-  const lengthsByStart = new Map<number, Set<number>>();
-  for (const pattern of patterns) {
-    let hash = 0;
-    let start = 0;
-    for (let index = 0; index < pattern.length; index++) {
-      if (index === FORM_START_LENGTH) start = hash;
-      hash = (Math.imul(hash, FACTOR) + pattern.charCodeAt(index)) | 0;
+  const ordered = [...patterns].sort((left, right) => left.length - right.length);
+  const lengths = [...new Set(ordered.map(({ length }) => length))];
+  const known = lengths.map(() => new Map<number, number>());
+  const starts = new Set<number>();
+  const powers = new Int32Array((lengths.at(-1) ?? 0) + 1);
+  powers[0] = 1;
+  for (let index = 1; index < powers.length; index++) powers[index] = Math.imul(powers[index - 1]!, FACTOR);
+  const readHashes = (text: string, from: number, to: number, upTo: Int32Array) => {
+    for (let index = 0; index < to - from; index++) upTo[index + 1] = (Math.imul(upTo[index]!, FACTOR) + text.charCodeAt(from + index)) | 0;
+  };
+  const hashAt = (upTo: Int32Array, start: number, length: number) => (upTo[start + length]! - Math.imul(upTo[start]!, powers[length]!)) | 0;
+  const longestAt = (upTo: Int32Array, start: number, room: number) => {
+    let longest = 0;
+    for (let low = 0, high = lengths.length - 1; low <= high;) {
+      const middle = (low + high) >> 1;
+      const found = lengths[middle]! > room ? undefined : known[middle]!.get(hashAt(upTo, start, lengths[middle]!));
+      if (found === undefined) high = middle - 1;
+      else {
+        longest = found;
+        low = middle + 1;
+      }
     }
-    if (pattern.length === FORM_START_LENGTH) start = hash;
-    if (!hashes.has(pattern.length)) hashes.set(pattern.length, new Set());
-    hashes.get(pattern.length)!.add(hash);
-    if (!lengthsByStart.has(start)) lengthsByStart.set(start, new Set());
-    lengthsByStart.get(start)!.add(pattern.length);
+    return longest;
+  };
+  const own = new Int32Array(powers.length);
+  for (const pattern of ordered) {
+    readHashes(pattern, 0, pattern.length, own);
+    starts.add(own[FORM_START_LENGTH]!);
+    for (let low = 0, high = lengths.length - 1; low <= high;) {
+      const middle = (low + high) >> 1;
+      const length = lengths[middle]!;
+      if (length > pattern.length) {
+        high = middle - 1;
+        continue;
+      }
+      // Every pattern that can start this beginning is shorter, so it is already known.
+      if (length === pattern.length) known[middle]!.set(own[length]!, length);
+      else if (!known[middle]!.has(own[length]!)) known[middle]!.set(own[length]!, longestAt(own, 0, length));
+      low = middle + 1;
+    }
   }
-  const candidates = new Map([...lengthsByStart].map(([start, lengths]) => [start, [...lengths].sort((left, right) => right - left)]));
-  const longest = Math.max(...hashes.keys());
   return (text: string, from: number, to: number, matches: RedactionRange[]) => {
     if (to - from < FORM_START_LENGTH) return;
     const upTo = new Int32Array(to - from + 1);
-    const powers = new Int32Array(Math.min(longest, to - from) + 1);
-    powers[0] = 1;
-    for (let index = 1; index < powers.length; index++) powers[index] = Math.imul(powers[index - 1]!, FACTOR);
-    for (let index = from; index < to; index++) upTo[index - from + 1] = (Math.imul(upTo[index - from]!, FACTOR) + text.charCodeAt(index)) | 0;
-    const hashAt = (start: number, length: number) => (upTo[start + length]! - Math.imul(upTo[start]!, powers[length]!)) | 0;
+    readHashes(text, from, to, upTo);
     for (let start = 0; start + FORM_START_LENGTH <= to - from; start++) {
-      const length = candidates.get(hashAt(start, FORM_START_LENGTH))
-        ?.find(length => start + length <= to - from && hashes.get(length)!.has(hashAt(start, length)));
+      const length = starts.has(hashAt(upTo, start, FORM_START_LENGTH)) ? longestAt(upTo, start, to - from - start) : 0;
       if (length) appendRedaction(matches, { start: from + start, end: from + start + length });
     }
   };

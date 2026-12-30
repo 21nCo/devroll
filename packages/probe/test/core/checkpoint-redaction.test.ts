@@ -669,12 +669,17 @@ describe('checkpoint redaction', () => {
       ['<p>Authorization: Digest <b>a=test-a,</b>\nb=test-b</p><p>Public</p>', '<p>Authorization: [REDACTED]<b>[REDACTED]</b>[REDACTED]</p><p>Public</p>'],
       ['<script>f({"Authorization":"ApiKey test-a","accept":"text/html"});g()</script>', '<script>f({"Authorization":"[REDACTED]","accept":"text/html"});g()</script>'],
       ['<script>f("Authorization: ApiKey test-a");g()</script>', '<script>f("Authorization: [REDACTED]");g()</script>'],
-      ['<script>f("Authorization: Digest a="test-a", b="test-b"");\ng()</script>', '<script>f("Authorization: [REDACTED]</script>'],
+      ['<script>f("Authorization: Digest a="test-a", b="test-b"");\ng()</script>', '<script>f("Authorization: [REDACTED]\ng()</script>'],
       ['<p>Learn authorization</p><p>Authorization: ApiKey test-a</p>', '<p>Learn authorization</p><p>Authorization: [REDACTED]</p>'],
       ['<button>Authorization: ApiKey test-a</button><i>Public</i>', '<button>Authorization: [REDACTED]</button><i>Public</i>'],
       ["<p><b>'Authorization:</b> test-a' next</p>", "<p><b>'Authorization:</b> [REDACTED]</p>"],
       ['<p>Authorization: "ApiKey <b>test-a" next</b></p>', '<p>Authorization: [REDACTED]<b>[REDACTED]</b></p>'],
       ['<p>password="test-b, {"Authorization":"Token test-a","ok":1} next</p>', '<p>password=[REDACTED] next</p>'],
+      ['<p>Authorization:</p><p><input type="hidden" value="3">ApiKey test-a</p>', '<p>Authorization:</p><p><input type="hidden" value="3">[REDACTED]</p>'],
+      ['<label>Authorization:</label><select><option>ApiKey test-a</option></select><p>Public</p>', '<label>Authorization:</label><select><option>[REDACTED]</option></select><p>Public</p>'],
+      ["<pre>'Authorization': 'Basic ' + btoa('test:test-a')\nPublic</pre>", "<pre>'Authorization': [REDACTED]\nPublic</pre>"],
+      ['<pre>headers["Authorization"] = "Token " +\n"test-a";\nPublic</pre>', '<pre>headers["Authorization"] = [REDACTED]\nPublic</pre>'],
+      ['<script>f("Authorization: Token " + "test-a");\ng()</script>', '<script>f("Authorization: [REDACTED]\ng()</script>'],
       ['<p>Authorization is required</p><p>Authorization:</p>', '<p>Authorization is required</p><p>Authorization:</p>'],
     ])('ends with its quotes or with the line that the page shows: %s', async (html, expected) => {
       expect(await savedDom(html)).toBe(expected);
@@ -684,6 +689,8 @@ describe('checkpoint redaction', () => {
     it.each([
       `Authorization: ${key} now`, `x_authorization: Digest response='${key}'`, `authorization=id=${key}&view=1`, `Authorization: Token id=${key}}, [`,
       `Authorization: Digest id="test-first-value", Proxy-Authorization: ApiKey ${key}`, `Authorization: ApiKey a=1\n  X-Authorization: Token id="${key}"`,
+      `Authorization: "Token " + "${key}"`, `Authorization: 'Basic ' + btoa('${key}')`,
+      JSON.stringify({ authorization: `Token a="test-first-value";id="${key}";token="test-last-value"`, ok: 1 }),
       JSON.stringify({ authorization: `Digest response="${key}"` }),
     ])('is found in its copies without the text around it: %s', text => {
       const { result, redact } = scanCheckpointHtml(`<p>${escapeHtml(text)}</p>`);
@@ -699,11 +706,27 @@ describe('checkpoint redaction', () => {
     });
 
     it.each([
+      ['a parameter', (value: string) => `<p>Authorization: Digest a="${value}"</p>`],
+      ['a name', (value: string) => `<p>authorization${value}: test-a</p>`],
+      ['a string after the value', (value: string) => `<script>f({Authorization:t});var a="${value}"</script>`],
+    ])('is masked beside %s of 12 million characters', (_, markup) => {
+      expect(scanCheckpointHtml(markup('x'.repeat(12_000_000))).result.value).toContain('[REDACTED]');
+    });
+
+    it.each([
       ['headers', (count: number) => '<p>Authorization: ApiKey test-a</p>'.repeat(count)],
       ['headers in one element', (count: number) => `<pre>${'Authorization: Digest a="test-a"\n'.repeat(count)}</pre>`],
       ['open quotes', (count: number) => `<pre>${`'Authorization: "test-a [\n`.repeat(count)}</pre>`],
       ['quotes of two kinds', (count: number) => `<pre>${`"Authorization: 'test-a' [ `.repeat(count)}</pre>`],
       ['names without a value', (count: number) => `<p>${'authorization '.repeat(count)}</p>`],
+      ['open typographic quotes', (count: number) => `<pre>${'Authorization: “test-a\n'.repeat(count)}</pre>`],
+      ['typographic quotes with one end', (count: number) => `<pre>${'Authorization: “test-a\n'.repeat(count)}”x</pre>`],
+      ['joined strings', (count: number) => `<pre>${'Authorization: "a" +\n'.repeat(count)}</pre>`],
+      ['names without a gap', (count: number) => `<p>Authorization: ${'authorization'.repeat(count)}</p>`],
+      ['values of many lengths with one beginning', (count: number) => {
+        const lengths = Math.round(Math.sqrt(count * 20));
+        return `${Array.from({ length: lengths }, (_, index) => `<p>Authorization: ${'z'.repeat(index + 8)}y</p>`).join('')}<p>${'z'.repeat(count * 10)}</p>`;
+      }],
       ['equal characters', (count: number) => `<p>Authorization: ${'z'.repeat(count * 20)}</p><p>${'z'.repeat(count * 20)}</p>`],
     ])('takes time in line with the length of the page: %s', (_, markup) => {
       const time = (count: number) => {
