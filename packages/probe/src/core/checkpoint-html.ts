@@ -36,6 +36,8 @@ const closesParagraph = /^(?:address|article|aside|blockquote|center|dd|details|
 const endsValue = (tag: string) => tag === 'br' || tag === 'button' || blockTag.test(tag) || closesParagraph.test(tag);
 // A line break in the text of these elements ends a line.
 const keepsLineBreaks = /^(?:listing|plaintext|pre|script|style|textarea|xmp)$/;
+// Controls that cannot hold the value of the name before them.
+const WITHOUT_TEXT = /^(?:button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/;
 const normalizeLabel = (value: string) => value.trim().replace(/\s+/g, ' ');
 type FormValueRanges = (value: string, allowShort: boolean) => RedactionRange[];
 const MAX_SHORT_COPY_LENGTH = 64;
@@ -236,7 +238,7 @@ interface JoinedText {
   boundary: boolean;
   // The same without buttons.
   lineEnd: boolean;
-  // How many form controls precede the next text.
+  // How many form controls with text precede the next text.
   controls: number;
   length: number;
 }
@@ -536,7 +538,9 @@ const SCHEME = /^[A-Z]?[a-z]+$/;
 const STRING_ENDS = [/(?<!\\)\\*["'`]|[“”‘’]|&(?:quot|apos|#(?:3[49]|96|x2[27]|x60));/i, /(?<!\\)\\*"/, /(?<!\\)\\*'/, /(?<!\\)\\*`/];
 
 // The text between two strings, such as an operator or the name of the next property.
-const BETWEEN_STRINGS = /^\s*(?:\n|[,;:)\]}?]|[+&|.]\s|\.\w+\()/;
+const BETWEEN_STRINGS = /^\s*(?:\n|[,;:)\]}?+&|.](?![\w/])|\.\w+\()/;
+// A short parameter is recorded when it has letters and digits.
+const SHORT_CODE = /^(?=.*[a-z])(?=.*\d)[\w-]{6,}$/i;
 
 /** Whether a text is a mask or a part of one. */
 const isMask = (text: string) => !/[\p{L}\p{N}]/u.test(text.replace(/\[?REDACTED\]?/g, ''));
@@ -573,9 +577,9 @@ function rememberHeader(
   for (const parameter of texts.flatMap(text => [
     ...STRING_ENDS.flatMap(ends => text.split(ends)).filter(part => !BETWEEN_STRINGS.test(part)), ...Array.from(text.matchAll(PLAIN_PARAMETER), found => found[1]!),
   ])) {
-    // A string can also hold a scheme and one word.
-    for (const value of [parameter, parameter.split(/[&#<>()[\]{}|`\\\n]/, 1)[0]!, /^\s*[\w-]+\s+(\S+)\s*$/.exec(parameter)?.[1] ?? '']) {
-      if (normalizeLabel(value).length >= DISTINCTIVE_ATTRIBUTE_LENGTH && !isMask(value)) rememberCredential(context, prefix, value, undefined, 'apart');
+    // A string can also hold a scheme and one word, or start with a separator.
+    for (const value of [parameter, parameter.split(/[&#<>()[\]{}|`\\\n]/, 1)[0]!, /^\s*(?:[\w-]+\s+|[,;:.])(\S+)\s*$/.exec(parameter)?.[1] ?? '']) {
+      if ((normalizeLabel(value).length >= DISTINCTIVE_ATTRIBUTE_LENGTH || SHORT_CODE.test(value.trim())) && !isMask(value)) rememberCredential(context, prefix, value, undefined, 'apart');
     }
   }
 }
@@ -1114,7 +1118,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       joinedTextRun.boundary = true;
       if (token.tagName !== 'button') joinedTextRun.lineEnd = true;
     }
-    if (token.type === Token.TokenType.END_TAG ? /^(?:select|textarea)$/.test(token.tagName) : token.tagName === 'input' && type !== 'hidden') joinedTextRun.controls++;
+    if (token.type === Token.TokenType.END_TAG ? /^(?:select|textarea)$/.test(token.tagName) : token.tagName === 'input' && !WITHOUT_TEXT.test(type)) joinedTextRun.controls++;
     const { startOffset, endOffset } = token.location!;
     scanText(offset, startOffset);
     offset = startOffset;

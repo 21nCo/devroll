@@ -722,6 +722,17 @@ describe('checkpoint redaction', () => {
       ['<pre>f("Authorization: Token %s\\n", "test-a")\nPublic</pre>', '<pre>f("Authorization: [REDACTED]</pre>'],
       ['<pre>["Authorization: Token ", "test-a"].join("")</pre>', '<pre>["Authorization: [REDACTED]</pre>'],
       ['<pre>["Authorization: Token", "test-a"].join(" ")</pre>', '<pre>["Authorization: [REDACTED]</pre>'],
+      [String.raw`<pre>printf("Authorization: Basic %s\r\nHost: x\r\n", "test-a")</pre>`, '<pre>printf("Authorization: [REDACTED]</pre>'],
+      ['<pre>f("Authorization: Token %1$s", "test-a")</pre>', '<pre>f("Authorization: [REDACTED]</pre>'],
+      ['<pre>"Authorization" = "Token {0};v=1" -f "test-a"</pre>', '<pre>"Authorization" = [REDACTED]</pre>'],
+      ['<pre>["Authorization: AWS4-HMAC-SHA256", "test-a"].join(" ")</pre>', '<pre>["Authorization: [REDACTED]</pre>'],
+      ['<pre>["Authorization: Digest user:", "test-a"].join("")</pre>', '<pre>["Authorization: [REDACTED]</pre>'],
+      ['<pre>Authorization: Token\ntest-a\nHost: test</pre>', '<pre>Authorization: [REDACTED]</pre>'],
+      ['<script>h = {Authorization: new\nString("test-a")};</script>', '<script>h = {Authorization: [REDACTED]</script>'],
+      ['<pre>Authorization: Token\nHost: test</pre>', '<pre>Authorization: [REDACTED]\nHost: test</pre>'],
+      ['<pre>"Authorization": "Basic " + // the user (admin)\n\n  btoa("test-a")</pre>', '<pre>"Authorization": [REDACTED]</pre>'],
+      ['<script>h = {Authorization: `Token ${`,test-a`}`};</script>', '<script>h = {Authorization: [REDACTED]</script>'],
+      ['<p>Authorization: <input type="checkbox">ApiKey test-a</p>', '<p>Authorization: <input type="checkbox">[REDACTED]</p>'],
       ['<pre>(("Authorization: Token")) + "test-a"</pre>', '<pre>(("Authorization: [REDACTED]</pre>'],
       ['<pre>"Authorization": "Token" unknown "test-a"\nPublic</pre>', '<pre>"Authorization": [REDACTED]</pre>'],
     ])('ends with its quotes or with the line that the page shows: %s', async (html, expected) => {
@@ -736,6 +747,8 @@ describe('checkpoint redaction', () => {
       `"Authorization: " + "${key}"`, `“Authorization”: “Token ${key}”`, `"Authorization": "Token " /* a */ + "${key}"`,
       `"Authorization": “Token ” + “${key}”`, `“Authorization: ” + “${key}”`, `Authorization: Digest response=“${key}”`,
       `&quot;Authorization&quot;: &quot;Token &quot; + &quot;${key}&quot;`, `"Authorization": /* a */\n"Token ${key}"`,
+      `"Authorization": "Basic " + btoa(user + ":${key}")`, `Authorization: \`Token \${\`,${key}\`}\``,
+      `Authorization: OAuth oauth_token="${'test-first-'.repeat(120)}", oauth_signature="${key}"`,
       `Authorization: "Token " + "${key}"`, `Authorization: 'Basic ' + btoa('${key}')`,
       JSON.stringify({ authorization: `Token a="test-first-value";id="${key}";token="test-last-value"`, ok: 1 }),
       JSON.stringify({ authorization: `Digest response="${key}"` }),
@@ -755,6 +768,13 @@ describe('checkpoint redaction', () => {
       const { result, redact } = scanCheckpointHtml(`<pre>h.Authorization = "Token " + "${key}";\n${'a();\n'.repeat(250)}b("Public words");</pre>`);
       expect(result.value).toBe('<pre>h.Authorization = [REDACTED]</pre>');
       expect(redact(`Copy ${key}, Public words`).value).toBe('Copy [REDACTED], Public words');
+    });
+
+    it.each(['Authorization: Digest response="a1b2c3"', 'Authorization: ApiKey abc-123'])('is found in its copies when it is short and has letters and digits: %s', text => {
+      const { redact } = scanCheckpointHtml(`<p>${text}</p>`);
+      const value = /[\w-]+(?="?$)/.exec(text)![0];
+      expect(redact(`Copy ${value} ready`).value).toBe('Copy [REDACTED] ready');
+      expect(redact('Copy utf-8 ready').value).toBe('Copy utf-8 ready');
     });
 
     it('is found as a word of a sentence when it is short and has letters and digits', () => {
@@ -795,6 +815,7 @@ describe('checkpoint redaction', () => {
       ['open typographic quotes', (count: number) => `<pre>${'Authorization: “test-a\n'.repeat(count)}</pre>`],
       ['typographic quotes with one end', (count: number) => `<pre>${'Authorization: “test-a\n'.repeat(count)}”x</pre>`],
       ['joined strings', (count: number) => `<pre>${'Authorization: "a" +\n'.repeat(count)}</pre>`],
+      ['headers without blanks in many elements', (count: number) => '<p>Authorization:test-a</p>'.repeat(count)],
       ['joined strings in many elements', (count: number) => '<pre>"Authorization": "a" + b;\n\nc</pre>'.repeat(count)],
       ['open quotes before empty lines', (count: number) => `<pre>${'Authorization: “a;\n\nb '.repeat(count)}”x</pre>`],
       ['open brackets before empty lines', (count: number) => `<pre>${'Authorization: x [;\n\nb '.repeat(count)}</pre>`],

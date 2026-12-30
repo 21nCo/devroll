@@ -251,7 +251,7 @@ function evenSpacing(text: string): { value: string; starts: Uint32Array } {
 }
 
 // A short authorization value with letters and digits is also found as a word of a sentence. Other short values read like words.
-const CODE_WORD = /^(?!oauth\d$)(?=.*[a-z])(?=.*\d)\w{4,}(?:-\w+)*$/i;
+const CODE_WORD = /^(?!(?:oauth|sha-?|utf-?)\d+$)(?=.*[a-z])(?=.*\d)(?=.{4})\w+(?:-\w+)*$/i;
 const WORDS = /\w[\w-]*/g;
 
 function shortFragmentLength(text: string, fragments: ReadonlySet<string>, edge: 'start' | 'end'): number {

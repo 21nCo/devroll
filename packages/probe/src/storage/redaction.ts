@@ -226,14 +226,15 @@ export function* authorizationValueStarts(value: string): Iterable<{ index: numb
 
 // What can follow a string that is a whole value: a closing bracket, a separator, an option or address of a command, or the next name.
 const AFTER_STRING = /[,;]|(?<=\s)(?:--?\w|https?:)|[\w-]{1,64}["'`]?\]?\s{0,3}[:=](?!=)/y;
-// A string that more text follows: it is only a scheme, or ends with a blank, a name for the next string or a placeholder.
-const UNFINISHED_STRING = /(?:^[A-Za-z]+|\s|[\s,;]\w[a-z_-]*=|%[a-z@]|\{\d*\})(?:\\[nrt])*$/;
+// A string that more text follows: it is only a scheme, or ends with a blank, a separator or a name for the next string.
+const UNFINISHED_STRING = /(?:^(?:[A-Za-z]+(?:-[A-Za-z]+)*|AWS4[\w-]*)|[\s:]|[\s,;]\w[a-z_-]*=|=\\*["'`])(?:\\[nrt])*$/;
+const PLACEHOLDER = /%[-+\d$.]*[a-z@]|\{\d*\}/i;
 const COMMENT = /\/[/*]|#/;
 // The last character of a value and the first one of the line after it, when that line starts something else.
 const LINE_ENDS = /[\w=;"')\]}>][\w{}[\])-]|,[)\]}]/;
 // The end of a statement or block before an empty line.
 const PARAGRAPH_END = /[;)\]}](?=[^\S\n]*\n[^\S\n]*\n\s*[\w{}[\])-])/;
-/** How much of a value without quotes around it is searched for strings that the page can repeat. */
+/** How much of a value in code is searched for strings that the page can repeat. */
 const COPIED_LENGTH = 1_000;
 
 /**
@@ -257,7 +258,10 @@ function* authorizationValueRanges(
   };
   /** Whether the text in quotes is a whole value. */
   const complete = (text: ReturnType<typeof quotedText>, start: number, bound: number): text is { start: number; end: number; close: number } => {
-    if (text?.end === undefined || text.end < start || UNFINISHED_STRING.test(value.slice(Math.max(start, text.end - 64), text.end))) return false;
+    if (text?.end === undefined || text.end < start) return false;
+    const string = value.slice(Math.max(start, text.start), text.end);
+    // A quote inside `${}` can be the first one of another string.
+    if (UNFINISHED_STRING.test(string.slice(-64)) || PLACEHOLDER.test(string) || string.lastIndexOf('${') > string.lastIndexOf('}')) return false;
     // A mask that takes in the closing quote leaves none for another pass.
     while (crossing < assigned.length && assigned[crossing]!.end <= text.end) crossing++;
     if (crossing < assigned.length && assigned[crossing]!.start < text.end) return false;
@@ -285,19 +289,24 @@ function* authorizationValueRanges(
       if (!inHeader) range.start = string.start;
       range.end = maskEnd = string.end;
     } else {
+      let copied = shown.wraps && !string ? bound : start + COPIED_LENGTH;
       if (!shown.wraps) {
         const end = string ? string.close ?? bound : start + authorizationEnd(value.slice(start, bound), 0);
         const lines = value.slice(start, end).trimEnd();
-        const ends = !string && !COMMENT.test(lines.slice(lines.lastIndexOf('\n') + 1))
-          && LINE_ENDS.test(lines.slice(-1) + value.charAt(next(/\S/g, end)));
+        const line = lines.slice(lines.lastIndexOf('\n') + 1);
+        const following = AFTER_STRING.lastIndex = next(/\S/g, end);
+        // After a word, such as a scheme or an operator, the value can go on in the next line.
+        const ends = !string && !COMMENT.test(line) && LINE_ENDS.test(line.slice(-1) + value.charAt(following))
+          && (!/(?<!\S)[A-Za-z]+$/.test(line) || /[)\]}]/.test(value.charAt(following)) || AFTER_STRING.test(value));
         const paragraph = ends ? 0 : value.slice(end, bound).search(PARAGRAPH_END) + 1;
-        if (ends || paragraph) maskEnd = end + paragraph;
+        if (ends || (paragraph && !COMMENT.test(value.slice(end, end + paragraph)))) maskEnd = end + paragraph;
+        // The first line of a header counts in full.
+        if (ends) copied = Math.max(copied, start + `${lines}\n`.indexOf('\n'));
       }
-      REST_OF_WORD.lastIndex = Math.min(maskEnd, start + COPIED_LENGTH);
-      range.end = Math.min(maskEnd, REST_OF_WORD.lastIndex + REST_OF_WORD.exec(value)![0].length);
+      if (copied < maskEnd) range.end = copied + value.slice(copied, maskEnd).search(/[\s"'`]|$/);
     }
     last = maskEnd;
-    range.end = range.start + value.slice(range.start, range.end).trimEnd().length;
+    range.end = range.start + value.slice(range.start, Math.min(range.end, maskEnd)).trimEnd().length;
     maskEnd = range.start + value.slice(range.start, maskEnd).trimEnd().length;
     if (range.end <= range.start) continue;
     for (; covering < assigned.length && assigned[covering]!.start <= range.start; covering++) covered = Math.max(covered, assigned[covering]!.end);
