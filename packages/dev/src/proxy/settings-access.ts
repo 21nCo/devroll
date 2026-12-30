@@ -23,8 +23,12 @@ const execFileAsync = promisify(execFile);
 const uid = (): number | undefined => process.getuid?.();
 const permissions = (stats: Stats): string => (stats.mode & 0o7777).toString(8).padStart(4, "0");
 
-/** Create the socket file's folder, or bring an existing one of this user to mode 0700 without access list entries (macOS). Another user's folder, or a link, is refused. */
-export async function prepareSocketFolder(socketPath: string): Promise<void> {
+/**
+ * Create the socket file's folder, or bring an existing one of this user to mode 0700 without access list entries (macOS).
+ * Refused are another user's folder, a link, a folder outside the state directory that somebody else could replace, and
+ * anything at the socket's path that is not a socket, because Caddy removes what it finds there.
+ */
+export async function prepareSocketFolder(socketPath: string, stateDir: string): Promise<void> {
   const folder = path.dirname(socketPath);
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const stats = await lstat(folder);
@@ -32,6 +36,13 @@ export async function prepareSocketFolder(socketPath: string): Promise<void> {
   if ((stats.mode & 0o7777) !== 0o700) await chmod(folder, 0o700);
   // The mode does not show entries inherited from a parent folder, and the socket file would inherit them too.
   if (process.platform === "darwin") await execFileAsync(systemProgram("chmod"), ["-N", folder], { timeout: 5_000 });
+  // Whoever can replace the state directory holds the routes as well, so its own subfolder adds nothing.
+  if (path.dirname(folder) !== path.resolve(stateDir)) {
+    const replaceable = await replaceableThrough(folder);
+    if (replaceable) throw new Error(`${replaceable}, so another user could replace ${folder}. Set TMPDIR to a folder of your own.`);
+  }
+  const entry = await lstat(socketPath).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return undefined; throw error; });
+  if (entry && !entry.isSocket()) throw new Error(`${socketPath} exists and is not a socket.`);
 }
 
 /** Caddy before 2.7 creates its socket file by the umask alone. */

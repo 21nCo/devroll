@@ -199,7 +199,8 @@ describe("forward-443 check", () => {
 
   describe("with a netstat that lists nothing", () => {
     const lsof = `${header}server 101 ar 10u IPv4 0xaaaa 0t0 TCP *:443 (LISTEN)\n`;
-    const answers = async (address: string) => ({ address, ok: true, status: 200 });
+    const answers = async (address: string) => ({ address, ok: true, status: 200, proven: true });
+    const foreignAnswers = async (address: string) => ({ ...await answers(address), proven: false });
     const unlisted = async () => ({ listeners: [], error: "netstat listed nothing" });
 
     it("says that the list is not complete and keeps what lsof sees", async () => {
@@ -214,30 +215,31 @@ describe("forward-443 check", () => {
     });
 
     it("passes with a note when the proxy itself answers on port 443", async () => {
-      const result = await checkForward("preview.localhost", answers, unlisted, async () => true);
+      const result = await checkForward("preview.localhost", answers, unlisted);
       expect(result).toMatchObject({ ok: true, problems: [], listenersError: "netstat listed nothing" });
       expect(result.notes).toEqual([expect.stringMatching(/could not be listed \(netstat listed nothing\).*comes from DevFn's proxy/)]);
     });
 
     it("names the failed answer as the only problem when nothing answers on port 443", async () => {
-      const result = await checkForward("preview.localhost", async (address) => ({ address, ok: false, error: "connect ECONNREFUSED" }), unlisted, async () => true);
+      const result = await checkForward("preview.localhost", async (address) => ({ address, ok: false, error: "connect ECONNREFUSED" }), unlisted);
       expect(result.ok).toBe(false);
       expect(result.problems).toEqual([expect.stringContaining("did not answer through 127.0.0.1:443")]);
       expect(result.notes).toEqual([expect.stringContaining("could not be listed")]);
     });
 
     it("fails when a program answers that cannot prove to be the proxy, on either loopback address", async () => {
-      const foreign = await checkForward("preview.localhost", answers, unlisted, async () => false);
+      const foreign = await checkForward("preview.localhost", foreignAnswers, unlisted);
       expect(foreign.ok).toBe(false);
       expect(foreign.problems).toEqual([expect.stringMatching(/^Port 443 answers for https:\/\/preview\.localhost, but not provably from DevFn's proxy on 127\.0\.0\.1/)]);
-      const ipv6 = await checkForward("preview.localhost", answers, unlisted, async (address) => address === "127.0.0.1");
+      const ipv6 = await checkForward("preview.localhost", async (address) => await (address === "127.0.0.1" ? answers : foreignAnswers)(address), unlisted);
+      expect((await checkForward("preview.localhost", async (address) => ({ address, ok: true }), unlisted)).ok).toBe(false);
       expect(ipv6.ok).toBe(ipv6.probes.length === 1);
-      const refused = await checkForward("preview.localhost", async (address) => address === "127.0.0.1" ? await answers(address) : { address, ok: false, error: "connect ECONNREFUSED ::1:443" }, unlisted, async (address) => address === "127.0.0.1");
+      const refused = await checkForward("preview.localhost", async (address) => address === "127.0.0.1" ? await answers(address) : { address, ok: false, error: "connect ECONNREFUSED ::1:443" }, unlisted);
       expect(refused.ok).toBe(true);
     });
 
     it("fails on a listener that lsof sees, whoever answers", async () => {
-      const result = await checkForward("preview.localhost", answers, async () => ({ listeners: parseListeners443(lsof), error: "netstat listed nothing" }), async () => true);
+      const result = await checkForward("preview.localhost", answers, async () => ({ listeners: parseListeners443(lsof), error: "netstat listed nothing" }));
       expect(result.ok).toBe(false);
       expect(result.problems).toEqual([expect.stringMatching(/Non-loopback listener.*server/)]);
     });

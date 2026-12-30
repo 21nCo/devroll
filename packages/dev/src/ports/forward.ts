@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { request, type RequestOptions } from "node:https";
-import { connect as tlsConnect } from "node:tls";
+import { connect as tlsConnect, type TLSSocket } from "node:tls";
 import { promisify } from "node:util";
 
 import { systemProgram } from "../config/system-programs.js";
@@ -118,12 +118,26 @@ export async function listeners443(run: (program: "netstat" | "lsof", args: stri
   return { listeners: listeners.map((listener) => ({ ...listener, command: named.find((item) => item.address === listener.address)?.command ?? listener.command })) };
 }
 
-export interface ForwardProbe { address: string; ok: boolean; status?: number; trusted?: boolean; error?: string }
+export interface ForwardProbe {
+  address: string;
+  ok: boolean;
+  status?: number;
+  trusted?: boolean;
+  /**
+   * With `root`: whether the program that gave this answer showed a certificate for the name that leads to that root, on
+   * the same connection. Only a program that can use the authority's keys can; one that merely passes the bytes on to it
+   * cannot read or change them.
+   */
+  proven?: boolean;
+  error?: string;
+}
 
 export interface ForwardProbeOptions {
   /** Accept the TLS handshake for the host alone, which its proxy completes before anything listens on the upstream port. */
   handshakeOnly?: boolean;
   signal?: AbortSignal;
+  /** The root certificate of the proxy's authority; the result then has `proven`. */
+  root?: string;
   /** Defaults to 443; tests probe a listener of their own. */
   port?: number;
 }
@@ -140,9 +154,9 @@ function destroyOnAbort(connection: { destroy(error?: Error): unknown; once(even
 }
 
 /** TLS handshake and one HTTPS request to `host` through the given loopback address on port 443; the name is sent as SNI and Host. */
-export async function probeForward(address: string, host: string, { handshakeOnly, signal, port = 443 }: ForwardProbeOptions = {}): Promise<ForwardProbe> {
+export async function probeForward(address: string, host: string, { handshakeOnly, signal, root, port = 443 }: ForwardProbeOptions = {}): Promise<ForwardProbe> {
   const handshake = await new Promise<{ trusted: boolean } | { error: string }>((resolve) => {
-    const socket = tlsConnect({ host: address, port, servername: host, rejectUnauthorized: false, timeout: 8_000 }, () => {
+    const socket = tlsConnect({ host: address, port, servername: host, rejectUnauthorized: false, timeout: 8_000, ...(handshakeOnly && root !== undefined ? { ca: root } : {}) }, () => {
       const trusted = socket.authorized;
       socket.end();
       resolve({ trusted });
@@ -152,27 +166,18 @@ export async function probeForward(address: string, host: string, { handshakeOnl
     destroyOnAbort(socket, signal);
   });
   if ("error" in handshake) return { address, ok: false, error: handshake.error };
-  if (handshakeOnly) return { address, ok: true, trusted: handshake.trusted };
-  const options: RequestOptions = { host: address, port, servername: host, headers: { host }, path: "/", method: "HEAD", rejectUnauthorized: false, timeout: 8_000 };
+  if (handshakeOnly) return { address, ok: true, ...(root === undefined ? { trusted: handshake.trusted } : { proven: handshake.trusted }) };
+  const options: RequestOptions = { host: address, port, servername: host, headers: { host }, path: "/", method: "HEAD", rejectUnauthorized: false, timeout: 8_000, agent: false, ...(root === undefined ? {} : { ca: root }) };
   return await new Promise((resolve) => {
-    const req = request(options, (response) => { response.resume(); resolve({ address, ok: true, status: response.statusCode ?? 0, trusted: handshake.trusted }); });
+    const req = request(options, (response) => {
+      const proven = (response.socket as TLSSocket).authorized;
+      response.resume();
+      resolve({ address, ok: true, status: response.statusCode ?? 0, trusted: handshake.trusted, ...(root === undefined ? {} : { proven }) });
+    });
     req.on("error", (error) => resolve({ address, ok: false, trusted: handshake.trusted, error: error.message }));
     req.on("timeout", () => { req.destroy(); resolve({ address, ok: false, error: "timed out" }); });
     destroyOnAbort(req, signal);
     req.end();
-  });
-}
-
-/**
- * Whether the program behind this address completes a TLS handshake for `host` with a certificate that this root signed.
- * Only a program that can use the authority's keys can; one that merely passes the bytes on to it cannot read or change them.
- */
-export async function servesWithRoot(address: string, host: string, root: string, { signal, port = 443 }: Pick<ForwardProbeOptions, "signal" | "port"> = {}): Promise<boolean> {
-  return await new Promise((resolve) => {
-    const socket = tlsConnect({ host: address, port, servername: host, ca: root, rejectUnauthorized: true, timeout: 8_000 }, () => { socket.end(); resolve(true); });
-    socket.on("error", () => resolve(false));
-    socket.on("timeout", () => { socket.destroy(); resolve(false); });
-    destroyOnAbort(socket, signal);
   });
 }
 
@@ -191,14 +196,13 @@ export interface ForwardCheckResult {
 
 /**
  * Runs without privileges. The IPv4 probe and the listener scan decide; `::1` is reported but only the IPv4 forward is
- * required. The scan looks for another program on port 443. When it cannot list every listener, `isProxy` replaces it:
- * the program that answers must then prove that it is DevFn's proxy, on each address where one answers.
+ * required. The scan looks for another program on port 443. When it cannot list every listener, the answers replace it:
+ * each address that answers must then have a `proven` one from DevFn's proxy, which takes a probe with its `root`.
  */
 export async function checkForward(
   host: string,
   probe: (address: string, host: string) => Promise<ForwardProbe> = probeForward,
   scan: () => Promise<ListenerScan> = listeners443,
-  isProxy: (address: string, host: string) => Promise<boolean> = () => Promise.resolve(false),
 ): Promise<ForwardCheckResult> {
   if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i.test(host)) {
     throw Object.assign(new Error("--check-host must be a hostname such as rhombus.localhost."), { code: "DEVFN_RUNTIME_INVALID" });
@@ -217,8 +221,7 @@ export async function checkForward(
     const unlisted = `The programs that listen on port 443 could not be listed (${scanned.error})`;
     // Nobody listens where the connection is refused.
     const answering = probes.filter((item) => item.ok || !/ECONNREFUSED/.test(item.error ?? ""));
-    const unproven: string[] = [];
-    if (probes[0].ok) for (const item of answering) if (!await isProxy(item.address, host)) unproven.push(item.address);
+    const unproven = probes[0].ok ? answering.filter((item) => !item.proven).map((item) => item.address) : [];
     if (unproven.length) problems.push(`Port 443 answers for https://${host}, but not provably from DevFn's proxy on ${unproven.join(" and ")}. ${unlisted}, so another program may answer there.`);
     else notes.push(probes[0].ok ? `${unlisted}. The answer on port 443 comes from DevFn's proxy: its certificate shows that.` : `${unlisted}.`);
   }

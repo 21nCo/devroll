@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -6,6 +7,7 @@ import { PortRegistryError } from "../../src/ports/index.js";
 import { matchesProcessIdentity, processBirthSignature } from "../../src/processes/index.js";
 import { describeSupervisorLauncher, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor } from "../../src/proxy/index.js";
 
+import { fixtureProcess, signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { route, stopChild, supervisionFixture, waitFor, writeRoutes } from "./supervision-fixture.js";
 
 const { cleanups, stateDirectory, spawnFixture, startSupervisor, fakeController } = supervisionFixture();
@@ -90,6 +92,28 @@ describe("supervisor record of its own end", () => {
     if (record.launcher!.pgid !== undefined) expect(record.launcher!.pgid).not.toBe(pid);
     // Only the executable name is kept, never an argument.
     expect(record.launcher!.command).not.toContain("=");
+  });
+
+  it("replaces a running supervisor that cannot start the recorded proxy again, and keeps any other", async () => {
+    const stateDir = await stateDirectory();
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: process.platform !== "win32", stdio: "ignore" });
+    cleanups.push(async () => { await stopChild(child); });
+    const older = (await fixtureProcess(child))!;
+    const now = new Date().toISOString();
+    const event = { at: now, pid: 1, code: 1, signal: null, detail: "earlier" };
+    await writeFile(path.join(stateDir, "proxy-supervisor.json"), JSON.stringify({ pid: older.pid, birthSignature: older.birthSignature, startedAt: now, state: "watching", updatedAt: now, events: [event] }));
+    const owner = async (protocol: number) => { await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, protocol })); };
+    const command = { command: process.execPath, args: ["-e", "setTimeout(() => {}, 15000)"] };
+    await owner(1);
+    expect(await ensureProxySupervisor(stateDir, command)).toBe(older.pid);
+    await owner(2);
+    const pid = (await ensureProxySupervisor(stateDir, command))!;
+    const record = (await readSupervisorRecord(stateDir))!;
+    cleanups.push(async () => { await signalFixtureProcess(record, "SIGKILL", true); });
+    expect(pid).not.toBe(older.pid);
+    expect(record).toMatchObject({ pid, protocol: 2, events: [event] });
+    expect(await matchesProcessIdentity(older.pid, older.birthSignature)).toBe(false);
+    expect(await ensureProxySupervisor(stateDir, command)).toBe(pid);
   });
 
   it.each([false, true])("preserves launcher metadata when the startup lock times out = %s", async (timesOut) => {

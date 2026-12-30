@@ -19,10 +19,9 @@ import {
   probeForward,
   proxySettingsConflict,
   readLocalNameClaims as readSharedLocalNameClaims,
-  readProxyRootCertificate,
   requestedProxySettings,
   sameProxySettings,
-  servesWithRoot,
+  trustedProxyRoot,
   withRoutingLock,
   writeLocalNameClaims,
   type ForwardCheckResult,
@@ -908,12 +907,10 @@ async function attachRoute(options: AttachOptions): Promise<AttachHandle> {
 
     if (tlsMode === "internal" && settings.httpsPort !== 443 && forwardInstalled) {
       // Nothing may listen on the port yet when the caller does not wait for health, so only the proxy's own handshake can answer.
-      const signal = options.signal ? { signal: options.signal } : {};
-      const check = await (options.checkForward443 ?? ((host) => checkForward(host, (address, name) =>
-        probeForward(address, name, { handshakeOnly: options.waitForHealth === false, ...signal }), undefined, async (address, name) => {
-        const root = await readProxyRootCertificate(settings);
-        return root !== undefined && await servesWithRoot(address, name, root, signal);
-      })))(hostname);
+      const check = await (options.checkForward443 ?? (async (host) => {
+        const root = await trustedProxyRoot(settings, env);
+        return await checkForward(host, async (address, name) => await probeForward(address, name, { handshakeOnly: options.waitForHealth === false, ...(root === undefined ? {} : { root }), ...(options.signal ? { signal: options.signal } : {}) }));
+      }))(hostname);
       forward443 = { installed: true, active: check.ok, problems: check.problems, ...(check.notes ? { notes: check.notes } : {}), ...(!check.ok && check.probes?.[0]?.ok ? { answers: true } : {}) };
       if (check.ok) {
         url = `https://${hostname}`;

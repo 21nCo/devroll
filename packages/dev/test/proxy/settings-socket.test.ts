@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { chmod, lstat, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -9,7 +9,9 @@ import { isPortAvailable, parseProxyOwner, proxyAdminAddress, proxyAdminSocket, 
 import { processBirthSignature } from "../../src/processes/index.js";
 import { attach } from "../../src/proxy/attach.js";
 import { CaddyProxyController, proxyPreflight, proxySettingsAccess, PROXY_RESTART_COMMAND, renderCaddyfile, type ProxyRoute } from "../../src/proxy/index.js";
+import { prepareSocketFolder } from "../../src/proxy/settings-access.js";
 import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
+import { waitFor } from "./supervision-fixture.js";
 import { cleanups, createProxyFixture, requestThroughProxy, startUpstreamServer, tempDir } from "./attach-fixture.js";
 
 const real = process.env.DEVFN_REAL_PROXY === "1" && process.platform !== "win32";
@@ -17,9 +19,12 @@ const mode = async (file: string): Promise<number> => (await lstat(file)).mode &
 const settings = requestedProxySettings();
 
 describe("the socket file of the proxy settings", () => {
-  it("lies in a folder of its own in the state directory, and in the temporary directory when that path cannot be a socket", () => {
-    expect(proxyAdminSocket("/home/user/.local/state/devfn", "linux")).toBe("/home/user/.local/state/devfn/caddy/admin.sock");
+  it("does not exist on Windows, which keeps the admin port", () => {
     expect(proxyAdminSocket("/home/user/state", "win32")).toBeUndefined();
+  });
+
+  it.skipIf(process.platform === "win32")("lies in a folder of its own in the state directory, and in the temporary directory when that path cannot be a socket", () => {
+    expect(proxyAdminSocket("/home/user/.local/state/devfn", "linux")).toBe("/home/user/.local/state/devfn/caddy/admin.sock");
     for (const stateDir of [`/home/${"long/".repeat(20)}devfn`, "/home/a|b", "/home/{x}"]) {
       const socket = proxyAdminSocket(stateDir, "darwin")!;
       expect(path.basename(path.dirname(socket))).toMatch(/^devfn-[0-9a-f]{8}$/);
@@ -65,6 +70,17 @@ describe("the socket file of the proxy settings", () => {
 });
 
 describe.skipIf(process.platform === "win32")("settings access without a proxy that can prove it", () => {
+  it("refuses a socket folder outside the state directory that others could replace", async () => {
+    const root = tempDir("devfn-access-folder-");
+    const [stateDir, shared] = [path.join(root, "state"), path.join(root, "shared")];
+    await Promise.all([mkdir(stateDir), mkdir(shared)]);
+    await chmod(shared, 0o777);
+    await expect(prepareSocketFolder(path.join(shared, "devfn", "admin.sock"), stateDir)).rejects.toThrow("has mode 0777");
+    await chmod(shared, 0o1777);
+    await prepareSocketFolder(path.join(shared, "devfn", "admin.sock"), stateDir);
+    expect(await mode(path.join(shared, "devfn"))).toBe(0o700);
+  });
+
   it("is open without a running proxy, for the proxy of an older version, and for one that does not answer", async () => {
     const stateDir = tempDir("devfn-access-");
     expect(await proxySettingsAccess(stateDir)).toMatchObject({ access: "open", reason: expect.stringContaining("No running") });
@@ -98,15 +114,11 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
   });
 
   const owner = async (stateDir: string): Promise<ProxyOwner> => parseProxyOwner(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8"));
-  const until = async (done: () => Promise<boolean>): Promise<void> => {
-    for (let attempt = 0; attempt < 100; attempt += 1) { if (await done()) return; await new Promise((resolve) => setTimeout(resolve, 50)); }
-    throw new Error("The expected state was not reached.");
-  };
   const stop = async (stateDir: string, signal: NodeJS.Signals): Promise<void> => {
     const recorded = await owner(stateDir).catch(() => undefined);
     if (!recorded) return;
     await signalFixtureProcess(recorded, signal, true);
-    await until(async () => await proxyOwnerStatus(recorded) !== "active");
+    await waitFor(async () => await proxyOwnerStatus(recorded) !== "active");
   };
 
   async function setup(folder = "state") {
@@ -128,7 +140,7 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
     await writeFile(path.join(stateDir, "Caddyfile"), renderCaddyfile(routes, true, settings), { mode: 0o600 });
     await writeFile(path.join(stateDir, "proxy-routes.json"), JSON.stringify({ version: 1, routes }), { mode: 0o600 });
     const child = spawn("caddy", ["run", "--config", path.join(stateDir, "Caddyfile"), "--adapter", "caddyfile"], { detached: true, stdio: "ignore" });
-    await until(async () => await readProxyConfig(settings) !== undefined);
+    await waitFor(async () => await readProxyConfig(settings) !== undefined);
     const record = { pid: child.pid!, birthSignature: await processBirthSignature(child.pid!), startedAt: new Date().toISOString(), ports: settings };
     await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify(record), { mode: 0o600 });
     return record;
@@ -258,7 +270,7 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
   }, 60_000);
 
   it("says how to start the proxy again when a restart cannot, and then starts it with its routes", async () => {
-    const { proxy, route, get } = await setup();
+    const { stateDir, proxy, route, get } = await setup();
     await proxy.upsert([route("one")]);
     // Takes the port as soon as the stopped Caddy lets go of it.
     const taker = net.createServer((connection) => connection.destroy());
@@ -267,9 +279,11 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
     const take = () => { taker.listen(settings.httpPort, "127.0.0.1"); };
     cleanups.push(async () => { waiting = false; if (taker.listening) await new Promise<void>((resolve) => taker.close(() => resolve())); });
     take();
-    await expect(proxy.restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED", message: expect.stringContaining(`the programs behind them still run. To start it again, run: ${PROXY_RESTART_COMMAND}`) });
+    // The next shell may not have the port settings of the one that started the proxy.
+    const other = new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env: { ...process.env, DEVFN_PROXY_HTTP_PORT: String(settings.httpsPort), DEVFN_PROXY_HTTPS_PORT: String(settings.httpPort) } });
+    await expect(other.restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED", message: expect.stringContaining(`the programs behind them still run. To start it again, run: ${PROXY_RESTART_COMMAND}`) });
     await new Promise<void>((resolve) => taker.close(() => resolve()));
-    expect(await proxy.restart()).toMatchObject({ outcome: "started" });
+    expect(await other.restart()).toMatchObject({ outcome: "started" });
     expect(await get("one")).toBe(200);
   }, 60_000);
 
@@ -293,6 +307,22 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
     expect(await proxy.restart()).toEqual({ outcome: "no-routes" });
     expect(await proxyOwnerStatus(running)).not.toBe("active");
     await expect(lstat(proxyAdminSocket(stateDir)!)).rejects.toMatchObject({ code: "ENOENT" });
+  }, 60_000);
+
+  it("leaves a file or another program's socket at the socket's path alone, and starts nothing", async () => {
+    const { stateDir, proxy, route } = await setup();
+    const socket = proxyAdminSocket(stateDir)!;
+    await mkdir(path.dirname(socket), { mode: 0o700 });
+    await writeFile(socket, "kept");
+    await expect(proxy.upsert([route("one")])).rejects.toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT", message: expect.stringContaining("is not a socket") });
+    expect(await readFile(socket, "utf8")).toBe("kept");
+    await rm(socket);
+    const silent = net.createServer((connection) => connection.destroy());
+    await new Promise<void>((resolve) => silent.listen(socket, resolve));
+    cleanups.push(async () => { await new Promise<void>((resolve) => silent.close(() => resolve())); });
+    await expect(proxy.upsert([route("one")])).rejects.toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT", message: expect.stringContaining("already running on socket file") });
+    expect((await lstat(socket)).isSocket()).toBe(true);
+    await expect(owner(stateDir)).rejects.toMatchObject({ code: "ENOENT" });
   }, 60_000);
 
   it("refuses a folder that is a link, and starts nothing", async () => {

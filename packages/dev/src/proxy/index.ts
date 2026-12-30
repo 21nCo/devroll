@@ -348,6 +348,9 @@ const adminAnswers = async (settings: ProxySettings): Promise<boolean> => await 
 const adminFree = async (settings: ProxySettings): Promise<boolean> =>
   settings.adminSocket === undefined ? await isPortAvailable(settings.adminPort, "tcp", "127.0.0.1") : await socketFileFree(settings.adminSocket);
 
+/** Set the umask for files a child creates; undefined in a worker thread, which cannot change it. */
+const setUmask = (mask: number): number | undefined => { try { return process.umask(mask); } catch { return undefined; } };
+
 /** The holder of an admin port for messages; nothing is known about who answers on a socket file. */
 const describeAdminHolder = (listeners: readonly ListenerInfo[], settings: ProxySettings): string => settings.adminSocket === undefined ? describeHolder(listeners, settings.adminPort) : "";
 
@@ -459,7 +462,7 @@ export class CaddyProxyController implements SupervisorController {
   /** The folder must be private before Caddy creates its socket file there. */
   private async prepareAdmin(settings: ProxySettings): Promise<void> {
     if (settings.adminSocket === undefined) return;
-    try { await prepareSocketFolder(settings.adminSocket); }
+    try { await prepareSocketFolder(settings.adminSocket, this.stateDir); }
     catch (error) {
       throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", `The folder of Caddy's admin socket file cannot be used: ${error instanceof Error ? error.message : String(error)}`, { socket: settings.adminSocket });
     }
@@ -957,7 +960,8 @@ export class CaddyProxyController implements SupervisorController {
       }
     }
     if (!owner) {
-      const externalAdmin = await adminAnswers(settings);
+      // A program that accepts connections on the socket file without speaking HTTP holds it too.
+      const externalAdmin = await adminAnswers(settings) || (settings.adminSocket !== undefined && await lstat(settings.adminSocket).then((entry) => entry.isSocket(), () => false) && !await socketFileFree(settings.adminSocket));
       if (externalAdmin) {
         await rm(candidate, { force: true });
         const holder = describeAdminHolder((await scanListenerState(false)).listeners, settings);
@@ -1036,8 +1040,11 @@ export class CaddyProxyController implements SupervisorController {
         const log = await openCaddyLog(this.stateDir).catch(() => undefined);
         let child: ChildProcess;
         try {
-          child = spawn(caddy, ["run", "--config", candidate, "--adapter", "caddyfile", "--pingback", `127.0.0.1:${typeof pingbackAddress === "object" && pingbackAddress ? pingbackAddress.port : 0}`],
-            { detached: process.platform !== "win32", stdio: ["pipe", log ?? "ignore", log ?? "ignore"], windowsHide: true, env: this.caddyEnv });
+          // Caddy before 2.7 gives its socket file the rights the umask leaves.
+          const umask = settings.adminSocket === undefined ? undefined : setUmask(0o077);
+          try { child = spawn(caddy, ["run", "--config", candidate, "--adapter", "caddyfile", "--pingback", `127.0.0.1:${typeof pingbackAddress === "object" && pingbackAddress ? pingbackAddress.port : 0}`],
+            { detached: process.platform !== "win32", stdio: ["pipe", log ?? "ignore", log ?? "ignore"], windowsHide: true, env: this.caddyEnv }); }
+          finally { if (umask !== undefined) setUmask(umask); }
         } finally { if (log !== undefined) closeSync(log); }
         this.options.onCaddySpawned?.(child);
         child.stdin?.once("error", () => undefined);
@@ -1166,8 +1173,11 @@ export class CaddyProxyController implements SupervisorController {
         // Some Caddy versions leave their socket file behind.
         if (settings.adminSocket !== undefined) await rm(settings.adminSocket, { force: true });
       }
+      const stopped = await readFile(this.ownerPath, "utf8").catch(() => undefined);
       try { return await this.startStopped(settings); }
       catch (error) {
+        // The record of the stopped Caddy names the ports its routes were served on, for the next try.
+        if (stopped !== undefined && await this.ownerPid() === undefined) await writeFile(this.ownerPath, stopped, { mode: 0o600 }).catch(() => undefined);
         throw new ProxyError(error instanceof ProxyError ? error.code : "DEVFN_PROXY_RELOAD_FAILED",
           `${error instanceof Error ? error.message : String(error)} The shared Caddy is stopped now, so its local names do not answer; the programs behind them still run. To start it again, run: ${PROXY_RESTART_COMMAND}`,
           error instanceof ProxyError ? error.details : undefined);

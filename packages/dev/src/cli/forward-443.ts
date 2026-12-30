@@ -8,8 +8,8 @@ import {
   isPortAvailable,
   parseListeners443,
   parseNetstat443,
-  readProxyRootCertificate,
-  servesWithRoot,
+  probeForward,
+  trustedProxyRoot,
   type ForwardCheckResult,
   type ForwardProbe,
   type Listener,
@@ -53,22 +53,20 @@ export async function checkForward(
   host: string,
   probe?: (address: string, host: string) => Promise<ForwardProbe>,
   scan?: () => Promise<{ listeners: Listener[]; error?: string }>,
-  isProxy?: (address: string, host: string) => Promise<boolean>,
 ): Promise<ForwardCheckResult> {
   if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i.test(host)) {
     throw new DevFnError("DEVFN_RUNTIME_INVALID", "--check-host must be a hostname such as rhombus.localhost.");
   }
-  return await checkForwardUnprivileged(host, probe, scan, isProxy);
+  return await checkForwardUnprivileged(host, probe, scan);
 }
 
 export async function forwardCommand(input: ForwardCommandInput): Promise<{ result: Record<string, unknown>; exitCode: number }> {
   const action = input.action;
   if (action === "check") {
-    const result = await checkForward(input.checkHost ?? DEFAULT_CHECK_HOST, undefined, undefined, async (address, host) => {
-      const { settings, running } = await effectiveProxySettings(input.stateDir, input.env);
-      const root = running ? await readProxyRootCertificate(settings) : undefined;
-      return root !== undefined && await servesWithRoot(address, host, root);
-    });
+    // Without a running proxy, or with port settings nobody can use, nothing can prove an answer.
+    const proxy = await effectiveProxySettings(input.stateDir, input.env).catch(() => undefined);
+    const root = proxy?.running ? await trustedProxyRoot(proxy.settings, input.env) : undefined;
+    const result = await checkForward(input.checkHost ?? DEFAULT_CHECK_HOST, async (address, host) => await probeForward(address, host, root === undefined ? {} : { root }));
     return { result: { ...result }, exitCode: result.ok ? 0 : 1 };
   }
   if (action !== "install" && action !== "undo" && action !== "print") {

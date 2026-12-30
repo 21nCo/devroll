@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
 import type { ProxySettings } from "./proxy-settings.js";
@@ -73,6 +74,22 @@ export async function readProxyRootCertificate(endpoint: ProxyAdminEndpoint, tim
   let root: unknown;
   try { root = (JSON.parse(answer?.status === 200 ? answer.body : "") as { root_certificate?: unknown } | null)?.root_certificate; } catch { return undefined; }
   return typeof root === "string" && root.includes("BEGIN CERTIFICATE") ? root : undefined;
+}
+
+/** Where Caddy keeps the root certificate of the authority it creates for this user; its private key lies beside it, for the user only. */
+export function caddyRootCertificatePath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
+  const home = env.HOME || homedir();
+  const data = env.XDG_DATA_HOME ? path.join(env.XDG_DATA_HOME, "caddy")
+    : platform === "darwin" ? path.join(home, "Library", "Application Support", "Caddy") : path.join(home, ".local", "share", "caddy");
+  return path.join(data, "pki", "authorities", "local", "root.crt");
+}
+
+/**
+ * The root certificate that only the running proxy's own certificates lead to, or undefined. An admin port answers and
+ * obeys every user of the machine, so with one the certificate comes from this user's files instead.
+ */
+export async function trustedProxyRoot(endpoint: ProxyAdminEndpoint, env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
+  return endpoint.adminSocket !== undefined ? await readProxyRootCertificate(endpoint) : await readFile(caddyRootCertificatePath(env), "utf8").catch(() => undefined);
 }
 
 /** Whether no process accepts connections on a socket file. A file its process left behind counts as free: Caddy replaces it. */
