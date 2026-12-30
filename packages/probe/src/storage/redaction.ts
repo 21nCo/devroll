@@ -206,7 +206,7 @@ export function quotedText(text: string, start: number, bound = text.length): { 
 }
 
 // In a page the name can also stand in typographic quotes, or in quotes that are written as entities.
-const SHOWN_SEPARATOR = /(?:\\*["'`“”‘’]?|&(?:quot|apos|#(?:3[49]|96|x2[27]|x60));)\]?\s*(?:=>|:=|[:=])\s*/iy;
+const SHOWN_SEPARATOR = /(?:\\*["'`“”‘’]?|&(?:quot|apos|#(?:3[49]|96|x2[27]|x60));)\]?\s*(?:=>|(?:[:+.]|\|\||&&|\?\?)?=|:)\s*/iy;
 
 /**
  * Each name with "authorization" that has a `:` or `=`, and where its value starts. Of names without a gap, the last one
@@ -226,8 +226,12 @@ export function* authorizationValueStarts(value: string): Iterable<{ index: numb
 
 // What can follow a string that is a whole value: a closing bracket, a separator, an option or address of a command, or the next name.
 const AFTER_STRING = /[,;]|(?<=\s)(?:--?\w|https?:)|[\w-]{1,64}["'`]?\]?\s{0,3}[:=](?!=)/y;
+// A scheme without a credential. With digits, only the names of known methods count.
+const SCHEME_ALONE = /^(?:[A-Za-z]+(?:-[A-Za-z]+)*|(?=[\w-]*(?:AWS4|HMAC|SHA\d|OAuth))[\w-]+)(?:\\[nrt])*$/i;
+// The name of the next header. After a scheme, a name with "=" is a parameter.
+const NEXT_HEADER = /[\w-]{1,64}["'`]?\]?\s{0,3}:(?!=)/y;
 // A string that more text follows: it is only a scheme, or ends with a blank, a separator or a name for the next string.
-const UNFINISHED_STRING = /(?:^(?:[A-Za-z]+(?:-[A-Za-z]+)*|AWS4[\w-]*)|[\s:]|[\s,;]\w[a-z_-]*=|=\\*["'`])(?:\\[nrt])*$/;
+const UNFINISHED_STRING = /(?:[\s:]|[\s,;]\w[a-z_-]*=|=\\*["'`])(?:\\[nrt])*$/;
 const PLACEHOLDER = /%[-+\d$.]*[a-z@]|\{\d*\}/i;
 const COMMENT = /\/[/*]|#/;
 // The last character of a value and the first one of the line after it, when that line starts something else.
@@ -261,7 +265,7 @@ function* authorizationValueRanges(
     if (text?.end === undefined || text.end < start) return false;
     const string = value.slice(Math.max(start, text.start), text.end);
     // A quote inside `${}` can be the first one of another string.
-    if (UNFINISHED_STRING.test(string.slice(-64)) || PLACEHOLDER.test(string) || string.lastIndexOf('${') > string.lastIndexOf('}')) return false;
+    if ([SCHEME_ALONE, UNFINISHED_STRING].some(pattern => pattern.test(string.slice(-64))) || PLACEHOLDER.test(string) || string.lastIndexOf('${') > string.lastIndexOf('}')) return false;
     // A mask that takes in the closing quote leaves none for another pass.
     while (crossing < assigned.length && assigned[crossing]!.end <= text.end) crossing++;
     if (crossing < assigned.length && assigned[crossing]!.start < text.end) return false;
@@ -294,10 +298,11 @@ function* authorizationValueRanges(
         const end = string ? string.close ?? bound : start + authorizationEnd(value.slice(start, bound), 0);
         const lines = value.slice(start, end).trimEnd();
         const line = lines.slice(lines.lastIndexOf('\n') + 1);
-        const following = AFTER_STRING.lastIndex = next(/\S/g, end);
+        const following = AFTER_STRING.lastIndex = NEXT_HEADER.lastIndex = next(/\S/g, end);
         // After a word, such as a scheme or an operator, the value can go on in the next line.
         const ends = !string && !COMMENT.test(line) && LINE_ENDS.test(line.slice(-1) + value.charAt(following))
-          && (!/(?<!\S)[A-Za-z]+$/.test(line) || /[)\]}]/.test(value.charAt(following)) || AFTER_STRING.test(value));
+          && (/[)\]}]/.test(value.charAt(following)) || (SCHEME_ALONE.test(lines)
+            ? NEXT_HEADER.test(value) : !/(?<!\S)[A-Za-z]+$/.test(line) || AFTER_STRING.test(value)));
         const paragraph = ends ? 0 : value.slice(end, bound).search(PARAGRAPH_END) + 1;
         if (ends || (paragraph && !COMMENT.test(value.slice(end, end + paragraph)))) maskEnd = end + paragraph;
         // The first line of a header counts in full.
