@@ -1767,7 +1767,9 @@ it("keeps a task's input revision through every DevFn write of a failed, retried
       // So do the other writers' files there: trust state, Caddy's candidate and preflight configurations, also renamed away during a walk.
       await mkdir(path.join(stateDir, "trust.lock"));
       await writeFile(path.join(stateDir, "trust.lock", "a.ticket"), "{}");
-      for (const name of ["trust.json", "trust.json.1.a.tmp", "Caddyfile.candidate", `Caddyfile.preflight.${process.pid}.a`]) await writeFile(path.join(stateDir, name), "generated");
+      for (const name of ["trust.json", "trust.json.1.a.tmp", "Caddyfile.candidate", `Caddyfile.preflight.${process.pid}.a`, "proxy-owner.json.new"]) await writeFile(path.join(stateDir, name), "generated");
+      await mkdir(path.join(stateDir, "caddy"), { recursive: true });
+      await writeFile(path.join(stateDir, "caddy", "admin.sock"), "");
       // The candidate is renamed once the walk lists the state directory, after the listing's names are read.
       const candidate = path.join(stateDir, "Caddyfile.candidate");
       let renamed = false;
@@ -2164,6 +2166,12 @@ it.each([["empty"], ["populated"]])("keeps once and on-change completions an ear
       expect((await readTaskJournal(stateDir, path.basename(journal(name), ".json")))?.lastSuccess).toMatchObject({ inputRevision: current, stateEntries: true });
       expect(await start(name)).toBe("ready");
     }
+    expect([await runs("once"), await runs("change")]).toEqual([0, 0]);
+    // The folder of Caddy's socket file, which the first route creates there, is none, nor is what it holds.
+    await mkdir(path.join(stateDir, "caddy"));
+    for (const name of ["once", "change"] as const) expect(await start(name)).toBe("ready");
+    await writeFile(path.join(stateDir, "caddy", "admin.sock"), "");
+    for (const name of ["once", "change"] as const) expect(await start(name)).toBe("ready");
     expect([await runs("once"), await runs("change")]).toEqual([0, 0]);
     // A user's file there is an input once rebound.
     await writeFile(path.join(stateDir, "notes.sql"), "-- changed");

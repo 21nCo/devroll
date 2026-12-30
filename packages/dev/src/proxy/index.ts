@@ -1107,8 +1107,9 @@ export class CaddyProxyController implements SupervisorController {
             await writeFile(record, `${JSON.stringify({ pid: child.pid, birthSignature, startedAt: new Date().toISOString(), ports: settings, protocol: settings.adminSocket === undefined ? 1 : build.protocol, authority: caddyRootCertificatePath(this.caddyEnv), ...(build.version ? { version: build.version } : {}) })}\n`, { mode: 0o600 });
             await rename(record, this.ownerPath);
           } catch (error) {
-            await rm(record, { force: true });
+            // Caddy goes first: a record that cannot be removed either must not leave it running.
             const stopped = await stopSpawnedChild();
+            await rm(record, { force: true }).catch(() => undefined);
             await rm(candidate, { force: true });
             // A Caddy that did not exit may serve the candidate.
             if (!stopped) await this.settleUncertainReload(unstoppable(), false);
@@ -1187,19 +1188,25 @@ export class CaddyProxyController implements SupervisorController {
         throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", `Another program holds Caddy's admin ${describeProxyAdmin(next)}, so nothing was stopped. ${adminRemedy(next)}`, adminDetails(next));
       }
       const committed = await this.readState(this.statePath);
-      if (recorded && (running || recorded.authority !== undefined) && committed?.routes.some((route) => route.tls === "internal") && await usesOtherAuthority(recorded, this.caddyEnv)) {
+      // The restart records an authority for good, so one that no record names yet is compared whatever the routes are.
+      if (recorded && (recorded.authority === undefined ? running : committed?.routes.some((route) => route.tls === "internal")) && await usesOtherAuthority(recorded, this.caddyEnv)) {
         throw new ProxySettingsError("DEVFN_PROXY_SETTINGS_CONFLICT", `DevFn's Caddy does not provably use the certificate authority in ${path.dirname(caddyRootCertificatePath(this.caddyEnv))}, so browsers might not trust the local names after a restart from here. Nothing was ${running ? "stopped" : "started"}. Run this command with the HOME and XDG_DATA_HOME ${recorded.authority === undefined ? `the proxy was started with, or stop Caddy (pid ${recorded.pid}) yourself first` : `that lead to ${path.dirname(recorded.authority)}`}.`);
       }
       if (running && owner) {
         if (!owner.birthSignature || await proxyOwnerStatus(owner) !== "active") {
           throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", `The recorded DevFn Caddy (pid ${owner.pid}) cannot be verified, so it was left running.`);
         }
+        // Caddy removes whatever lies at its socket file's path when it stops.
+        const socket = settings.adminSocket;
+        if (socket !== undefined && await lstat(socket).then((entry) => !entry.isSocket(), () => false)) {
+          throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", `${socket} is not Caddy's socket file any more, and Caddy would remove it when it stops, so nothing was stopped. Move it to another place, then run: ${PROXY_RESTART_COMMAND}`, { socket });
+        }
         // The supervisor goes first: an older version's would start Caddy its own way.
         await stopProxySupervisor(this.stateDir);
         // Caddy closes its listeners at once; open streams can keep it from ending until it is forced.
         await stopProcessGroup(owner, "DevFn's Caddy", 5_000);
         // Some Caddy versions leave their socket file behind.
-        if (settings.adminSocket !== undefined) await rm(settings.adminSocket, { force: true });
+        if (socket !== undefined && await lstat(socket).then((entry) => entry.isSocket(), () => false)) await rm(socket, { force: true });
       }
       try { return await this.startStopped(settings); }
       catch (error) {

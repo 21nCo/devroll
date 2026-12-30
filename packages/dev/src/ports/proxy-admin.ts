@@ -40,8 +40,11 @@ export function describeProxyAdmin(endpoint: ProxyAdminEndpoint): string {
   return endpoint.adminSocket === undefined ? `port ${endpoint.adminPort}` : `socket file ${endpoint.adminSocket}`;
 }
 
+/** More than the configuration of many thousand routes; a longer answer is not Caddy's. */
+const MAX_ADMIN_ANSWER_BYTES = 32 * 1024 * 1024;
+
 /**
- * GET one path from the endpoint; undefined when nothing answers in time. A plain request, because fetch refuses some
+ * GET one path from the endpoint; undefined when nothing answers in time, or with more than MAX_ADMIN_ANSWER_BYTES. A plain request, because fetch refuses some
  * ports (for example 6000) and Caddy's origin check rejects its browser-style headers. Over a socket every Caddy
  * version accepts an empty Host, which Node replaces by "localhost" unless setHost is off.
  */
@@ -51,10 +54,14 @@ export async function requestProxyAdmin(endpoint: ProxyAdminEndpoint, requestPat
     : { socketPath: endpoint.adminSocket, headers: { Host: "" }, setHost: false };
   return await new Promise((resolve) => {
     const request = http.get({ ...target, path: requestPath, agent: false, signal: AbortSignal.timeout(timeoutMs) }, (response) => {
-      let body = "";
-      response.setEncoding("utf8");
-      response.on("data", (chunk: string) => { body += chunk; });
-      response.on("end", () => resolve({ status: response.statusCode ?? 0, body }));
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      response.on("data", (chunk: Buffer) => {
+        bytes += chunk.length;
+        if (bytes <= MAX_ADMIN_ANSWER_BYTES) chunks.push(chunk);
+        else { response.destroy(); resolve(undefined); }
+      });
+      response.on("end", () => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
       response.once("error", () => resolve(undefined));
     });
     request.once("error", () => resolve(undefined));

@@ -1,12 +1,12 @@
 import { execFileSync, spawn } from "node:child_process";
-import { chmod, lstat, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { caddyEnvironment, caddyRootCertificatePath, isPortAvailable, parseProxyOwner, proxyAdminAddress, proxyAdminSocket, proxyOwnerStatus, readProxyConfig, readProxyRootCertificate, requestedProxySettings, sameProxySettings, scanListenerState, type ProxyOwner } from "../../src/ports/index.js";
+import { caddyEnvironment, caddyRootCertificatePath, isPortAvailable, parseProxyOwner, proxyAdminAddress, proxyAdminSocket, proxyOwnerStatus, readProxyConfig, readProxyRootCertificate, requestedProxySettings, requestProxyAdmin, sameProxySettings, scanListenerState, type ProxyOwner } from "../../src/ports/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 import { attach } from "../../src/proxy/attach.js";
 import { CaddyProxyController, proxyPreflight, proxySettingsAccess, PROXY_RESTART_COMMAND, renderCaddyfile, type ProxyRoute } from "../../src/proxy/index.js";
@@ -75,7 +75,7 @@ describe("the socket file of the proxy settings", () => {
     const older = { pid: 1, ports: { ...settings, adminPort: (admin.address() as net.AddressInfo).port } };
     for (const other of [false, true, true, true, true]) expect(await usesOtherAuthority(older, here!)).toBe(other);
     expect(asked).toBe(answers.length);
-    expect(caddyRootCertificatePath({ APPDATA: "/roaming" }, "win32")).toBe(path.join("/roaming", "Caddy", "pki", "authorities", "local", "root.crt"));
+    expect(caddyRootCertificatePath({ APPDATA: "/roaming" }, "win32")).toBe(path.resolve("/roaming", "Caddy", "pki", "authorities", "local", "root.crt"));
   });
 
   it.skipIf(process.platform === "win32")("starts Caddy with one absolute data directory, and leaves an environment alone that names one", () => {
@@ -117,6 +117,20 @@ describe("the socket file of the proxy settings", () => {
     expect(await readProxyConfig({ ...settings, adminSocket: socket })).toEqual({ config: {} });
     expect(hosts).toEqual([""]);
   });
+
+  it("has given no answer when it is longer than any configuration", async () => {
+    const entry = `"${"r".repeat(1024 * 1024 - 3)}"`;
+    let entries = 0;
+    const server = http.createServer((_request, response) => { response.end(`[${Array.from({ length: entries }, () => entry).join(",")}]`); });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanups.push(async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
+    const endpoint = { ...settings, adminPort: (server.address() as net.AddressInfo).port };
+    for (const [length, status] of [[16, 200], [33, undefined]] as const) {
+      entries = length;
+      const answer = await requestProxyAdmin(endpoint, "/config/", 20_000);
+      expect([answer?.status, answer?.body.length]).toEqual([status, status && length * 1024 * 1024 + 1]);
+    }
+  }, 45_000);
 
   it("leaves an owner record readable whose authority has no absolute place", () => {
     const authority = "/data/caddy/pki/authorities/local/root.crt";
@@ -536,6 +550,53 @@ describe.skipIf(!real)("a real Caddy with proxy settings through a socket file",
     await symlink(elsewhere, path.dirname(proxyAdminSocket(stateDir)!));
     await expect(proxy.upsert([route("one")])).rejects.toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT" });
     await expect(owner(stateDir)).rejects.toMatchObject({ code: "ENOENT" });
+  }, 60_000);
+
+  it("compares the authority of an older version's proxy also when it serves no HTTPS name", async () => {
+    const { stateDir, route, get } = await setup();
+    const older = await startOlderProxy(stateDir, route("one"));
+    const from = (folder: string) => new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env: { ...process.env, XDG_DATA_HOME: path.join(path.dirname(stateDir), folder) } });
+    await expect(from("other").restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_SETTINGS_CONFLICT", message: expect.stringContaining("Nothing was stopped") });
+    expect([await proxyOwnerStatus(older), await get("one")]).toEqual(["active", 200]);
+    expect(await from("data").restart()).toMatchObject({ outcome: "started" });
+    expect([(await owner(stateDir)).authority, await get("one")]).toEqual([caddyRootCertificatePath(), 200]);
+  }, 60_000);
+
+  it("leaves no Caddy running when its owner record cannot be written or cleaned up", async () => {
+    const { stateDir, proxy, route, get } = await setup();
+    const record = path.join(stateDir, "proxy-owner.json.new");
+    await mkdir(record);
+    await writeFile(path.join(record, "notes"), "kept");
+    await expect(proxy.upsert([route("one")])).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED", message: expect.stringContaining("owner record") });
+    expect([await isPortAvailable(settings.httpPort), await readFile(path.join(record, "notes"), "utf8")]).toEqual([true, "kept"]);
+    await rm(record, { recursive: true });
+    await proxy.upsert([route("one")]);
+    expect(await get("one")).toBe(200);
+  }, 60_000);
+
+  it("stops nothing and keeps a file that lies where the running Caddy had its socket file", async () => {
+    const { stateDir, proxy, route, get } = await setup("d".repeat(90));
+    const saved = process.env.TMPDIR;
+    // Short enough for a socket; the shell of the restart has another temporary directory.
+    const short = await mkdtemp("/tmp/devfn-t-");
+    try {
+      process.env.TMPDIR = short;
+      await proxy.upsert([route("one")]);
+      const before = await owner(stateDir);
+      const socket = before.ports!.adminSocket!;
+      if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved;
+      expect([socket.startsWith(short), proxyAdminSocket(stateDir) === socket]).toEqual([true, false]);
+      await rm(socket);
+      await writeFile(socket, "kept");
+      await expect(proxy.restart()).rejects.toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT", message: expect.stringContaining(`${socket} is not Caddy's socket file any more`) });
+      expect([await readFile(socket, "utf8"), await proxyOwnerStatus(before), await get("one")]).toEqual(["kept", "active", 200]);
+      await rm(socket);
+      expect(await proxy.restart()).toMatchObject({ outcome: "started" });
+      expect([(await owner(stateDir)).ports!.adminSocket, await get("one")]).toEqual([proxyAdminSocket(stateDir), 200]);
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved;
+      await rm(short, { recursive: true, force: true });
+    }
   }, 60_000);
 
   it("works in a state directory whose path is too long for a socket", async () => {

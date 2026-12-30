@@ -59,7 +59,7 @@ devroll down
 
 Use `devroll dev restart` to replace a runtime and `devroll dev runtimes` to list recorded runtimes. Use `--runtime NAME` to select a named runtime on supported commands. `devroll ps --json` returns processes, services, addresses, and health.
 
-Use `devroll dev ports` to inspect port leases, `devroll dev ports gc` to reclaim dead ones, and `devroll dev ports report --output ports.json` to save a report. `devroll dev attach docs --port 4173` holds a local name for a server already on port 4173. Stop the attach command to release it. The `domains`, `oauth-relay`, `forward-443`, and `tunnel` subcommands manage registered domains, an OAuth relay, HTTPS forwarding, and nonproduction tunnel bindings. `devroll dev proxy restart` starts the shared local proxy again with the same routes; run it once after an update from 0.1.x to take the proxy settings through a socket file instead of a port. Start with `devroll dev --help`.
+Use `devroll dev ports` to inspect port leases, `devroll dev ports gc` to reclaim dead ones, and `devroll dev ports report --output ports.json` to save a report. `devroll dev attach docs --port 4173` holds a local name for a server already on port 4173. Stop the attach command to release it. The `domains`, `oauth-relay`, `forward-443`, and `tunnel` subcommands manage registered domains, an OAuth relay, HTTPS forwarding, and nonproduction tunnel bindings. `devroll dev proxy restart` starts the shared local proxy again with the same routes; on macOS and Linux, run it once after an update from 0.1.x to take the proxy settings through a socket file instead of a port. Windows keeps the port. Start with `devroll dev --help`.
 
 ## Browser flows and evidence
 

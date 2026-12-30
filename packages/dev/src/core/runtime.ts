@@ -147,13 +147,13 @@ const RUNTIME_ID = /^[0-9a-f]{32}$/;
 /**
  * An entry DevFn creates in a state directory: this package's runtime-id, port registry, lifecycle locks and task journals,
  * the routing and proxy locks, the manifest trust state and the route, Caddy (also its candidate and
- * preflight configurations), certificate, domain, tunnel and OAuth relay state, each file also as its temp
+ * preflight configurations and the folder of its socket file), certificate, domain, tunnel and OAuth relay state, each file also as its temp
  * file and each lock also retired. Only these are held in a state directory that existed before DevFn used it.
  */
 const STATE_DIRECTORY_ENTRY = [
-  String.raw`^(?:runtime-id|registry\.json|trust\.json|proxy-owner\.json|proxy-routes(?:\.pending)?\.json|proxy-routes\.pending\.uncertain|proxy-supervisor\.json|caddy\.log(?:\.1)?|domains\.json|tunnels\.json|Caddyfile(?:\.candidate|\.preflight\..+)?)(?:\..+\.tmp)?$`,
+  String.raw`^(?:runtime-id|registry\.json|trust\.json|proxy-owner\.json(?:\.new)?|proxy-routes(?:\.pending)?\.json|proxy-routes\.pending\.uncertain|proxy-supervisor\.json|caddy\.log(?:\.1)?|domains\.json|tunnels\.json|Caddyfile(?:\.candidate|\.preflight\..+)?)(?:\..+\.tmp)?$`,
   String.raw`^(?:registry\.json|routing|proxy|trust|tunnels|lifecycle-[0-9a-f]{12})\.lock(?:\.released\..+)?$`,
-  "^(?:tasks|certificates|tunnels|tunnel-owners|oauth-relay)$",
+  "^(?:tasks|caddy|certificates|tunnels|tunnel-owners|oauth-relay)$",
 ].join("|");
 
 const [EXACT_ENTRY, FOLDED_ENTRY] = [new RegExp(STATE_DIRECTORY_ENTRY), new RegExp(STATE_DIRECTORY_ENTRY, "i")];

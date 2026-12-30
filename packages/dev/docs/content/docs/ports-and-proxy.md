@@ -19,7 +19,7 @@ macOS lets an unprivileged program bind port 443 only on all addresses, not on `
 
 ```bash
 npx devroll dev forward-443 install    # one sudo step: type your administrator password once
-npx devroll dev forward-443 check      # curl https://rhombus.localhost works; nothing listens beyond loopback
+npx devroll dev forward-443 check      # https://rhombus.localhost answers; also lists what listens on port 443, see below
 npx devroll dev forward-443 undo       # one sudo step: removes everything install created
 npx devroll dev forward-443 install --dry-run   # prints the exact privileged script without running anything
 ```
@@ -65,7 +65,7 @@ import { attach } from "@devroll/dev/proxy/attach";
 
 const handle = await attach({ name: "diffpanel", port: 7377 });
 console.log(handle.url); // https://diffpanel.localhost when forward-443 is active, else :8443
-console.log(handle.settingsAccess); // "owner" with proxy settings through a socket file, else "open"
+console.log(handle.settingsAccess); // "owner" when Devroll has checked that only your user can change the proxy's settings, else "open"
 // ...
 await handle.release();
 ```

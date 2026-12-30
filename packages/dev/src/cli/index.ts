@@ -888,6 +888,7 @@ async function setupCommand(args: ParsedArgs, stateDir: string, env: NodeJS.Proc
 
 async function proxyCommand(args: ParsedArgs, stateDir: string, env: NodeJS.ProcessEnv, output: ReturnType<typeof createOutput>): Promise<number> {
   if (args.positionals.length !== 1 || args.positionals[0] !== "restart") throw new DevFnError("DEVFN_RUNTIME_INVALID", "proxy takes one action: restart.");
+  if (args.dryRun) throw new DevFnError("DEVFN_RUNTIME_INVALID", "proxy restart has no --dry-run, so nothing was stopped. Without the option it stops the shared proxy and starts it again.");
   const result = await new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env }).restart();
   if (result.outcome === "no-routes") {
     if (args.json) output.json({ ok: true, ...result });

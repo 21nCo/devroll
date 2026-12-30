@@ -8,8 +8,8 @@
 
 - `attach()` returns `settingsAccess`: `"owner"` when the running proxy takes its settings only through a socket file with this user's permissions, `"open"` in every other case.
 - The fallback answer of `attach({ plainNames })` has `code`, the code of the error behind `reason`, such as `DEVFN_LOCAL_NAME_HELD`.
-- `devroll dev proxy restart` starts the shared proxy again with the same routes and ports. It changes a proxy that an earlier release started over to the socket file.
-- `devroll doctor` reports a running proxy from an earlier release as `DEVFN_PROXY_SETTINGS_PORT` (info).
+- `devroll dev proxy restart` starts the shared proxy again with the same routes and ports. On macOS and Linux it changes a proxy that an earlier release started over to the socket file; Windows keeps the TCP admin port.
+- On macOS and Linux, `devroll doctor` reports a running proxy from an earlier release as `DEVFN_PROXY_SETTINGS_PORT` (info).
 
 ### Changed
 
@@ -18,7 +18,7 @@
 - `DEVFN_PROXY_ADMIN_PORT` opens no port on macOS and Linux any more. It only names the admin port of a proxy that an earlier release started. On Windows it keeps its meaning.
 - Another program on port 2019 no longer keeps the proxy from starting on macOS and Linux, nor keeps the ports of a proxy that has ended reserved.
 - Activating routes replaces the supervisor of an earlier release and leaves its Caddy running.
-- The shared proxy has protocol 2 when it uses the socket file. `@devroll/dev` 0.1.x and `@devfn/proxy` 0.3.0 leave such a proxy and its routes alone and fail with `DEVFN_PROXY_PROTOCOL_UNSUPPORTED`; `@devfn/proxy` 0.2.x fails with `DEVFN_PROXY_RELOAD_FAILED`. Update projects that use them beside this release.
+- The shared proxy has protocol 2 when it uses the socket file. `@devroll/dev` 0.1.x and `@devfn/proxy` 0.3.0 leave such a proxy and its routes alone: `attach` with `plainNames` gives the address with the app's own port, everything else that needs a local name fails with `DEVFN_PROXY_PROTOCOL_UNSUPPORTED`; `@devfn/proxy` 0.2.x fails with `DEVFN_PROXY_RELOAD_FAILED`. Update projects that use them beside this release.
 - Activating routes removes group and other write permission from the state directory.
 
 ### Fixed

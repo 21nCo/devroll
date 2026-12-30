@@ -36,7 +36,7 @@ export async function prepareSocketFolder(socketPath: string, stateDir: string):
   const folder = path.dirname(socketPath);
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const stats = await lstat(folder);
-  if (!stats.isDirectory() || stats.uid !== uid()) throw new Error(`${folder} is not a folder of this user.`);
+  if (!stats.isDirectory() || stats.uid !== uid()) throw new Error(`${folder} is not a folder of this user.${path.dirname(folder) === path.resolve(stateDir) ? "" : " Set TMPDIR to a folder of your own."}`);
   if ((stats.mode & 0o7777) !== 0o700) await chmod(folder, 0o700);
   // The mode does not show entries inherited from a parent folder, and the socket file would inherit them too.
   if (process.platform === "darwin") await execFileAsync(systemProgram("chmod"), ["-N", folder], { timeout: 5_000 });
