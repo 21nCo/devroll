@@ -1,6 +1,6 @@
 {
   "name": "@devroll/review",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Review changes with evidence, isolated execution and advisory or gated results.",
   "type": "module",
   "license": "MIT",

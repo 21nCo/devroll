@@ -1,4 +1,3 @@
-import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 
@@ -10,7 +9,7 @@ import {
 } from '../contracts/envelopes.js';
 import { createProbefnError, isProbefnError, toErrorEnvelope } from '../contracts/errors.js';
 import { macosAppTargetSchema } from '../contracts/flow.js';
-import { isMissingPath, isWithinRoot, openContainedFile, readContainedDirectory } from '../storage/contained-read.js';
+import { canonicalRepoRoot, isMissingPath, isWithinRoot, openContainedFile, readContainedDirectory } from '../storage/contained-read.js';
 import { MAX_EVENT_PAGE_BYTES } from '../storage/event-page.js';
 import { iterateEventSinkFamily } from '../storage/event-reader.js';
 import { assertArtifactIdentifier } from '../storage/manifest-writer.js';
@@ -172,7 +171,7 @@ export async function readSessionEvents(
 
 async function resolveReadRoot(options: SessionReadOptions): Promise<ReadRoot> {
   const requestedRepo = path.resolve(options.repoRoot);
-  const repoRoot = await realpath(requestedRepo);
+  const repoRoot = await canonicalRepoRoot(requestedRepo);
   const requested = options.artifactRoot ?? '.artifacts';
   if (!requested || requested.includes('\0') || requested.startsWith('~')) {
     throw storageFailure('Invalid artifact root.');

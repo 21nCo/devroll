@@ -24,7 +24,7 @@ function isRepositoryRelativePath(value: string): boolean {
   }
 
   const normalized = path.normalize(value);
-  return !startsWithDrive(normalized) && normalized !== '..' && !normalized.startsWith(`..${path.sep}`);
+  return !startsWithDrive(value) && normalized !== '..' && !normalized.startsWith(`..${path.sep}`);
 }
 
 function repositoryRelativePathSchema(fieldName: string, defaultValue: string) {

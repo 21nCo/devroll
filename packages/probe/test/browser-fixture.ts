@@ -59,7 +59,11 @@ export async function startRecordedBrowserFixture(
     },
   });
 
-  const startedBrowser = await startFixtureBrowser(browserRunner, input, startedServer.resolvedUrl);
+  const startedBrowser = await startFixtureBrowser(browserRunner, input, startedServer.resolvedUrl)
+    .catch(async error => {
+      await devServerManager.stopSession(input.sessionId);
+      throw error;
+    });
   await sessionManager.markRunning(input.sessionId, {
     artifacts: {
       consoleSinkPath: startedBrowser.sinkPaths.consoleSinkPath,

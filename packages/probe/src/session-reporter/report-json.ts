@@ -1,6 +1,7 @@
 import { iterateEventSinkFamily, redactSensitiveData } from '../storage/index.js';
+import { canonicalRepoRoot } from '../storage/contained-read.js';
 import { RunFiles } from '../storage/run-files.js';
-import { access, realpath } from 'node:fs/promises';
+import { access } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
@@ -325,7 +326,7 @@ export async function assembleReportJson(
 async function readAssertions(repoRoot: string, artifactRoot: string): Promise<FlowAssertion[]> {
   const results: FlowAssertion[] = [];
   const sink = path.posix.join(artifactRoot, 'events', `${FLOW_ASSERTION_SINK}.ndjson`);
-  for await (const record of iterateEventSinkFamily(await realpath(repoRoot), sink, {
+  for await (const record of iterateEventSinkFamily(await canonicalRepoRoot(repoRoot), sink, {
     requireContainedFiles: true,
     allowMissingAnchor: true,
     maxRecordBytes: 128 * 1024,
@@ -413,7 +414,7 @@ async function* iterateIndexedEvents(
 
   try {
     let index = 0;
-    for await (const record of iterateEventSinkFamily(await realpath(repoRoot), relativePath, { requireContainedFiles: true })) {
+    for await (const record of iterateEventSinkFamily(await canonicalRepoRoot(repoRoot), relativePath, { requireContainedFiles: true })) {
       const payload = record.payload;
       const ts = typeof payload.ts === 'string' ? payload.ts : undefined;
       yield {

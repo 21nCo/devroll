@@ -2,6 +2,7 @@ import { strictObjectSchema } from '../schema.js';
 import { z } from 'zod';
 
 import type { JsonObject } from '../../contracts/index.js';
+import { PAGE_ACTIONS, type PageAction } from '../../contracts/page-actions.js';
 
 import {
   actOnPage,
@@ -28,7 +29,7 @@ const pageFindSchema = strictObjectSchema({
 
 const pageActSchema = strictObjectSchema({
   sessionId: z.string().trim().min(1),
-  action: z.enum(['click', 'fill', 'select', 'hover', 'press']),
+  action: z.enum(PAGE_ACTIONS),
   query: z.string().trim().min(1).optional(),
   selector: z.string().trim().min(1).optional(),
   value: z.string().optional(),
@@ -92,7 +93,7 @@ export function getPageTools(): ToolDefinition[] {
         required: ['sessionId', 'action'],
         properties: {
           sessionId: { type: 'string' },
-          action: { type: 'string', enum: ['click', 'fill', 'select', 'hover', 'press'] },
+          action: { type: 'string', enum: [...PAGE_ACTIONS] },
           query: { type: 'string' },
           selector: { type: 'string' },
           value: { type: 'string' },
@@ -104,7 +105,7 @@ export function getPageTools(): ToolDefinition[] {
       async execute(args, context) {
         return actOnPage(context.runtime, {
           sessionId: String(args.sessionId),
-          action: args.action as 'click' | 'fill' | 'select' | 'hover' | 'press',
+          action: args.action as PageAction,
           ...(typeof args.query === 'string' ? { query: args.query } : {}),
           ...(typeof args.selector === 'string' ? { selector: args.selector } : {}),
           ...(typeof args.value === 'string' ? { value: args.value } : {}),

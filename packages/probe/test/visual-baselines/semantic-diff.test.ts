@@ -132,6 +132,34 @@ describe('semantic layout diff with masked identifiers', () => {
     expect(compare([tagged('Cart 1', 0), tagged('Cart 1', 200)], [tagged('Cart 2', 0), tagged('Cart 2', 200)])).toEqual([]);
   });
 
+  it.each([
+    { survivor: 0, distance: 200, moved: 0 }, { survivor: 1, distance: 200, moved: 0 },
+    { survivor: 1, distance: 0, moved: 0 }, { survivor: 0, distance: 200, moved: 10 },
+  ])('reports one missing row when row $survivor of two with one identity is left, $distance apart and moved by $moved', ({ survivor, distance, moved }) => {
+    const baseline = [row('first', 'same', '', 'Save', 0), row('second', 'same', '', 'Save', distance)];
+    const left = baseline[survivor]!;
+    const findings = diffSemanticLayouts({
+      baselineKey: 'key', baselineLayoutPath: 'base.json', currentLayoutPath: 'cur.json', diffPath: 'diff.json',
+      baselineLayout: { elements: baseline }, currentLayout: { elements: [{ ...left, bounds: { ...left.bounds, x: left.bounds.x + moved } }] },
+    });
+    expect(findings.map(finding => [finding.category, finding.evidenceReferences])).toEqual([
+      ['missing-element', ['diff.json', `base.json:${baseline[1 - survivor]!.elementId}`]],
+    ]);
+  });
+
+  it.each([0, 1])('follows control %i with its own label to the place of the removed one with the same test ID', survivor => {
+    const baseline = [row('el_remove_1', '', 'remove', 'Remove item A', 0), row('el_remove_2', '', 'remove', 'Remove item B', 200)];
+    const [left, removed] = [baseline[survivor]!, baseline[1 - survivor]!];
+    // The new capture gives the control the generated ID and the place of the removed one.
+    const findings = diffSemanticLayouts({
+      baselineKey: 'key', baselineLayoutPath: 'base.json', currentLayoutPath: 'cur.json', diffPath: 'diff.json',
+      baselineLayout: { elements: [left, removed] }, currentLayout: { elements: [{ ...left, elementId: removed.elementId, bounds: removed.bounds }] },
+    });
+    expect(findings.map(finding => [finding.category, finding.evidenceReferences[1]])).toEqual([
+      ['moved-element', `cur.json:${removed.elementId}`], ['missing-element', `base.json:${removed.elementId}`],
+    ]);
+  });
+
   it('pairs 20,000 moved rows that share a masked ID and a label in under 2 seconds of CPU time', () => {
     const rows = (y: number) => Array.from({ length: 20_000 }, (_, index) => {
       const element = row(`el_${index}`, '[REDACTED]', '', 'Remove', index);

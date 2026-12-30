@@ -79,4 +79,7 @@ export const checkpointDomVectors = [
   ['credential followed by a public attribute',
     `<b>pre</b>${gitHubFixture}<i title="Public">.</i>`,
     '<b>pre</b>[REDACTED]<i title="Public">.</i>', 1],
+  ['an assigned value and the text after its line break',
+    '<p>TOKEN=test-break-value<br>Public</p>',
+    '<p>TOKEN=[REDACTED]<br>[REDACTED]</p>', 2],
 ] as const;

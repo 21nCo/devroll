@@ -128,7 +128,7 @@ Checkpoint capture masks the form values and credentials it recognizes before it
 - Layout and styles leave out sensitive textarea content and mask matching labels before deriving text, names and IDs.
 - A credential recognized in page text or markup is masked where Probe recognizes it in the snapshot files.
 
-Capture fails before writing any file when the snapshots cannot be masked safely, for example when literal markup in a sensitive textarea hides its end tag or when a property name looks like a credential.
+Capture fails before writing any file when the snapshots cannot be masked safely, for example when literal markup in a sensitive textarea hides its end tag or when a property name looks like a credential. It also fails when a page holds many long values that share a long or repeating beginning, because comparing them has a fixed limit.
 
 Screenshots, videos and traces show the page as it is. They are not masked.
 

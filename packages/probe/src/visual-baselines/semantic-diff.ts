@@ -59,18 +59,14 @@ export function diffSemanticLayouts(input: SemanticDiffInput): RegressionFinding
   // Masking can collapse different controls onto one identity, so protected
   // identities never match through the shared mask. They are paired one-to-one
   // by their remaining selectors instead.
-  const currentByIdentity = new Map(
-    currentElements
-      .filter((element) => !protectFindings || !isProtected(semanticIdentity(element)))
-      .map((element) => [semanticIdentity(element), element]),
-  );
-  const maskedPairs = protectFindings ? pairMaskedSelectors(baselineElements, currentElements, currentByIdentity) : undefined;
+  const exactPairs = pairIdentities(baselineElements, currentElements, protectFindings);
+  const maskedPairs = protectFindings ? pairMaskedSelectors(baselineElements, currentElements, exactPairs) : undefined;
 
   const findings: RegressionFinding[] = [];
 
   for (const [index, baselineElement] of baselineElements.entries()) {
     const identity = semanticIdentity(baselineElement);
-    const currentElement = currentByIdentity.get(identity) ?? maskedPairs?.get(baselineElement);
+    const currentElement = exactPairs.get(baselineElement) ?? maskedPairs?.get(baselineElement);
     const label = describeRegressionElement(baselineElement);
     // An uncorroborated legacy value can be an opaque credential. Use only
     // structural evidence when comparison involves redacted layout data.
@@ -120,6 +116,46 @@ export function diffSemanticLayouts(input: SemanticDiffInput): RegressionFinding
   }
 
   return dedupeFindings(findings);
+}
+
+function pairIdentities(baseline: LayoutElement[], current: LayoutElement[], protectFindings: boolean) {
+  const pairs = new Map<LayoutElement, LayoutElement>();
+  const matched = new Set<LayoutElement>();
+  const candidates = current.filter(row => !protectFindings || !isProtected(semanticIdentity(row)));
+  const keyAtSamePosition = (row: LayoutElement) => {
+    const stationary = stationaryIdentity(row);
+    return stationary && JSON.stringify([semanticIdentity(row), stationary]);
+  };
+  const labelKey = (row: LayoutElement) => fallbackKey(row, false, null, publicLabelIdentity(row) ?? '');
+  const [baselineLabels, currentLabels] = [indexUniqueBy(baseline, labelKey), indexUniqueBy(candidates, labelKey)];
+  // A label tells rows that share an identity apart only where each side has it once.
+  const keyByDistinctLabel = (row: LayoutElement) => {
+    const key = publicLabelIdentity(row) && labelKey(row);
+    return key && baselineLabels.get(key) && currentLabels.get(key) ? key : undefined;
+  };
+  for (const keyOf of [keyByDistinctLabel, keyAtSamePosition,
+    (row: LayoutElement) => fallbackKey(row, true, null, null),
+    (row: LayoutElement) => semanticIdentity(row)]) {
+    const queues = new Map<string, LayoutElement[]>();
+    for (let index = candidates.length - 1; index >= 0; index--) {
+      const row = candidates[index]!;
+      if (matched.has(row)) continue;
+      const key = keyOf(row);
+      if (key === undefined) continue;
+      const queue = queues.get(key);
+      if (queue) queue.push(row);
+      else queues.set(key, [row]);
+    }
+    for (const row of baseline) {
+      if (pairs.has(row)) continue;
+      const key = keyOf(row);
+      const candidate = key === undefined ? undefined : queues.get(key)?.pop();
+      if (!candidate) continue;
+      pairs.set(row, candidate);
+      matched.add(candidate);
+    }
+  }
+  return pairs;
 }
 
 function isProtected(value: string | undefined): boolean {
@@ -180,10 +216,10 @@ function canPairLegacyLabel(baseline: LayoutElement, current: LayoutElement): bo
 function pairMaskedSelectors(
   baseline: LayoutElement[],
   current: LayoutElement[],
-  currentByIdentity: Map<string, LayoutElement>,
+  exactPairs: Map<LayoutElement, LayoutElement>,
 ): Map<LayoutElement, LayoutElement> {
   const pairs = new Map<LayoutElement, LayoutElement>();
-  const matched = new Set(baseline.map(row => currentByIdentity.get(semanticIdentity(row))));
+  const matched = new Set(exactPairs.values());
   // An unchanged public test ID is a stronger match than a label, which can be
   // empty or shared when the primary ID is masked.
   const passes = [
@@ -194,7 +230,7 @@ function pairMaskedSelectors(
   for (const [baselineIndex, currentIndex, canPair] of passes) {
     for (const [key, row] of baselineIndex) {
       const candidate = currentIndex.get(key);
-      if (row && candidate && !pairs.has(row) && !currentByIdentity.has(semanticIdentity(row)) &&
+      if (row && candidate && !pairs.has(row) && !exactPairs.has(row) &&
         !matched.has(candidate) && canPair(row, candidate)) {
         pairs.set(row, candidate);
         matched.add(candidate);
@@ -217,13 +253,13 @@ function pairMaskedSelectors(
       }
     }
     for (const row of baseline) {
-      if (pairs.has(row) || currentByIdentity.has(semanticIdentity(row))) continue;
+      if (pairs.has(row) || exactPairs.has(row)) continue;
       let first = Infinity;
       for (const [testId, label] of compatibleSelectors(row)) {
         const queue = queues.get(fallbackKey(row, exactBounds, testId, label));
         if (!queue) continue;
         // Each row leaves a queue once, so pairing stays linear for one shared mask.
-        while (queue.next < queue.rows.length && matched.has(current[queue.rows[queue.next]!])) queue.next++;
+        while (queue.next < queue.rows.length && matched.has(current[queue.rows[queue.next]!]!)) queue.next++;
         first = Math.min(first, queue.rows[queue.next] ?? Infinity);
       }
       const candidate = current[first];

@@ -78,6 +78,20 @@ describe.skipIf(!live)("effective Compose startup fingerprint", () => {
     });
   }, 30_000);
 
+  it("reads the names of credential build arguments and the values of the others", async () => {
+    const compose = (token: string, mode: string) =>
+      `services:\n  api:\n    build:\n      context: .\n      args:\n        API_TOKEN: ${token}\n        MODE: ${mode}\n`;
+    await withComposeSource({ "compose.yaml": compose("test-token-one", "one"), Dockerfile: "FROM busybox\n" }, async (root) => {
+      const spec = { adapter: "compose" as const, service: "api" };
+      const fingerprint = () => fingerprintComposeSource(spec, root, "owner", createComposeEnvironment(spec));
+      const first = await fingerprint();
+      await writeFile(path.join(root, "compose.yaml"), compose("test-token-two", "one"));
+      expect(await fingerprint()).toBe(first);
+      await writeFile(path.join(root, "compose.yaml"), compose("test-token-two", "two"));
+      expect(await fingerprint()).not.toBe(first);
+    });
+  }, 30_000);
+
   it.each(["'", '"'])("normalizes a BOM before scanning %s quoted env_file values", async (quote) => {
     await withComposeSource({
       "compose.yaml": "services:\n  api:\n    image: busybox\n    env_file: service.env\n",

@@ -755,7 +755,9 @@ for (const key of ["DEVFN_PORT_WEB", "DEVFN_PORT_EXTRA"]) {
     }
   }, 40_000);
 
-  it("passes resolved URL, port and literal argv to a native process before readiness", async () => {
+  /** Runs `check` on a started native process that gets credential variables; afterwards the process is stopped and the variables are restored. */
+  const withNativeFixture = async (check: (fixture: { config: ReturnType<typeof validateDevFnConfig>; root: string; observed: string; owner: string; secret: string;
+    orchestrator: DevFnOrchestrator; receipt: Awaited<ReturnType<DevFnOrchestrator["up"]>>; withProxy: boolean; withTls: boolean }) => Promise<void>) => {
     const withProxy = process.env.DEVFN_REAL_PROXY === "1";
     const withTls = withProxy && process.env.DEVFN_REAL_TLS === "1";
     const root = await mkdtemp(path.join(os.tmpdir(), "devfn-native-endpoint-"));
@@ -789,6 +791,29 @@ for (const key of ["DEVFN_PORT_WEB", "DEVFN_PORT_EXTRA"]) {
     try {
       const receipt = await orchestrator.up({ config, root, stateDir: path.join(root, "state") });
       started = true;
+      await check({ config, root, observed, owner, secret, orchestrator, receipt, withProxy, withTls });
+    } finally {
+      // A failed assertion can leave a mutated manifest. Never leak the
+      // detached fixture process when down cannot complete.
+      if (started) await orchestrator.down({ config, root, stateDir: path.join(root, "state") }).catch(async () => {
+        const leftover = await readReceipt(config, root, owner).catch(() => null);
+        for (const managed of leftover?.processes ?? []) await new ProcessSupervisor().stop(managed).catch(() => undefined);
+      });
+      if (withProxy) await stopFixtureProxy(path.join(root, "state"));
+    }
+    } finally {
+      if (originalSecret === undefined) delete process.env.SECRET_TOKEN;
+      else process.env.SECRET_TOKEN = originalSecret;
+      if (originalDbSecret === undefined) delete process.env.DB_PRIVATE_KEY;
+      else process.env.DB_PRIVATE_KEY = originalDbSecret;
+      if (originalPgSecret === undefined) delete process.env.PGPASSWORD;
+      else process.env.PGPASSWORD = originalPgSecret;
+      await rm(root, { recursive: true, force: true });
+    }
+  };
+
+  it("passes resolved URL, port and literal argv to a native process before readiness", async () => {
+    await withNativeFixture(async ({ config, root, observed, owner, secret, orchestrator, receipt, withProxy, withTls }) => {
       const observation = JSON.parse(await readFile(observed, "utf8"));
       expect(observation).toMatchObject({ port: String(receipt.allocations[0].port), url: `http://127.0.0.1:${receipt.allocations[0].port}`, host: "127.0.0.1", devfnHost: "127.0.0.1", mode: "node", profileOnly: "first", inheritedSecretPresent: true });
       expect(observation.argv).toEqual([observation.url, "literal $HOME `id` ; & |", "127.0.0.1", "127.0.0.1"]);
@@ -868,19 +893,6 @@ for (const key of ["DEVFN_PORT_WEB", "DEVFN_PORT_EXTRA"]) {
       expect(JSON.stringify(await readReceipt(config, root, owner))).not.toContain("synthetic-sentinel");
       expect(await readFile(receipt.environmentOutputs[0], "utf8")).not.toContain("synthetic-sentinel");
       expect(await readFile(receipt.processes[0].logPath, "utf8")).not.toContain("synthetic-sentinel");
-      for (const key of ["DBPWD", "dbPwd", "DBAUTHKEY", "DBKEY", "DBAUTH", "dbAuth", "DBKey", "DBAuth", "DBPwd", "DbKey", "dbKEY", "dbkey", "DB_PASS", "DBSIG", "DBSig", "DbSig", "apiPass", "USER_SIG", "PGPASSWORD", "PHPSESSID", "GITHUB_PAT"]) {
-        config.processes!.native.env![key] = "synthetic-sentinel";
-        expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded", urls: {} });
-        const failedRetry = await orchestrator.up({ config, root, stateDir: path.join(root, "state") }).then(() => "", (error: Error) => error.message);
-        expect(failedRetry).toMatch(/secret/);
-        expect(failedRetry).not.toContain("synthetic-sentinel");
-        delete config.processes!.native.env![key];
-      }
-      expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
-      expect(JSON.stringify(await readReceipt(config, root, owner))).not.toContain("synthetic-sentinel");
-      expect(await readFile(observed, "utf8")).not.toContain("synthetic-sentinel");
-      expect(await readFile(receipt.environmentOutputs[0], "utf8")).not.toContain("synthetic-sentinel");
-      expect(await readFile(receipt.processes[0].logPath, "utf8")).not.toContain("synthetic-sentinel");
       config.processes!.native.command!.push("--header=Authorization: Bearer synthetic-sentinel");
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded", urls: {} });
       const headerRetry = await orchestrator.up({ config, root, stateDir: path.join(root, "state") }).then(() => "", (error: Error) => error.message);
@@ -890,33 +902,6 @@ for (const key of ["DEVFN_PORT_WEB", "DEVFN_PORT_EXTRA"]) {
       expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
       expect(JSON.stringify(await readReceipt(config, root, owner))).not.toContain("synthetic-sentinel");
       expect(await readFile(observed, "utf8")).not.toContain("synthetic-sentinel");
-      const nestedUrl = new URL("https://inner.example.test/path");
-      nestedUrl.username = "test-user";
-      nestedUrl.password = "synthetic-sentinel";
-      for (const vector of [["-Hauthorization: Bearer synthetic-sentinel"], ["-HAuthor%69zation: Bearer synthetic-sentinel"], ["--proxy-header", "Authorization: Bearer synthetic-sentinel"],
-        ["--user", "alice:synthetic-sentinel"], ["--user=alice:synthetic-sentinel"], ["-u", "alice:synthetic-sentinel"],
-        ["--data-urlencode", "password=synthetic-sentinel"], ["--data-urlencode=password%3Dsynthetic-sentinel"], ["-F", "api_token=synthetic-sentinel"],
-        ["--data-raw", '{"pass\\u0077ord":"synthetic-sentinel"}'], ["--data-raw", '{"payload":[{"api_token":"synthetic-sentinel"}]}'],
-        ["--data-raw", '<request xmlns:x="urn:x" note=">" x:password="synthetic-sentinel"/>'],
-        ["--data-raw", '{"note":"<!--"}<request><password>synthetic-sentinel</password></request>'],
-        [`https://outer.example.test/?next=${nestedUrl.href}`],
-        [`https://outer.example.test/?next=${encodeURIComponent(nestedUrl.href)}`],
-        ["X-Config:password=synthetic-sentinel"], ["{password=synthetic-sentinel}"], ["FOO=PGPASSWORD=synthetic-sentinel"],
-        ["--env", "PHPSESSID=synthetic-sentinel"], ["--env", "GITHUB_PAT"], ["--build-arg", "DB_PASSWORD"]]) {
-        config.processes!.native.command!.push(...vector);
-        const status = await orchestrator.status({ config, root });
-        expect(status).toMatchObject({ ok: false, state: "degraded", urls: {} });
-        expect(JSON.stringify(status)).not.toContain("synthetic-sentinel");
-        const retry = await orchestrator.up({ config, root, stateDir: path.join(root, "state") }).then(() => "", (error: Error) => error.message);
-        expect(retry).toMatch(/secret channel/);
-        expect(retry).not.toContain("synthetic-sentinel");
-        config.processes!.native.command!.splice(-vector.length);
-        expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
-        expect(JSON.stringify(await readReceipt(config, root, owner))).not.toContain("synthetic-sentinel");
-        expect(await readFile(observed, "utf8")).not.toContain("synthetic-sentinel");
-        expect(await readFile(receipt.environmentOutputs[0], "utf8")).not.toContain("synthetic-sentinel");
-        expect(await readFile(receipt.processes[0].logPath, "utf8")).not.toContain("synthetic-sentinel");
-      }
       if (withProxy) {
         const port = withTls ? proxyListenerPorts().httpsPort : proxyListenerPorts().httpPort;
         expect(receipt.urls.native).toBe(`${withTls ? "https" : "http"}://${resolveLocalHostname(undefined, "native", "endpoint-fixture", owner, ".test.localhost")}${port === (withTls ? 443 : 80) ? "" : `:${port}`}`);
@@ -937,24 +922,60 @@ for (const key of ["DEVFN_PORT_WEB", "DEVFN_PORT_EXTRA"]) {
       expect(await readFile(receipt.environmentOutputs[0], "utf8")).toContain(`DEVFN_URL_NATIVE=http://127.0.0.1:${receipt.allocations[0].port}`);
       expect(JSON.stringify(receipt)).not.toContain(secret);
       expect(await readFile(receipt.processes[0].logPath, "utf8")).not.toContain(secret);
-    } finally {
-      // A failed assertion can leave a mutated manifest. Never leak the
-      // detached fixture process when down cannot complete.
-      if (started) await orchestrator.down({ config, root, stateDir: path.join(root, "state") }).catch(async () => {
-        const leftover = await readReceipt(config, root, owner).catch(() => null);
-        for (const managed of leftover?.processes ?? []) await new ProcessSupervisor().stop(managed).catch(() => undefined);
-      });
-      if (withProxy) await stopFixtureProxy(path.join(root, "state"));
-    }
-    } finally {
-      if (originalSecret === undefined) delete process.env.SECRET_TOKEN;
-      else process.env.SECRET_TOKEN = originalSecret;
-      if (originalDbSecret === undefined) delete process.env.DB_PRIVATE_KEY;
-      else process.env.DB_PRIVATE_KEY = originalDbSecret;
-      if (originalPgSecret === undefined) delete process.env.PGPASSWORD;
-      else process.env.PGPASSWORD = originalPgSecret;
-      await rm(root, { recursive: true, force: true });
-    }
+    });
+  }, 40_000);
+
+  it("rejects credential names in the environment of a running native process without keeping their values", async () => {
+    await withNativeFixture(async ({ config, root, observed, owner, orchestrator, receipt }) => {
+      for (const key of ["DBPWD", "dbPwd", "DBAUTHKEY", "DBKEY", "DBAUTH", "dbAuth", "DBKey", "DBAuth", "DBPwd", "DbKey", "dbKEY", "dbkey", "DB_PASS", "DBSIG", "DBSig", "DbSig", "apiPass", "USER_SIG", "PGPASSWORD", "PHPSESSID", "GITHUB_PAT"]) {
+        config.processes!.native.env![key] = "synthetic-sentinel";
+        expect(await orchestrator.status({ config, root })).toMatchObject({ ok: false, state: "degraded", urls: {} });
+        const failedRetry = await orchestrator.up({ config, root, stateDir: path.join(root, "state") }).then(() => "", (error: Error) => error.message);
+        expect(failedRetry).toMatch(/secret/);
+        expect(failedRetry).not.toContain("synthetic-sentinel");
+        delete config.processes!.native.env![key];
+      }
+      expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
+      expect(JSON.stringify(await readReceipt(config, root, owner))).not.toContain("synthetic-sentinel");
+      expect(await readFile(observed, "utf8")).not.toContain("synthetic-sentinel");
+      expect(await readFile(receipt.environmentOutputs[0], "utf8")).not.toContain("synthetic-sentinel");
+      expect(await readFile(receipt.processes[0].logPath, "utf8")).not.toContain("synthetic-sentinel");
+    });
+  }, 40_000);
+
+  const nestedUrl = new URL("https://inner.example.test/path");
+  nestedUrl.username = "test-user";
+  nestedUrl.password = "synthetic-sentinel";
+  it.each([
+    ["headers and users", [["-Hauthorization: Bearer synthetic-sentinel"], ["-HAuthor%69zation: Bearer synthetic-sentinel"], ["--proxy-header", "Authorization: Bearer synthetic-sentinel"],
+      ["--user", "alice:synthetic-sentinel"], ["--user=alice:synthetic-sentinel"], ["-u", "alice:synthetic-sentinel"]]],
+    ["request data", [["--data-urlencode", "password=synthetic-sentinel"], ["--data-urlencode=password%3Dsynthetic-sentinel"], ["-F", "api_token=synthetic-sentinel"],
+      ["--data-raw", '{"pass\\u0077ord":"synthetic-sentinel"}'], ["--data-raw", '{"payload":[{"api_token":"synthetic-sentinel"}]}'],
+      ["--data-raw", '<request xmlns:x="urn:x" note=">" x:password="synthetic-sentinel"/>'],
+      ["--data-raw", '{"note":"<!--"}<request><password>synthetic-sentinel</password></request>']]],
+    ["URLs and assignments", [[`https://outer.example.test/?next=${nestedUrl.href}`],
+      [`https://outer.example.test/?next=${encodeURIComponent(nestedUrl.href)}`],
+      ["X-Config:password=synthetic-sentinel"], ["{password=synthetic-sentinel}"], ["FOO=PGPASSWORD=synthetic-sentinel"],
+      ["--env", "PHPSESSID=synthetic-sentinel"], ["--env", "GITHUB_PAT"], ["--build-arg", "DB_PASSWORD"]]],
+  ])("rejects credentials in the %s of a running native process's argv without keeping them", async (_, vectors) => {
+    await withNativeFixture(async ({ config, root, observed, owner, orchestrator, receipt }) => {
+      for (const vector of vectors) {
+        config.processes!.native.command!.push(...vector);
+        const status = await orchestrator.status({ config, root });
+        expect(status).toMatchObject({ ok: false, state: "degraded", urls: {} });
+        expect(JSON.stringify(status)).not.toContain("synthetic-sentinel");
+        const retry = await orchestrator.up({ config, root, stateDir: path.join(root, "state") }).then(() => "", (error: Error) => error.message);
+        expect(retry).toMatch(/secret channel/);
+        expect(retry).not.toContain("synthetic-sentinel");
+        config.processes!.native.command!.splice(-vector.length);
+        expect(await orchestrator.status({ config, root })).toMatchObject({ ok: true, state: "ready" });
+        expect(JSON.stringify(await readReceipt(config, root, owner))).not.toContain("synthetic-sentinel");
+        expect(await readFile(observed, "utf8")).not.toContain("synthetic-sentinel");
+        expect(await readFile(receipt.environmentOutputs[0], "utf8")).not.toContain("synthetic-sentinel");
+        expect(await readFile(receipt.processes[0].logPath, "utf8")).not.toContain("synthetic-sentinel");
+      }
+      await expect(orchestrator.up({ config, root, stateDir: path.join(root, "state") })).resolves.toMatchObject({ alreadyRunning: true });
+    });
   }, 40_000);
 
   it.skipIf(process.env.DEVFN_REAL_COMPOSE !== "1")("passes resolved values to Compose siblings and a native dependent before routes exist", async () => {
