@@ -3,6 +3,7 @@ import path from "node:path";
 
 import { processIdentityStatus } from "../processes/index.js";
 
+import { proxyAdminSocket } from "./proxy-admin.js";
 import { defaultProxySettings, parseRecordedProxySettings, requestedProxySettings, type ProxySettings } from "./proxy-settings.js";
 import { isProcessId } from "./proxy-state.js";
 
@@ -32,7 +33,7 @@ export async function proxyOwnerStatus(owner: ProxyOwner): Promise<"active" | "d
 }
 
 export interface EffectiveProxySettings {
-  /** The ports every probe, render and listener check uses: the running Caddy's recorded ports, else the requested ones. */
+  /** What every probe, render and listener check uses: the running Caddy's recorded settings, else the requested ports with this state directory's socket file. */
   settings: ProxySettings;
   /** What this invocation's environment asks for; undefined when the environment is invalid and a running Caddy's record made it unnecessary. */
   requested: ProxySettings | undefined;
@@ -52,5 +53,6 @@ export async function effectiveProxySettings(stateDir: string, env: NodeJS.Proce
     return { settings: owner.ports ?? defaultProxySettings(platform), requested, running: true, owner };
   }
   const requested = requestedProxySettings(env, platform);
-  return { settings: requested, requested, running: false, owner };
+  const adminSocket = proxyAdminSocket(stateDir, platform);
+  return { settings: { ...requested, ...(adminSocket === undefined ? {} : { adminSocket }) }, requested, running: false, owner };
 }

@@ -193,7 +193,7 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("denies private routes, forged H
     try {
       let root: string | undefined;
       for (let attempt = 0; attempt < 60 && !root; attempt += 1) {
-        root = await caddyInternalRoot().catch(() => undefined);
+        root = await caddyInternalRoot(ports).catch(() => undefined);
         if (!root) await new Promise((resolve) => setTimeout(resolve, 250));
       }
       // Verified TLS for the allowlisted name, with a forged Host refused.

@@ -1,12 +1,18 @@
+import { usableSocketPath } from "./proxy-admin.js";
+import path from "node:path";
+
 import { forwardTargetPortFor } from "./forward.js";
 
 /**
  * Machine-level ports of DevFn's own Caddy: its admin endpoint and its HTTP and
  * HTTPS listeners. One Caddy serves every repository of the user, so the
  * settings come from the user's environment, never from a repository manifest.
+ * With `adminSocket`, Caddy takes its settings only through that socket file and
+ * does not open `adminPort`.
  */
-export interface ProxySettings { adminPort: number; httpPort: number; httpsPort: number }
+export interface ProxySettings { adminPort: number; httpPort: number; httpsPort: number; adminSocket?: string }
 
+/** The TCP admin port: used on Windows, and to find the Caddy of an older DevFn that still runs with one. */
 export const ADMIN_PORT_ENV = "DEVFN_PROXY_ADMIN_PORT";
 export const HTTP_PORT_ENV = "DEVFN_PROXY_HTTP_PORT";
 export const HTTPS_PORT_ENV = "DEVFN_PROXY_HTTPS_PORT";
@@ -51,15 +57,20 @@ export function parseRecordedProxySettings(value: unknown): ProxySettings | unde
   const ports = value as Partial<Record<keyof ProxySettings, unknown>> | null;
   const valid = (port: unknown): port is number => Number.isInteger(port) && (port as number) >= 1 && (port as number) <= 65535;
   if (!ports || typeof ports !== "object" || !valid(ports.adminPort) || !valid(ports.httpPort) || !valid(ports.httpsPort)) throw new Error("Invalid proxy owner record.");
-  return { adminPort: ports.adminPort, httpPort: ports.httpPort, httpsPort: ports.httpsPort };
+  const socket = ports.adminSocket;
+  if (socket !== undefined && (typeof socket !== "string" || !path.isAbsolute(socket) || !usableSocketPath(socket))) throw new Error("Invalid proxy owner record.");
+  return { adminPort: ports.adminPort, httpPort: ports.httpPort, httpsPort: ports.httpsPort, ...(socket === undefined ? {} : { adminSocket: socket }) };
 }
 
-export const sameProxySettings = (a: ProxySettings, b: ProxySettings): boolean => a.adminPort === b.adminPort && a.httpPort === b.httpPort && a.httpsPort === b.httpsPort;
+/** The admin port counts only when both sides use one: a Caddy with a socket file opens none. */
+export const sameProxySettings = (a: ProxySettings, b: ProxySettings): boolean =>
+  (a.adminSocket !== undefined || b.adminSocket !== undefined || a.adminPort === b.adminPort) && a.httpPort === b.httpPort && a.httpsPort === b.httpsPort;
 
 /** Names the recorded and requested ports; thrown only by operations that would start or reconfigure DevFn's Caddy. */
 export function proxySettingsConflict(recorded: ProxySettings, requested: ProxySettings, pid?: number): ProxySettingsError {
-  const text = (settings: ProxySettings) => `admin ${settings.adminPort}, HTTP ${settings.httpPort}, HTTPS ${settings.httpsPort}`;
+  const adminPort = recorded.adminSocket === undefined;
+  const text = (settings: ProxySettings) => `${adminPort ? `admin ${settings.adminPort}, ` : ""}HTTP ${settings.httpPort}, HTTPS ${settings.httpsPort}`;
   return new ProxySettingsError("DEVFN_PROXY_SETTINGS_CONFLICT",
-    `DevFn's running Caddy uses ${text(recorded)}, but this invocation requests ${text(requested)}. Stop DevFn's Caddy${pid === undefined ? "" : ` (pid ${pid})`} once no runtime uses it (removing the last route keeps it running) before changing ${ADMIN_PORT_ENV}, ${HTTP_PORT_ENV} or ${HTTPS_PORT_ENV}, or unset them to match.`,
+    `DevFn's running Caddy uses ${text(recorded)}, but this invocation requests ${text(requested)}. Stop DevFn's Caddy${pid === undefined ? "" : ` (pid ${pid})`} once no runtime uses it (removing the last route keeps it running) before changing ${adminPort ? `${ADMIN_PORT_ENV}, ` : ""}${HTTP_PORT_ENV} or ${HTTPS_PORT_ENV}, or unset them to match.`,
     { recorded: { ...recorded }, requested: { ...requested } });
 }

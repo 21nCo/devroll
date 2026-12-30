@@ -10,7 +10,7 @@ import { expect, it } from "vitest";
 
 import { validateDevFnConfig } from "../../src/config/index.js";
 import { withFileLock } from "../../src/ports/index.js";
-import { proxyListenerPorts, proxyOwnerStatus, PUBLIC_ORIGIN_HEADER, PUBLIC_ORIGIN_PORT } from "../../src/proxy/index.js";
+import { proxyListenerPorts, proxyOwnerStatus, PUBLIC_ORIGIN_HEADER, PUBLIC_ORIGIN_PORT, resolveProxySettings } from "../../src/proxy/index.js";
 import { caddyInternalRoot, probePublicOrigin, readTunnelState, registerTunnelBinding } from "../../src/proxy/tunnel/index.js";
 import { DevFnOrchestrator, resolveInstanceIdentity, type LifecycleReceipt } from "../../src/core/index.js";
 import { FakeTunnelProvider, fixtureBinding, writeConnectorScript } from "../proxy/fixtures/tunnel.js";
@@ -90,7 +90,7 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("shuts down and rolls back one r
       const b = await orchestrator.up({ config, root: rootB, stateDir, allowPublic: true });
       const a = await orchestrator.up({ config, root: rootA, stateDir, allowPublic: true });
       const [hostA, hostB] = [a.tunnel!.hostnames[0], b.tunnel!.hostnames[0]];
-      const ca = await caddyInternalRoot();
+      const ca = await caddyInternalRoot(await resolveProxySettings(stateDir));
       await probePublicOrigin(hostA, PUBLIC_ORIGIN_PORT, ca);
       expect(await request(PUBLIC_ORIGIN_PORT, hostA, { servername: hostA, ca })).toMatchObject({ status: 200, body: "alpha" });
       expect((await readTunnelState(stateDir, "preview")).connector!.hostnames).toEqual([hostA, hostB].sort());

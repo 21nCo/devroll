@@ -7,7 +7,7 @@ import path from "node:path";
 import { hostEnvironment, hostProjects } from "../config/host-programs.js";
 import { PS } from "../config/system-programs.js";
 import { isProcessId, parseProxyOwner, PortRegistryError, proxyOwnerStatus, type ProxyOwner, type ProxySettings } from "../ports/index.js";
-import { processBirthSignature, processIdentityStatus } from "../processes/index.js";
+import { processBirthSignature, processIdentityStatus, stopProcessGroup } from "../processes/index.js";
 
 /** Caddy's stdout and stderr, and the supervisor's own lines, appended in the state directory. */
 export const CADDY_LOG_FILE = "caddy.log";
@@ -333,6 +333,12 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
   }
   writeSupervisorRecord(directory, { pid: child.pid, birthSignature, startedAt, state: "watching", updatedAt: startedAt, launcher, events: previous?.events ?? [] });
   return child.pid;
+}
+
+/** Stop the recorded supervisor and wait for its end. It records its stop itself, so the next activation starts another one. */
+export async function stopProxySupervisor(stateDir: string): Promise<void> {
+  const record = await readSupervisorRecord(path.resolve(stateDir));
+  if (record && await supervisorAlive(record)) await stopProcessGroup(record, "the proxy supervisor", 3_000);
 }
 
 /** The later of the record's heartbeat and update times, ignoring any that is not a valid timestamp. */

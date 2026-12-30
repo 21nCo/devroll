@@ -26,6 +26,12 @@ Use `@devroll/dev` for the lifecycle API. Old modules are now subpaths of one pa
 | `/testing`, `/testing/networking` | Provides fixtures and networking qualification. |
 | `/cli` | Runs the Dev command executor for integrations. |
 
+### Proxy settings
+
+On macOS and Linux the shared proxy takes its settings through a socket file (mode 0600, in a folder with mode 0700) and opens no TCP admin port. `attach()` reports it: `settingsAccess` is `"owner"` when the running proxy does this, and `"open"` in every other case. A proxy that a release before 0.2.0 started keeps running on its port and gives `"open"`; `npx devroll dev proxy restart` starts it again with the same routes and the socket file.
+
+`DEVFN_PROXY_HTTP_PORT` and `DEVFN_PROXY_HTTPS_PORT` choose the listener ports. `DEVFN_PROXY_ADMIN_PORT` chooses a port on Windows only; on macOS and Linux it opens nothing and only names the admin port of a proxy that an earlier release started. See the [proxy reference](docs/content/docs/reference/proxy.md).
+
 The port, process, proxy, attach, and host program entry points do not need the optional TypeScript or CliFn peers. For SDK manifest loading, install `@clifn/core@0.13.2`. Executable manifests also need TypeScript. The CLI supplies both peers.
 
 - [CLI reference](docs/content/docs/reference/cli.md)

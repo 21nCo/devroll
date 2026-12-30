@@ -1,11 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import tls from "node:tls";
 
-import { effectiveProxySettings, requestedProxySettings, withFileLock } from "../../ports/index.js";
+import { defaultStateDir, effectiveProxySettings, requestProxyAdmin, withFileLock, type ProxyAdminEndpoint } from "../../ports/index.js";
 import { ProcessError, ProcessSupervisor, processGroupStatus, processLogsDirectory, processIdentityStatus, stopProcessGroup, type ProcessGroupStatus } from "../../processes/index.js";
 
 import { PUBLIC_ORIGIN_HEADER, PUBLIC_ORIGIN_PORT } from "../index.js";
@@ -90,7 +89,7 @@ interface Context {
 const context = (options: TunnelServiceOptions): Context => ({
   stateDir: options.stateDir, paths: tunnelPaths(options.stateDir, options.binding.name), binding: options.binding, provider: options.provider ?? (options.binding.provider === "ngrok" ? new NgrokTunnelProvider() : new CloudflareTunnelProvider()),
   port: options.originPort ?? PUBLIC_ORIGIN_PORT, readyTimeoutMs: options.readyTimeoutMs ?? 30_000,
-  originCa: options.originCa ?? (async () => await caddyInternalRoot((await effectiveProxySettings(options.stateDir)).settings.adminPort)), probeOrigin: options.probeOrigin ?? probePublicOrigin,
+  originCa: options.originCa ?? (async () => await caddyInternalRoot((await effectiveProxySettings(options.stateDir)).settings)), probeOrigin: options.probeOrigin ?? probePublicOrigin,
   ownerMayRun: options.ownerMayRun ?? (() => Promise.resolve(false)),
 });
 
@@ -99,24 +98,14 @@ type TunnelPaths = ReturnType<typeof tunnelPaths>;
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const isPem = (text: string | undefined): text is string => /-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----\s*$/.test(text ?? "");
 
-/** The DevFn Caddy's internal root certificate, read from its loopback admin API (the requested admin port by default). */
-export async function caddyInternalRoot(adminPort: number = effectiveAdminPortFromEnvironment()): Promise<string> {
-  const body = await new Promise<string | undefined>((resolve) => {
-    const request = http.get({ host: "127.0.0.1", port: adminPort, headers: { Host: `127.0.0.1:${adminPort}` }, path: "/pki/ca/local", timeout: 2_000 }, (response) => {
-      let text = "";
-      response.setEncoding("utf8");
-      response.on("data", (chunk: string) => { text += chunk; });
-      response.on("end", () => resolve(response.statusCode === 200 ? text : undefined));
-    });
-    request.once("timeout", () => request.destroy());
-    request.once("error", () => resolve(undefined));
-  });
-  const root = (() => { try { return (JSON.parse(body ?? "") as { root_certificate?: unknown }).root_certificate; } catch { return undefined; } })();
+/** The DevFn Caddy's internal root certificate, read from its admin endpoint: the given one (a number is a TCP port), else that of the default state directory. */
+export async function caddyInternalRoot(admin?: number | ProxyAdminEndpoint): Promise<string> {
+  const endpoint = typeof admin === "number" ? { adminPort: admin } : admin ?? (await effectiveProxySettings(defaultStateDir())).settings;
+  const answer = await requestProxyAdmin(endpoint, "/pki/ca/local", 2_000);
+  const root = (() => { try { return (JSON.parse(answer?.status === 200 ? answer.body : "") as { root_certificate?: unknown }).root_certificate; } catch { return undefined; } })();
   if (typeof root !== "string" || !root.includes("BEGIN CERTIFICATE")) throw new TunnelError("DEVFN_TUNNEL_UNAVAILABLE", "The DevFn Caddy internal root is unavailable; public routes need an active DevFn proxy.");
   return root;
 }
-
-function effectiveAdminPortFromEnvironment(): number { return requestedProxySettings().adminPort; }
 
 /** One HTTP/1.1 request over TLS to the loopback origin, verifying the chain against ca and the certificate against servername. */
 async function originRequest(port: number, servername: string, host: string, ca: string): Promise<{ status: number; marker?: string }> {

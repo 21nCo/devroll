@@ -320,10 +320,6 @@ it("rejects an occupied Caddy listener before stopping a ready replacement", asy
       expect(await fetch(`http://127.0.0.1:${first.allocations[0].port}/`).then((response) => response.text())).toBe("ready");
       await new Promise<void>((resolve) => listener.close(() => resolve()));
     }
-    await new Promise<void>((resolve, reject) => listener.once("error", reject).listen(adminPort, "127.0.0.1", resolve));
-    await expect(orchestrator.up({ config: replacement, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT" });
-    expect(await fetch(`http://127.0.0.1:${first.allocations[0].port}/`).then((response) => response.text())).toBe("ready");
-    await new Promise<void>((resolve) => listener.close(() => resolve()));
     const unavailable = vi.spyOn(CaddyProxyController.prototype, "available").mockResolvedValue(false);
     try {
       await expect(orchestrator.up({ config: replacement, root, stateDir, replace: true })).rejects.toMatchObject({ code: "DEVFN_PROXY_UNAVAILABLE" });

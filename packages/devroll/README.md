@@ -12,7 +12,7 @@ devroll --help
 devroll --version
 ```
 
-To try a command without a global install, use `npx devroll list`. In a folder you do not trust, use the global install. To pin it for a project, use `npm install --save-dev --save-exact devroll@0.1.1`. The bare package runs the `@devroll/cli` of its own version. If that is not installed next to it, the first command has npm fetch it once into `~/.local/share/devroll/cli` (`$XDG_DATA_HOME/devroll/cli` if set, `%LOCALAPPDATA%\devroll\cli` on Windows). It never uses a copy or npm settings from the folder you run it in. When `npx` or another npm command starts it, npm passes the project's settings on as lower-case `npm_config_*` variables, so those do not count. Set a registry of your own in `~/.npmrc` or, except on Windows, as `NPM_CONFIG_REGISTRY`.
+To try a command without a global install, use `npx devroll list`. In a folder you do not trust, use the global install. To pin it for a project, use `npm install --save-dev --save-exact devroll@0.2.0`. The bare package runs the `@devroll/cli` of its own version. If that is not installed next to it, the first command has npm fetch it once into `~/.local/share/devroll/cli` (`$XDG_DATA_HOME/devroll/cli` if set, `%LOCALAPPDATA%\devroll\cli` on Windows). It never uses a copy or npm settings from the folder you run it in. When `npx` or another npm command starts it, npm passes the project's settings on as lower-case `npm_config_*` variables, so those do not count. Set a registry of your own in `~/.npmrc` or, except on Windows, as `NPM_CONFIG_REGISTRY`.
 
 ## First-time setup
 
@@ -59,7 +59,7 @@ devroll down
 
 Use `devroll dev restart` to replace a runtime and `devroll dev runtimes` to list recorded runtimes. Use `--runtime NAME` to select a named runtime on supported commands. `devroll ps --json` returns processes, services, addresses, and health.
 
-Use `devroll dev ports` to inspect port leases, `devroll dev ports gc` to reclaim dead ones, and `devroll dev ports report --output ports.json` to save a report. `devroll dev attach docs --port 4173` holds a local name for a server already on port 4173. Stop the attach command to release it. The `domains`, `oauth-relay`, `forward-443`, and `tunnel` subcommands manage registered domains, an OAuth relay, HTTPS forwarding, and nonproduction tunnel bindings. Start with `devroll dev --help`.
+Use `devroll dev ports` to inspect port leases, `devroll dev ports gc` to reclaim dead ones, and `devroll dev ports report --output ports.json` to save a report. `devroll dev attach docs --port 4173` holds a local name for a server already on port 4173. Stop the attach command to release it. The `domains`, `oauth-relay`, `forward-443`, and `tunnel` subcommands manage registered domains, an OAuth relay, HTTPS forwarding, and nonproduction tunnel bindings. `devroll dev proxy restart` starts the shared local proxy again with the same routes; run it once after an update from 0.1.x to take the proxy settings through a socket file instead of a port. Start with `devroll dev --help`.
 
 ## Browser flows and evidence
 
@@ -167,7 +167,7 @@ jobs:
         id: devroll
         uses: 21nCo/devroll/packages/review/action@REPLACE_WITH_TRUSTED_DEVROLL_SHA
         with:
-          version: '0.1.1'
+          version: '0.2.0'
           base: ${{ github.event.pull_request.base.sha }}
           head: ${{ github.event.pull_request.head.sha }}
           pull-request: ${{ github.event.pull_request.number }}

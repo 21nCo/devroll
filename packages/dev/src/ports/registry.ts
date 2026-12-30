@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import http from "node:http";
 import path from "node:path";
 
 import { runHostProgram } from "../config/host-programs.js";
@@ -12,6 +11,7 @@ import { withFileLock, withRoutingLock } from "./lock.js";
 import { PortRegistryError, type ComposeLaunchRecord, type LifecycleOwner, type PortAllocation, type RegistryInvocation, type RegistryState, type ReservationInput, type ReservationRequest } from "./types.js";
 import { parsePersistedProxyRoutes, type PersistedProxyRoute } from "./proxy-state.js";
 import { parseProxyOwner, proxyOwnerStatus } from "./proxy-owner.js";
+import { proxyAdminSocket, readProxyConfig, socketFileFree } from "./proxy-admin.js";
 import { defaultProxySettings, requestedProxySettings } from "./proxy-settings.js";
 
 const EMPTY: RegistryState = { version: 1, revision: 0, allocations: [], invocations: [] };
@@ -57,22 +57,6 @@ async function routedTargetPorts(stateDir: string, exceptInstanceId: string): Pr
 
 function routedPortAction(instanceId: string): string {
   return `Stop or restart instance ${instanceId} so its proxy routes no longer target this port (run devroll dev ports gc if no lifecycle of that instance remains), or change this service's port.`;
-}
-
-// Caddy's admin origin check rejects fetch's browser-style request headers.
-async function readCaddyConfig(adminPort: number): Promise<{ config: unknown } | undefined> {
-  return await new Promise((resolve) => {
-    const request = http.get({ host: "127.0.0.1", port: adminPort, headers: { Host: `127.0.0.1:${adminPort}` }, path: "/config/", timeout: 1000 }, (response) => {
-      let body = "";
-      response.setEncoding("utf8");
-      response.on("data", (chunk: string) => { body += chunk; });
-      response.on("end", () => {
-        try { resolve(response.statusCode === 200 ? { config: JSON.parse(body) } : undefined); } catch { resolve(undefined); }
-      });
-    });
-    request.once("timeout", () => request.destroy());
-    request.once("error", () => resolve(undefined));
-  });
 }
 
 /** Ports named by a Caddy configuration's HTTP server listeners, or undefined when they cannot be determined. */
@@ -136,12 +120,13 @@ async function proxyClaimHasNoBoundListener(stateDir: string, ports: readonly nu
   // A verified Caddy may keep its admin listener after all sites are gone; its
   // own configuration must then show no listener on the claimed ports.
   if (status === "active") {
-    const live = await readCaddyConfig(owner?.ports?.adminPort ?? defaultProxySettings().adminPort);
+    const live = await readProxyConfig(owner?.ports ?? defaultProxySettings());
     const configured = live && configuredListenerPorts(live.config);
     return configured !== undefined && !ports.some((port) => configured.has(port));
   }
   if (unproven) return false;
-  // For an absent/dead/reused owner, an occupied admin port is ambiguous.
+  // For an absent/dead/reused owner, an answering socket file or an occupied admin port is ambiguous.
+  for (const socket of new Set([proxyAdminSocket(stateDir), owner?.ports?.adminSocket])) if (socket !== undefined && !await socketFileFree(socket)) return false;
   let adminPort: number;
   try { adminPort = requestedProxySettings().adminPort; } catch { return false; }
   // A reused PID proves nothing about the old Caddy, so its recorded admin port still counts after a settings change; a verified-dead owner holds nothing.

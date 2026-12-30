@@ -32,6 +32,7 @@ import { unsupportedProxy } from "./bundled/compat.js";
 import { ensureSetup, FORWARD_COMMAND, planSetup, SETUP_COMMAND, type PlainNames, type SetupOptions, type SetupPlan, type SetupStep, type SetupSystem } from "./bundled/consent.js";
 import { CaddyProxyController, proxyListenerPortsFor, type ProxyRoute } from "./index.js";
 import { waitForRouteHealth } from "./route-health.js";
+import { PROXY_RESTART_COMMAND, proxySettingsAccess, type SettingsAccess } from "./settings-access.js";
 
 const SINGLE_LOCAL_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const DEFAULT_HEALTH_TIMEOUT_MS = 10_000;
@@ -120,6 +121,11 @@ export interface AttachHandle {
   instanceId: string;
   invocationId: string;
   forward443: Forward443Status;
+  /**
+   * "owner" when the proxy running now takes settings only through a socket file of this user. "open" for anything
+   * else, also what cannot be proved: an older DevFn's Caddy, for example, until PROXY_RESTART_COMMAND is run.
+   */
+  settingsAccess: SettingsAccess;
   /** With `plainNames`: why the URL still has a port, in one line. */
   reason?: string;
   fallback?: false;
@@ -137,6 +143,8 @@ export interface AttachFallback {
   targetHost: "127.0.0.1" | "::1";
   targetPort: number;
   fallback: true;
+  /** Without a route nothing is known about the proxy. */
+  settingsAccess: "open";
   /** Why the app has no plain name, and how to get one, in one line. */
   reason: string;
   release(): Promise<void>;
@@ -145,7 +153,7 @@ export interface AttachFallback {
 /** Options of `ensurePlainNames`; `app` is the name the app will attach. */
 export interface EnsurePlainNamesOptions extends Omit<SetupOptions, "again" | "app"> { app: string }
 
-export { SETUP_COMMAND, type PlainNames, type SetupOptions, type SetupPlan, type SetupStep, type SetupSystem };
+export { PROXY_RESTART_COMMAND, SETUP_COMMAND, type SettingsAccess, type PlainNames, type SetupOptions, type SetupPlan, type SetupStep, type SetupSystem };
 
 /**
  * Whether apps on this computer can open on `https://<app>.localhost` without a port. The first time, and only when
@@ -604,7 +612,7 @@ export async function attach(options: AttachOptions & { plainNames?: PlainNames 
   validateRouteOptions(rest); // Also when the fallback would not use them, so a mistake shows on every machine.
   if (rest.signal?.aborted) throw new AttachError("DEVFN_ROUTE_UNHEALTHY", `Attach for ${hostname} was cancelled before starting.`, { hostname });
   const url = `http://${hostname}:${targetPort}`;
-  const fallback = (reason: string): AttachFallback => ({ name, hostname, url, urls: [url], targetHost, targetPort, fallback: true, reason, release: () => Promise.resolve() });
+  const fallback = (reason: string): AttachFallback => ({ name, hostname, url, urls: [url], targetHost, targetPort, fallback: true, settingsAccess: "open", reason, release: () => Promise.resolve() });
   if (!plainNames.ready) return fallback(plainNames.reason);
   const env = rest.env ?? process.env;
   try {
@@ -910,6 +918,7 @@ async function attachRoute(options: AttachOptions): Promise<AttachHandle> {
       }
     }
 
+    const settingsAccess = (await proxySettingsAccess(stateDir)).access;
     checkNotAborted("before returning");
 
     let unregisterExitHandlers: () => void = () => undefined;
@@ -947,6 +956,7 @@ async function attachRoute(options: AttachOptions): Promise<AttachHandle> {
       instanceId,
       invocationId,
       forward443,
+      settingsAccess,
       release,
     };
   } catch (error) {
