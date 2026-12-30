@@ -8,7 +8,7 @@ import { ArtifactStore } from '../../src/storage/artifact-store.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, mkdir: vi.fn(actual.mkdir), appendFile: vi.fn(actual.appendFile) };
+  return { ...actual, mkdir: vi.fn(actual.mkdir), rename: vi.fn(actual.rename), appendFile: vi.fn(actual.appendFile) };
 });
 const roots: string[] = [];
 const root = async () => { const value = await fs.mkdtemp(path.join(os.tmpdir(), 'probefn-concurrent-caps-')); roots.push(value); return value; };
@@ -103,7 +103,7 @@ describe('artifact reservations', () => {
 
   it('retains uncertain failed-writer budget while allowing queued work to settle', async () => {
     const repoRoot = await root(); const store = new ArtifactStore({ repoRoot, caps: { maxArtifactBytes: 6 } });
-    vi.mocked(fs.mkdir).mockRejectedValueOnce(new Error('writer failed before stage was observable'));
+    vi.mocked(fs.rename).mockRejectedValueOnce(new Error('writer failed before stage was observable'));
     const results = await Promise.allSettled([store.writeArtifact('failed.txt', 'aaa'), store.writeArtifact('ok.txt', 'bbb')]);
     expect(results[0]).toMatchObject({ status: 'rejected', reason: { code: 'E_STORAGE_WRITE_FAILED' } });
     expect(results[1].status).toBe('fulfilled');

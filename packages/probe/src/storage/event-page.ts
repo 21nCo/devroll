@@ -1,8 +1,9 @@
-import { realpath, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { assertRepositoryRelativePath } from './manifest-writer.js';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createProbefnError } from '../contracts/errors.js';
+import { canonicalRepoRoot } from './contained-read.js';
 import { iterateEventSinkFamily, type EventPosition } from './event-reader.js';
 const cursorKey = randomBytes(32);
 export const MAX_EVENT_PAGE_BYTES = 1024 * 1024;
@@ -30,7 +31,7 @@ export async function readEventSinkPage(repoRoot: string, anchor: string, option
   const start = options.cursor === undefined ? undefined : decode(repoRoot, anchor, options.cursor);
   if (start && (start.anchorIdentity !== anchorIdentity || anchorStat.size < start.anchorSize! || (anchorStat.size === start.anchorSize && anchorStat.mtimeMs !== start.anchorModifiedAt) || (start.relativePath !== anchor && anchorStat.size !== start.anchorSize))) throw invalid();
   const page: EventPage = { events: [], provenance: [], nextCursor: null }; let bytes = 0;
-  for await (const record of iterateEventSinkFamily(await realpath(repoRoot), anchor, { ...(start ? { start } : {}), requireContainedFiles: true, maxRecordBytes: MAX_EVENT_PAGE_BYTES })) {
+  for await (const record of iterateEventSinkFamily(await canonicalRepoRoot(repoRoot), anchor, { ...(start ? { start } : {}), requireContainedFiles: true, maxRecordBytes: MAX_EVENT_PAGE_BYTES })) {
     const provenance = { relativePath: record.relativePath, lineNumber: record.lineNumber };
     const cursor = encode(repoRoot, anchor, { ...record.nextPosition!, anchorIdentity, anchorSize: anchorStat.size, anchorModifiedAt: anchorStat.mtimeMs });
     if (cursor.length > 8192) throw invalid();

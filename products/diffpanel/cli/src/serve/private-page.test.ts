@@ -101,6 +101,19 @@ describe("the reviews' own address", () => {
     expect(JSON.parse((await trade()).body)).toEqual({ key: daemon.info.token });
     expect((await trade()).status).toBe(401);
   });
+
+  it("requires the owner's key for each export request on the app address", async () => {
+    await publish();
+    for (const query of [
+      "format=form&pair=sheet", "format=form&download=1&pair=sheet&attempt=click",
+      "format=html&pair=sheet&attempt=click", "format=json&pair=sheet",
+    ]) {
+      const path = `${REVIEW}/export?revision=1&${query}`;
+      expect((await page(path, { headers: own() })).status, query).toBe(401);
+      expect((await page(path, { headers: { ...own(), ...bearer() } })).status, query).toBe(200);
+      expect((await link(path, { headers: bearer() })).status, query).toBe(410);
+    }
+  });
 });
 
 describe("the request to open the page", () => {

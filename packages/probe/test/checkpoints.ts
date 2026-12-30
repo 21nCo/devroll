@@ -1,5 +1,6 @@
 import { access, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { expect } from 'vitest';
 
 import type { CheckpointPaths } from '@probefn/storage';
@@ -40,6 +41,8 @@ export async function expectLinearCpuTime(
   let wholeMs = Infinity;
   let partsMs = Infinity;
   for (let round = 0; round < 6; round++) {
+    // The test runner waits for answers from this process, so it gets a turn outside the measured time.
+    await setImmediate();
     const parts = round % 2 ? await measure(part, 8) : undefined;
     const current = await measure(whole, 1);
     const currentParts = parts ?? await measure(part, 8);

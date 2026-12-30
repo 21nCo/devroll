@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { createReviewDecisions, type ReviewDecisionItem, type ReviewRequest } from "diffpanel";
+import { tick } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import monday from "../../../examples/reports/monday-bundle.json";
 import exportSheetSource from "../export/sheet/ExportSheet.svelte?raw";
@@ -116,6 +117,39 @@ describe("the form of an export in the Export sheet", () => {
     await fireEvent.click(download);
     expect(preview.mock.calls[1]?.[0]).toContain("&download=1");
     await waitFor(() => expect(page(dialog).label).toBe("Download ZIP"));
+  });
+
+  it("keeps the preview open at click time and cancels all pending form requests on scope change or close", async () => {
+    const replies: Array<(form: ExportForm) => void> = [];
+    const preview = vi.fn<NonNullable<ExportClient["exportForm"]>>(() =>
+      new Promise<ExportForm>((resolve) => { replies.push(resolve); }));
+    const dialog = await open(preview);
+    const link = within(dialog).getByRole("link", { name: "Download export" });
+    const clicked = await clickDownload(link);
+    const [previewUrl, previewSignal] = preview.mock.calls[0]!;
+    const [downloadUrl] = preview.mock.calls[1]!;
+    expect(previewSignal?.aborted).toBe(false);
+    expect(clicked.get("pair")).toBe(params(previewUrl).get("pair"));
+    expect(params(downloadUrl).get("attempt")).toBe(clicked.get("attempt"));
+    expect(params(downloadUrl).get("download")).toBe("1");
+
+    replies[1]!(LARGE);
+    await within(dialog).findByRole("link", { name: "Download ZIP" });
+    replies[0]!(SMALL);
+    await tick();
+    expect(page(dialog).label).toBe("Download ZIP");
+
+    await returnToWholeReview(dialog);
+    await clickDownload(within(dialog).getByRole("link", { name: /Download (export|ZIP)/ }));
+    expect(preview.mock.calls.slice(2).map(([, signal]) => signal?.aborted)).toEqual([false, false]);
+    await fireEvent.click(within(dialog).getByRole("button", { name: /This report/ }));
+    expect(preview.mock.calls.slice(2).map(([, signal]) => signal?.aborted)).toEqual([true, true]);
+
+    await fireEvent.click(within(dialog).getByRole("button", { name: /Whole review/ }));
+    await clickDownload(within(dialog).getByRole("link", { name: /Download (export|ZIP)/ }));
+    expect(preview.mock.calls.slice(4).map(([, signal]) => signal?.aborted)).toEqual([false, false]);
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(preview.mock.calls.slice(4).map(([, signal]) => signal?.aborted)).toEqual([true, true]);
   });
 
   it("keeps a complete ZIP paired with its JSON after switching scopes", async () => {

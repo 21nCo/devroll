@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { access, chmod, lstat, mkdir, open, readdir, readlink, realpath, rename, rm, stat, symlink, type FileHandle } from 'node:fs/promises';
+import { access, chmod, lstat, mkdir, open, readdir, readlink, rename, rm, stat, symlink, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { createProbefnError } from '../contracts/errors.js';
 import { ArtifactStore, assertArtifactIdentifier, assertRepositoryRelativePath } from '../storage/index.js';
-import { openContainedFile } from '../storage/contained-read.js';
+import { canonicalRepoRoot, openContainedFile } from '../storage/contained-read.js';
 import { safeDirectory } from '../storage/run-quota.js';
 
 const PROFILE_PUBLISH_ATTEMPTS = 32;
@@ -178,7 +178,7 @@ export class AuthProfileStore {
 
   /** Open a profile below the repository without following a link. */
   private async openProfile(relativePath: string): Promise<FileHandle> {
-    const root = await realpath(path.resolve(this.repoRoot));
+    const root = await canonicalRepoRoot(this.repoRoot);
     return openContainedFile(root, path.join(root, assertRepositoryRelativePath(relativePath)));
   }
 
@@ -187,12 +187,12 @@ export class AuthProfileStore {
     writeContents: (file: FileHandle) => Promise<void>,
     sourcePath?: string,
   ): Promise<void> {
-    const repoRoot = path.resolve(this.repoRoot);
-    const absolutePath = path.join(repoRoot, relativePath);
+    // Every path below is taken from the real path of the repository, the one that is checked here.
+    const root = await canonicalRepoRoot(this.repoRoot);
+    const absolutePath = path.join(root, relativePath);
     const profileDirectory = path.dirname(absolutePath);
     const profilesDirectory = path.dirname(profileDirectory);
     // Refuse a linked folder before anything below it is created, changed or cleaned up.
-    const root = await realpath(repoRoot);
     await safeDirectory(root, this.artifactStore.getArtifactRoot());
     await safeDirectory(root, path.posix.dirname(relativePath), 0o700);
     try {

@@ -4,13 +4,17 @@ import { createHash } from 'node:crypto';
 import { realpath, readdir } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createProbefnError, isProbefnError } from '../contracts/errors.js';
+import { canonicalRepoRoot } from './contained-read.js';
 import { lookAtSync, sameFile, type FileIdentity, type FileNumber } from './file-identity.js';
 import { assertArtifactIdentifier } from './manifest-writer.js';
 import { safeDirectory, safeFile, safeSideFiles } from './run-quota.js';
 
 const ownedContext = new AsyncLocalStorage<SessionOwnership>();
-const DEFAULT_MAX_SLOTS = 256;
-const REGISTRY_BYTES = 32 * 1024 * 1024;
+const DEFAULT_MAX_SLOTS = 65536;
+/** The default of earlier releases, which they also stored for a project that set no limit of its own. */
+const EARLIER_DEFAULT_MAX_SLOTS = 256;
+// Room for the longest identities and paths of 65536 slots.
+const REGISTRY_BYTES = 128 * 1024 * 1024;
 const SLOT_BYTES = 8192;
 const ownershipFailure = (message: string, cause?: unknown) => createProbefnError({
   code: 'E_STORAGE_WRITE_FAILED', message, retryable: false, ...(cause ? { cause } : {}),
@@ -28,7 +32,7 @@ export class SessionOwnership {
     }
     if (input.sessionId !== undefined) assertArtifactIdentifier(input.sessionId, 'Session id');
     assertArtifactIdentifier(input.runId, 'Run id');
-    const root = await realpath(input.repoRoot);
+    const root = await canonicalRepoRoot(input.repoRoot);
     const relative = path.posix.join(input.artifactRoot, '.ownership');
     await safeDirectory(root, relative);
     const directory = await realpath(path.resolve(root, relative));
@@ -59,10 +63,14 @@ export class SessionOwnership {
       registry.exec('CREATE TABLE IF NOT EXISTS slots (identity TEXT PRIMARY KEY, filename TEXT NOT NULL, dev INTEGER NOT NULL, ino INTEGER NOT NULL)');
       registry.exec('CREATE TABLE IF NOT EXISTS limits (id INTEGER PRIMARY KEY CHECK(id=1), max_slots INTEGER NOT NULL)');
       const stored = registry.prepare('SELECT max_slots FROM limits WHERE id=1').get();
-      const maximumSlots = input.maxOwnershipSlots ?? (stored ? Number(stored.max_slots) : DEFAULT_MAX_SLOTS);
+      // A registry of an earlier release has version 0. From version 1 on, a stored limit of 256 was set by the project.
+      const earlierDefault = Number(stored?.max_slots) === EARLIER_DEFAULT_MAX_SLOTS && registry.prepare('PRAGMA user_version').get()!.user_version === 0;
+      const storedSlots = stored && !earlierDefault ? Number(stored.max_slots) : undefined;
+      const maximumSlots = input.maxOwnershipSlots ?? storedSlots ?? DEFAULT_MAX_SLOTS;
       const allocatedAtStart = (await readdir(directory)).filter(name => /^[0-9a-f]{64}\.sqlite$/.test(name)).length;
       if (maximumSlots < allocatedAtStart) throw createProbefnError({ code: 'E_STORAGE_CAP_EXCEEDED', message: 'Ownership slot budget is below existing metadata allocation.', retryable: false });
       registry.prepare('INSERT INTO limits VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET max_slots=excluded.max_slots').run(maximumSlots);
+      registry.exec('PRAGMA user_version=1');
       for (const key of keys) {
         const filename = path.join(directory, `${createHash('sha256').update(key).digest('hex')}.sqlite`);
         await safeSideFiles(filename);
@@ -73,7 +81,7 @@ export class SessionOwnership {
         }
         const allocated = (await readdir(directory)).filter(name => /^[0-9a-f]{64}\.sqlite$/.test(name)).length;
         if (!before && Math.max(allocated, Number(registry.prepare('SELECT count(*) AS n FROM slots').get()!.n)) >= maximumSlots) {
-          throw createProbefnError({ code: 'E_STORAGE_CAP_EXCEEDED', message: 'Ownership metadata slot budget exhausted.', retryable: false,
+          throw createProbefnError({ code: 'E_STORAGE_CAP_EXCEEDED', message: `Ownership metadata slot budget exhausted: this project may keep ${maximumSlots} locks, one for each session and run. Raise storageCaps.maxOwnershipSlots (at most 65536) and start a session with that configuration.`, retryable: false,
             details: { budget: 'ownership-metadata', maxSlots: maximumSlots } });
         }
         const database = new DatabaseSync(filename);

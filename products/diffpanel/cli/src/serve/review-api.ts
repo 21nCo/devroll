@@ -340,36 +340,59 @@ async function dispatch(
     const { downloadPairs, pairScreenshots, attemptScreenshots } = storeQueues(store);
     const pair = pairId === null || revision === undefined ? undefined : { id: pairId, wanted: { ...wanted, revision } };
     // Complete image reads can be shared with the first download. A preview with missing images must be read again.
-    const build = (download: boolean) => buildExport(store, exports.renderer, wanted, exports.now, exports.screenshots,
-      pair && ((read) => pairScreenshots.get(pair.id, pair.wanted, exports.now, read, ({ incomplete }) => !incomplete, download)));
-    // Keep the sheet pair while using it. The click cache also retains incomplete reads so the counterpart cannot retry them.
+    const build = () => buildExport(store, exports.renderer, wanted, exports.now, exports.screenshots, pair
+      ? (read, retryIncomplete, signal) =>
+        pairScreenshots.get(pair.id, pair.wanted, exports.now, read, ({ incomplete }) => !incomplete, retryIncomplete, signal)
+      : undefined);
+    // Keep the sheet pair while using it and track each download response's interest in the image read.
+    if (response.destroyed) return;
+    const connection = new AbortController();
+    const onClose = () => connection.abort();
+    response.once("close", onClose);
     const rendered = async <T>(render: (download: Pick<BuiltExport, "page" | "form">) => Promise<T>) => {
-      const use = (built: BuiltExport) => render(pair && attemptId !== null
-        ? built.downloadAttempt((read) => attemptScreenshots.get(`${pair.id}:${attemptId}`, pair.wanted, exports.now, read))
-        : { page: () => built.page(true), form: () => built.form(true) });
-      return pair ? downloadPairs.use(pair.id, pair.wanted, exports.now, () => build(true), use) : use(await build(true));
+      // The sheet can close while the download is still waiting for review metadata.
+      if (pair) pairScreenshots.retainRunning(pair.id, pair.wanted, connection.signal);
+      const use = (built: BuiltExport) => render(pair
+        ? built.downloadAttempt((read) => attemptScreenshots.get(
+          attemptId === null ? pair.id : `${pair.id}:${attemptId}`, pair.wanted, exports.now, read,
+          // A click retains its answer for a late counterpart. Without a click ID, only overlapping requests share this entry.
+          () => attemptId !== null, false, connection.signal,
+        ))
+        : { page: () => built.page(true, connection.signal), form: () => built.form(true, connection.signal) });
+      return pair ? downloadPairs.use(pair.id, pair.wanted, exports.now, build, use) : use(await build());
     };
-    if (format === "form") {
-      const form = downloading ? await rendered((download) => download.form()) : await (await build(false)).form();
-      return sendJson(response, 200, form, headers);
+    try {
+      if (format === "form") {
+        const form = downloading
+          ? await rendered((download) => download.form())
+          : await (await build()).form(false, connection.signal);
+        if (!connection.signal.aborted) sendJson(response, 200, form, headers);
+        return;
+      }
+      const file = format === "html"
+        ? await rendered((download) => download.page())
+        : await (pair ? downloadPairs.get(pair.id, pair.wanted, exports.now, build) : build())
+          .then((built) => ({ data: built.json, name: built.files.json, form: undefined }));
+      if (connection.signal.aborted) return;
+      const data = Buffer.from(file.data);
+      const pageType = file.form === "bundle" ? "application/zip" : "text/html; charset=utf-8";
+      response.writeHead(200, {
+        ...headers,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "content-type": format === "html" ? pageType : "application/json; charset=utf-8",
+        "content-length": data.byteLength,
+        // A download is data, never a page that runs in the daemon's origin.
+        "content-security-policy": "default-src 'none'; sandbox",
+        "content-disposition": `attachment; filename="${file.name}"`,
+      });
+      response.end(data);
+    } catch (error) {
+      if (!connection.signal.aborted) throw error;
+    } finally {
+      response.off("close", onClose);
+      connection.abort();
     }
-    const file = format === "html"
-      ? await rendered((download) => download.page())
-      : await (pair ? downloadPairs.get(pair.id, pair.wanted, exports.now, () => build(true)) : build(true))
-        .then((built) => ({ data: built.json, name: built.files.json, form: undefined }));
-    const data = Buffer.from(file.data);
-    const pageType = file.form === "bundle" ? "application/zip" : "text/html; charset=utf-8";
-    response.writeHead(200, {
-      ...headers,
-      "cache-control": "no-store",
-      "x-content-type-options": "nosniff",
-      "content-type": format === "html" ? pageType : "application/json; charset=utf-8",
-      "content-length": data.byteLength,
-      // A download is data, never a page that runs in the daemon's origin.
-      "content-security-policy": "default-src 'none'; sandbox",
-      "content-disposition": `attachment; filename="${file.name}"`,
-    });
-    response.end(data);
     return;
   }
   if (route === "write-export") {
@@ -526,7 +549,7 @@ interface StoreQueueState {
   readonly downloadPairs: DownloadPairs;
   /** The images of the exports that an open Export sheet asks for. */
   readonly pairScreenshots: DownloadPairs<ExportScreenshotRead>;
-  /** The result used by both requests for a click, including incomplete reads. */
+  /** Shares download reads and retains incomplete results for requests with the same click ID. */
   readonly attemptScreenshots: DownloadPairs<ExportScreenshotRead>;
 }
 
@@ -537,7 +560,9 @@ function storeQueues(store: ReviewStore): StoreQueueState {
   if (!state) {
     state = {
       queues: new Map(), exportQueues: new Map(), latestSubmitExports: new Map(),
-      downloadPairs: new DownloadPairs(), pairScreenshots: new DownloadPairs(), attemptScreenshots: new DownloadPairs(),
+      downloadPairs: new DownloadPairs(), pairScreenshots: new DownloadPairs(),
+      // A late attachment must be able to join a live preview. Only the image read itself needs time to close.
+      attemptScreenshots: new DownloadPairs({ replaceAbandoned: true }),
     };
     queuesByStore.set(store, state);
   }

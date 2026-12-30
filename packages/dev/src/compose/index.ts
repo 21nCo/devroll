@@ -1366,7 +1366,7 @@ async function credentialSafeComposeView(spec: ComposeServiceSpec, root: string,
     : configuration;
   const safeSelected = safeConfiguration.services?.[spec.service];
   if (!safeSelected) throw new ComposeError("DEVFN_COMPOSE_START_FAILED", `Compose service ${spec.service} is absent from the effective configuration.`);
-  const safeEffectiveService = withoutComposeFields(safeSelected, "env_file", "environment");
+  const safeEffectiveService = maskedBuildArguments(withoutComposeFields(safeSelected, "env_file", "environment"), secretNames);
   const safeService = canonicalComposeValue(safeEffectiveService, secretNames);
   const safeResources = canonicalComposeValue(selectedComposeResources(safeConfiguration, safeSelected), secretNames);
   const configFiles = await selectedConfigFileState(selectedResources, environment, secretNames, inventory, deadline,

@@ -1,4 +1,4 @@
-import { readFile, realpath } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { BrowserEngine, DeterministicSettings, SessionMode } from '../contracts/config.js';
@@ -8,7 +8,7 @@ import { FLOW_ASSERTION_SINK, type FlowAssertion } from '../contracts/flow-expec
 import { SCHEMA_VERSION, type RunManifest } from '../contracts/manifests.js';
 import type { ReportJsonDocument } from '../session-reporter/index.js';
 import { ArtifactStore, assertArtifactIdentifier } from '../storage/index.js';
-import { openContainedFile } from '../storage/contained-read.js';
+import { canonicalRepoRoot, openContainedFile } from '../storage/contained-read.js';
 
 import { ReportService } from './report-service.js';
 import { createSessionState, type SessionArtifactsState, type SessionLifecycleStatus, type SessionState } from './session-state.js';
@@ -119,7 +119,7 @@ export class SessionManager {
       || typeof session.startedAt !== 'string' || !session.startedAt
       || !['starting', 'running', 'completed', 'failed'].includes(session.status)) throw mismatch();
 
-    const root = await realpath(this.repoRoot);
+    const root = await canonicalRepoRoot(this.repoRoot);
     const readRecord = async <T>(relativePath: string): Promise<T> => {
       const file = await openContainedFile(root, path.resolve(root, relativePath));
       try { return JSON.parse(await file.readFile('utf8')) as T; }

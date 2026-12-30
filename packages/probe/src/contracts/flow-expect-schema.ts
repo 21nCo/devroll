@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createProbefnError } from './errors.js';
+import { isPageAction, unknownPageAction, type PageAction } from './page-actions.js';
 
 const timeoutMs = z.number().int().min(1).max(60_000).optional();
 const string = z.string();
@@ -59,7 +60,7 @@ export type FlowExpectStep = z.infer<typeof expectStepSchema>;
 // Older steps ignore unrelated fields and accept both locator fields, with selector precedence.
 type PlaybackStep =
   | { command: 'page.open'; url: string }
-  | { command: 'page.act'; action: 'click' | 'fill' | 'select' | 'hover' | 'press'; query?: string; selector?: string; value?: string; key?: string }
+  | { command: 'page.act'; action: PageAction; query?: string; selector?: string; value?: string; key?: string }
   | { command: 'checkpoint.create'; name: string; includeTrace?: boolean; includeStyles?: boolean }
   | { command: 'report.export'; format?: 'json' | 'markdown' };
 
@@ -88,6 +89,7 @@ function parseStep(input: unknown, index: number): BrowserFlowStep {
       if (!step.url) invalidFlow('Flow step page.open requires a url.');
       return step;
     case 'page.act':
+      if (step.action && !isPageAction(step.action)) throw unknownPageAction(step.action, index);
       if (step.selector !== undefined && !selector.safeParse(step.selector).success) {
         invalidFlow(`Invalid selector at step ${index + 1} (page.act).`);
       }

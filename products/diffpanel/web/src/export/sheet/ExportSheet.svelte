@@ -133,21 +133,34 @@
   // for this pair, and the download uses them again.
   const formUrl = $derived(plan.screenshots && client.exportForm ? downloadUrl("form", pair) : undefined);
   let checked = $state.raw<{ url: string; form?: ExportFormPreview }>();
-  let formRequest: AbortController | undefined;
+  const formRequests = new Set<AbortController>();
+  let latestFormRequest: AbortController | undefined;
   function checkForm(url: string, endpoint = url) {
-    formRequest?.abort();
+    // The browser follows the download link after the click handler. Keep its preview alive so the download can
+    // join the same image read, but let only the latest request update the sheet.
     const stop = new AbortController();
-    formRequest = stop;
+    formRequests.add(stop);
+    latestFormRequest = stop;
+    const finish = (form?: ExportFormPreview) => {
+      formRequests.delete(stop);
+      if (latestFormRequest !== stop) return;
+      latestFormRequest = undefined;
+      checked = { url, form };
+    };
     void client.exportForm!(endpoint, stop.signal).then(
-      (form) => { if (!stop.signal.aborted) checked = { url, form }; },
-      () => { if (!stop.signal.aborted) checked = { url }; },
+      finish,
+      () => finish(),
     );
   }
   $effect(() => {
     const url = formUrl;
     if (!url) return;
     untrack(() => checkForm(url));
-    return () => formRequest?.abort();
+    return () => {
+      latestFormRequest = undefined;
+      for (const request of formRequests) request.abort();
+      formRequests.clear();
+    };
   });
   const form = $derived(checked?.url === formUrl ? checked?.form : undefined);
   const checking = $derived(formUrl !== undefined && checked?.url !== formUrl);

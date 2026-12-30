@@ -87,6 +87,23 @@ it("saves a download under the daemon's name, from an address without the key or
   await expect(daemon.downloadFromDaemon("/x")).rejects.toThrow("404");
 });
 
+it("ends the authenticated download fetch when the page is left", async () => {
+  const { downloadFromDaemon } = await connected();
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    asked.push({ url, init });
+    return new Promise<Response>((_resolve, reject) => {
+      init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+    });
+  });
+  const url = "/api/reviews/a/export?format=html&pair=sheet&attempt=click";
+  const download = downloadFromDaemon(url);
+  const cancelled = expect(download).rejects.toMatchObject({ name: "AbortError" });
+  await vi.waitFor(() => expect(asked).toHaveLength(1));
+  expect(asked[0]).toMatchObject({ url, init: { headers: { authorization: `Bearer ${KEY}` } } });
+  window.dispatchEvent(new Event("pagehide"));
+  await cancelled;
+});
+
 it("puts the pass on pictures and masks alone, and brings back what the page kept", async () => {
   const daemon = await connected();
   answers = () => Response.json({ links: "http://127.0.0.1:7000", pictures: PASS, kept: { "diffpanel:appearance": "dark", "diffpanel:roadmap-open:a": "false" } });

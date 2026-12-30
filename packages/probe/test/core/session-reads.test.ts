@@ -1,8 +1,10 @@
 import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { Writable } from 'node:stream';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 
+import { executeCli } from '../../src/cli/index.js';
 import { listSessions, readSessionEvents } from '../../src/core/session-reads.js';
 import { createSessionState, type SessionState } from '../../src/core/session-state.js';
 import { MAX_EVENT_PAGE_BYTES } from '../../src/storage/event-page.js';
@@ -142,6 +144,23 @@ it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('reports per
     });
   } finally {
     await chmod(filename, 0o600);
+  }
+});
+
+it('reads an absolute artifact root that starts with the linked path of the repository', async () => {
+  const { runRoot } = await session();
+  await put(`${runRoot}/events/console.ndjson`, '');
+  const parent = await mkdtemp(path.join(tmpdir(), 'probe-session-link-'));
+  roots.push(parent);
+  const link = path.join(parent, 'repository');
+  await symlink(repoRoot, link, 'junction');
+  const quiet = () => new Writable({ write(_chunk, _encoding, done) { done(); } });
+  const read = (args: string[], artifactRoot: string) => executeCli([...args, '--artifact-root', artifactRoot], {
+    repoRoot: link, io: { stdout: quiet(), stderr: quiet() },
+  });
+  for (const args of [['session', 'list'], ['events', 'console', '--session', 'test-session']]) {
+    expect(await read(args, path.join(link, '.artifacts'))).toBe(0);
+    expect(await read(args, path.join(parent, '.artifacts'))).not.toBe(0);
   }
 });
 

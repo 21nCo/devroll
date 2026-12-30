@@ -288,25 +288,30 @@ async function retryPageCheck(step: PageCheck, page: Page, signal: AbortSignal):
 }
 
 /** Undefined when the page cannot be read, for example while it navigates: the check keeps its result and hides its text. */
-async function readFormValues(page: Page, selector = ':root'): Promise<string[] | undefined> {
-  return (await readPageWithFormValues(page, selector, () => null, undefined).catch(() => undefined))?.formValues;
+async function readFormValues(page: Page, selector = ':root', frameLimitMs?: number): Promise<string[] | undefined> {
+  return await (await readPageWithFormValues(page, selector, () => null, undefined, frameLimitMs).catch(() => undefined))?.formValues;
 }
 
 /** `remember` gets a result as soon as it is known, its text hidden, in case the step ends before the form values are read. */
 async function observePage(step: PageCheck, page: Page, remember: (observation: BoundedObservation) => void, urlPattern?: (url: string) => boolean): Promise<BoundedObservation> {
+  // The page is read after its frames, so a step with a short deadline waits less for a frame that does not answer.
+  const frameLimitMs = Math.min(1000, (step.timeoutMs ?? 5000) / 4);
   const observed = (formValues: string[] | undefined, actual: Observation['actual'], passed: boolean) =>
     boundObservation(step, { actual, passed, evidence: {} }, formValues);
   if (step.command === 'expect.url') {
     const matches = (url: string) => urlPattern ? urlPattern(url) : matchesText(url, step);
     const known = page.url();
     remember(observed(undefined, known, matches(known)));
-    const { value: url, formValues } = await readPageWithFormValues(page, ':root', () => document.URL, undefined)
+    const { value: url, formValues } = await readPageWithFormValues(page, ':root', () => document.URL, undefined, frameLimitMs)
       .catch(() => ({ value: page.url(), formValues: undefined }));
-    return observed(formValues, url, matches(url));
+    const passed = matches(url);
+    remember(observed(undefined, url, passed));
+    return observed(await formValues, url, passed);
   }
   if (step.command === 'expect.text' && step.selector !== undefined) {
-    const { value, formValues } = await readPageWithFormValues(page, step.selector, elements => elements[0]?.textContent ?? null, undefined);
-    return observeText(step, value, formValues);
+    const { value, formValues } = await readPageWithFormValues(page, step.selector, elements => elements[0]?.textContent ?? null, undefined, frameLimitMs);
+    remember(observeText(step, value, undefined));
+    return observeText(step, value, await formValues);
   }
   if (step.command === 'expect.count' || step.selector !== undefined) {
     let actual: number | null;
@@ -323,20 +328,25 @@ async function observePage(step: PageCheck, page: Page, remember: (observation: 
         passed = step.command === 'expect.visible' ? visible > 0 : visible === 0;
       }
     } catch {
-      return boundObservation(step, { actual: null, passed: false, evidence: {}, diagnostic: 'observation-failed' }, await readFormValues(page));
+      return boundObservation(step, { actual: null, passed: false, evidence: {}, diagnostic: 'observation-failed' }, await readFormValues(page, undefined, frameLimitMs));
     }
     remember(observed(undefined, actual, passed));
-    return observed(await readFormValues(page, step.selector), actual, passed);
+    return observed(await readFormValues(page, step.selector, frameLimitMs), actual, passed);
   }
-  const { candidates, formValues } = await readSemanticFlowCheck(page, step.query!);
+  const { candidates, formValues } = await readSemanticFlowCheck(page, step.query!, frameLimitMs);
   if (step.command === 'expect.text') {
-    return observeText(step, candidates[0]?.element.text ?? null, formValues);
+    const text = candidates[0]?.element.text ?? null;
+    remember(observeText(step, text, undefined));
+    return observeText(step, text, await formValues);
   }
   const visible = candidates.filter(({ element }) => element.visible).length;
-  return observed(formValues, visible || (candidates.length ? 0 : null), step.command === 'expect.visible' ? visible > 0 : visible === 0);
+  const actual = visible || (candidates.length ? 0 : null);
+  const passed = step.command === 'expect.visible' ? visible > 0 : visible === 0;
+  remember(observed(undefined, actual, passed));
+  return observed(await formValues, actual, passed);
 }
 
-function observeText(step: Extract<PageCheck, { command: 'expect.text' }>, text: string | null, formValues: string[]) {
+function observeText(step: Extract<PageCheck, { command: 'expect.text' }>, text: string | null, formValues: string[] | undefined) {
   const actual = text === null ? null : normalizeWhitespace(text);
   const expectation = step.equals !== undefined ? { equals: normalizeWhitespace(step.equals) } : { contains: normalizeWhitespace(step.contains!) };
   return boundObservation(step, { actual, passed: actual !== null && matchesText(actual, expectation), evidence: {} }, formValues);

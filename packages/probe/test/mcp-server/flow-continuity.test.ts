@@ -71,7 +71,8 @@ it('refuses an unknown page action in a flow and in a single call', async () => 
   try {
     await f.steps([{ command: 'page.open', url: f.url }, { command: 'page.act', action: 'tap', selector: '#submit' }]);
     await expect(runFlow(f.runtime, { sessionId: 'flow', file: 'flow.json' })).rejects.toMatchObject({ code: 'E_CONFIG_INVALID', message: expect.stringContaining(message) });
-    for (const target of [{ selector: '#submit' }, { query: 'Submit' }]) {
+    await expect(f.json('.artifacts/runs/flow/events/network.ndjson')).rejects.toBeDefined();
+    for (const target of [{ selector: '#submit' }, { query: 'Submit' }, { selector: '#absent' }]) {
       await expect(actOnPage(f.runtime, { sessionId: 'flow', action: 'tap' as 'click', ...target })).rejects.toMatchObject({ code: 'E_CONFIG_INVALID', message });
     }
   } finally { await f.close(); }
@@ -217,17 +218,23 @@ it('checks raw text and masks form copies in MCP replies, assertion events, and 
   const textarea = ['test', 'private', 'notes'].join('-');
   const shadowValue = ['test', 'shadow', 'secret'].join('-');
   const frameValue = ['test', 'frame', 'secret'].join('-');
+  // A sandboxed frame has an origin of its own, and a closed shadow root hides a frame from the page's own script.
+  const sandboxValue = ['test', 'sandbox', 'secret'].join('-');
+  const closedValue = ['test', 'closed', 'secret'].join('-');
   const prefix = 'x'.repeat(190);
   // Without 'unsafe-eval', as many sites do: the page must still be readable.
   const f = await fixture(`<!doctype html><html><head>
     <meta http-equiv="Content-Security-Policy" content="script-src 'unsafe-inline'"></head><body>
     <input id="password" type="password" value="${defaultPassword}">
     <main><textarea name="private-secret">${textarea}</textarea></main>
-    <p id="copies" data-copy="${password}">${password} ${defaultPassword} ${shadowValue} ${frameValue}</p>
+    <p id="copies" data-copy="${password}">${password} ${defaultPassword} ${shadowValue} ${frameValue} ${sandboxValue} ${closedValue}</p>
     <button aria-label="Continue order">${password}</button>
     <p id="long">${prefix}${password}</p><div id="shadow"></div>
     <iframe srcdoc='<input type="password" value="${frameValue}">'></iframe>
+    <iframe sandbox srcdoc='<input type="password" value="${sandboxValue}">'></iframe><div id="closed"></div>
     <script>
+      document.querySelector('#closed').attachShadow({ mode: 'closed' }).innerHTML =
+        '<iframe sandbox srcdoc="<input type=password value=${closedValue}>"></iframe>';
       document.querySelector('#password').value = ${JSON.stringify(password)};
       document.querySelector('#shadow').attachShadow({ mode: 'open' }).innerHTML =
         '<input type="password" value="${shadowValue}">';
@@ -249,7 +256,7 @@ it('checks raw text and masks form copies in MCP replies, assertion events, and 
       code: 'E_ASSERTION_FAILED',
       message: expect.stringContaining(`${prefix}[REDACTED]`),
       details: { assertions: [
-        { passed: true, actual: '[REDACTED] [REDACTED] [REDACTED] [REDACTED]', expected: { contains: '[REDACTED]' } },
+        { passed: true, actual: Array(6).fill('[REDACTED]').join(' '), expected: { contains: '[REDACTED]' } },
         { passed: true, actual: '[REDACTED]', expected: { equals: '[REDACTED]' } },
         { passed: true, actual: '[REDACTED]', expected: { equals: '[REDACTED]' } },
         { passed: true, actual: expect.stringContaining('#[REDACTED]'), expected: { contains: '[REDACTED]' } },
@@ -264,7 +271,7 @@ it('checks raw text and masks form copies in MCP replies, assertion events, and 
     ];
     for (const evidence of output) {
       expect(evidence).toContain('[REDACTED]');
-      for (const value of [password, defaultPassword, textarea, shadowValue, frameValue]) expect(evidence).not.toContain(value);
+      for (const value of [password, defaultPassword, textarea, shadowValue, frameValue, sandboxValue, closedValue]) expect(evidence).not.toContain(value);
       expect(evidence).not.toContain(`${prefix}${password.slice(0, 10)}`);
     }
   } finally {

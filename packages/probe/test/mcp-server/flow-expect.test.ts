@@ -1,18 +1,23 @@
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { Script } from 'node:vm';
 import type { Page } from 'playwright';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { parseBrowserFlow } from '../../src/contracts/flow-expect-schema.js';
 import type { FlowAssertion, FlowExpectStep } from '../../src/contracts/flow-expect.js';
 import { captureFlowEventPositions, evaluateFlowCheck, formatFailedFlowAssertion } from '../../src/mcp-server/flow-expect.js';
 
-function samplePage(value: string | null = null, formValues: string[] = []): Page {
+/** The frames after the first one answer with their form values, or not at all. */
+function samplePage(value: string | null = null, formValues: string[] = [], embedded: Array<string[] | undefined> = []): Page {
+  const frame = (result: unknown) => ({ _connection: { toImpl: () => ({ selectors: {
+    _parseSelector: () => ({ world: 'utility' }),
+    callOnSelector: () => result === undefined ? new Promise(() => {}) : Promise.resolve({ result }),
+  } }) } });
+  const main = frame({ value, formValues });
   return {
-    mainFrame: () => ({ _connection: { toImpl: () => ({ selectors: {
-      _parseSelector: () => ({ world: 'utility' }),
-      callOnSelector: async () => ({ result: { value, formValues } }),
-    } }) } }),
+    mainFrame: () => main,
+    frames: () => embedded.length ? [frame(formValues), ...embedded.map(frame)] : [main],
   } as unknown as Page;
 }
 
@@ -69,6 +74,20 @@ it('ends a check whose address pattern takes too long', async () => {
     await expect(evaluateFlowCheck({ command: 'expect.network', urlMatches: slow, method: 'GET', min: 0 }, 0, options)).resolves.toMatchObject({ actual: 0, passed: true });
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('tests the address pattern once for the known address and once for the read one', async () => {
+  const url = 'https://test.local/orders';
+  const run = vi.spyOn(Script.prototype, 'runInContext');
+  try {
+    await expect(evaluateFlowCheck({ command: 'expect.url', matches: '/orders$' }, 0, {
+      repoRoot: os.tmpdir(), signal: new AbortController().signal, sinks: {}, flowStart: {}, flushEvents: async () => {},
+      page: Object.assign(samplePage(url), { url: () => url }),
+    })).resolves.toMatchObject({ actual: url, passed: true });
+    expect(run).toHaveBeenCalledTimes(2);
+  } finally {
+    run.mockRestore();
   }
 });
 
@@ -198,6 +217,62 @@ it('suppresses an excerpt containing a short control value after comparing it', 
     signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
   });
   expect(result).toMatchObject({ actual: '[REDACTED]', expected: { contains: '[REDACTED]' }, passed: true });
+});
+
+it('leaves out a form value of an embedded frame', async () => {
+  const value = ['test', 'embedded', 'value'].join('-');
+  const result = await evaluateFlowCheck({ command: 'expect.text', selector: 'main', contains: value }, 0, {
+    page: samplePage(`Signed in with ${value} today`, [], [[], [value]]),
+    signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+  });
+  expect(result).toMatchObject({ actual: 'Signed in with [REDACTED] today', expected: { contains: '[REDACTED]' }, passed: true });
+});
+
+it('reads the form values of the frames before the page text', async () => {
+  const value = ['test', 'embedded', 'value'].join('-');
+  const page = samplePage(null, [], [[]]);
+  let shown: string | null = value;
+  const target = (answer: () => Promise<{ value?: string; formValues?: string[] } | string[]>) => ({ _connection: { toImpl: () => ({ selectors: {
+    _parseSelector: () => ({ world: 'utility' }), callOnSelector: async () => ({ result: await answer() }),
+  } }) } });
+  // The field is empty once the page text was read.
+  const main = target(async () => { shown = null; return { value: `Signed in with ${value} today`, formValues: [] }; });
+  const embedded = target(async () => { await new Promise(resolve => setTimeout(resolve, 20)); return shown ? [shown] : []; });
+  const result = await evaluateFlowCheck({ command: 'expect.text', selector: 'main', contains: 'today' }, 0, {
+    page: Object.assign(page, { mainFrame: () => main, frames: () => [target(async () => []), embedded] }) as unknown as Page,
+    signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+  });
+  expect(result).toMatchObject({ actual: 'Signed in with [REDACTED] today', passed: true });
+});
+
+it.each([
+  ['a text', { command: 'expect.text', selector: 'main', contains: 'orders' }, {}],
+  ['a text with a short deadline', { command: 'expect.text', selector: 'main', contains: 'orders', timeoutMs: 100 }, {}],
+  ['a count', { command: 'expect.count', selector: 'li', equals: 2 }, { locator: () => ({ count: async () => 2 }) }],
+] as const)('keeps the result of %s check and leaves its text out when a frame does not answer', async (_name, step, page) => {
+  const result = await evaluateFlowCheck(step as FlowExpectStep, 0, {
+    page: Object.assign(samplePage('Your orders', [], [undefined]), page),
+    signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+  });
+  expect(result.passed).toBe(true);
+  expect(result.diagnostic).toBeUndefined();
+  expect(Object.values(result.expected)).toContain('[REDACTED]');
+  expect(JSON.stringify([result.expected, result.actual])).not.toContain('orders');
+});
+
+it.each([
+  ['an address', { command: 'expect.url', equals: 'https://test.local/orders' }],
+  ['a count', { command: 'expect.count', selector: 'li', equals: 2 }],
+] as const)('looks for %s again within a short deadline when a frame does not answer', async (_name, step) => {
+  let looks = 0;
+  const page = Object.assign(samplePage(null, [], [undefined]), {
+    url: () => looks++ ? 'https://test.local/orders' : 'https://test.local/cart',
+    locator: () => ({ count: async () => looks++ ? 2 : 0 }),
+  });
+  const result = await evaluateFlowCheck({ ...step, timeoutMs: 800 }, 0, {
+    page, signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+  });
+  expect(result.passed).toBe(true);
 });
 
 it('preserves cancellation when an in-flight selector observation rejects', async () => {

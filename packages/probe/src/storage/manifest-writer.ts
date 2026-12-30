@@ -1,10 +1,12 @@
-import { createHash } from 'node:crypto';
-import { mkdir, rename, stat, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { createProbefnError } from '../contracts/errors.js';
 import type { JsonValue } from '../contracts/envelopes.js';
 import { startsWithDrive } from '../contracts/drive-path.js';
+import { canonicalRepoRoot } from './contained-read.js';
+import { safeDirectory, safeFile } from './run-quota.js';
 
 /** An identifier must remain one path segment after normalization. */
 /**
@@ -41,6 +43,17 @@ export function assertArtifactIdentifier(value: string, label = 'Artifact identi
 }
 
 export function assertRepositoryRelativePath(relativePath: string): string {
+  if (startsWithDrive(relativePath)) {
+    throw createProbefnError({
+      code: 'E_STORAGE_WRITE_FAILED',
+      message: `Artifact path ${relativePath} must not start with a drive name.`,
+      retryable: false,
+      details: {
+        path: relativePath,
+      },
+    });
+  }
+
   if (
     relativePath.length === 0 ||
     path.isAbsolute(relativePath) ||
@@ -57,17 +70,6 @@ export function assertRepositoryRelativePath(relativePath: string): string {
   }
 
   const normalized = path.posix.normalize(relativePath.replaceAll(path.sep, path.posix.sep));
-
-  if (startsWithDrive(normalized)) {
-    throw createProbefnError({
-      code: 'E_STORAGE_WRITE_FAILED',
-      message: `Artifact path ${relativePath} must not start with a drive name.`,
-      retryable: false,
-      details: {
-        path: relativePath,
-      },
-    });
-  }
 
   if (normalized === '..' || normalized.startsWith('../')) {
     throw createProbefnError({
@@ -101,13 +103,14 @@ export async function writeAtomicFile(
   contents: string | Uint8Array,
 ): Promise<number> {
   const normalizedPath = assertRepositoryRelativePath(relativePath);
-  const absolutePath = path.resolve(repoRoot, normalizedPath);
-  const directory = path.dirname(absolutePath);
-  const tempPath = `${absolutePath}.tmp-${process.pid}-${Date.now()}`;
 
   try {
-    await mkdir(directory, { recursive: true });
-    await writeFile(tempPath, contents);
+    const root = await canonicalRepoRoot(repoRoot);
+    const absolutePath = path.join(root, normalizedPath);
+    const tempPath = path.join(path.dirname(absolutePath), `.tmp-${process.pid}-${randomUUID()}`);
+    await safeDirectory(root, `./${path.posix.dirname(normalizedPath)}`);
+    await safeFile(absolutePath);
+    await writeFile(tempPath, contents, { flag: 'wx' });
     await rename(tempPath, absolutePath);
     const fileStats = await stat(absolutePath);
     return fileStats.size;

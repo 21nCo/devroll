@@ -68,13 +68,23 @@ export function openDaemonEvents(url: string): EventSource {
 
 /** Saves a file the daemon answers with, under the name it gives. A plain link cannot send the key. */
 export async function downloadFromDaemon(url: string): Promise<void> {
-  const response = await daemonFetch(url);
-  if (!response.ok) throw new Error(`Diffpanel answered ${response.status}`);
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(await response.blob());
-  link.download = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? "";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+  // A download can outlive the sheet, but it cannot save a file after the page goes away.
+  const stop = new AbortController();
+  const onHide = () => stop.abort();
+  window.addEventListener("pagehide", onHide, { once: true });
+  try {
+    const response = await daemonFetch(url, { signal: stop.signal });
+    if (!response.ok) throw new Error(`Diffpanel answered ${response.status}`);
+    const file = await response.blob();
+    stop.signal.throwIfAborted();
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(file);
+    link.download = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? "";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+  } finally {
+    window.removeEventListener("pagehide", onHide);
+  }
 }
 
 /** The address of a stored picture with the pass that opens pictures alone, since an `<img>` cannot send the key. */
