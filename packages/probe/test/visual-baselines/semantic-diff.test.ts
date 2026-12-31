@@ -33,6 +33,21 @@ it('pairs a uniquely tagged control before another control at the same position'
   ]);
 });
 
+it.each([
+  ['reports a missing control', false, [row('delete', 'delete-account', 'action', 'Delete', 0)],
+    [row('cancel', 'cancel', 'action', 'Cancel', 0)], ['rf_missing_delete_account']],
+  ['reports a missing control in a redacted checkpoint', true, [row('delete', 'delete-account', 'action', 'Delete', 0)],
+    [row('cancel', 'cancel', 'action', 'Cancel', 0)], ['rf_missing_row_1']],
+  ['keeps a control in place', false, [row('save', 'save', 't1', 'Save', 0)],
+    [row('save', 'save', 't2', 'Save', 0), row('other', 'other', 't1', 'Other', 300)], []],
+] as const)('%s when a control with another ID has its test ID', (_name, currentCheckpointRedacted, baseline, current, expected) => {
+  const findings = diffSemanticLayouts({
+    baselineKey: 'key', baselineLayoutPath: 'base.json', currentLayoutPath: 'cur.json', diffPath: 'diff.json', currentCheckpointRedacted,
+    baselineLayout: { elements: [...baseline] }, currentLayout: { elements: [...current] },
+  });
+  expect(findings.map(finding => finding.findingId)).toEqual(expected);
+});
+
 describe('semantic layout diff with masked identifiers', () => {
   it('reserves matching bounds when the first row with a masked ID is removed', () => {
     const baseline = [row('a', '[REDACTED]', '', 'Save', 0), row('b', '[REDACTED]', '', 'Save', 200)];

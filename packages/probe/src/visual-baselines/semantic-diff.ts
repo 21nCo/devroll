@@ -127,7 +127,7 @@ function pairIdentities(baseline: LayoutElement[], current: LayoutElement[], pro
   const keyByDistinctTestId = (row: LayoutElement) => {
     const key = publicTestId(row);
     if (key && baselineTestIds.get(key) && currentTestIds.get(key)
-      && (!protectFindings || !isProtected(semanticIdentity(row)))) return key;
+      && (!protectFindings || !isProtected(semanticIdentity(row)))) return JSON.stringify([semanticIdentity(row), key]);
     return undefined;
   };
   const keyAtSamePosition = (row: LayoutElement) => {
