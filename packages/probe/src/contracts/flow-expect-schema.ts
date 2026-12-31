@@ -89,7 +89,7 @@ function parseStep(input: unknown, index: number): BrowserFlowStep {
       if (!step.url) invalidFlow('Flow step page.open requires a url.');
       return step;
     case 'page.act':
-      if (step.action && !isPageAction(step.action)) throw unknownPageAction(step.action, index);
+      if (step.action !== undefined && !isPageAction(step.action)) throw unknownPageAction(step.action, index);
       if (step.selector !== undefined && !selector.safeParse(step.selector).success) {
         invalidFlow(`Invalid selector at step ${index + 1} (page.act).`);
       }

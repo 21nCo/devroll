@@ -2,6 +2,10 @@
 
 `@devroll/dev` and, below it, the `@devfn/*` packages it replaces.
 
+## Unreleased
+
+- The startup cancellation tests stop their helper processes when an assertion fails.
+
 ## @devroll/dev 0.2.0
 
 ### Added
