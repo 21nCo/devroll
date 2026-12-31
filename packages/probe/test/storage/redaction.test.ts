@@ -367,7 +367,7 @@ describe('values that follow a login name', () => {
     'input#password:focus-visible > b{top:0}', '[data-token]:not(.x){top:0}', 'input[type="password"]:-webkit-autofill{top:0}', '.x{--token:12px;--secret-token: 4px}', 'my-token:hover {top:0}',
     '[data-token]:after{a:b}', 'input[type="password"]:before,.x-token:after {a:b}', 'input[type=password]:lang(en){a:b}', 'input[type="password"]:-internal-autofill-selected{a:b}',
     'input[type=password]:focus .hint,\nb{top:0}', '.x{--token: var(--y);--token-color:#a1b2c3;--token-font: serif}', "$('#password:visible')",
-    '.x{--token: 0.5rem;--b: 1}', '.x{--token: .5s ease}', '$("input[type=\'password\']:not([disabled])").each(f)', '$("input[type=password]:focus, input.b").val();', 'const s="input[type=password]:focus + label";',
+    '.x{--token: 0.5rem;--b: 1}', 'a.token:hover, b,\n b {top:0}', '.x{--token: .5s ease}', '$("input[type=\'password\']:not([disabled])").each(f)', '$("input[type=password]:focus, input.b").val();', 'const s="input[type=password]:focus + label";',
     '$("[data-token]:not(.x)").val();', 'const name = "password"; const value = "Show this";', 'const value = "Show this"; const name = "password";',
   ])('keeps the style rule %j', text => {
     expect(masks(text)).toEqual([text, text, text]);
@@ -392,7 +392,8 @@ describe('values that follow a login name', () => {
 
   it.each([
     ['a run of tag ends', `password: ${'>'.repeat(200_000)}x`], ['cookie names without a blank', 'cookie:a,'.repeat(40_000)], ['names in open quotes', '"token:-'.repeat(40_000)],
-    ['values in open quotes', '"token:ab'.repeat(40_000)], ['quotes with more and more backslashes', Array.from({ length: 1_800 }, (_, index) => `password: ${'\\'.repeat(index + 1)}"x`).join('\n')], ['cookie names before tag ends', `${'cookie:a,'.repeat(20_000)}${'>'.repeat(200_000)}`],
+    ['values in open quotes', '"token:ab'.repeat(40_000)], ['quotes with more and more backslashes', Array.from({ length: 1_800 }, (_, index) => `password: ${'\\'.repeat(index + 1)}"x`).join('\n')], ['a long list of selectors', `a.token:hover${', b'.repeat(300)}\n{top:0}`], ['selectors before a brace', `${'a.token:hover , '.repeat(20_000)}\n{`],
+    ['cookie names before tag ends', `${'cookie:a,'.repeat(20_000)}${'>'.repeat(200_000)}`],
   ])('reads %s in linear time', (_name, text) => {
     const started = process.cpuUsage();
     redactSensitiveData({ text });

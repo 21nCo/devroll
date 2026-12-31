@@ -439,8 +439,9 @@ const ANY_STATE = /-?[a-z][a-z-]*(?![\w-])/iy;
 const ATTRIBUTE_VALUE = /\[[\w-]+\s?[~|^$*]?=\s?(?:\\*["'][^"'\]\n]*)?$/;
 const ATTRIBUTE_ALONE = /["'`]\[$/;
 const STRING_END = /["'`]\s*[,)]/y;
-// A selector that goes on up to its brace on one line. Of its words, only the names of headings have digits.
-const SELECTOR_REST = /^(?:[^\n,]|,\s*)*$/;
+// A selector goes on up to its brace on one line, or on the next one after a comma. Of its words, only the names of
+// headings have digits.
+const LINE_WITHOUT_COMMA = /(?<![,\s])[^\S\n]*\n/;
 const WORD_WITH_DIGIT = /[\s,>+~](?!h[1-6](?![\w-]))[a-z-]*\d/i;
 // What stands before a custom property of a style rule, `{--token: 4px;`, and the values that it can have.
 const STYLE_PROPERTY = /(?:[{;}]|\*\/)\s*$/;
@@ -705,7 +706,7 @@ function isStyleRule(reader: ReturnType<typeof wordReader>, value: string, nameS
   const rest = value.slice(stateEnd, Math.min(brace, stateEnd + 1_024));
   if (stateEnd + rest.length < brace) return false;
   if (!selector) return /^(?:\([^()]*\))?\s*$/.test(rest);
-  return SELECTOR_REST.test(rest) && !WORD_WITH_DIGIT.test(rest) && !/^\{\s*["']/.test(value.slice(brace, brace + 64));
+  return !LINE_WITHOUT_COMMA.test(rest) && !WORD_WITH_DIGIT.test(rest) && !/^\{\s*["']/.test(value.slice(brace, brace + 64));
 }
 
 /** Find the values that follow a login name and a colon, or another separator that `assignmentRanges` does not read. */

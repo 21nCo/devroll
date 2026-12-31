@@ -788,6 +788,7 @@ function spelledTags(text: string, noscript = false): (position: number) => bool
 // In the names of a tag and its attributes a colon does not separate a name from a value.
 const MARKUP: LoginValueScope = { between: () => 'control', limit: (_prefixStart, payloadStart) => payloadStart };
 const STYLE_TEXT: LoginValueScope = { between: () => undefined, limit: () => Infinity, style: () => true };
+const attributeScope = (name: string) => name === 'style' ? STYLE_TEXT : undefined;
 
 /** Find and record the credentials in one decoded attribute, comment or other markup span. A tag shows no line of text. */
 function scanMarkupCredentials(
@@ -1238,7 +1239,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
           const name = valueName && (attr.name === 'content' || attr.name === 'value') ? valueName : attr.name;
           rememberAttribute(name, value);
           // A sensitive name masks the whole value, which can still contain a recognized credential.
-          return snapshotAttributeRedactions(name, value, scanMarkupCredentials(value, context, true, inTag));
+          return snapshotAttributeRedactions(name, value, scanMarkupCredentials(value, context, true, inTag, attributeScope(name)));
         });
       }
       offset = end;
