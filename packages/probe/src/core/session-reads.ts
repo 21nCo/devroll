@@ -192,12 +192,15 @@ async function artifactPathFromRepo(absolute: string, requestedRepo: string, rep
 
   // The working directory can already be canonical while an absolute argument
   // still uses a link to the repository. Keep the suffix for the contained reads
-  // to check, since links within the repository are refused by those reads.
+  // to check, since links within the repository are refused by those reads. The
+  // shortest prefix keeps every such link in the suffix.
+  let alias: string | undefined;
   for (let prefix = absolute; ; prefix = path.dirname(prefix)) {
-    if (await canonicalRepoRoot(prefix).catch(() => undefined) === repoRoot) return path.relative(prefix, absolute);
+    if (await canonicalRepoRoot(prefix).catch(() => undefined) === repoRoot) alias = prefix;
     if (prefix === path.dirname(prefix)) break;
   }
-  throw storageFailure('Artifact root escapes the repository.');
+  if (alias === undefined) throw storageFailure('Artifact root escapes the repository.');
+  return path.relative(alias, absolute);
 }
 
 async function loadSession(root: ReadRoot, sessionId: string): Promise<StateRead> {

@@ -29,15 +29,19 @@ describe('persisted Probe reads', () => {
       await mkdir(path.join(root, 'artifacts', 'session-state'), { recursive: true });
       await symlink(root, alias, 'junction');
       await symlink(parent, path.join(root, 'outside'), 'junction');
+      await symlink(root, path.join(root, 'again'), 'junction');
       const actual = await vi.importActual<typeof import('../../src/core/session-reads.js')>('../../src/core/session-reads.js');
       vi.mocked(listSessions).mockImplementation(actual.listSessions);
       const args = ['session', 'list', '--json', '--artifact-root'];
       const listed = await run([...args, path.join(alias, 'artifacts')], root);
       expect(listed.exitCode).toBe(0);
       expect(JSON.parse(listed.stdout)).toMatchObject({ ok: true, data: { sessions: [] } });
-      const escaped = await run([...args, path.join(alias, 'outside')], root);
-      expect(escaped.exitCode).toBe(1);
-      expect(JSON.parse(escaped.stderr)).toMatchObject({ ok: false, error: { code: 'E_STORAGE_WRITE_FAILED' } });
+      // A link inside the repository is refused, through the alias as well as through the repository itself.
+      for (const refused of [path.join(alias, 'outside'), path.join(root, 'again', 'artifacts'), path.join(alias, 'again', 'artifacts')]) {
+        const result = await run([...args, refused], root);
+        expect(result.exitCode, refused).toBe(1);
+        expect(JSON.parse(result.stderr)).toMatchObject({ ok: false, error: { code: 'E_STORAGE_WRITE_FAILED' } });
+      }
     } finally { await rm(parent, { recursive: true, force: true }); }
   });
 
