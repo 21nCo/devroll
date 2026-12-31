@@ -31,7 +31,7 @@
     "probefn/checkpoint/family/fixed-key-credential": {"hidden":[],"missed":["269-289"],"kept":["layout.elements.0.elementId:0-8"],"lost":[],"details":{"redactionCount":0}},
     "probefn/checkpoint/family/form-value-derived-field": {"hidden":[],"missed":["43-64"],"kept":["layout.elements.0.elementId:0-11"],"lost":[],"details":{"redactionCount":0}},
     "probefn/checkpoint/family/html-nonlinear-parse": {"hidden":[],"missed":["200043-200062"],"kept":[],"lost":[],"details":{"redactionCount":0}},
-    "probefn/checkpoint/family/script-double-escape": {"hidden":[],"missed":["47-59","62-76"],"kept":["91-103"],"lost":[],"details":{"redactionCount":0}},
+    "probefn/checkpoint/family/script-double-escape": {"hidden":["47-59"],"missed":["62-76"],"kept":["91-103"],"lost":[],"details":{"redactionCount":1}},
     "probefn/checkpoint/family/layout-foreign-control": {"hidden":[],"missed":["164-183"],"kept":["layout.elements.0.role:0-8"],"lost":[],"details":{"redactionCount":0}},
     "probefn/checkpoint/family/layout-id-from-form-value": {"hidden":["24-45"],"missed":[],"kept":[],"lost":["layout.elements.0.name:0-8"],"details":{"error":"E_CHECKPOINT_CAPTURE_FAILED","retryable":true}},
     "probefn/checkpoint/family/live-form-sampling-race": {"hidden":["43-61","85-104"],"missed":[],"kept":[],"lost":["134-154"],"details":{"error":"E_CHECKPOINT_CAPTURE_FAILED","retryable":true}},
