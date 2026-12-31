@@ -281,9 +281,11 @@ async function retryPageCheck(step: PageCheck, page: Page, signal: AbortSignal):
   const timeout = AbortSignal.timeout(step.timeoutMs ?? 5000);
   const stop = AbortSignal.any([signal, timeout]);
   let latest: BoundedObservation | undefined;
-  // A new address can invalidate an earlier match even before its text can be shown.
-  const remember = (observation: BoundedObservation) => {
-    if (step.command === 'expect.url' || !latest || observation.passed) latest = observation;
+  let latestAddress: string | undefined;
+  // A new address replaces the earlier result even before its text can be shown. The same address keeps it readable.
+  const remember = (observation: BoundedObservation, address?: string) => {
+    if (!latest || observation.passed || address !== latestAddress) latest = observation;
+    latestAddress = address;
   };
   let finish!: () => void;
   const expired = new Promise<void>(resolve => { finish = resolve; });
@@ -314,7 +316,7 @@ async function readFormValues(page: Page, selector = ':root', frameLimitMs?: num
 }
 
 /** `remember` gets a result as soon as it is known, its text hidden, in case the step ends before the form values are read. */
-async function observePage(step: PageCheck, page: Page, remember: (observation: BoundedObservation) => void, urlPattern?: (urls: string[]) => boolean[]): Promise<BoundedObservation> {
+async function observePage(step: PageCheck, page: Page, remember: (observation: BoundedObservation, address?: string) => void, urlPattern?: (urls: string[]) => boolean[]): Promise<BoundedObservation> {
   // The page is read after its frames, so a step with a short deadline waits less for a frame that does not answer.
   const frameLimitMs = Math.min(1000, (step.timeoutMs ?? 5000) / 4);
   const observed = (formValues: string[] | undefined, actual: Observation['actual'], passed: boolean) =>
@@ -322,11 +324,11 @@ async function observePage(step: PageCheck, page: Page, remember: (observation: 
   if (step.command === 'expect.url') {
     const matches = (url: string) => urlPattern ? urlPattern([url])[0]! : matchesText(url, step);
     const known = page.url();
-    remember(observed(undefined, known, matches(known)));
+    remember(observed(undefined, known, matches(known)), known);
     const { value: url, formValues } = await readPageWithFormValues(page, ':root', () => document.URL, undefined, frameLimitMs)
       .catch(() => ({ value: page.url(), formValues: undefined }));
     const passed = matches(url);
-    remember(observed(undefined, url, passed));
+    remember(observed(undefined, url, passed), url);
     return observed(await formValues, url, passed);
   }
   if (step.command === 'expect.text' && step.selector !== undefined) {

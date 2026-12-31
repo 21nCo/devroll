@@ -224,6 +224,31 @@ it('uses the newly read address if the deadline ends while its form values are s
   } finally { timeout.mockRestore(); }
 });
 
+it('keeps an unchanged address readable when the deadline ends during a later read', async () => {
+  const address = 'https://test.local/cart';
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+  let reads = 0;
+  const page = Object.assign(samplePage(), {
+    url: () => address,
+    mainFrame: () => ({ _connection: { toImpl: () => ({ selectors: {
+      _parseSelector: () => ({ world: 'utility' }),
+      callOnSelector: () => {
+        if (++reads === 1) return Promise.resolve({ result: { value: address, formValues: [] } });
+        setImmediate(() => deadline.abort());
+        return new Promise(() => {});
+      },
+    } }) } }),
+  });
+  try {
+    const equals = 'https://test.local/orders';
+    await expect(evaluateFlowCheck({ command: 'expect.url', equals }, 0, {
+      page, signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+    })).resolves.toMatchObject({ actual: address, expected: { equals }, passed: false });
+    expect(reads).toBe(2);
+  } finally { timeout.mockRestore(); }
+});
+
 it('keeps the readable result of an earlier try when the last one runs out of time', async () => {
   let reads = 0;
   const page = Object.assign(samplePage(), {
