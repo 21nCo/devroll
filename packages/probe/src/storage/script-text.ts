@@ -96,9 +96,10 @@ export function readScript(text: string): ScriptText {
     }
     return false;
   };
+  const afterOperatorWord = () => !property && OPERATOR_WORD.test(lastWord);
   /** Without an operator on either side, a line break ends the statement. */
   const next = (sign: string) => {
-    if (newline >= 0 && last && !OPERATOR.test(last) && !OPERATOR_WORD.test(lastWord) && !CONTINUES.test(sign)) addSign(newline);
+    if (newline >= 0 && last && !OPERATOR.test(last) && !afterOperatorWord() && !CONTINUES.test(sign)) addSign(newline);
     newline = -1;
   };
   const addString = (start: number, end: number) => {
@@ -122,7 +123,7 @@ export function readScript(text: string): ScriptText {
   };
   /** The end of a regular expression, or undefined when the slash divides. */
   const patternEnd = (start: number) => {
-    if (start < lineWithoutPattern || (last && !OPERATOR.test(last) && !/[}]/.test(last) && !OPERATOR_WORD.test(lastWord))) return undefined;
+    if (start < lineWithoutPattern || (last && !OPERATOR.test(last) && !/[}]/.test(last) && !afterOperatorWord())) return undefined;
     let inClass = false;
     let end = start + 1;
     for (; end < text.length && text[end] !== '\n'; end++) {
@@ -185,6 +186,10 @@ export function readScript(text: string): ScriptText {
       // Behind a condition a statement starts, so that a slash does not divide.
       if (close(position, CLOSING[sign]!)) last = ';';
       position++;
+    } else if ((sign === '+' || sign === '-') && text[position + 1] === sign && before && !OPERATOR.test(before) && !afterOperatorWord()) {
+      // Behind a value, `++` belongs to it, so that a slash divides.
+      last = before;
+      position += 2;
     } else if (sign === ',' || sign === ';') {
       addSign(position);
       position++;

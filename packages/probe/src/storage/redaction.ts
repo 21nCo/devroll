@@ -776,6 +776,10 @@ function scriptPlace(value: string, { text, start: from }: { text: ScriptText; s
   return text.holdsValue(start - from, end) ? { end: from + end } : undefined;
 }
 
+// The tags of words in a line that the text spells out between a name and its value: `<b>Token:</b> <code>`.
+const WORD_TAG = '(?:a|b|code|em|font|i|kbd|mark|samp|small|span|strong|tt|u|var)';
+const TAGS_BEFORE_VALUE = new RegExp(`(?:(?:<|&lt;)(?:${WORD_TAG}(?:\\s[^<>\\n]{0,200}?)?|\\\\?/${WORD_TAG})(?:>|&gt;)[^\\S\\n]{0,8}){1,8}`, 'iy');
+
 /** Find the values that follow a login name and a colon, or another separator that `assignmentRanges` does not read. */
 function* loginValueRanges(value: string, scope?: LoginValueScope, spacedWord = false): Iterable<CredentialRange> {
   const separators = new RegExp(LOGIN_SEPARATOR);
@@ -789,7 +793,8 @@ function* loginValueRanges(value: string, scope?: LoginValueScope, spacedWord = 
     const nameEnd = match.index + match[1]!.length;
     const nameQuoted = match[2] !== undefined;
     const separator = match[3]!;
-    const start = separators.lastIndex;
+    const afterSeparator = separators.lastIndex;
+    const start = separator !== '=' && startsAt(TAGS_BEFORE_VALUE, value, afterSeparator) ? TAGS_BEFORE_VALUE.lastIndex : afterSeparator;
     separators.lastIndex = nameEnd;
     NO_VALUE.lastIndex = start;
     if (start >= value.length || NO_VALUE.test(value)) continue;

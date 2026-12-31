@@ -354,6 +354,10 @@ describe('values that follow a login name', () => {
     ['array("token" => 12345)', 'array("token" => [REDACTED])'],
     ['Label(name="token", value="test-value-1")', 'Label(name="token", value="[REDACTED]")'],
     ['Label(name="token", value="Show this")', 'Label(name="token", value="Show this")'],
+    ['<p>Password: <b>hunter22</b></p><p>ok</p>', '<p>Password: <b>[REDACTED]</b></p><p>ok</p>'],
+    ['<b>Token:</b>abc12345 x', '<b>Token:</b>[REDACTED] x'],
+    ['<b>Token:</b> <code class="x">abc12345</code> x', '<b>Token:</b> <code class="x">[REDACTED]</code> x'],
+    ['&lt;b&gt;Token:&lt;/b&gt; abc12345 x', '&lt;b&gt;Token:&lt;/b&gt; [REDACTED] x'],
     ['<td>Password: hunter22</td><td>x</td>', '<td>Password: [REDACTED]</td><td>x</td>'],
     ['<td>Token: </td><td>Ready</td>', '<td>Token: </td><td>Ready</td>'],
     ['{"password":12345,abc99}', '{"password":[REDACTED]'],
@@ -409,7 +413,7 @@ describe('values that follow a login name', () => {
   it.each([
     ['a run of tag ends', `password: ${'>'.repeat(200_000)}x`], ['cookie names without a blank', 'cookie:a,'.repeat(40_000)], ['names in open quotes', '"token:-'.repeat(40_000)],
     ['values in open quotes', '"token:ab'.repeat(40_000)], ['quotes with more and more backslashes', Array.from({ length: 1_800 }, (_, index) => `password: ${'\\'.repeat(index + 1)}"x`).join('\n')], ['a long list of selectors', `a.token:hover${', b'.repeat(300)}\n{top:0}`], ['selectors before a brace', `${'a.token:hover , '.repeat(20_000)}\n{`],
-    ['values before closing tags', 'token:a</p>'.repeat(40_000)], ['objects with numbers', '{"token":1,'.repeat(40_000)], ['a long number', `{"token":${'1'.repeat(400_000)}x`], ['blanks behind a number', `{"token":1${' '.repeat(400_000)}x`], ['long names behind numbers', `{"token":1,${'a'.repeat(200)}`.repeat(2_000)],
+    ['tags before values', 'token:<b></b>'.repeat(40_000)], ['a run of tags', `token:${'<b>'.repeat(100_000)}`], ['values before closing tags', 'token:a</p>'.repeat(40_000)], ['objects with numbers', '{"token":1,'.repeat(40_000)], ['a long number', `{"token":${'1'.repeat(400_000)}x`], ['blanks behind a number', `{"token":1${' '.repeat(400_000)}x`], ['long names behind numbers', `{"token":1,${'a'.repeat(200)}`.repeat(2_000)],
     ['cookie names before tag ends', `${'cookie:a,'.repeat(20_000)}${'>'.repeat(200_000)}`],
   ])('reads %s in linear time', (_name, text) => {
     const started = process.cpuUsage();

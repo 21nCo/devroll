@@ -1834,6 +1834,8 @@ describe('checkpoint redaction', () => {
     [String.raw`<script>s = "<td>Token: abc12345<\/td><td>Ready<\/td>"</script>`, String.raw`<script>s = "<td>Token: [REDACTED]<\/td><td>Ready<\/td>"</script>`],
     ['<script type="text/template"><p>Token: expired</p><p>Status</p></script>', '<script type="text/template"><p>Token: [REDACTED]</p><p>Status</p></script>'],
     ['<script>if(a)/"/.test(b)&&c();x({token:d,user:e});y({password:f,g:h})</script>', '<script>if(a)/"/.test(b)&&c();x({token:d,user:e});y({password:f,g:h})</script>'],
+    ...['r=i++/2', 'r=x.in/2', 'r=a[0]--/2', 'r=++i/2'].map(code => `<script>${code};u="a/b";x({token:d,user:e});y({password:f,g:h})</script>`).map(page => [page, page]),
+    [`<script>s='<p>Token: <code>abc12345xyz</code> ok</p>'</script>`, `<script>s='<p>Token: <code>[REDACTED]</code> ok</p>'</script>`],
     ['<script>if (isReady) /token:test-value-1/.test(input);</script>', '<script>if (isReady) /token:[REDACTED]/.test(input);</script>'],
     ['<script type="application/json">{"token":12345.6789,"user":"A"}</script>', '<script type="application/json">{"token":[REDACTED],"user":"A"}</script>'],
     ['<script>x({token:.5,password:1.25,b:f(a).c/2})</script>', '<script>x({token:.5,password:1.25,b:f(a).c/2})</script>'],
