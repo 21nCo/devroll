@@ -62,6 +62,18 @@ describe('checkpoint redaction', () => {
     expect(await readCheckpointJson(root, store.getCheckpointPaths('run_example', 'form').domPath)).toBe(expected ?? page);
   });
 
+  it.each([
+    ['<meta name="csrf-token" content="test-value-1"><p>test-value-1</p>', '<meta name="csrf-token" content="[REDACTED]"><p>[REDACTED]</p>'],
+    ['<meta content="test-value-1" name="_csrf">', '<meta content="[REDACTED]" name="_csrf">'],
+    ['<meta http-equiv="Set-Cookie" content="sid=test1">', '<meta http-equiv="Set-Cookie" content="[REDACTED]">'],
+    ['<span itemprop="accessToken" content="test-value-1">P</span>', '<span itemprop="accessToken" content="[REDACTED]">P</span>'],
+    ['<button name="token" value="test-value-1">P</button>', '<button name="token" value="[REDACTED]">P</button>'],
+    ['<meta name="csrf-param" content="authenticity_token"><meta name="keywords" content="key, token">', undefined],
+  ])('masks a value whose login name is in another attribute in %s', async (page, expected) => {
+    await capture({ domSnapshot: async () => page, accessibilitySnapshot: async () => '- paragraph: Public', layoutSnapshot: async () => ({}) });
+    expect(await readCheckpointJson(root, store.getCheckpointPaths('run_example', 'form').domPath)).toBe(expected ?? page);
+  });
+
   it('writes masked password and bearer values and records how many were replaced', async () => {
     await capture({});
     const paths = store.getCheckpointPaths('run_example', 'form');

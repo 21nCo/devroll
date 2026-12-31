@@ -1,6 +1,6 @@
 import { ErrorCodes, foreignContent, html as htmlNames, Token, Tokenizer, TokenizerMode } from 'parse5';
 import {
-  appendRedaction, applyRedactions, decodeBasicPair, isPlainText, isSensitiveAttributeName, authorizationValueStarts, quotedText, snapshotAttributeRedactions, snapshotTextRedactions,
+  appendRedaction, applyRedactions, decodeBasicPair, isLoginValueName, isPlainText, isSensitiveAttributeName, authorizationValueStarts, quotedText, snapshotAttributeRedactions, snapshotTextRedactions,
   spanKey, type LoginValueScope, type RedactionRange, type ShownLine, type SnapshotCredentialSpan,
 } from '../storage/index.js';
 
@@ -89,6 +89,15 @@ function isSensitiveFormField({ tagName, attrs }: Token.TagToken, type: string):
     return FIELD_HINTS.some(hint => lower.includes(hint))
       || (tagName === 'input' && type === 'hidden' && name === 'name' && CSRF_NAMES.includes(lower));
   });
+}
+
+/** The login name that another attribute gives to a value, as in `<meta name="csrf-token" content="...">`. */
+function valueNameOf({ attrs }: Token.TagToken): string | undefined {
+  if (!attrs.some(({ name }) => name === 'content' || name === 'value')) return undefined;
+  const naming = attrs.find(({ name, value }) => /^(?:name|property|itemprop|http-equiv)$/.test(name)
+    && (isLoginValueName(value) || /^(?:set-cookie|authorization)$/i.test(value)));
+  // The attribute rules know this name, whichever of the login names the page uses.
+  return naming && (/^authorization$/i.test(naming.value) ? 'authorization' : 'token');
 }
 
 interface CharacterReference extends RedactionRange {
@@ -1208,6 +1217,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
     const { startOffset, endOffset } = token.location!;
     scanText(offset, startOffset);
     offset = startOffset;
+    const valueName = valueNameOf(token);
     for (const attr of token.attrs) {
       const nameEnd = tokenizer.attributeOffsets.get(attr)! + attr.name.length;
       assignment.lastIndex = nameEnd;
@@ -1244,9 +1254,10 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
           }
           const propagate = context.formValueRanges;
           if (propagate) return (readableAttributes.has(attr.name) && shortCopyRanges(value, propagate)) || propagate(value, false);
-          rememberAttribute(attr.name, value);
+          const name = valueName && (attr.name === 'content' || attr.name === 'value') ? valueName : attr.name;
+          rememberAttribute(name, value);
           // A sensitive name masks the whole value, which can still contain a recognized credential.
-          return snapshotAttributeRedactions(attr.name, value, scanMarkupCredentials(value, context, true, inTag));
+          return snapshotAttributeRedactions(name, value, scanMarkupCredentials(value, context, true, inTag));
         });
       }
       offset = end;

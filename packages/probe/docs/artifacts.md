@@ -117,6 +117,8 @@ Sensitive values are redacted before persistence/export where required by the co
 - in text, this includes the value after a name such as `password`, `api_key`, `client_secret` or `accessToken`:
   `name=value`, `name: value`, a header line such as `X-Api-Key: value`, JSON such as `{"api_key": "value"}`, and a
   `Cookie:` line
+- a `<meta>` tag or other element whose `name`, `property`, `itemprop` or `http-equiv` is such a name has its `content`
+  or `value` replaced
 
 This reading of text has limits. After a colon, a value of one or two ordinary words is replaced too, because it cannot
 be told apart from a password (`Token: expired`), while a sentence stays readable (`Password: must be at least 8

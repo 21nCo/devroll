@@ -289,6 +289,8 @@ describe('values that follow a login name', () => {
     ['say "token: test-value-1" now', 'say "token: [REDACTED]" now'],
     ["say 'password: horse battery' now", "say 'password: [REDACTED]' now"],
     ['<p title="token: test-value-1">Ada</p>', '<p title="token: [REDACTED]">Ada</p>'],
+    ['<meta name="csrf-token" content="test-value-1">', '<meta name="csrf-token" content="[REDACTED]">'],
+    ['<input value="test-value-1" type="hidden" name="api_key">', '<input value="[REDACTED]" type="hidden" name="api_key">'],
   ])('masks the value in %j and reads its own result the same', (text, expected) => {
     expect(masks(text)).toEqual([expected, expected, expected]);
     expect(masks(expected)).toEqual([expected, expected, expected]);
@@ -298,6 +300,7 @@ describe('values that follow a login name', () => {
     'Password: must be at least 8 characters', 'Enter your password: it is on the card', 'Your token is ready: open the page',
     'token: null, password: undefined', '"token": ""', 'token::before', '<x-token:>', '.token:hover { color: red }', 'max_tokens: 4096', 'keyboard: us',
     'password_hint: blue', '- Session: `sess_example`', 'Session: Opening talk', 'Cookies: accepted', 'token: {"id": 1}',
+    '<meta name="keywords" content="key, monkey">',
   ])('keeps %j', text => {
     expect(masks(text)).toEqual([text, text, text]);
   });
@@ -307,7 +310,7 @@ describe('values that follow a login name', () => {
       .toEqual({ pwd: '[REDACTED]', otp: '[REDACTED]', privateKey: '[REDACTED]', keyboard: 'us' });
   });
 
-  it.each(['token = f(“', 'token: “\n', 'token: \\"', 'password: the ', 'token:', 'a-b_'])('reads many repeats of %j in linear time', part => {
+  it.each(['token = f(“', 'token: “\n', 'token: \\"', 'password: the ', 'token:', 'a-b_', 'name="token" content="', ' content="a" name='])('reads many repeats of %j in linear time', part => {
     const text = part.repeat(Math.ceil(400_000 / part.length));
     const started = process.cpuUsage();
     redactSensitiveData(text);

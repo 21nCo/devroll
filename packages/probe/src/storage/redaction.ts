@@ -449,8 +449,25 @@ function* loginValueRanges(value: string, scope?: LoginValueScope): Iterable<Cre
   }
 }
 
+// A tag that a text spells out can name a value in another attribute: `<meta name="csrf-token" content="...">`.
+const NAMED_VALUE = /\b(?:name|property|itemprop|http-equiv)=\\*["']?([\w-]{1,64})(?=[\\"'\s])[^<>]{0,200}?\s((?:content|value)=)(?=\\*["'])/gi;
+const VALUE_NAMED = /\s((?:content|value)=)(?=(\\*["'])[^"'<>]{1,500}\2[^<>]{0,200}?\s(?:name|property|itemprop|http-equiv)=\\*["']?([\w-]{1,64})(?=[\\"'\s/>]))/gi;
+
+function* namedValueRanges(value: string): Iterable<CredentialRange> {
+  if (!/(?:content|value)=\\*["']/i.test(value)) return;
+  const found = [
+    ...[...value.matchAll(NAMED_VALUE)].map(match => ({ name: match[1]!, start: match.index + match[0].length, attribute: match[2]! })),
+    ...[...value.matchAll(VALUE_NAMED)].map(match => ({ name: match[3]!, start: match.index + match[0].length, attribute: match[1]! })),
+  ];
+  for (const { name, start, attribute } of found) {
+    if (!isLoginValueName(name) && !/^set-cookie$/i.test(name)) continue;
+    const quoted = quotedText(value, start, Math.min(value.length, start + 4_096));
+    if (quoted?.end !== undefined && quoted.end > quoted.start) yield { start: quoted.start, end: quoted.end, prefixStart: start - attribute.length };
+  }
+}
+
 function loginRanges(value: string, scope?: LoginValueScope): CredentialRange[] {
-  return [...loginValueRanges(value, scope)];
+  return [...loginValueRanges(value, scope), ...namedValueRanges(value)].sort((left, right) => left.start - right.start);
 }
 
 /** Mask the credentials of known forms only: bearer tokens, values under a sensitive name, and known key prefixes. */
