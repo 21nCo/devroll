@@ -114,8 +114,7 @@ describe("Devroll Review and Probe corpus cases", () => {
     const testCase = probefnCases.find(({ id }) => id === "probefn/compare/family/finding-id-collision")!;
     const evidence = testCase.expect!.evidence as Array<{ category: string; evidenceReferences: string[] }>;
     const input = buildInput(testCase) as ComparatorInput;
-    // Dev merges the colliding findings into one. However many it reports, each must cite its own element, in baseline
-    // order, including before the case ships.
+    // Colliding findings stay separate, with a suffix on the second ID. Each must cite its own element, in baseline order.
     const colliding = (await probefnDriver.run(testCase, input)).details!;
     expect(colliding.findingCount).toBeGreaterThan(0);
     expect(colliding.evidence).toEqual(evidence.slice(0, colliding.findingCount as number));
