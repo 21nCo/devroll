@@ -8,21 +8,35 @@ import { load } from "js-yaml";
 
 const read = (file) => load(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8"));
 const pullRequest = read("iterbar-browser.yml");
+const macosWorkflow = read("iterbar-browser-macos.yml");
 const nightly = read("iterbar-browser-nightly.yml");
 
-test("macOS runs for a pull request under its old check name, and not after a push to main", () => {
-  const job = pullRequest.jobs.chromium;
-  assert.equal(job.name, "Playwright Chromium (${{ matrix.os }})");
-  assert.equal(job.strategy.matrix.os,
-    `\${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}`);
-  assert.deepEqual(Object.keys(pullRequest.on), ["push", "pull_request"]);
-  assert.deepEqual(pullRequest.on.push, { branches: ["main"] });
+test("pull requests and pushes to main run only the Ubuntu browser tests", () => {
+  assert.deepEqual(pullRequest.on, { push: { branches: ["main"] }, pull_request: null });
+  assert.deepEqual(Object.keys(pullRequest.jobs), ["chromium"]);
+  const { chromium } = pullRequest.jobs;
+  assert.equal(chromium.name, "Playwright Chromium (ubuntu-latest)");
+  assert.equal(chromium["runs-on"], "ubuntu-latest");
+  assert.equal(chromium.if, undefined);
+});
+
+test("the macOS check reports on pull requests and runs only in the merge queue", () => {
+  assert.deepEqual(macosWorkflow.on, { pull_request: null, merge_group: { types: ["checks_requested"] } });
+  assert.deepEqual(macosWorkflow.permissions, { contents: "read" });
+  assert.deepEqual(Object.keys(macosWorkflow.jobs), ["macos"]);
+  const { macos } = macosWorkflow.jobs;
+  assert.equal(macos.name, "Playwright Chromium (macos-latest)");
+  assert.equal(macos.if, "github.event_name == 'merge_group'");
+  assert.equal(macos["runs-on"], "macos-latest");
+  assert.equal(macos["timeout-minutes"], 90);
+  assert.deepEqual(macos.steps, nightly.jobs.macos.steps);
 });
 
 test("the nightly run tests macOS with the same steps, on a schedule or by hand", () => {
   assert.deepEqual(Object.keys(nightly.on), ["schedule", "workflow_dispatch"]);
   assert.match(nightly.on.schedule[0].cron, /^\d+ \d+ \* \* \*$/);
   const { macos } = nightly.jobs;
+  assert.equal(macos.name, "Nightly Playwright Chromium (macos-latest)");
   assert.equal(macos["runs-on"], "macos-latest");
   assert.deepEqual(macos.steps.at(-1), { uses: "./.depot/actions/iterbar-browser-tests", with: { os: "macos-latest" } });
 });

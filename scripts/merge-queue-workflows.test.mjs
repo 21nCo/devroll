@@ -28,12 +28,6 @@ test("the queue runs the pull request's Ubuntu browser tests under the same chec
   assert.deepEqual(queue.on, { merge_group: mergeGroup });
   assert.deepEqual(Object.keys(queue.jobs), ["chromium"]);
   const job = queue.jobs.chromium;
-  const original = pullRequest.jobs.chromium;
-  assert.equal(job.name, original.name.replace("${{ matrix.os }}", "ubuntu-latest"));
-  assert.equal(job["runs-on"], "ubuntu-latest");
-  assert.equal(job["timeout-minutes"], original["timeout-minutes"]);
+  assert.deepEqual(job, pullRequest.jobs.chromium);
   assert.equal(job.if, undefined);
-  // The pull request's steps are conditional only because a Depot CI result can take the macOS job's place.
-  const steps = original.steps.filter(({ uses }) => uses).map(({ uses, with: inputs }) => ({ uses, with: inputs }));
-  assert.deepEqual(JSON.parse(JSON.stringify(steps).replace("${{ matrix.os }}", "ubuntu-latest")), job.steps);
 });
