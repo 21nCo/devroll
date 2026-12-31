@@ -1,6 +1,33 @@
-# DevFn changelog
+# Changelog
 
-Covers the `@devfn/*` packages, which are released together. A package that is not listed under a release did not change.
+`@devroll/dev` and, below it, the `@devfn/*` packages it replaces.
+
+## @devroll/dev 0.2.0
+
+### Added
+
+- `attach()` returns `settingsAccess`: `"owner"` when the running proxy takes its settings only through a socket file with this user's permissions, `"open"` in every other case.
+- The fallback answer of `attach({ plainNames })` has `code`, the code of the error behind `reason`, such as `DEVFN_LOCAL_NAME_HELD`.
+- `devroll dev proxy restart` starts the shared proxy again with the same routes and ports. On macOS and Linux it changes a proxy that an earlier release started over to the socket file; Windows keeps the TCP admin port.
+- On macOS and Linux, `devroll doctor` reports a running proxy from an earlier release as `DEVFN_PROXY_SETTINGS_PORT` (info).
+
+### Changed
+
+- Proxy settings through a socket file: on macOS and Linux, Caddy takes its settings through `caddy/admin.sock` in the state directory and opens no TCP admin port. Windows is unchanged.
+- A proxy that an earlier release started keeps its admin port and keeps serving until `devroll dev proxy restart` or its next start.
+- `DEVFN_PROXY_ADMIN_PORT` opens no port on macOS and Linux any more. It only names the admin port of a proxy that an earlier release started. On Windows it keeps its meaning.
+- Another program on port 2019 no longer keeps the proxy from starting on macOS and Linux, nor keeps the ports of a proxy that has ended reserved.
+- Activating routes replaces the supervisor of an earlier release and leaves its Caddy running. The supervisor stays when the activation comes from a shell in which Caddy would use another certificate authority.
+- The shared proxy has protocol 2 when it uses the socket file. `@devroll/dev` 0.1.x and `@devfn/proxy` 0.3.0 leave such a proxy and its routes alone: `attach` with `plainNames` gives the address with the app's own port, everything else that needs a local name fails with `DEVFN_PROXY_PROTOCOL_UNSUPPORTED`; `@devfn/proxy` 0.2.x fails with `DEVFN_PROXY_RELOAD_FAILED`. Update projects that use them beside this release.
+- Activating routes removes group and other write permission from the state directory.
+
+### Fixed
+
+- Port 443 on macOS: when `netstat` lists nothing, as it can on macOS 27 for a program started by Node, `attach()` and `devroll dev forward-443 check` no longer treat the forward as broken. The address has no port when the program that answers on port 443 proves with its certificate that it is Devroll's proxy; the unread list is a note (`notes`). When it does not prove that, the address keeps its port and the reason says so, without asking to install the forward again.
+
+## DevFn releases
+
+These entries cover the `@devfn/*` packages, which were released together. A package that is not listed under a release did not change.
 
 ## @devfn/testing 0.1.2
 

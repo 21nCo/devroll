@@ -7,9 +7,10 @@ import { parseProxyOwner, proxyOwnerStatus, type ProxyOwner } from "../../ports/
 /**
  * The proxy protocol: the locks, route journal, owner record and local name claims that every DevFn version sharing a
  * state directory uses. Raise it only for a change an earlier version would misread. Owner records written before it
- * was recorded are version 1.
+ * was recorded are version 1. Version 2 is a Caddy that takes its settings only through a socket file: an earlier
+ * version can neither read nor change it.
  */
-export const PROXY_PROTOCOL = 1;
+export const PROXY_PROTOCOL = 2;
 
 /** One DevFn build as the shared proxy sees it. */
 export interface ProxyBuild {
@@ -29,7 +30,7 @@ function packageVersion(): string | undefined {
 
 export function currentProxyBuild(): ProxyBuild {
   const version = packageVersion();
-  return { ...(version ? { version } : {}), protocol: PROXY_PROTOCOL };
+  return { ...(version ? { version } : {}), protocol: PROXY_PROTOCOL, supports: [1, PROXY_PROTOCOL] };
 }
 
 export interface ProtocolMismatch { protocol: number; pid: number; version?: string }

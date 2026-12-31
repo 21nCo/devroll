@@ -23,6 +23,7 @@ import {
   sameProxySettings,
   withRoutingLock,
   writeLocalNameClaims,
+  type ForwardCheckResult,
   type ProxySettings,
   type StoredLocalNameClaim,
 } from "../ports/index.js";
@@ -32,6 +33,7 @@ import { unsupportedProxy } from "./bundled/compat.js";
 import { ensureSetup, FORWARD_COMMAND, planSetup, SETUP_COMMAND, type PlainNames, type SetupOptions, type SetupPlan, type SetupStep, type SetupSystem } from "./bundled/consent.js";
 import { CaddyProxyController, proxyListenerPortsFor, type ProxyRoute } from "./index.js";
 import { waitForRouteHealth } from "./route-health.js";
+import { PROXY_RESTART_COMMAND, proxySettingsAccess, trustedProxyRoot, type SettingsAccess } from "./settings-access.js";
 
 const SINGLE_LOCAL_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const DEFAULT_HEALTH_TIMEOUT_MS = 10_000;
@@ -63,7 +65,14 @@ export interface Forward443Status {
   installed: boolean;
   active: boolean;
   problems: string[];
+  /** What the check found that does not speak against the forward. */
+  notes?: string[];
+  /** The name answers through port 443 although `problems` keep its URL on the port of the proxy. */
+  answers?: boolean;
 }
+
+/** The part of `checkForward`'s result that attach uses. */
+export type Forward443Check = Pick<ForwardCheckResult, "ok" | "problems" | "notes"> & Partial<Pick<ForwardCheckResult, "probes">>;
 
 export interface AttachHolderIdentity {
   pid: number;
@@ -103,7 +112,7 @@ export interface AttachOptions {
   /** Optional holder process identity override (defaults to current process). */
   holder?: AttachHolderIdentity;
   /** Optional unprivileged forward-443 verification override (for tests). */
-  checkForward443?: (hostname: string) => Promise<{ ok: boolean; problems: string[] }>;
+  checkForward443?: (hostname: string) => Promise<Forward443Check>;
 }
 
 export interface AttachHandle {
@@ -120,6 +129,11 @@ export interface AttachHandle {
   instanceId: string;
   invocationId: string;
   forward443: Forward443Status;
+  /**
+   * "owner" when the proxy running now takes settings only through a socket file of this user. "open" for anything
+   * else, also what cannot be proved: an older DevFn's Caddy, for example, until PROXY_RESTART_COMMAND is run.
+   */
+  settingsAccess: SettingsAccess;
   /** With `plainNames`: why the URL still has a port, in one line. */
   reason?: string;
   fallback?: false;
@@ -137,15 +151,19 @@ export interface AttachFallback {
   targetHost: "127.0.0.1" | "::1";
   targetPort: number;
   fallback: true;
+  /** Without a route nothing is known about the proxy. */
+  settingsAccess: "open";
   /** Why the app has no plain name, and how to get one, in one line. */
   reason: string;
+  /** The code of the error behind `reason`, such as `DEVFN_LOCAL_NAME_HELD`; absent when plain names are not set up. */
+  code?: string;
   release(): Promise<void>;
 }
 
 /** Options of `ensurePlainNames`; `app` is the name the app will attach. */
 export interface EnsurePlainNamesOptions extends Omit<SetupOptions, "again" | "app"> { app: string }
 
-export { SETUP_COMMAND, type PlainNames, type SetupOptions, type SetupPlan, type SetupStep, type SetupSystem };
+export { PROXY_RESTART_COMMAND, SETUP_COMMAND, type SettingsAccess, type PlainNames, type SetupOptions, type SetupPlan, type SetupStep, type SetupSystem };
 
 /**
  * Whether apps on this computer can open on `https://<app>.localhost` without a port. The first time, and only when
@@ -431,7 +449,7 @@ export async function listAttachedNames(
     proxy?: CaddyProxyController;
     env?: NodeJS.ProcessEnv;
     ignoreUnreadable?: boolean;
-    checkForward443?: (hostname: string) => Promise<{ ok: boolean; problems: string[] }>;
+    checkForward443?: (hostname: string) => Promise<Forward443Check>;
   } = {},
 ): Promise<AttachedName[]> {
   const env = options.env ?? process.env;
@@ -604,17 +622,19 @@ export async function attach(options: AttachOptions & { plainNames?: PlainNames 
   validateRouteOptions(rest); // Also when the fallback would not use them, so a mistake shows on every machine.
   if (rest.signal?.aborted) throw new AttachError("DEVFN_ROUTE_UNHEALTHY", `Attach for ${hostname} was cancelled before starting.`, { hostname });
   const url = `http://${hostname}:${targetPort}`;
-  const fallback = (reason: string): AttachFallback => ({ name, hostname, url, urls: [url], targetHost, targetPort, fallback: true, reason, release: () => Promise.resolve() });
+  const fallback = (reason: string, code?: unknown): AttachFallback => ({ name, hostname, url, urls: [url], targetHost, targetPort, fallback: true, settingsAccess: "open", reason, ...(typeof code === "string" ? { code } : {}), release: () => Promise.resolve() });
   if (!plainNames.ready) return fallback(plainNames.reason);
   const env = rest.env ?? process.env;
   try {
     const handle = await attachRoute({ ...rest, env: await sharedProxyEnv(path.resolve(rest.stateDir ?? defaultStateDir(env)), env) });
     if (handle.tls === "none" || handle.url === `https://${hostname}`) return handle;
+    // Installing the forward again would change nothing where the name already answers.
+    if (handle.forward443.answers) return { ...handle, reason: `The address keeps its port. ${handle.forward443.problems.join(" ")}` };
     return { ...handle, reason: `Port 443 does not reach DevFn's proxy${handle.forward443.problems.length ? `: ${handle.forward443.problems[0]!.replace(/\.$/, "")}` : ""}. To set the forward up again, run: ${process.platform === "darwin" ? FORWARD_COMMAND : SETUP_COMMAND}` };
   } catch (error) {
     // An option this call got wrong; a refusal with details is about the machine's state instead.
     if (rest.signal?.aborted || (error instanceof AttachError && error.code === "DEVFN_ATTACH_INVALID" && !error.details)) throw error;
-    return fallback(`${hostname} is not available: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]!}`);
+    return fallback(`${hostname} is not available: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]!}`, (error as { code?: unknown } | null | undefined)?.code);
   }
 }
 
@@ -886,9 +906,11 @@ async function attachRoute(options: AttachOptions): Promise<AttachHandle> {
 
     if (tlsMode === "internal" && settings.httpsPort !== 443 && forwardInstalled) {
       // Nothing may listen on the port yet when the caller does not wait for health, so only the proxy's own handshake can answer.
-      const check = await (options.checkForward443 ?? ((host) => checkForward(host, (address, name) =>
-        probeForward(address, name, { handshakeOnly: options.waitForHealth === false, ...(options.signal ? { signal: options.signal } : {}) }))))(hostname);
-      forward443 = { installed: true, active: check.ok, problems: check.problems };
+      const check = await (options.checkForward443 ?? (async (host) => {
+        const root = await trustedProxyRoot(settings, env);
+        return await checkForward(host, async (address, name) => await probeForward(address, name, { handshakeOnly: options.waitForHealth === false, ...(root === undefined ? {} : { root }), ...(options.signal ? { signal: options.signal } : {}) }));
+      }))(hostname);
+      forward443 = { installed: true, active: check.ok, problems: check.problems, ...(check.notes ? { notes: check.notes } : {}), ...(!check.ok && check.probes?.[0]?.ok ? { answers: true } : {}) };
       if (check.ok) {
         url = `https://${hostname}`;
         // On macOS a legacy forward targeting settings.httpsPort makes direct connections to that port hang.
@@ -910,6 +932,7 @@ async function attachRoute(options: AttachOptions): Promise<AttachHandle> {
       }
     }
 
+    const settingsAccess = (await proxySettingsAccess(stateDir)).access;
     checkNotAborted("before returning");
 
     let unregisterExitHandlers: () => void = () => undefined;
@@ -947,6 +970,7 @@ async function attachRoute(options: AttachOptions): Promise<AttachHandle> {
       instanceId,
       invocationId,
       forward443,
+      settingsAccess,
       release,
     };
   } catch (error) {

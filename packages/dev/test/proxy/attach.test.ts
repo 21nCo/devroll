@@ -1,16 +1,18 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { allocateEphemeralPort, FilePortRegistry, probeForward, withRoutingLock } from "../../src/ports/index.js";
+import { allocateEphemeralPort, FilePortRegistry, caddyRootCertificatePath, probeForward, withRoutingLock } from "../../src/ports/index.js";
 import { processBirthSignature, processExists } from "../../src/processes/index.js";
 import { stopChild } from "../../test-support/child-processes.mjs";
-import { CaddyProxyController, type ProxyRoute } from "../../src/proxy/index.js";
-import { attach, AttachError, listAttachedNames, reclaimDeadAttaches, validateAttachName, validateAttachTarget } from "../../src/proxy/attach.js";
-import { cleanups, createProxyFixture, requestThroughProxy, spawnSleeper, startUpstreamServer, tempDir } from "./attach-fixture.js";
+import { CaddyProxyController, trustedProxyRoot, type ProxyRoute } from "../../src/proxy/index.js";
+import { attach, AttachError, listAttachedNames, reclaimDeadAttaches, validateAttachName, validateAttachTarget, type Forward443Check } from "../../src/proxy/attach.js";
+import { cleanups, createProxyFixture, generateSelfSignedCert, requestThroughProxy, spawnSleeper, startUpstreamServer, tempDir } from "./attach-fixture.js";
 
 describe("@devroll/dev/proxy/attach", () => {
   it("routes https://demo.localhost:<httpsPort> through the fixture proxy to the upstream and cleans up on release()", async () => {
@@ -508,6 +510,130 @@ describe("@devroll/dev/proxy/attach", () => {
     const port = fixture.ports.httpsPort;
     expect(await probeForward("127.0.0.1", "demo.localhost", { port, handshakeOnly: true })).toMatchObject({ ok: true });
     expect(await probeForward("127.0.0.1", "demo.localhost", { port, signal: AbortSignal.timeout(200) })).toMatchObject({ ok: false, error: "cancelled" });
+  });
+
+  it("proves an answer by the certificate of the connection that gave it", async () => {
+    const [own, foreign] = await Promise.all(["own", "foreign"].map(async (name) => await generateSelfSignedCert("demo.localhost", tempDir(`devfn-attach-${name}-`), true)));
+    const listen = async (server: net.Server): Promise<number> => {
+      const sockets = new Set<net.Socket>();
+      server.on("connection", (socket) => { sockets.add(socket); socket.on("error", () => undefined); });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      cleanups.push(async () => { for (const socket of sockets) socket.destroy(); await new Promise<void>((resolve) => server.close(() => resolve())); });
+      return (server.address() as net.AddressInfo).port;
+    };
+    const serve = async (material: { cert: string; key: string }) => await listen(https.createServer(material, (_request, response) => { response.setHeader("connection", "close"); response.end(); }));
+    const [port, foreignPort] = [await serve(own), await serve(foreign)];
+    const probe = async (host: string, options: { port: number; root?: string; handshakeOnly?: boolean }) => (await probeForward("127.0.0.1", host, options)).proven;
+    for (const handshakeOnly of [false, true]) {
+      expect(await probe("demo.localhost", { port, root: own.cert, handshakeOnly })).toBe(true);
+      expect(await probe("demo.localhost", { port, root: foreign.cert, handshakeOnly })).toBe(false);
+      expect(await probe("other.localhost", { port, root: own.cert, handshakeOnly })).toBe(false);
+      expect(await probe("demo.localhost", { port, handshakeOnly })).toBeUndefined();
+      // Whichever connection such a program passes on to the proxy, the one with its own answer proves nothing.
+      for (const passedOn of [0, 1]) {
+        let connections = 0;
+        const mixed = await listen(net.createServer((client) => {
+          const upstream = net.connect(connections++ % 2 === passedOn ? port : foreignPort, "127.0.0.1");
+          client.pipe(upstream).pipe(client);
+          client.on("error", () => upstream.destroy());
+          upstream.on("error", () => client.destroy());
+        }));
+        const result = await probeForward("127.0.0.1", "demo.localhost", { port: mixed, root: own.cert, handshakeOnly });
+        expect(result).toMatchObject({ ok: true, proven: (handshakeOnly ? 0 : 1) === passedOn });
+      }
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("takes the proxy's root certificate from this user's files while the proxy has an admin port", async () => {
+    const data = tempDir("devfn-attach-root-");
+    const env = { XDG_DATA_HOME: data };
+    const file = caddyRootCertificatePath(env);
+    expect(file).toBe(path.join(data, "caddy", "pki", "authorities", "local", "root.crt"));
+    const admin = http.createServer((_request, response) => { response.end(JSON.stringify({ root_certificate: "-----BEGIN CERTIFICATE-----\nfrom the port\n" })); });
+    await new Promise<void>((resolve) => admin.listen(0, "127.0.0.1", resolve));
+    cleanups.push(async () => { admin.closeAllConnections(); await new Promise<void>((resolve) => admin.close(() => resolve())); });
+    const endpoint = { adminPort: (admin.address() as net.AddressInfo).port };
+    expect(await trustedProxyRoot(endpoint, env)).toBeUndefined();
+    await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await writeFile(file, "from the file");
+    expect(await trustedProxyRoot(endpoint, env)).toBeUndefined();
+    const keys = ["root.key", "intermediate.key"].map((name) => path.join(path.dirname(file), name));
+    for (const key of keys) await writeFile(key, "", { mode: 0o600 });
+    expect(await trustedProxyRoot(endpoint, env)).toBe("from the file");
+    for (const [name, wide, before] of [[keys[0], 0o640, 0o600], [keys[1], 0o604, 0o600], [file, 0o666, 0o600], [path.dirname(file), 0o777, 0o700], [data, 0o777, 0o700]] as const) {
+      await chmod(name, wide);
+      expect(await trustedProxyRoot(endpoint, env), name).toBeUndefined();
+      await chmod(name, before);
+    }
+    expect(await trustedProxyRoot(endpoint, env)).toBe("from the file");
+  });
+
+  it.skipIf(process.platform === "win32")("trusts the root certificate beside a socket file only while the file and its folder are the user's alone and the proxy names the same one", async () => {
+    const root = tempDir("devfn-root-");
+    const [own, foreign] = await Promise.all(["own", "foreign"].map(async (name) => (await generateSelfSignedCert("demo.localhost", tempDir(`devfn-root-${name}-`), true)).cert));
+    const env = { XDG_DATA_HOME: path.join(root, "data") };
+    const file = caddyRootCertificatePath(env);
+    await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await writeFile(file, own);
+    for (const name of ["root.key", "intermediate.key"]) await writeFile(path.join(path.dirname(file), name), "", { mode: 0o600 });
+    const folder = path.join(root, "caddy");
+    await mkdir(folder, { mode: 0o700 });
+    const adminSocket = path.join(folder, "admin.sock");
+    let named = own;
+    const admin = http.createServer((_request, response) => { response.end(JSON.stringify({ root_certificate: named })); });
+    await new Promise<void>((resolve) => admin.listen(adminSocket, resolve));
+    cleanups.push(async () => { admin.closeAllConnections(); await new Promise<void>((resolve) => admin.close(() => resolve())); });
+    await chmod(adminSocket, 0o600);
+    const endpoint = { adminPort: 1, adminSocket };
+    expect(await trustedProxyRoot(endpoint, env)).toBe(own);
+    for (const [name, wide, before] of [[adminSocket, 0o666, 0o600], [folder, 0o755, 0o700], [root, 0o777, 0o700]] as const) {
+      await chmod(name, wide);
+      expect(await trustedProxyRoot(endpoint, env), name).toBeUndefined();
+      await chmod(name, before);
+    }
+    named = foreign;
+    expect(await trustedProxyRoot(endpoint, env)).toBeUndefined();
+    named = own;
+    expect(await trustedProxyRoot(endpoint, env)).toBe(own);
+    // The keys of the names it signed count like its own, and so do the folders new ones are made in.
+    const data = path.join(root, "data", "caddy");
+    const name = path.join(data, "certificates", "local", "wildcard_.demo.localhost");
+    await mkdir(name, { recursive: true, mode: 0o700 });
+    const key = path.join(name, "wildcard_.demo.localhost.key");
+    await writeFile(key, "", { mode: 0o600 });
+    expect(await trustedProxyRoot(endpoint, env)).toBe(own);
+    const secrets = [key, path.join(path.dirname(file), "root.key"), path.join(path.dirname(file), "intermediate.key")];
+    const folders = [name, path.dirname(name), path.join(data, "certificates"), path.dirname(file), path.join(data, "pki"), data];
+    for (const entry of [...secrets, ...folders]) {
+      const before = secrets.includes(entry) ? 0o600 : 0o700;
+      await chmod(entry, before | 0o040);
+      expect(await trustedProxyRoot(endpoint, env), entry).toBeUndefined();
+      await chmod(entry, before);
+      if (process.platform !== "darwin") continue;
+      execFileSync("/bin/chmod", ["+a", "everyone allow read", entry]);
+      expect(await trustedProxyRoot(endpoint, env), entry).toBeUndefined();
+      execFileSync("/bin/chmod", ["-N", entry]);
+    }
+    expect(await trustedProxyRoot(endpoint, env)).toBe(own);
+  });
+
+  it("gives the address without a port when a note is all the check has, and does not ask for the forward again when the name answers", async () => {
+    const fixture = await createProxyFixture();
+    const upstream = await startUpstreamServer();
+    const anchorFile = path.join(fixture.root, "pf.anchor");
+    await writeFile(anchorFile, "rdr on lo0 inet proto tcp from any to 127.0.0.1 port 443 -> 127.0.0.1 port 8445\n");
+    const attached = async (check: Forward443Check) => {
+      const handle = await attach({ name: "demo", port: upstream.port, stateDir: fixture.stateDir, env: { ...process.env, DEVFN_FORWARD_ANCHOR_FILE: anchorFile }, plainNames: { ready: true }, checkForward443: async () => check });
+      cleanups.push(() => handle.release());
+      await handle.release();
+      return handle;
+    };
+    const noted = await attached({ ok: true, problems: [], notes: ["The list could not be read."] });
+    expect(noted).toMatchObject({ url: "https://demo.localhost", forward443: { active: true, problems: [], notes: ["The list could not be read."] } });
+    expect(noted.reason).toBeUndefined();
+    const probes = [{ address: "127.0.0.1", ok: true }];
+    expect((await attached({ ok: false, problems: ["Another program may answer there."], probes })).reason).toBe("The address keeps its port. Another program may answer there.");
+    expect((await attached({ ok: false, problems: ["No answer."], probes: [{ address: "127.0.0.1", ok: false }] })).reason).toMatch(/^Port 443 does not reach DevFn's proxy: No answer\. To set the forward up again/);
   });
 
   it("refuses a malformed or exited holder", async () => {

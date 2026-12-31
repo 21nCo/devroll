@@ -24,6 +24,7 @@ import {
 } from "../core/index.js";
 import { sameFile } from "../config/file-identity.js";
 import { FilePortRegistry, renderPortInventory } from "../ports/index.js";
+import { CaddyProxyController, proxySettingsAccess } from "../proxy/index.js";
 import { attach, listAttachedNames, planPlainNames, reclaimDeadAttaches, setUpPlainNames, type AttachedName, type AttachTlsMode } from "../proxy/attach.js";
 import { withProjectFolders } from "../config/host-programs.js";
 import { defaultStateDir } from "../config/index.js";
@@ -93,6 +94,8 @@ Commands:
                        Hold a plain <name>.localhost route for a loopback port while a process runs
   domains [list|register|unregister]  Manage machine-owned development domains
   oauth-relay [status|start <domain>|stop]  Manage the machine's OAuth callback relay
+  proxy restart        Start the shared Caddy again the way this version does, such as with proxy settings
+                       through a socket file; routes do not answer for a moment
   setup                Set up plain https://<name>.localhost addresses, asking once before anything changes
   forward-443 [install|check|undo|print]
                        macOS: forward loopback port 443 to the DevFn HTTPS port (one sudo step)
@@ -883,6 +886,24 @@ async function setupCommand(args: ParsedArgs, stateDir: string, env: NodeJS.Proc
   return result.ready ? 0 : 1;
 }
 
+async function proxyCommand(args: ParsedArgs, stateDir: string, env: NodeJS.ProcessEnv, output: ReturnType<typeof createOutput>): Promise<number> {
+  if (args.positionals.length !== 1 || args.positionals[0] !== "restart") throw new DevFnError("DEVFN_RUNTIME_INVALID", "proxy takes one action: restart.");
+  if (args.dryRun) throw new DevFnError("DEVFN_RUNTIME_INVALID", "proxy restart has no --dry-run, so nothing was stopped. Without the option it stops the shared proxy and starts it again.");
+  const result = await new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env }).restart();
+  if (result.outcome === "no-routes") {
+    if (args.json) output.json({ ok: true, ...result });
+    else output.success("The shared Caddy is stopped: no route needs it. The next route starts it again.");
+    return 0;
+  }
+  const { access: settingsAccess, reason } = await proxySettingsAccess(stateDir);
+  if (args.json) output.json({ ok: true, ...result, settingsAccess, ...(reason ? { reason } : {}) });
+  else {
+    output.success(`The shared Caddy runs again${"pid" in result ? ` (pid ${result.pid})` : ""}.`);
+    if (reason) output.info(`Proxy settings access is open: ${reason}.`);
+  }
+  return 0;
+}
+
 async function doctorAttachDiagnostics(stateDir: string, env: NodeJS.ProcessEnv) {
   const diagnostics: Array<{ code: string; severity: "error" | "warning" | "info"; message: string; details?: unknown }> = [];
   let reclaimed: Awaited<ReturnType<typeof reclaimDeadAttaches>> = [];
@@ -1182,6 +1203,7 @@ async function runCommand(args: ParsedArgs, { cwd, env, stateDir, output }: { cw
     if (args.command === "attach") {
       return await attachCommand(args, cwd, stateDir, options, output);
     }
+    if (args.command === "proxy") return await proxyCommand(args, stateDir, env, output);
     if (args.command === "setup") return await setupCommand(args, stateDir, env, options, output);
     if (args.command === "forward-443") {
       if (args.positionals.length > 1) throw new DevFnError("DEVFN_RUNTIME_INVALID", "forward-443 takes one action: install, check, undo or print.");
@@ -1191,7 +1213,8 @@ async function runCommand(args: ParsedArgs, { cwd, env, stateDir, output }: { cw
       else if (args.positionals[0] === "check") {
         const check = result as unknown as import("./forward-443.js").ForwardCheckResult;
         for (const probe of check.probes) output.info(`${probe.address}:443 -> https://${check.host}: ${probe.ok ? `HTTP ${probe.status}${probe.trusted === false ? " (certificate not trusted by Node; curl uses the system keychain)" : ""}` : `failed (${probe.error})`}`);
-        output.info(check.listeners.length ? `Listeners on 443: ${check.listeners.map((listener) => `${listener.command} ${listener.address}`).join(", ")}` : "Listeners on 443: none (the redirect is a packet-filter rule, not a listener).");
+        output.info(check.listeners.length ? `Listeners on 443: ${check.listeners.map((listener) => `${listener.command} ${listener.address}`).join(", ")}` : check.listenersError ? "Listeners on 443: not known." : "Listeners on 443: none (the redirect is a packet-filter rule, not a listener).");
+        for (const note of check.notes ?? []) output.info(note);
         for (const problem of check.problems) output.error(problem);
         if (check.ok) output.success(`Forward works; try: ${check.curl}`);
       } else if ((result as { ok?: boolean }).ok) output.success(`forward-443 ${args.positionals[0]} completed.`);

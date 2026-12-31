@@ -14,7 +14,7 @@ describe("one shared proxy across DevFn versions", () => {
     const names = ["demo", "other"] as const;
     const handles = await Promise.all(names.map(async (name, index) => {
       const upstream = await startUpstreamServer(`from-${name}`);
-      const proxy = new CaddyProxyController(fixture.stateDir, undefined, undefined, undefined, undefined, { build: { version: `0.${index + 3}.0`, protocol: 1 } });
+      const proxy = new CaddyProxyController(fixture.stateDir, undefined, undefined, undefined, undefined, { build: { version: `0.${index + 3}.0`, protocol: 2, supports: [1, 2] } });
       const handle = await attach({ name, port: upstream.port, stateDir: fixture.stateDir, proxy });
       cleanups.push(() => handle.release());
       return handle;
@@ -31,7 +31,7 @@ describe("one shared proxy across DevFn versions", () => {
     const handle = await attach({ name: "demo", port: upstream.port, stateDir: fixture.stateDir });
     const ownerFile = path.join(fixture.stateDir, "proxy-owner.json");
     const owner = await readFile(ownerFile, "utf8");
-    await writeFile(ownerFile, JSON.stringify({ ...JSON.parse(owner), protocol: 2, version: "9.0.0" }));
+    await writeFile(ownerFile, JSON.stringify({ ...JSON.parse(owner), protocol: 3, version: "9.0.0" }));
     const files = ["proxy-owner.json", "proxy-routes.json", "local-names.json", "registry.json"];
     const state = async () => await Promise.all(files.map(async (file) => await readFile(path.join(fixture.stateDir, file), "utf8")));
     const before = await state();
@@ -39,7 +39,7 @@ describe("one shared proxy across DevFn versions", () => {
     const other = { name: "other", port: upstream.port, stateDir: fixture.stateDir };
     await expect(attach(other)).rejects.toMatchObject({ code: "DEVFN_PROXY_PROTOCOL_UNSUPPORTED" });
     expect(await attach({ ...other, plainNames: ready })).toMatchObject({
-      fallback: true, url: `http://other.localhost:${upstream.port}`, reason: expect.stringMatching(/Another DevFn version \(9\.0\.0\).*protocol 2/),
+      fallback: true, url: `http://other.localhost:${upstream.port}`, reason: expect.stringMatching(/Another DevFn version \(9\.0\.0\).*protocol 3/),
     });
     const controller = new CaddyProxyController(fixture.stateDir);
     await expect(controller.removeInstance(handle.instanceId)).rejects.toMatchObject({ code: "DEVFN_PROXY_PROTOCOL_UNSUPPORTED" });
@@ -49,7 +49,7 @@ describe("one shared proxy across DevFn versions", () => {
     expect(await state()).toEqual(before);
 
     // A build that supports both joins it.
-    const both = new CaddyProxyController(fixture.stateDir, undefined, undefined, undefined, undefined, { build: { protocol: 2, supports: [1, 2] } });
+    const both = new CaddyProxyController(fixture.stateDir, undefined, undefined, undefined, undefined, { build: { protocol: 3, supports: [2, 3] } });
     expect(await both.routes()).toHaveLength(1);
     await writeFile(ownerFile, owner);
     await handle.release();

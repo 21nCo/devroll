@@ -28,6 +28,7 @@ npx devroll dev setup --dry-run
 npx devroll dev forward-443 install
 npx devroll dev forward-443 check
 npx devroll dev forward-443 undo
+npx devroll dev proxy restart
 ```
 
 `init` writes the `app` process with an HTTP readiness check (`/`, 60 s) and a `DEVFN_URL_APP` URL for `devroll dev url app`. It runs Vite scripts (`vite [dev|serve] [flags]`) on the leased port and loopback, and adds `--hostname 127.0.0.1` to `next dev|start`; scripts with a port flag, shell syntax, a `pre`/`post` hook, a Vite flag with a space-separated value or a Next host flag, and every other script, stay on `PORT` with a `// REVIEW:` line to check.
@@ -35,6 +36,8 @@ npx devroll dev forward-443 undo
 `setup` prepares this computer for plain `https://<name>.localhost` addresses. It lists what is missing (a pinned, verified Caddy when none is on `PATH`, access to port 443, and trust in Caddy's local certificate authority), asks once, and uses one `sudo` call for the steps that need it; `--dry-run` prints that script and changes nothing.
 
 `forward-443` (macOS only) redirects loopback port 443 to a dedicated loopback forward target port (8445) so previews use plain `https://<name>.localhost`: `install` and `undo` each make one `sudo` call, `check` needs no privileges, `--dry-run` prints the privileged script, and `--ipv6`/`--no-ipv6` and `--check-host` adjust them. It uses its own pf anchor and a boot-time LaunchDaemon, never edits `/etc/pf.conf` and flushes only its anchor; see [ports and localhost routes](/docs/ports-and-proxy).
+
+`proxy restart` stops the shared local proxy and starts it again on the same ports with the committed routes, or with those of a route change that was interrupted before it took effect, so that on macOS and Linux a proxy an earlier release started takes its settings through a socket file from then on; Windows keeps the TCP admin port. Local names do not answer for a moment meanwhile. It has no `--dry-run` and refuses the option. `--json` prints `ok` and `outcome`. With `started` it adds `pid`, `settingsAccess` and, when that is `open`, `reason`; `no-routes` means that no route was left to serve, so the proxy stays stopped until one is added.
 
 Registering a domain requires it to resolve already, and only to loopback addresses (`127.0.0.1`, or `::1` where available). A reserved name such as `dev.example.test` does not resolve until you configure local DNS for it yourself; registering it never edits resolver, hosts or trust-store configuration.
 

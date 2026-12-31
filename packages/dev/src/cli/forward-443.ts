@@ -3,14 +3,17 @@ import { spawnSync } from "node:child_process";
 import { DevFnError } from "../core/index.js";
 import {
   checkForward as checkForwardUnprivileged,
+  effectiveProxySettings,
   FORWARD_TARGET_PORT,
   isPortAvailable,
   parseListeners443,
   parseNetstat443,
+  probeForward,
   type ForwardCheckResult,
   type ForwardProbe,
   type Listener,
 } from "../ports/index.js";
+import { trustedProxyRoot } from "../proxy/index.js";
 import { ANCHOR, privilegedPlan, renderAnchorRules, renderInstallScript, renderUndoScript, type PrivilegedPlan } from "../proxy/bundled/forward-443.js";
 
 export { parseListeners443, parseNetstat443, type ForwardCheckResult, type ForwardProbe, type Listener };
@@ -45,7 +48,7 @@ function runPrivileged(plan: PrivilegedPlan, json: boolean): number {
   return result.status ?? 1;
 }
 
-/** Runs without privileges. The IPv4 probe and the listener scan decide; `::1` is reported but only the IPv4 forward is required. */
+/** `checkForward` of the ports module, with this command's error for a wrong host. */
 export async function checkForward(
   host: string,
   probe?: (address: string, host: string) => Promise<ForwardProbe>,
@@ -60,7 +63,10 @@ export async function checkForward(
 export async function forwardCommand(input: ForwardCommandInput): Promise<{ result: Record<string, unknown>; exitCode: number }> {
   const action = input.action;
   if (action === "check") {
-    const result = await checkForward(input.checkHost ?? DEFAULT_CHECK_HOST);
+    // Without a running proxy, or with port settings nobody can use, nothing can prove an answer.
+    const proxy = await effectiveProxySettings(input.stateDir, input.env).catch(() => undefined);
+    const root = proxy?.running ? await trustedProxyRoot(proxy.settings, input.env) : undefined;
+    const result = await checkForward(input.checkHost ?? DEFAULT_CHECK_HOST, async (address, host) => await probeForward(address, host, root === undefined ? {} : { root }));
     return { result: { ...result }, exitCode: result.ok ? 0 : 1 };
   }
   if (action !== "install" && action !== "undo" && action !== "print") {
