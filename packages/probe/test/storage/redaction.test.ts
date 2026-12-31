@@ -62,6 +62,30 @@ describe('redactSensitiveData', () => {
     expect(redactSensitiveData({ line })).toEqual({ value: { line: expected }, redactionCount: 1, redactedPaths: ['line'] });
   });
 
+  it.each([
+    ['token=synthetic-a&api_token="synthetic-b synthetic-c" ready', 'token=[REDACTED] [REDACTED]" ready'],
+    [`token=synthetic-a&api_token='synthetic-b synthetic-c synthetic-d' ready`, `token=[REDACTED] [REDACTED]' ready`],
+    ['token=synthetic-a&password="synthetic-b"&secret="synthetic-c\nsynthetic-d"', 'token=[REDACTED]\n[REDACTED]"'],
+    ['token="synthetic-a synthetic-b"&password="synthetic-c synthetic-d" ready', 'token=[REDACTED] [REDACTED]" ready'],
+    ['token=synthetic-a&key="b synthetic-c"&key="synthetic-d synthetic-e"', 'token=[REDACTED] [REDACTED]"&key="[REDACTED]"'],
+    [String.raw`token=synthetic-a&secret="synthetic-b \" synthetic-c" ready`, 'token=[REDACTED] [REDACTED]" ready'],
+    ['token=synthetic-a&secret="synthetic-b ready', 'token=[REDACTED] ready'],
+    ['token=synthetic-a&secret="synthetic-b " ready', 'token=[REDACTED] " ready'],
+    ['token=synthetic-a&page="1 2" ready', 'token=[REDACTED] 2" ready'],
+  ])('masks a quoted value that begins inside another value: %s', (line, expected) => {
+    expect(redactSensitiveData({ line }).value).toEqual({ line: expected });
+    expect(redactKnownCredentials(line)).toBe(expected);
+    expect(redactSnapshotText(line).value).toBe(expected);
+    for (const mask of [redactKnownCredentials, (text: string) => redactSnapshotText(text).value]) expect(mask(expected)).toBe(expected);
+  });
+
+  it.each(["password=token='\ncookie:' synthetic1a", 'token=a&secret="b c"&page=1 password: synthetic1a', 'Used ghp_test.password:synthetic1a'])(
+    'masks the value of a login name beside or inside another value: %j', line => {
+      expect(redactSensitiveData({ line }).value.line).not.toContain('synthetic');
+      expect(redactKnownCredentials(line)).not.toContain('synthetic');
+      expect(redactSnapshotText(line).value).not.toContain('synthetic');
+    });
+
   const basicPayload = Buffer.from('test-user:test-password').toString('base64');
   const urlPayload = Buffer.from('test-user:pw>>>synthetic').toString('base64url');
   const digest = 'Digest username="synthetic-a", realm="synthetic b", response="synthetic-c"';
@@ -189,7 +213,7 @@ describe('redactSensitiveData', () => {
     expect(words(redactSensitiveData(line).value).filter(word => !kept.includes(word))).toEqual([]);
   });
 
-  it.each(['\\', '"', '\\"', '[', '{', '[}', '{[', ']', ' ]', ' ', '\n ', 'authorization "', 'authorization.', 'authorization[', 'authorization[0]', '"authorization"].a', 'authorization["a.', '.a', 'authorization', 'authorization: ', 'authorization: x\n', 'authorization:\n', 'authorization:"', 'authorization\\', 'Bearer x ', 'Basic ', 'token="'])(
+  it.each(['\\', '"', '\\"', '[', '{', '[}', '{[', ']', ' ]', ' ', '\n ', 'authorization "', 'authorization.', 'authorization[', 'authorization[0]', '"authorization"].a', 'authorization["a.', '.a', 'authorization', 'authorization: ', 'authorization: x\n', 'authorization:\n', 'authorization:"', 'authorization\\', 'Bearer x ', 'Basic ', 'token="', 'token=a&', 'token=a&b_token="', 'token="a b"&'])(
     'reads 80,000 repeats in event text in under 500 ms of CPU time: %j', text => {
       for (const start of ['', 'authorization: ', 'authorization: "', 'authorization: [']) {
         const line = `${start}${text.repeat(80_000)}q\n`;

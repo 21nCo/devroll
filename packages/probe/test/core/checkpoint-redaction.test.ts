@@ -397,6 +397,14 @@ describe('checkpoint redaction', () => {
     expect(await filesWithCopy(markup(value), value)).toEqual([]);
   });
 
+  it.each(['token=a&api_token', 'authorization=a&proxy_authorization'])('masks copies of a quoted value that begins inside another value: %s', async names => {
+    const page = `<p>${names}="test-first test-second" ready</p><p>Copy test-first test-second ready</p><p>Public</p>`;
+    for (const file of await writtenFiles(page, ['Copy test-first test-second ready', 'Public'])) {
+      expect(file).not.toMatch(/test-(?:first|second)/);
+      expect(file).toContain('Public');
+    }
+  });
+
   it('masks bare copies of a quoted value that contains an unescaped ampersand', async () => {
     const value = 'test&credential';
     expect(await filesWithCopy(`<p>TOKEN="${value}";</p>`, value)).toEqual([]);

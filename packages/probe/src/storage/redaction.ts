@@ -570,8 +570,8 @@ function* loginValueRanges(value: string, scope?: LoginValueScope): Iterable<Cre
     for (const prefixStart of nameStarts(match.index < hidden && hidden < nameEnd ? hidden : match.index, nameEnd, scope)) {
       const before = value.slice(Math.max(0, prefixStart - 16), prefixStart);
       const kind = loginNameKind(value.slice(prefixStart, nameEnd), before);
-      // A style rule for a class or an ID, such as `.token:hover`.
-      if (!kind || (/(?:^|[^\w)\]])[.#]$/.test(before) && !/\s$/.test(match[0]))) continue;
+      // A style rule for a class or an ID, such as `.token:hover`. More than one asterisk stands for a masked value.
+      if (!kind || (/(?:^|[^\w)\]*]|(?<!\*)\*)[.#]$/.test(before) && !/\s$/.test(match[0]))) continue;
       // A name inside a hidden value only tells which part of it the page can repeat.
       const limit = Math.min(value.length, scope?.limit(prefixStart, start) ?? value.length);
       const bound = Math.min(limit, enclosing.attribute, start < hidden ? Math.min(hidden, start + COPIED_LENGTH) : Infinity);
@@ -625,10 +625,8 @@ function loginRanges(value: string, scope?: LoginValueScope): CredentialRange[] 
 
 /** Mask the credentials of known forms only: bearer tokens, values under a sensitive name, and known key prefixes. */
 export function redactKnownCredentials(value: string): string {
-  const bearer = value.replace(BEARER_PATTERN, 'Bearer [REDACTED]');
-  const assignments = applyRedactions(bearer, assignmentRanges(bearer, true, undefined, KNOWN_ASSIGNMENT_KEY)).value;
-  const secrets = assignments.replace(SECRET_VALUE_PATTERN, REDACTED);
-  return applyRedactions(secrets, mergeRanges(loginRanges(secrets))).value;
+  const text = value.replace(BEARER_WORD, 'Bearer ');
+  return applyRedactions(text, mergeRanges(knownCredentialRanges(text))).value;
 }
 
 /** The same ranges as `redactKnownCredentials` masks, one list for each rule. */
@@ -640,7 +638,11 @@ function knownCredentialRanges(value: string): RedactionRange[] {
     text = replaceRanges(text, ranges, ({ start, end }) => '*'.repeat(end - start));
     return ranges;
   };
-  return [read(bearerRanges), read(masked => assignmentRanges(masked, true, undefined, KNOWN_ASSIGNMENT_KEY)), read(secretRanges), read(text => mergeRanges(loginRanges(text)))].flat();
+  const bearers = read(bearerRanges);
+  const withoutBearers = text;
+  const assignments = read(masked => assignmentRanges(masked, true, undefined, KNOWN_ASSIGNMENT_KEY));
+  const others = [read(secretRanges), read(masked => mergeRanges(loginRanges(masked)))].flat();
+  return [...bearers, ...assignments, ...others, ...quotedInsideRanges(withoutBearers, assignments, KNOWN_ASSIGNMENT_KEY)];
 }
 
 function mergeRanges(ranges: RedactionRange[]): RedactionRange[] {
@@ -754,6 +756,46 @@ function* assignmentRanges(
     // another assignment and there is no intervening whitespace.
     assignmentKey.lastIndex = readEnd(valueStart, bound);
     yield { start: valueStart, end: assignmentKey.lastIndex, prefixStart: key.index };
+  }
+}
+
+const isQuote = (character: string | undefined) => character === '"' || character === "'";
+
+/**
+ * Find the quoted values that begin inside one of the `assigned` values and go on after the blank that ends it, as in
+ * `token=a&password="b c"`. Each one is given in two parts, without that blank and the closing quote, so that another
+ * pass reads the same values.
+ */
+function* quotedInsideRanges(
+  value: string, assigned: readonly CredentialRange[], names: RegExp, limit?: SnapshotCredentialCollector['limit'],
+): Iterable<CredentialRange> {
+  const key = /\w+/g;
+  const nonBlank = /\S/g;
+  /** The closing quote, or undefined when there is none in the scope of the name. */
+  const closingQuote = (opening: number, name: number) => {
+    const bound = Math.min(value.length, limit?.(name, opening + 1) ?? value.length);
+    let end = opening + 1;
+    while (end < bound && value[end] !== value[opening]) end += value[end] === '\\' ? 2 : 1;
+    return end < bound ? end : undefined;
+  };
+  for (const { start, end, prefixStart } of assigned) {
+    if (isQuote(value[start - 1])) continue;
+    key.lastIndex = isQuote(value[start]) ? (closingQuote(start, prefixStart!) ?? start) + 1 : start;
+    for (let name = key.exec(value); name && name.index < end; name = key.exec(value)) {
+      const opening = key.lastIndex + 1;
+      if (opening >= end || value[opening - 1] !== '=' || !isQuote(value[opening]) || !names.test(name[0])) continue;
+      const close = closingQuote(opening, name.index);
+      if (close === undefined) continue;
+      key.lastIndex = close + 1;
+      if (close < end) continue;
+      nonBlank.lastIndex = end;
+      const rest = nonBlank.exec(value)!.index;
+      if (rest < close) {
+        if (opening + 1 < end) yield { start: opening + 1, end, prefixStart: name.index };
+        yield { start: rest, end: close, prefixStart: name.index };
+      }
+      break;
+    }
   }
 }
 
@@ -902,7 +944,9 @@ export function snapshotTextRedactions(
   if (hasCredentialPrefix) {
     const authorizations = [...assignmentRanges(value, true, collector?.limit, AUTHORIZATION_KEY)];
     const assigned = [...assignments, ...authorizations].sort((left, right) => left.start - right.start);
-    sources.push(authorizations, authorizationValueRanges(value, assigned, collector));
+    sources.push(authorizations, authorizationValueRanges(value, assigned, collector),
+      quotedInsideRanges(value, assignments, KNOWN_ASSIGNMENT_KEY, collector?.limit),
+      quotedInsideRanges(value, authorizations, AUTHORIZATION_KEY, collector?.limit));
   }
   const ranges = sources.map(source => source[Symbol.iterator]());
   const next = ranges.map(range => range.next().value as CredentialRange | undefined);
