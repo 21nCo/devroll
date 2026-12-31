@@ -211,7 +211,7 @@ async function killAndRestart(stateDir: string, check: (proxy: CaddyProxyControl
     await signalFixtureProcess(record, "SIGTERM");
     if (record) await waitFor(async () => { try { process.kill(record.pid, 0); return false; } catch { return true; } }).catch(() => undefined);
     await signalFixtureProcess(await readOwner().catch(() => undefined), "SIGTERM", true);
-    await waitFor(async () => await new Promise<boolean>((resolve) => { const socket = net.connect(adminPort!, "127.0.0.1"); socket.once("connect", () => { socket.destroy(); resolve(false); }); socket.once("error", () => resolve(true)); })).catch(() => undefined);
+    await waitFor(async () => await new Promise<boolean>((resolve) => { const socket = net.connect(httpPort!, "127.0.0.1"); socket.once("connect", () => { socket.destroy(); resolve(false); }); socket.once("error", () => resolve(true)); })).catch(() => undefined);
     await new Promise<void>((resolve) => target.close(() => resolve()));
     for (const [key, value] of [["DEVFN_PROXY_ADMIN_PORT", saved.admin], ["DEVFN_PROXY_HTTP_PORT", saved.http], ["DEVFN_PROXY_HTTPS_PORT", saved.https], ["DEVFN_PROXY_SUPERVISOR_POLL_MS", saved.poll]] as const) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
@@ -230,9 +230,12 @@ const http = require("node:http"), net = require("node:net"), fs = require("node
 if (process.argv[2] !== "run") process.exit(0);
 fs.appendFileSync(${JSON.stringify(started)}, process.argv[1] + "\\n");
 const nonce = fs.readFileSync(0);
-const ports = ["ADMIN", "HTTP", "HTTPS"].map((name) => Number(process.env["DEVFN_PROXY_" + name + "_PORT"]));
-let waiting = ports.length * 2;
+const admin = /admin "unix\\/([^"]+)"/.exec(fs.readFileSync(process.argv[process.argv.indexOf("--config") + 1], "utf8"))[1];
+fs.rmSync(admin, { force: true });
+const ports = ["HTTP", "HTTPS"].map((name) => Number(process.env["DEVFN_PROXY_" + name + "_PORT"]));
+let waiting = ports.length * 2 + 1;
 const done = () => { if (--waiting === 0) net.connect(Number(process.argv.at(-1).split(":")[1]), "127.0.0.1").end(nonce); };
+http.createServer((request, response) => response.end(JSON.stringify({ admin: { listen: "unix/" + admin } }))).listen(admin, done);
 for (const port of ports) for (const host of ["127.0.0.1", "::1"]) http.createServer((request, response) => response.end("{}")).once("error", done).listen(port, host, done);
 `;
 

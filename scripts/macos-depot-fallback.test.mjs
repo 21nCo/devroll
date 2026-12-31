@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { load } from "js-yaml";
 import {
-  DEPOT_CHECK, DEPOT_WORKFLOW, DEPOT_WORKFLOW_NAME, INCLUDED_MARGIN, INCLUDED_MINUTES, MAX_RUN_MINUTES, MONTHLY_MACOS_MINUTES,
+  DEPOT_WORKFLOW, DEPOT_WORKFLOW_NAME, INCLUDED_MARGIN, INCLUDED_MINUTES, MAX_RUN_MINUTES, MONTHLY_MACOS_MINUTES,
   budgetProblem, jobProblem, macosMinutes, pullRequestProblem, reportsDepot,
 } from "./macos-depot-fallback.mjs";
 
@@ -91,13 +92,13 @@ test("only an open, up-to-date pull request from this repository qualifies", () 
   assert.match(pullRequestProblem({ ...pr, head: { repo: null } }, 0), /fork/);
 });
 
-test("GitHub and Depot CI run the same steps under the names the fallback looks for", async () => {
-  const github = await read(".github/workflows/iterbar-browser.yml");
+test("the dedicated GitHub macOS job and the retained Depot workflow run the same steps", async () => {
+  const github = await read(".github/workflows/iterbar-browser-macos.yml");
   const depot = await read(`.depot/workflows/${DEPOT_WORKFLOW}`);
   for (const workflow of [github, depot]) assert.match(workflow, /uses: \.\/\.depot\/actions\/iterbar-browser-tests\n/);
-  assert.match(github, /^ {4}name: Playwright Chromium \(\$\{\{ matrix\.os \}\}\)$/m);
-  assert.match(github, /'\["ubuntu-latest","macos-latest"\]'/);
-  assert(github.includes(`CHECK_NAME: ${DEPOT_CHECK}\n`));
+  const macos = load(github).jobs.macos;
+  assert.equal(macos.name, "Playwright Chromium (macos-latest)");
+  assert.deepEqual(macos.steps, load(depot).jobs.macos.steps);
   assert.match(depot, new RegExp(`^name: ${DEPOT_WORKFLOW_NAME}$`, "m"));
   // A trial with a local patch must not report the name the fallback looks for.
   assert(depot.includes("name: ${{ github.event_name == 'workflow_dispatch' && 'macOS' || 'macOS (local trial)' }}\n"));

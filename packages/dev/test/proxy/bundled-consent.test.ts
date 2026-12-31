@@ -277,6 +277,16 @@ describe("planPlainNames and the fallback", () => {
     await expect(ensurePlainNames({ app: "Not valid" })).rejects.toMatchObject({ code: "DEVFN_ATTACH_INVALID" });
   });
 
+  it("names the error code in the fallback answer, and none when plain names are not set up", async () => {
+    const fixture = await createProxyFixture();
+    const upstream = await startUpstreamServer();
+    const app = { name: "demo", port: upstream.port, stateDir: fixture.stateDir };
+    const first = await attach(app);
+    expect(await attach({ ...app, plainNames: { ready: true } })).toMatchObject({ fallback: true, code: "DEVFN_LOCAL_NAME_HELD" });
+    await first.release();
+    expect(await attach({ ...app, plainNames: { ready: false, reason: "test reason" } })).not.toHaveProperty("code");
+  });
+
   it("falls back when the name is held or its route fails, and still throws when cancelled", async () => {
     const fixture = await createProxyFixture();
     const upstream = await startUpstreamServer();

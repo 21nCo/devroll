@@ -12,7 +12,7 @@ const faults = vi.hoisted(() => ({ ownerWrite: false }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const writeFile: typeof actual.writeFile = async (file, ...rest) => {
-    if (faults.ownerWrite && String(file).endsWith("proxy-owner.json")) throw Object.assign(new Error("EACCES: owner record"), { code: "EACCES" });
+    if (faults.ownerWrite && path.basename(String(file)).startsWith("proxy-owner.json")) throw Object.assign(new Error("EACCES: owner record"), { code: "EACCES" });
     return await actual.writeFile(file, ...rest);
   };
   return { ...actual, default: { ...actual, writeFile }, writeFile };
@@ -29,26 +29,32 @@ vi.mock("../../src/ports/index.js", async (importOriginal) => {
   };
 });
 
-import { requestedProxySettings, isPortAvailable, withFileLock } from "../../src/ports/index.js";
+import { isPortAvailable, proxyAdminAddress, proxyAdminSocket, requestedProxySettings, socketFileFree, withFileLock } from "../../src/ports/index.js";
 import { CaddyProxyController, proxyListenerPorts, registerDomain, type ProxyRoute } from "../../src/proxy/index.js";
 import { REMOTE_LEGACY_TARGET_PORT } from "../../src/ports/proxy-state.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 
-// Stands in for `caddy run`: its admin endpoint answers immediately, like
+// Stands in for `caddy run`: its admin endpoint, the one its configuration names, answers immediately, like
 // Caddy's, and it confirms startup through --pingback only when told to.
 // "pingback-open" echoes the nonce but keeps the connection open, as Caddy 2.10 does.
 const fakeRun = `import { connect } from "node:net";
 import dgram from "node:dgram";
 import http from "node:http";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+const adminEndpoint = () => {
+  const socket = /admin "unix\\/([^"]+)"/.exec(readFileSync(process.argv[process.argv.indexOf("--config") + 1], "utf8"))?.[1];
+  if (!socket) return [Number(process.env.DEVFN_PROXY_ADMIN_PORT), "127.0.0.1"];
+  rmSync(socket, { force: true });
+  return [socket];
+};
 const pingback = process.argv[process.argv.indexOf("--pingback") + 1];
 if (process.env.DEVFN_TEST_RUN_MODE === "slow-exit") {
   // Holds an HTTP/3-style UDP listener and takes a while to exit on SIGTERM.
   dgram.createSocket("udp4").bind(Number(process.env.DEVFN_TEST_UDP_PORT), "127.0.0.1", () => writeFileSync(process.env.DEVFN_TEST_PID_FILE, String(process.pid)));
   process.on("SIGTERM", () => setTimeout(() => process.exit(0), 800));
 }
-http.createServer((_request, response) => response.end(readFileSync(process.env.DEVFN_TEST_ADMIN_CONFIG, "utf8"))).listen(Number(process.env.DEVFN_PROXY_ADMIN_PORT), "127.0.0.1");
+http.createServer((_request, response) => response.end(readFileSync(process.env.DEVFN_TEST_ADMIN_CONFIG, "utf8"))).listen(...adminEndpoint());
 if (process.env.DEVFN_TEST_RUN_MODE === "exit-before-pingback") setTimeout(() => process.exit(1), 600);
 else {
   const chunks = [];
@@ -65,20 +71,26 @@ const originalEnv = { ...process.env };
 const route = (instanceId: string, id = `${instanceId}-app`): Omit<ProxyRoute, "updatedAt"> =>
   ({ id, instanceId, hostname: `${id}.localhost`, targetHost: "127.0.0.1", targetPort: 4100, tls: "off" });
 
-/** Whether the Caddy admin port is free within a bounded wait. */
-async function adminPortReleased(): Promise<boolean> {
+const adminListen = (): string => proxyAdminAddress({ adminPort, adminSocket: proxyAdminSocket(stateDir) });
+const adminFree = async (): Promise<boolean> => {
+  const socket = proxyAdminSocket(stateDir);
+  return socket === undefined ? await isPortAvailable(adminPort) : await socketFileFree(socket);
+};
+
+/** Whether Caddy's admin endpoint is free within a bounded wait. */
+async function adminReleased(): Promise<boolean> {
   for (let attempt = 0; attempt < 50; attempt += 1) {
-    if (await isPortAvailable(adminPort)) return true;
+    if (await adminFree()) return true;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  return await isPortAvailable(adminPort);
+  return await adminFree();
 }
 
-/** Stop the recorded owner, if any; resolves whether the admin port was released. */
+/** Stop the recorded owner, if any; resolves whether the admin endpoint was released. */
 async function stopOwner(): Promise<boolean> {
   const owner = await readFile(path.join(stateDir, "proxy-owner.json"), "utf8").then((text) => JSON.parse(text) as { pid: number; birthSignature?: string }, () => undefined);
   if (!await signalFixtureProcess(owner, "SIGTERM", true)) await signalFixtureProcess(owner, "SIGTERM");
-  return await adminPortReleased();
+  return await adminReleased();
 }
 
 async function setUp(): Promise<void> {
@@ -92,8 +104,8 @@ for (const match of readFileSync(process.argv[2], "utf8").matchAll(/tls ("[^"]*"
 }
 `);
   // `caddy adapt` of the committed Caddyfile and the live admin config.
-  await writeFile(path.join(toolsDir, "adapted.json"), JSON.stringify({ admin: { listen: `127.0.0.1:${adminPort}` } }));
-  await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: `127.0.0.1:${adminPort}` } }));
+  await writeFile(path.join(toolsDir, "adapted.json"), JSON.stringify({ admin: { listen: adminListen() } }));
+  await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: adminListen() } }));
   await writeFile(path.join(toolsDir, "caddy"), `#!/bin/sh
 case "$1" in
   version) exit 0;;
@@ -119,16 +131,25 @@ async function tearDown(): Promise<void> {
   process.env = { ...originalEnv };
   await rm(stateDir, { recursive: true, force: true });
   await rm(toolsDir, { recursive: true, force: true });
-  // A Caddy a fixture leaked would hold the admin port for the next one.
+  // A Caddy a fixture leaked would hold the listener ports for the next one.
   expect(released).toBe(true);
 }
 
-function adminTest(name: string, body: () => Promise<void>): void {
-  it(name, async () => await withFileLock(caddyAdminLockPath(), async () => {
+function adminTest(name: string, body: () => Promise<void>, skip = false): void {
+  it.skipIf(skip)(name, async () => await withFileLock(caddyAdminLockPath(), async () => {
     expect.hasAssertions();
     await setUp();
     try { await body(); } finally { await tearDown(); }
   }, { timeoutMs: 120_000 }), 150_000);
+}
+
+function remoteConfig(previews: readonly ProxyRoute[], legacy = false): string {
+  return JSON.stringify({ apps: { http: { servers: { srv0: { routes: previews.map((preview) => ({
+    match: [{ host: [preview.hostname] }],
+    handle: [{ handler: "subroute", routes: [{ handle: [{ handler: "reverse_proxy",
+      upstreams: [{ dial: legacy ? "127.0.0.1:1" : `unix/${preview.remoteSocket}` }],
+    }] }] }],
+  })) } } } } });
 }
 
 adminTest("repairs two remote hostnames in one reload and leaves matching live routes alone", async () => {
@@ -139,20 +160,14 @@ adminTest("repairs two remote hostnames in one reload and leaves matching live r
     ...route(name), tls: "internal", targetPort: REMOTE_LEGACY_TARGET_PORT, remotePreview: true,
     remoteSocket: `/tmp/devroll-gate-${name.padEnd(6, "0")}/http.sock`, serviceProcess,
   }]))[0]!));
-  const config = (legacy: boolean) => JSON.stringify({ apps: { http: { servers: { srv0: { routes: [first, second].map((preview) => ({
-    match: [{ host: [preview.hostname] }],
-    handle: [{ handler: "subroute", routes: [{ handle: [{ handler: "reverse_proxy",
-      upstreams: [{ dial: legacy ? "127.0.0.1:1" : `unix/${preview.remoteSocket}` }],
-    }] }] }],
-  })) } } } } });
   const adminFile = path.join(toolsDir, "admin.json");
   const routeFile = path.join(stateDir, "proxy-routes.json");
   const caddyfile = path.join(stateDir, "Caddyfile");
-  await writeFile(adminFile, config(true));
+  await writeFile(adminFile, remoteConfig([first, second], true));
   await writeFile(caddyfile, "# old renderer\n");
   const originalRoutes = await readFile(routeFile, "utf8");
   process.env.DEVFN_TEST_REMOTE_REPAIR = path.join(toolsDir, "remote-repair.json");
-  await writeFile(process.env.DEVFN_TEST_REMOTE_REPAIR, config(false));
+  await writeFile(process.env.DEVFN_TEST_REMOTE_REPAIR, remoteConfig([first, second]));
   expect(await proxy.remoteRouteUsesSocket(first)).toBe(false);
   await Promise.all([proxy.repairRemoteRoute(first), proxy.repairRemoteRoute(second)]);
   expect(await proxy.remoteRouteUsesSocket(first)).toBe(true);
@@ -164,6 +179,29 @@ adminTest("repairs two remote hostnames in one reload and leaves matching live r
   expect((await stat(routeFile, { bigint: true })).mtimeNs).toBe(writes);
   expect(await readFile(`${process.env.DEVFN_TEST_REMOTE_REPAIR}.calls`, "utf8")).toBe("reload\n");
 });
+
+adminTest("checks and repairs a remote route through the running owner's admin socket", async () => {
+  process.env.DEVFN_TEST_RUN_MODE = "pingback";
+  const proxy = new CaddyProxyController(stateDir, undefined, undefined, async () => true);
+  const serviceProcess = { pid: process.pid, birthSignature: (await processBirthSignature(process.pid))! };
+  const [preview] = await proxy.upsert([{
+    ...route("socket"), tls: "internal", targetPort: REMOTE_LEGACY_TARGET_PORT, remotePreview: true,
+    remoteSocket: "/tmp/devroll-gate-socket/http.sock", serviceProcess,
+  }]);
+  const owner = JSON.parse(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8"));
+  expect((await stat(owner.ports.adminSocket)).isSocket()).toBe(true);
+  expect(await isPortAvailable(owner.ports.adminPort)).toBe(true);
+
+  await writeFile(path.join(toolsDir, "admin.json"), "null");
+  expect(await proxy.remoteRouteUsesSocket(preview!)).toBeUndefined();
+  await writeFile(path.join(toolsDir, "admin.json"), remoteConfig([preview!], true));
+  expect(await proxy.remoteRouteUsesSocket(preview!)).toBe(false);
+
+  process.env.DEVFN_TEST_REMOTE_REPAIR = path.join(toolsDir, "remote-repair.json");
+  await writeFile(process.env.DEVFN_TEST_REMOTE_REPAIR, remoteConfig([preview!]));
+  await proxy.repairRemoteRoute(preview);
+  expect(await proxy.remoteRouteUsesSocket(preview!)).toBe(true);
+}, process.platform === "win32");
 
 adminTest("does not commit a spawned Caddy whose admin answers but which exits before confirming its listeners", async () => {
   process.env.DEVFN_TEST_RUN_MODE = "exit-before-pingback";
@@ -188,9 +226,9 @@ adminTest("commits a confirmed Caddy start and reports instance routes live only
   accepting = true;
   // Accepting sockets alone do not prove the owner still serves these routes:
   // its live configuration must still be the committed one.
-  await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: `127.0.0.1:${adminPort}` }, apps: { http: { servers: {} } } }));
+  await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: adminListen() }, apps: { http: { servers: {} } } }));
   expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(false);
-  await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: `127.0.0.1:${adminPort}` } }));
+  await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: adminListen() } }));
   expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(true);
   await writeFile(path.join(stateDir, "Caddyfile"), "{\n}\n");
   expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(false);
@@ -239,7 +277,7 @@ adminTest("accepts an owner hidden from socket inspection only when its live adm
   expect(probed).toContain(httpPort);
   expect(probed).not.toContain(httpsPort);
   probed.length = 0;
-  await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: `127.0.0.1:${adminPort}` }, apps: { foreign: {} } }));
+  await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: adminListen() }, apps: { foreign: {} } }));
   await expect(inspected.assertActivationReady([route("sibling")], "sibling")).rejects.toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT" });
   expect(probed).toEqual([]);
 });
@@ -261,7 +299,7 @@ adminTest("closes its startup confirmation listener when the owner record cannot
   expect(servers.length).toBeGreaterThan(0);
   expect(servers.filter((server) => server.listening)).toEqual([]);
   await expect(access(path.join(stateDir, "proxy-routes.json"))).rejects.toMatchObject({ code: "ENOENT" });
-  expect(await adminPortReleased()).toBe(true);
+  expect(await adminReleased()).toBe(true);
 });
 
 adminTest("returns a failed Caddy start only after the spawned Caddy and its listeners are gone", async () => {

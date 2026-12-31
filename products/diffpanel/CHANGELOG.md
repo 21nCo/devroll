@@ -2,6 +2,35 @@
 
 Changes to the Diffpanel packages on npm: `diffpanel`, `@diffpanel/cli`, `@diffpanel/storage` and `@diffpanel/git`.
 
+## 0.0.10
+
+`diffpanel` 0.0.10 and `@diffpanel/cli` 0.0.10. `@diffpanel/storage` stays at 0.0.4 and `@diffpanel/git` at 0.0.3. After
+updating, run `npx diffpanel serve --stop` and start `serve` again.
+
+### Breaking
+
+- **The review app opens from your own account.** After each start, the first link you open shows a page with a button
+  that opens the app in your default browser. From then on links open directly. Posted links keep their address.
+- **The review app has a port of its own.** It is new each time `serve` starts. The port that `serve` prints only sends
+  links on. A program that calls the daemon reads its port and token from `daemon.json` in the library folder.
+
+### Added
+
+- **`diffpanel open [link]`** opens the review app, or the page of a posted link. `--print` prints the path of the
+  private file that opens it, for another browser or profile. `--address` prints an address that works once, for a
+  browser that cannot read that file.
+- An open page says when Diffpanel has stopped or started again, and has a button to open it again.
+- The READMEs say what to know on a computer that several people use.
+
+### Changed
+
+- The screenshot mode and the open or closed roadmap are kept when Diffpanel starts again.
+
+### Fixed
+
+- Closing the preview of an export, or leaving the page, stops the work on its screenshots. A download that has started
+  goes on.
+
 ## 0.0.9
 
 `diffpanel` 0.0.9, `@diffpanel/cli` 0.0.9, `@diffpanel/storage` 0.0.4 and `@diffpanel/git` 0.0.3. After updating, run

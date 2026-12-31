@@ -12,7 +12,7 @@ import { defaultStateDir, resolveDevFnManifestPath } from "../../config/index.js
 import { resolveInstanceIdentity } from "../../core/index.js";
 import { parsePersistedProxyRoutes, parseProxyOwner, type PersistedProxyRoute } from "../../ports/index.js";
 import { matchesProcessIdentity, processBirthSignature, processGroupStatus, processIdentityStatus, type ProcessIdentityStatus } from "../../processes/index.js";
-import { proxyListenerPorts, PROXY_SUPERVISOR_FILE, PUBLIC_ORIGIN_HEADER, readRegisteredDomains, readSupervisorRecord } from "../../proxy/index.js";
+import { proxyListenerPorts, PROXY_SUPERVISOR_FILE, PUBLIC_ORIGIN_HEADER, readRegisteredDomains, readSupervisorRecord, resolveProxySettings } from "../../proxy/index.js";
 import { readRelayService, type OAuthRelayStatus } from "../../proxy/oauth-relay/index.js";
 import { caddyInternalRoot, CloudflareTunnelProvider, ngrokMarker, ownershipMarker, readTunnelBindings, readTunnelState, tunnelCapabilities, type TunnelBinding, type TunnelStatus } from "../../proxy/tunnel/index.js";
 
@@ -626,7 +626,7 @@ export class LiveHost {
   }
 
   /** The DevFn Caddy internal root, read from its admin API once a lifecycle started it; the run never installs it anywhere. */
-  public async ca(): Promise<string> { return await caddyInternalRoot(); }
+  public async ca(): Promise<string> { return await caddyInternalRoot(await resolveProxySettings(this.stateDir)); }
 
   /** Note a binding's provider gaps when the run registers it, so they reach the receipt whatever happens next. */
   public noteBinding(binding: TunnelBinding): void {

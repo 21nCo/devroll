@@ -18,7 +18,7 @@ import { CaddyProxyController, proxyListenerPorts, proxyOwnerStatus } from "../.
 import { describe, expect, it, vi } from "vitest";
 
 import { assertEnvironmentOutputsAvailable, claimEnvironmentOutputs, makeStateDirectory, releaseEnvironmentOutputs, withInstanceLifecycleLock, within } from "../../src/core/outputs.js";
-import { newRuntimeId, recordRuntimeId } from "../../src/core/runtime.js";
+import { isStateDirectoryEntry, newRuntimeId, recordRuntimeId } from "../../src/core/runtime.js";
 import { preflightTasks } from "../../src/core/tasks.js";
 import { createPlan, DevFnOrchestrator, domainAliases, readTaskJournal, recoverOrphanedProxyRoutes, resolveEndpointTemplates, resolveInstanceIdentity, resolveLocalHostname, runtimeDirectory, selectRuntime, taskInputRevision, taskScope } from "../../src/core/index.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
@@ -1767,7 +1767,9 @@ it("keeps a task's input revision through every DevFn write of a failed, retried
       // So do the other writers' files there: trust state, Caddy's candidate and preflight configurations, also renamed away during a walk.
       await mkdir(path.join(stateDir, "trust.lock"));
       await writeFile(path.join(stateDir, "trust.lock", "a.ticket"), "{}");
-      for (const name of ["trust.json", "trust.json.1.a.tmp", "Caddyfile.candidate", `Caddyfile.preflight.${process.pid}.a`]) await writeFile(path.join(stateDir, name), "generated");
+      for (const name of ["trust.json", "trust.json.1.a.tmp", "Caddyfile.candidate", `Caddyfile.preflight.${process.pid}.a`, "proxy-owner.json.new"]) await writeFile(path.join(stateDir, name), "generated");
+      await mkdir(path.join(stateDir, "caddy"), { recursive: true });
+      await writeFile(path.join(stateDir, "caddy", "admin.sock"), "");
       // The candidate is renamed once the walk lists the state directory, after the listing's names are read.
       const candidate = path.join(stateDir, "Caddyfile.candidate");
       let renamed = false;
@@ -2021,6 +2023,12 @@ it.each([["domains.json"], [path.join("tasks", "seed.json")]])("keeps the record
   }
 }, 60_000);
 
+it("counts the folder of Caddy's socket file as DevFn's entry only where Caddy has one", async () => {
+  const names = ["caddy", "Caddy", "certificates"].map((name) => path.join("/state", name));
+  expect(await Promise.all(names.map(async (name) => await isStateDirectoryEntry(name, "win32")))).toEqual([false, false, true]);
+  expect(await Promise.all(names.map(async (name) => await isStateDirectoryEntry(name, "linux")))).toEqual([true, false, true]);
+});
+
 it("decides DevFn's entry names in an existing state directory by that directory's own filesystem, so a user's file there differing only in case is an input where the filesystem keeps case apart", async () => {
   const { parent, primary } = await repository();
   const config = validateDevFnConfig({ version: 1, project: { id: "cased-state-entry" },
@@ -2164,6 +2172,12 @@ it.each([["empty"], ["populated"]])("keeps once and on-change completions an ear
       expect((await readTaskJournal(stateDir, path.basename(journal(name), ".json")))?.lastSuccess).toMatchObject({ inputRevision: current, stateEntries: true });
       expect(await start(name)).toBe("ready");
     }
+    expect([await runs("once"), await runs("change")]).toEqual([0, 0]);
+    // The folder of Caddy's socket file, which the first route creates there, is none, nor is what it holds.
+    await mkdir(path.join(stateDir, "caddy"));
+    for (const name of ["once", "change"] as const) expect(await start(name)).toBe("ready");
+    await writeFile(path.join(stateDir, "caddy", "admin.sock"), "");
+    for (const name of ["once", "change"] as const) expect(await start(name)).toBe("ready");
     expect([await runs("once"), await runs("change")]).toEqual([0, 0]);
     // A user's file there is an input once rebound.
     await writeFile(path.join(stateDir, "notes.sql"), "-- changed");

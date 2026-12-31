@@ -11,6 +11,7 @@ import { DevFnError, type LifecycleReceipt } from "../core/types.js";
 import type { RouteHealthReport } from "../core/route-health.js";
 import { processBirthSignature, processIdentityStatus, stopProcessGroup } from "../processes/index.js";
 import type { DevFnConfig } from "../config/index.js";
+import { hostProgram, searchPathValue } from "../config/host-programs.js";
 import { readRegisteredMachine, withMachineRegistryLock, type RegisteredMachine } from "./machines.js";
 import { remoteProfile } from "./profile.js";
 import { readRecoveryClaim, recordMachineClaim, releaseClaim, releaseMachineClaim, withMachineClaimLock, withRemoteLock, writeRemoteInput } from "./receipt.js";
@@ -35,7 +36,10 @@ type StartOptions = {
 export async function remoteProvider(machine: RegisteredMachine) {
   try {
     const [{ runfn }, { ssh }] = await Promise.all([import("@runfn/core"), import("@runfn/ssh")]);
-    const adapter = await ssh({ ...machine, name: "ssh", mode: "folder", isolation: "none" });
+    const [sshProgram, keyscan] = await Promise.all([hostProgram("ssh"), hostProgram("ssh-keyscan")]);
+    const adapter = await ssh({ ...machine, name: "ssh", mode: "folder", isolation: "none",
+      sshPath: sshProgram.file, sshKeyscanPath: keyscan.file, searchPath: searchPathValue(sshProgram.env),
+    });
     const run = runfn({ providers: [adapter] });
     const caps = run.capabilities("ssh");
     if (![caps.persistent, caps.privateForward, caps.supervisedService, caps.workspaceApply, caps.exec].every(Boolean)) {

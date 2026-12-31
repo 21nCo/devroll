@@ -57,7 +57,7 @@ describe("scoped devfn alias", () => {
       version: 1, project: { id: "test-alias-caller" }, profiles: { default: { proxy: false } },
     }));
     const status = invoke(["status", "--config", "devfn.config.json", "--trust", "--state-dir", "test-state", "--json"], {
-      DEVROLL_LAUNCHER_VERSION: "0.1.1", DEVROLL_LAUNCHER_CWD: caller,
+      DEVROLL_LAUNCHER_VERSION: "0.2.0", DEVROLL_LAUNCHER_CWD: caller,
     });
     expect(status.status, status.stderr + status.stdout).toBe(0);
     expect(status.stderr).toBe(notice);

@@ -9,8 +9,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
-import { allocateEphemeralPort, requestedProxySettings, isPortAvailable, withFileLock } from "../../src/ports/index.js";
-import { CaddyProxyController, renderCaddyfile, type ProxyRoute } from "../../src/proxy/index.js";
+import { allocateEphemeralPort, requestedProxySettings, isPortAvailable, socketFileFree, withFileLock } from "../../src/ports/index.js";
+import { CaddyProxyController, renderCaddyfile, resolveProxySettings, type ProxyRoute } from "../../src/proxy/index.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 
 const withCaddyAdminPort = async <T>(action: () => Promise<T>): Promise<T> =>
@@ -215,9 +215,10 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1").each([
 it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("does not commit a fresh internal-TLS Caddy that fails to bind its HTTPS listener", async () => await withCaddyAdminPort(async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "devfn-caddy-bind-"));
   const original = { XDG_DATA_HOME: process.env.XDG_DATA_HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
-  const { adminPort, httpsPort } = requestedProxySettings();
+  const { httpsPort } = requestedProxySettings();
   const target = await upstream();
   const blocker = net.createServer((socket) => socket.destroy());
+  const adminFree = async () => { const settings = await resolveProxySettings(stateDir); return settings.adminSocket === undefined ? await isPortAvailable(settings.adminPort) : await socketFileFree(settings.adminSocket); };
   const proxy = new CaddyProxyController(stateDir);
   const secure: Omit<ProxyRoute, "updatedAt"> = { id: "secure", instanceId: "fixture", hostname: "secure.localhost", targetHost: "127.0.0.1", targetPort: target.port, tls: "internal" };
   try {
@@ -225,13 +226,13 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("does not commit a fresh interna
     // its admin endpoint already answers.
     process.env.XDG_DATA_HOME = path.join(stateDir, "data");
     process.env.XDG_CONFIG_HOME = path.join(stateDir, "config");
-    expect(await isPortAvailable(adminPort)).toBe(true);
+    expect(await adminFree()).toBe(true);
     await new Promise<void>((resolve, reject) => blocker.once("error", reject).listen(httpsPort, "127.0.0.1", resolve));
     await expect(proxy.upsert([secure])).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED" });
     await expect(access(path.join(stateDir, "proxy-routes.json"))).rejects.toMatchObject({ code: "ENOENT" });
     await expect(access(path.join(stateDir, "proxy-owner.json"))).rejects.toMatchObject({ code: "ENOENT" });
-    for (let attempt = 0; attempt < 50 && !await isPortAvailable(adminPort); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(await isPortAvailable(adminPort)).toBe(true);
+    for (let attempt = 0; attempt < 50 && !await adminFree(); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await adminFree()).toBe(true);
     await new Promise<void>((resolve) => blocker.close(() => resolve()));
     const activated = await proxy.upsert([secure]);
     expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(true);
@@ -245,7 +246,7 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("does not commit a fresh interna
     expect(live).toMatchObject({ status: 200, body: "/live" });
     const owner = JSON.parse(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")) as { pid: number; birthSignature?: string };
     expect(await signalFixtureProcess(owner, "SIGTERM", true)).toBe(true);
-    for (let attempt = 0; attempt < 50 && !await isPortAvailable(adminPort); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    for (let attempt = 0; attempt < 50 && !await adminFree(); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 50));
     expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(false);
   } finally {
     if (blocker.listening) await new Promise<void>((resolve) => blocker.close(() => resolve()));

@@ -5,7 +5,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { requestedProxySettings, scanListenerState } from "../../src/ports/index.js";
+import { isPortAvailable, proxyAdminSocket, readProxyConfig, requestedProxySettings, scanListenerState } from "../../src/ports/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 import { CaddyProxyController, proxyPreflight, renderCaddyfile, resolveProxySettings, type ProxyRoute } from "../../src/proxy/index.js";
 
@@ -92,28 +92,21 @@ describe("proxy port settings", () => {
     expect(() => renderCaddyfile([], false, { adminPort: 2999, httpPort: 8444, httpsPort: 443 })).toThrow(/public origin port/);
   });
 
-  it("refuses a foreign admin endpoint naming the port and setting, and succeeds past it on a chosen port without touching the stub", async () => {
+  it.skipIf(process.platform === "win32")("starts beside another program on the admin port setting, without sending it anything", async () => {
     const stateDir = await stateDirectory();
     await failingCaddy();
     const stub = await stubAdmin();
     process.env.DEVFN_PROXY_ADMIN_PORT = String(stub.port);
-    await expect(new CaddyProxyController(stateDir).upsert([route()])).rejects.toMatchObject({
-      code: "DEVFN_PROXY_OWNERSHIP_CONFLICT", message: expect.stringContaining(`port ${stub.port}`) });
-    await expect(new CaddyProxyController(stateDir).upsert([route()])).rejects.toThrow(/DEVFN_PROXY_ADMIN_PORT/);
-    expect(stub.requests.every((entry) => entry === "GET /config/")).toBe(true);
-    const probes = stub.requests.length;
-    const [free] = await freePorts(1);
-    process.env.DEVFN_PROXY_ADMIN_PORT = String(free);
     // Past the ownership check the stubbed Caddy fails to start; that is the proof it was reached.
     await expect(new CaddyProxyController(stateDir).upsert([route()])).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED" });
-    expect(stub.requests).toHaveLength(probes);
+    expect(stub.requests).toEqual([]);
   });
 
   it("names the holder pid in the ownership conflict when listener inspection can read it", async () => {
     const stateDir = await stateDirectory();
     await failingCaddy();
     const held = await holdPort();
-    process.env.DEVFN_PROXY_ADMIN_PORT = String(held);
+    process.env.DEVFN_PROXY_HTTP_PORT = String(held);
     const error = await new CaddyProxyController(stateDir).assertActivationReady([{ ...route(), updatedAt: "now" }], "app").catch((failure: unknown) => failure) as Error;
     expect(error).toMatchObject({ code: "DEVFN_PROXY_OWNERSHIP_CONFLICT" });
     expect(error.message).toContain(`port ${held}`);
@@ -165,14 +158,16 @@ describe("environment independence", () => {
 });
 
 describe("proxy preflight (doctor)", () => {
-  it("reports foreign holders of the admin and listener ports as errors with port, pid and command", async () => {
+  it("reports foreign holders of the listener ports as errors with port, pid and command", async () => {
     const stateDir = await stateDirectory();
     const [admin, http, https] = [await holdPort(), await holdPort(), await holdPort()];
     process.env.DEVFN_PROXY_ADMIN_PORT = String(admin);
     process.env.DEVFN_PROXY_HTTP_PORT = String(http);
     process.env.DEVFN_PROXY_HTTPS_PORT = String(https);
     const diagnostics = await proxyPreflight(stateDir);
-    expect(diagnostics.filter((item) => item.code === "DEVFN_PROXY_ADMIN_PORT_CONFLICT")).toEqual([expect.objectContaining({ severity: "error", details: expect.objectContaining({ port: admin, setting: "DEVFN_PROXY_ADMIN_PORT", ...(await inspectsHolder(admin) ? { pid: process.pid } : {}) }) })]);
+    // Only on Windows does DevFn's Caddy open the admin port.
+    expect(diagnostics.filter((item) => item.code === "DEVFN_PROXY_ADMIN_PORT_CONFLICT").map((item) => item.details?.port)).toEqual(process.platform === "win32" ? [admin] : []);
+    expect(diagnostics.find((item) => item.details?.port === http)).toMatchObject({ details: { setting: "DEVFN_PROXY_HTTP_PORT", ...(await inspectsHolder(http) ? { pid: process.pid } : {}) } });
     expect(diagnostics.filter((item) => item.code === "DEVFN_PROXY_LISTENER_PORT_CONFLICT").map((item) => item.details?.port).sort()).toEqual([http, https].sort());
     expect(diagnostics.every((item) => item.severity === "error")).toBe(true);
     // A profile without TLS routes needs no HTTPS listener.
@@ -191,7 +186,7 @@ describe("proxy preflight (doctor)", () => {
     if (!await inspectsHolder(held)) return;
     await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: process.pid, birthSignature: await processBirthSignature(process.pid), ports: { adminPort: held, httpPort: http, httpsPort: https } }));
     process.env.DEVFN_PROXY_ADMIN_PORT = String(held);
-    expect(await proxyPreflight(stateDir)).toEqual([expect.objectContaining({ code: "DEVFN_PROXY_PORT_OWNED", severity: "info", details: expect.objectContaining({ port: held }) })]);
+    expect((await proxyPreflight(stateDir)).filter((item) => item.code !== "DEVFN_PROXY_SETTINGS_PORT")).toEqual([expect.objectContaining({ code: "DEVFN_PROXY_PORT_OWNED", severity: "info", details: expect.objectContaining({ port: held }) })]);
   });
 });
 
@@ -214,7 +209,7 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("runs the real Caddy on non-defa
     delete process.env.XDG_DATA_HOME; delete process.env.XDG_CONFIG_HOME;
   });
   const activated = await proxy.upsert([route({ targetPort: (target.address() as net.AddressInfo).port })]);
-  expect(JSON.parse(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")).ports).toEqual({ adminPort: admin, httpPort, httpsPort });
+  expect(JSON.parse(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")).ports).toEqual({ adminPort: admin, httpPort, httpsPort, adminSocket: proxyAdminSocket(stateDir) });
   expect(await proxy.instanceRoutesLive("app", activated)).toBe(true);
   const answer = await new Promise<string>((resolve, reject) => {
     http.get({ host: "127.0.0.1", port: httpPort, path: "/hello", headers: { Host: "app.localhost" } }, (response) => {
@@ -222,12 +217,13 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("runs the real Caddy on non-defa
     }).on("error", reject);
   });
   expect(answer).toBe("fixture /hello");
-  expect((await fetch(`http://127.0.0.1:${admin}/config/`)).status).toBe(200);
+  expect(await readProxyConfig(await resolveProxySettings(stateDir))).toMatchObject({ config: { admin: { listen: `unix/${proxyAdminSocket(stateDir)}` } } });
+  expect(await isPortAvailable(admin)).toBe(true);
   // A second invocation with other settings is refused while this Caddy runs.
   process.env.DEVFN_PROXY_HTTP_PORT = String(httpPort + 1 === httpsPort ? httpPort + 2 : httpPort + 1);
   await expect(proxy.upsert([route({ id: "second", instanceId: "second", hostname: "second.localhost" })])).rejects.toMatchObject({ code: "DEVFN_PROXY_SETTINGS_CONFLICT" });
   // Removing every route reloads to an empty configuration; Caddy keeps its recorded ports.
   process.env.DEVFN_PROXY_HTTP_PORT = String(httpPort);
   await proxy.removeInstance("app");
-  expect(await resolveProxySettings(stateDir)).toEqual({ adminPort: admin, httpPort, httpsPort });
+  expect(await resolveProxySettings(stateDir)).toEqual({ adminPort: admin, httpPort, httpsPort, adminSocket: proxyAdminSocket(stateDir) });
 }, 60_000);
