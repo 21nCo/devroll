@@ -69,6 +69,19 @@ async function databasePath(database: RegExp): Promise<string> {
   return names.flat().find(name => database.test(name))!;
 }
 
+it('lists existing lock slots once per start and counts each new lock against the limit', async () => {
+  const args = { repoRoot: root, artifactRoot: '.artifacts', sessionId: 'first', runId: 'first' };
+  (await SessionOwnership.acquire({ ...args, maxOwnershipSlots: 5 })).release();
+  const list = vi.fn();
+  hook.beforeList = list;
+  (await SessionOwnership.acquire({ ...args, sessionId: 'second', runId: 'second' })).release();
+  expect(list).toHaveBeenCalledTimes(1);
+  list.mockClear();
+  await expect(SessionOwnership.acquire({ ...args, sessionId: 'third', runId: 'third' }))
+    .rejects.toMatchObject({ code: 'E_STORAGE_CAP_EXCEEDED' });
+  expect(list).toHaveBeenCalledTimes(1);
+});
+
 it.each(databases)('writes when the %s journal is removed during the first look', async (_name, database) => {
   const looks = answerUnlinked(filename => isJournalOf(database, filename), 1);
   await write();
