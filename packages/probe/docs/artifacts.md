@@ -138,8 +138,9 @@ Checkpoint capture masks the form values and credentials it recognizes before it
 - A sensitive value of eight or more characters is also masked where Probe recognizes it in surrounding snapshot text, including percent-encoded copies in URLs. A value of four to seven characters is masked where it is a whole text field, name or label.
 - Layout and styles leave out sensitive textarea content and mask matching labels before deriving text, names and IDs.
 - A credential recognized in page text or markup is masked where Probe recognizes it in the snapshot files.
+- A property name of a custom snapshot that holds a credential is masked too. When two names of an object would become the same, the later one is written as `[REDACTED]_2`, `[REDACTED]_3` and so on.
 
-Capture fails before writing any file when the snapshots cannot be masked safely, for example when literal markup in a sensitive textarea hides its end tag or when a property name looks like a credential. It also fails when a page holds many long values that share a long or repeating beginning, because comparing them has a fixed limit.
+Capture fails before writing any file when the snapshots cannot be masked safely, for example when literal markup in a sensitive textarea hides its end tag. It also fails when a page holds many long values that share a long or repeating beginning, because comparing them has a fixed limit.
 
 Screenshots, videos and traces show the page as it is. They are not masked.
 

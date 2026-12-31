@@ -36,19 +36,22 @@ export function serializeCheckpointSnapshot(
   let redactionCount = 0;
   let elementIds = 0;
   const replacedElementIds = new Set<number>();
-  const json = JSON.stringify(snapshot, function (this: Record<string, unknown>, key, value: unknown) {
-    // Fixed schema keys are public even if a captured value happens to match one.
-    const redactKey = CHECKPOINT_SNAPSHOT_SCHEMA_KEYS.has(key) ? redactSnapshotText : redactPropertyName;
-    if (redactKey(key).redactionCount) {
-      throw new Error('Checkpoint snapshot contains a credential in a property name');
-    }
+  const writtenNames = new WeakMap<object, ReadonlyMap<string, string>>();
+  const json = JSON.stringify(snapshot, function (this: Record<string, unknown>, written, value: unknown) {
+    const key = writtenNames.get(this)?.get(written) ?? written;
     if (redactSensitiveKeys && isSensitiveDataKey(key, false)) {
       if (value !== REDACTED) redactionCount += 1;
       return REDACTED;
     }
     if (isRawJSON?.(value)) throw new Error('Checkpoint snapshot contains an opaque JSON value');
     const text = types.isStringObject(value) ? String.prototype.valueOf.call(value) : value;
-    if (typeof text !== 'string') return value;
+    if (typeof text !== 'string') {
+      const renamed = redactPropertyNames(value, redactPropertyName);
+      if (!renamed) return value;
+      redactionCount += renamed.redactionCount;
+      writtenNames.set(renamed.value, renamed.names);
+      return renamed.value;
+    }
     const redacted = redactText(text, key, this);
     redactionCount += redacted.redactionCount;
     if (key === 'elementId') {
@@ -59,6 +62,42 @@ export function serializeCheckpointSnapshot(
   }, 2);
   const contents = replacedElementIds.size ? assignRedactedElementIds(json, replacedElementIds) : json;
   return { contents: `${contents}\n`, redactionCount };
+}
+
+/** The same object with its property names masked, or undefined when no name holds a credential. */
+function redactPropertyNames(
+  value: unknown, redactName: (name: string) => RedactedText,
+): { value: object; names: ReadonlyMap<string, string>; redactionCount: number } | undefined {
+  // The positions of a list and the names of the snapshot format are public, even if a captured value happens to match one.
+  if (!value || typeof value !== 'object' || Array.isArray(value) || types.isBoxedPrimitive(value)) return undefined;
+  const retained = new Set<string>();
+  const masked = new Map<string, RedactedText>();
+  for (const name of Object.keys(value)) {
+    const redacted = CHECKPOINT_SNAPSHOT_SCHEMA_KEYS.has(name) ? undefined : redactName(name);
+    if (redacted?.redactionCount) masked.set(name, redacted);
+    else retained.add(name);
+  }
+  if (!masked.size) return undefined;
+  let redactionCount = 0;
+  let sequence = 1;
+  const names = new Map<string, string>();
+  const entries = Object.keys(value).map((name): [string, unknown] => {
+    const entry = (value as Record<string, unknown>)[name];
+    const redacted = masked.get(name);
+    if (!redacted) return [name, entry];
+    let written = redacted.value;
+    // A second name with the same mask gets a number, and so does a mask that would be read as a credential again.
+    if (retained.has(written) || redactName(written).redactionCount) {
+      do {
+        written = `${REDACTED}_${++sequence}`;
+      } while (retained.has(written));
+    }
+    retained.add(written);
+    names.set(written, name);
+    redactionCount += redacted.redactionCount;
+    return [written, entry];
+  });
+  return { value: Object.fromEntries(entries), names, redactionCount };
 }
 
 function assignRedactedElementIds(json: string, replacements: ReadonlySet<number>): string {
@@ -472,7 +511,7 @@ export function createCheckpointValueRanges(
     return scan(value, false).map(({ start, end }) => ({ start: starts[start]!, end: starts[end]! }));
   };
 
-  // A property name cannot be masked, only refused. A header can hold words that are also names, so its forms do not count there.
+  // A header can hold words that are also property names, so its forms do not count there.
   return (text, allowShort = true, propertyName = false) => {
     compared = propertyName ? large : withApart;
     let matches = scan(text, allowShort);

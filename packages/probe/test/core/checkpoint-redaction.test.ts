@@ -47,6 +47,53 @@ describe('checkpoint redaction', () => {
     ...options,
   });
 
+  describe('in a property name of a snapshot', () => {
+    const page = '<p>api_key: test-value-1</p><p>Public</p>';
+    const layoutOf = async (layout: unknown, options: Partial<CreateCheckpointOptions> = {}, domSnapshot = page) => {
+      await capture({ domSnapshot: async () => domSnapshot, accessibilitySnapshot: async () => '- paragraph: Public', layoutSnapshot: async () => layout }, options);
+      return readFile(path.join(root, store.getCheckpointPaths('run_example', 'form').layoutPath), 'utf8');
+    };
+
+    it.each([
+      ['a hidden value of the page', { 'test-value-1': 1, ok: 2 }, { '[REDACTED]': 1, ok: 2 }],
+      ['a name and a value', { rows: [{ 'password: test-value-2': 'Public' }] }, { rows: [{ 'password: [REDACTED]': 'Public' }] }],
+      ['a known key form', { ['ghp_' + 'testvalue2']: { text: 'api_key: test-value-1' } }, { '[REDACTED]': { text: 'api_key: [REDACTED]' } }],
+    ])('masks %s and keeps the rest', async (_name, layout, expected) => {
+      expect(JSON.parse(await layoutOf(layout))).toEqual(expected);
+    });
+
+    it('keeps masked names distinct and in their order', async () => {
+      const layout = { 'token: test-a1': 1, 'token: test-b2': 2, '[REDACTED]_2': 3, 'token: test-c3': 4, 'token: [REDACTED]': 5 };
+      const text = await layoutOf(layout);
+      expect(Object.entries(JSON.parse(text) as object)).toEqual([
+        ['[REDACTED]_3', 1], ['[REDACTED]_4', 2], ['[REDACTED]_2', 3], ['[REDACTED]_5', 4], ['token: [REDACTED]', 5],
+      ]);
+      expect(await layoutOf(JSON.parse(text))).toBe(text);
+    });
+
+    it('never masks a name of the snapshot format or a position in a list', async () => {
+      const layout = { backgroundColor: 'x', elements: Array.from({ length: 3 }, () => ({ selectorHints: { testId: 'a' } })) };
+      const text = await layoutOf(layout, {}, '<p>api_key: backgroundColor</p><p>token: selectorHints</p>');
+      expect(JSON.parse(text)).toEqual(layout);
+    });
+
+    it('still masks the value under a sensitive name', async () => {
+      const layout = { 'cookie: sid=test-value-2': 'test-one', authorization: 'test-two' };
+      const text = await layoutOf(layout, { redactSensitiveSnapshotKeys: true });
+      expect(text).not.toContain('test-');
+      expect(Object.keys(JSON.parse(text) as object)).toEqual(['cookie: [REDACTED]', 'authorization']);
+    });
+
+    it('reads a value that writes itself, and a name that JavaScript treats specially, once', async () => {
+      const toJSON = vi.fn(() => ({ 'test-value-1': 'Public' }));
+      const layout = JSON.parse('{"__proto__": 1, "test-value-1": 2}') as Record<string, unknown>;
+      expect(await layoutOf({ list: [layout, { toJSON }] })).toBe(`${JSON.stringify({
+        list: [JSON.parse('{"__proto__": 1, "[REDACTED]": 2}'), { '[REDACTED]': 'Public' }],
+      }, null, 2)}\n`);
+      expect(toJSON).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it.each([
     ['<p>{"api_key": "test-value-1"}</p><p>Copy test-value-1</p>', '<p>{"api_key": "[REDACTED]"}</p><p>Copy [REDACTED]</p>'],
     ['<script>let a = {"token":"test-value-1"}</script><i title="test-value-1">P</i>', '<script>let a = {"token":"[REDACTED]"}</script><i title="[REDACTED]">P</i>'],
