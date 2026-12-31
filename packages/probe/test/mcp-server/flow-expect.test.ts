@@ -194,6 +194,31 @@ it.each([
   expect(JSON.stringify([result.expected, result.actual])).not.toContain('orders');
 });
 
+it('uses the newly read address if the deadline ends while its form values are still pending', async () => {
+  const before = 'https://test.local/orders';
+  const after = 'https://test.local/cart';
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+  let frameReads = 0;
+  const page = Object.assign(samplePage(after), {
+    url: () => before,
+    frames: () => {
+      const pending = ++frameReads === 2;
+      if (pending) setImmediate(() => deadline.abort());
+      const frame = { _connection: { toImpl: () => ({ selectors: {
+        callOnSelector: () => pending ? new Promise(() => {}) : Promise.resolve({ result: [] }),
+      } }) } };
+      return [frame, frame];
+    },
+  });
+  try {
+    await expect(evaluateFlowCheck({ command: 'expect.url', equals: before, timeoutMs: 100 }, 0, {
+      page, signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+    })).resolves.toMatchObject({ actual: '[REDACTED]', passed: false });
+    expect(frameReads).toBe(2);
+  } finally { timeout.mockRestore(); }
+});
+
 it('keeps the readable result of an earlier try when the last one runs out of time', async () => {
   let reads = 0;
   const page = Object.assign(samplePage(), {

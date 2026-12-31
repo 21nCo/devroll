@@ -262,8 +262,10 @@ async function retryPageCheck(step: PageCheck, page: Page, signal: AbortSignal):
   const timeout = AbortSignal.timeout(step.timeoutMs ?? 5000);
   const stop = AbortSignal.any([signal, timeout]);
   let latest: BoundedObservation | undefined;
-  // A result with hidden text replaces a readable one only when it passes and the readable one did not.
-  const remember = (observation: BoundedObservation) => { if (!latest || observation.passed) latest = observation; };
+  // A new address can invalidate an earlier match even before its text can be shown.
+  const remember = (observation: BoundedObservation) => {
+    if (step.command === 'expect.url' || !latest || observation.passed) latest = observation;
+  };
   let finish!: () => void;
   const expired = new Promise<void>(resolve => { finish = resolve; });
   stop.addEventListener('abort', finish, { once: true });
