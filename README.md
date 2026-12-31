@@ -60,6 +60,8 @@ To run one package's tests from a fresh checkout, let turbo build what they impo
 
 ### When GitHub has no macOS runner
 
+This Depot fallback applies only to older workflow runs that put the macOS browser job on the pull request.
+
 GitHub sometimes cancels the **Playwright Chromium (macos-latest)** check because no macOS runner was free, or leaves it queued for a long time. Once it is cancelled for that reason, or has been queued for 15 minutes, a maintainer can run the same tests on Depot CI for an open, up-to-date pull request, and the check reports their result:
 
 ```bash
