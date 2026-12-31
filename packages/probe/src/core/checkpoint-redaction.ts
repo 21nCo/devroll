@@ -125,6 +125,13 @@ function assignRedactedElementIds(json: string, replacements: ReadonlySet<number
 // Bounds the matcher's arrays to about 88 MiB, whatever the page puts in its controls.
 const MAX_MATCHER_LENGTH = 4 * 1024 * 1024;
 
+/** The page holds more distinct short values, each with the name in front of it, than the matcher has room for. */
+export class CheckpointMatcherLimitError extends Error {
+  constructor() {
+    super('Checkpoint values exceed the redaction matcher limit');
+  }
+}
+
 function createMatcher() {
   const patterns = new Map<string, number>();
   let totalLength = 0;
@@ -170,7 +177,7 @@ function createMatcher() {
           const code = pattern.charCodeAt(index);
           let next = child(state, code);
           if (!next) {
-            if (size > MAX_MATCHER_LENGTH) throw new Error('Checkpoint values exceed the redaction matcher limit');
+            if (size > MAX_MATCHER_LENGTH) throw new CheckpointMatcherLimitError();
             next = size++;
             edge[next] = code;
             const first = firstChild[state]!;

@@ -1299,6 +1299,23 @@ describe('checkpoint redaction', () => {
     expect(await savedDom(`<!--${long}=test--><p>${long}=test</p>`)).toBe(`<!--${long}=[REDACTED]--><p>${long}=[REDACTED]</p>`);
   });
 
+  it('writes nothing and says why when the short values of a page exceed the matcher', async () => {
+    const write = vi.spyOn(store, 'writeArtifact');
+    const page = (count: number) => Array.from({ length: count }, (_, index) => `<!--${index}_${'a'.repeat(1_024 - 12)}_token=test-->`).join('');
+    expect(await savedDom(page(4_000))).not.toContain('=test');
+    await rm(root, { recursive: true, force: true });
+    await mkdir(root);
+    write.mockClear();
+    const error = await savedDom(page(4_200)).catch((reason: unknown) => reason);
+    expect(error).toMatchObject({
+      code: 'E_CHECKPOINT_CAPTURE_FAILED', retryable: false,
+      message: 'The page holds more short secret values than Probe can mask in one checkpoint, so nothing was written. Show less of this data on the page, then create the checkpoint again.',
+      cause: { message: 'Checkpoint values exceed the redaction matcher limit' },
+    });
+    expect(write).not.toHaveBeenCalled();
+    await expectCheckpointFilesAbsent(root, store.getCheckpointPaths('run_example', 'form'));
+  });
+
   it.each(['"', "'", '`', String.raw`\"`])('compares a long URL parameter that ends at the quote %s', async quote => {
     const value = 'test-long-start-' + 'z'.repeat(20_000) + 'test-long-end';
     expect(await filesWithCopy(`<script>fetch(${quote}/next?token=${value}${quote});</script>`, value)).toEqual([]);

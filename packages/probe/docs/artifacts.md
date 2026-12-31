@@ -140,7 +140,7 @@ Checkpoint capture masks the form values and credentials it recognizes before it
 - A credential recognized in page text or markup is masked where Probe recognizes it in the snapshot files.
 - A property name of a custom snapshot that holds a credential is masked too. When two names of an object would become the same, the later one is written as `[REDACTED]_2`, `[REDACTED]_3` and so on.
 
-Capture fails before writing any file when the snapshots cannot be masked safely, for example when literal markup in a sensitive textarea hides its end tag. It also fails when a page holds many long values that share a long or repeating beginning, because comparing them has a fixed limit.
+Capture fails before writing any file when the snapshots cannot be masked safely, for example when literal markup in a sensitive textarea hides its end tag. The number and the length of the longer values on a page do not matter. For values of up to seven characters there is a limit: together with the names in front of them, different ones have room for about four million characters. Beyond that no file is written, and the error says so with `retryable: false`, because the same page fails again. Show less of this data on the page, then create the checkpoint again.
 
 Screenshots, videos and traces show the page as it is. They are not masked.
 
