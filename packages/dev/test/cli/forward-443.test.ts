@@ -197,6 +197,18 @@ describe("forward-443 check", () => {
     expect(wide.problems.join(" ")).toMatch(/Non-loopback listener.*nginx/);
   });
 
+  it("adds the listeners that only lsof sees to the list of netstat", async () => {
+    const netstat = "Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)\ntcp4       0      0  127.0.0.1.443          *.*                    LISTEN\n";
+    const lsof = `${header}server 101 ar 10u IPv4 0xaaaa 0t0 TCP 127.0.0.1:443 (LISTEN)\nother 102 ar 10u IPv4 0xbbbb 0t0 TCP *:443 (LISTEN)\n`;
+    const scan = () => listeners443(async (program) => ({ stdout: program === "lsof" ? lsof : netstat, stderr: "" }));
+    expect(await scan()).toEqual({ listeners: [
+      { command: "server", address: "127.0.0.1", loopback: true }, { command: "other", address: "*", loopback: false },
+    ] });
+    const result = await checkForward("preview.localhost", async (address) => ({ address, ok: true, status: 200 }), scan);
+    expect(result.ok).toBe(false);
+    expect(result.problems.join(" ")).toContain("Non-loopback listener on port 443: other on *.");
+  });
+
   describe("with a netstat that lists nothing", () => {
     const lsof = `${header}server 101 ar 10u IPv4 0xaaaa 0t0 TCP *:443 (LISTEN)\n`;
     const answers = async (address: string) => ({ address, ok: true, status: 200, proven: true });

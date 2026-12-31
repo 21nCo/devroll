@@ -100,7 +100,8 @@ export function parseListeners443(output: string): Listener[] {
 interface ListenerScan { listeners: Listener[]; error?: string }
 
 /**
- * The machine-wide inventory decides; lsof only names the processes it can see. Without a readable inventory, which
+ * The machine-wide inventory decides; lsof names the processes it can see and adds a listener that is not in the
+ * inventory. Without a readable inventory, which
  * macOS can leave empty although netstat ends well, the result has what lsof sees and says in `error` that it is not all.
  */
 export async function listeners443(run: (program: "netstat" | "lsof", args: string[]) => Promise<{ stdout: string; stderr: string }> = async (program, args) =>
@@ -115,7 +116,8 @@ export async function listeners443(run: (program: "netstat" | "lsof", args: stri
   // lsof exits 1 when it sees nothing.
   const named = await run("lsof", ["-nP", "-iTCP:443", "-sTCP:LISTEN"]).then(({ stdout }) => parseListeners443(stdout), () => []);
   if (!listeners) return { listeners: named, error };
-  return { listeners: listeners.map((listener) => ({ ...listener, command: named.find((item) => item.address === listener.address)?.command ?? listener.command })) };
+  const onlyNamed = named.filter((item) => !listeners.some((listener) => listener.address === item.address));
+  return { listeners: [...listeners.map((listener) => ({ ...listener, command: named.find((item) => item.address === listener.address)?.command ?? listener.command })), ...onlyNamed] };
 }
 
 export interface ForwardProbe {
