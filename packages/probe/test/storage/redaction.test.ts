@@ -343,6 +343,18 @@ describe('values that follow a login name', () => {
     ['<p title="token: test-value-1">Ada</p>', '<p title="token: [REDACTED]">Ada</p>'],
     ['<meta name="csrf-token" content="test-value-1">', '<meta name="csrf-token" content="[REDACTED]">'],
     ['<input value="test-value-1" type="hidden" name="api_key">', '<input value="[REDACTED]" type="hidden" name="api_key">'],
+    ['{"session_id":12345,"user":"A"}', '{"session_id":[REDACTED],"user":"A"}'],
+    ['[{"a":{"token":-12.5e3}},{"user":"A"}]', '[{"a":{"token":[REDACTED]}},{"user":"A"}]'],
+    ['{"token":0,"user":"A"}', '{"token":[REDACTED],"user":"A"}'],
+    ['say {\\"token\\":12345,\\"user\\":1} now', 'say {\\"token\\":[REDACTED],\\"user\\":1} now'],
+    ["{ token: 12345, user: 'Ada' }", "{ token: [REDACTED], user: 'Ada' }"],
+    ['{user:1,token:12345}', '{user:1,token:[REDACTED]}'],
+    ['{"token"=>12345,"user"=>"A"}', '{"token"=>[REDACTED],"user"=>"A"}'],
+    ['{:token => 12345, :user => "A"}', '{:token => [REDACTED], :user => "A"}'],
+    ['array("token" => 12345)', 'array("token" => [REDACTED])'],
+    ['{"password":12345,abc99}', '{"password":[REDACTED]'],
+    ['password: 12345,abc:99', 'password: [REDACTED]'],
+    ['"password":1234}abc99 ok', '"password":[REDACTED] ok'],
   ])('masks the value in %j and reads its own result the same', (text, expected) => {
     expect(masks(text)).toEqual([expected, expected, expected]);
     expect(masks(expected)).toEqual([expected, expected, expected]);
@@ -393,6 +405,7 @@ describe('values that follow a login name', () => {
   it.each([
     ['a run of tag ends', `password: ${'>'.repeat(200_000)}x`], ['cookie names without a blank', 'cookie:a,'.repeat(40_000)], ['names in open quotes', '"token:-'.repeat(40_000)],
     ['values in open quotes', '"token:ab'.repeat(40_000)], ['quotes with more and more backslashes', Array.from({ length: 1_800 }, (_, index) => `password: ${'\\'.repeat(index + 1)}"x`).join('\n')], ['a long list of selectors', `a.token:hover${', b'.repeat(300)}\n{top:0}`], ['selectors before a brace', `${'a.token:hover , '.repeat(20_000)}\n{`],
+    ['objects with numbers', '{"token":1,'.repeat(40_000)], ['a long number', `{"token":${'1'.repeat(400_000)}x`], ['blanks behind a number', `{"token":1${' '.repeat(400_000)}x`], ['long names behind numbers', `{"token":1,${'a'.repeat(200)}`.repeat(2_000)],
     ['cookie names before tag ends', `${'cookie:a,'.repeat(20_000)}${'>'.repeat(200_000)}`],
   ])('reads %s in linear time', (_name, text) => {
     const started = process.cpuUsage();

@@ -716,6 +716,16 @@ const CASE_LABEL = /\bcase\s*["']?[\w$.]*$/;
 const CONDITION = /\?\s*["']?[\w$.]*$/;
 const JSON_NUMBER = /-?\d[\d.eE+-]*(?=[\s,}\]])/y;
 
+// A number as the whole value of an object or list, with the bracket that closes it or the next name behind it.
+const OBJECT_NUMBER = /-?\d+(?:\.\d+)?(?:e[-+]?\d+)?(?=\s*(?:[}\])](?![\w$-])|,\s*(?:[}\])]|\\*["'`]|&(?:quot|apos|#(?:3[49]|x2[27]));|:?[\w$-]{1,64}\s*(?::|=>))))/iy;
+const IN_OBJECT = /[{,([]\s*:?$/;
+
+/** Where the number ends that is the value of a name in an object. In another text, a comma or bracket can belong to the value. */
+function objectNumberEnd(value: string, nameStart: number, nameQuoted: boolean, separator: string, start: number): number | undefined {
+  if ((separator !== ':' && separator !== '=>') || !startsAt(OBJECT_NUMBER, value, start)) return undefined;
+  return nameQuoted || IN_OBJECT.test(value.slice(Math.max(0, nameStart - 16), nameStart)) ? OBJECT_NUMBER.lastIndex : undefined;
+}
+
 /** A range without the blanks at its end. */
 function trimmedRange(value: string, start: number, bound: number): RedactionRange & { close: number } {
   let end = bound;
@@ -785,6 +795,7 @@ function* loginValueRanges(value: string, scope?: LoginValueScope, spacedWord = 
     const script = scope?.script?.(match.index);
     const code = script && scriptPlace(value, script, { start: match.index, end: nameEnd, quote: match[2] ?? '' }, separator, start);
     if (script && !code) continue;
+    const numberEnd = objectNumberEnd(value, match.index, nameQuoted, separator, start) ?? Infinity;
     // The quotes around a name alone do not hold its value.
     const enclosing = enclosedAt(nameQuoted ? start : nameEnd - 1);
     // The arrow of `name => value` does not end a tag.
@@ -802,9 +813,9 @@ function* loginValueRanges(value: string, scope?: LoginValueScope, spacedWord = 
       const bound = Math.min(limit, code?.end ?? enclosing.attribute, start < hidden ? Math.min(hidden, start + COPIED_LENGTH) : Infinity);
       if (start >= bound) continue;
       if (start < hidden && (nestedLength -= bound - start) < 0) continue;
-      const openBound = Math.min(bound, tagEnd, code?.stringEnd ?? Infinity);
+      const openBound = Math.min(bound, tagEnd, code?.stringEnd ?? Infinity, numberEnd);
       const found = code?.end !== undefined ? trimmedRange(value, start, bound) : loginValueAt(value, {
-        kind, separator, spacedWord, nameQuoted, prefixStart, from: scope?.start?.(prefixStart) ?? 0, start, bound, openBound, lineEnd: Math.min(openBound, newline), wordsBound: Math.min(start < hidden ? bound : limit, newline), sameBlock: !between,
+        kind, separator, spacedWord, nameQuoted, prefixStart, from: scope?.start?.(prefixStart) ?? 0, start, bound, openBound, lineEnd: Math.min(openBound, newline), wordsBound: Math.min(start < hidden ? bound : limit, newline, numberEnd), sameBlock: !between || numberEnd !== Infinity,
       }, unclosed, reader);
       if (!found || code?.counts?.(value.slice(found.start, Math.min(found.end, found.start + COPIED_LENGTH))) === false) continue;
       covered = Math.max(covered, found.close);
