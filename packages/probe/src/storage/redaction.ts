@@ -139,22 +139,29 @@ const NAME_SEPARATOR = /\\*["'`]?\]?\s*(?:=>|:=|[:=])\s*/y;
 /**
  * Find what follows a name with "authorization" and its `:` or `=`, up to the end of the line. The indented lines after
  * it belong to it, as does the next line when the rest of this one is empty. An open quote or bracket goes on up to the
- * line that closes it, or to the end of the text. So does a range of `others`, which are in order.
+ * line that closes it, or to the end of the text. So does a range of `others`, which are in order, and the value of
+ * another such name in the masked text.
  */
 function* authorizationRanges(value: string, others: readonly RedactionRange[]): Iterable<RedactionRange> {
-  let last = 0;
+  let range: RedactionRange | undefined;
   let other = 0;
   for (const { index, 0: name } of value.matchAll(AUTHORIZATION_NAME)) {
-    if (index < last) continue;
     NAME_SEPARATOR.lastIndex = index + name.length;
     if (!NAME_SEPARATOR.test(value)) continue;
     const start = NAME_SEPARATOR.lastIndex;
-    last = authorizationEnd(value, start);
-    for (; other < others.length && others[other]!.start <= last; other++) {
-      if (others[other]!.end > last) last = authorizationEnd(value, others[other]!.end);
+    if (range && index < range.end) {
+      // A name at the end of a masked line can have its value on the next one.
+      if (start <= range.end) continue;
+    } else {
+      if (range && range.end > range.start) yield range;
+      range = { start, end: start };
     }
-    if (last > start) yield { start, end: last };
+    range.end = authorizationEnd(value, start);
+    for (; other < others.length && others[other]!.start <= range.end; other++) {
+      if (others[other]!.end > range.end) range.end = authorizationEnd(value, others[other]!.end);
+    }
   }
+  if (range && range.end > range.start) yield range;
 }
 
 function authorizationEnd(value: string, start: number): number {
