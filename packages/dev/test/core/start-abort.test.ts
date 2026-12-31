@@ -29,10 +29,13 @@ async function checkReadyStart(
   options: { config: typeof listening; root: string; stateDir: string },
   check: () => Promise<void>,
 ) {
+  const errors: unknown[] = [];
   try { await check(); }
-  finally {
-    await expect(new DevFnOrchestrator().down(options)).resolves.toMatchObject({ state: "stopped" });
-  }
+  catch (error) { errors.push(error); }
+  try { await expect(new DevFnOrchestrator().down(options)).resolves.toMatchObject({ state: "stopped" }); }
+  catch (error) { errors.push(error); }
+  if (errors.length > 1) throw new AggregateError(errors, "The check and stopping its process failed.", { cause: errors[0] });
+  if (errors.length) throw errors[0];
 }
 
 describe("aborting a start", () => {
@@ -121,6 +124,18 @@ describe("aborting a start", () => {
       await rm(root, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it("keeps the failed check visible when stopping the process fails too", async () => {
+    const failedCheck = new Error("test check failed");
+    const failedStop = new Error("test stop failed");
+    const down = vi.spyOn(DevFnOrchestrator.prototype, "down").mockRejectedValue(failedStop);
+    try {
+      const outcome = await checkReadyStart({ config: listening, root: "unused", stateDir: "unused" }, async () => { throw failedCheck; })
+        .catch((error: unknown) => error);
+      expect(outcome).toBeInstanceOf(AggregateError);
+      expect(outcome).toMatchObject({ cause: failedCheck, errors: [failedCheck, expect.anything()] });
+    } finally { down.mockRestore(); }
+  });
 
   it("gives back the leases when the signal fires after they were taken and before anything started", async () => {
     const { root, stateDir } = await fixture();
