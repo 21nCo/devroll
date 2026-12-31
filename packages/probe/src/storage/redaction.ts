@@ -1,5 +1,6 @@
 import { createProbefnError } from '../contracts/errors.js';
 import type { JsonObject, JsonValue } from '../contracts/envelopes.js';
+import { looksLikeValue, type ScriptText } from './script-text.js';
 
 const REDACTED = '[REDACTED]';
 const SENSITIVE_KEY_PATTERN = /(authorization|cookie|set-cookie|token|secret|password|api[_-]?key|session)/i;
@@ -476,6 +477,8 @@ export interface LoginValueScope {
   limit(prefixStart: number, payloadStart: number): number;
   /** Whether the text at this position is the content of a style element. */
   style?(position: number): boolean;
+  /** The script that holds this position, and where it starts. */
+  script?(position: number): { text: ScriptText; start: number } | undefined;
   /** What stands between a name and its value: another block, or a form control that takes the value. */
   between(nameLast: number, payloadStart: number): 'block' | 'control' | undefined;
 }
@@ -709,6 +712,54 @@ function isStyleRule(reader: ReturnType<typeof wordReader>, value: string, nameS
   return !LINE_WITHOUT_COMMA.test(rest) && !WORD_WITH_DIGIT.test(rest) && !/^\{\s*["']/.test(value.slice(brace, brace + 64));
 }
 
+const CASE_LABEL = /\bcase\s*["']?[\w$.]*$/;
+const CONDITION = /\?\s*["']?[\w$.]*$/;
+const JSON_NUMBER = /-?\d[\d.eE+-]*(?=[\s,}\]])/y;
+
+/** A range without the blanks at its end. */
+function trimmedRange(value: string, start: number, bound: number): RedactionRange & { close: number } {
+  let end = bound;
+  while (end > start && /\s/.test(value[end - 1]!)) end--;
+  return { start, end, close: end };
+}
+
+interface ScriptPlace {
+  /** Where the value ends, when it is an expression of the code. */
+  end?: number | undefined;
+  /** Where the string ends that holds the name. A value without quotes does not go past it. */
+  stringEnd?: number | undefined;
+  /** Whether a value that was found can be one. */
+  counts?(found: string): boolean;
+}
+
+/**
+ * What the grammar of a script tells about a name with a separator, or undefined when no value follows. In code a value
+ * without quotes is an expression, which counts only when it spells out a value. A label or a condition has none of its own.
+ */
+function scriptPlace(value: string, { text, start: from }: { text: ScriptText; start: number }, name: { start: number; end: number; quote: string }, separator: string, start: number): ScriptPlace | undefined {
+  const separatorPart = text.partAt(name.end + name.quote.length - from);
+  if (separatorPart?.comment) return {};
+  const part = text.partAt(name.end - 1 - from);
+  if (separatorPart) {
+    if (name.quote && startsAt(JSON_NUMBER, value, start)) return { end: JSON_NUMBER.lastIndex };
+    // The string ends right after the separator, so that what follows is code.
+    if (from + separatorPart.end - 1 === start) return { counts: looksLikeValue };
+    // What a template puts in, and tags alone, are no value.
+    const closed = value[from + separatorPart.start] === value[from + separatorPart.end - 1];
+    return { stringEnd: closed ? from + separatorPart.end - 1 : undefined, counts: found => HAS_WORD.test(found.replace(/\$\{[^{}]*\}?|<[^<>]*>?/g, '')) };
+  }
+  const nameStart = part && name.quote ? part.start : name.start - from;
+  const before = value.slice(from + Math.max(0, nameStart - 64), from + nameStart);
+  if (CASE_LABEL.test(before)) return undefined;
+  const condition = CONDITION.test(before);
+  if (startsAt(OPENING_QUOTE, value, start)) return condition ? { counts: looksLikeValue } : {};
+  // A word after a spaced equals sign is read as in other text. At the start of a line, a name can also belong to a text
+  // that is no code.
+  if (separator === '=' || (!condition && !name.quote && separator !== '=>' && !/[{,.]/.test(text.signBefore(nameStart)))) return {};
+  const end = text.expressionEnd(start - from);
+  return text.holdsValue(start - from, end) ? { end: from + end } : undefined;
+}
+
 /** Find the values that follow a login name and a colon, or another separator that `assignmentRanges` does not read. */
 function* loginValueRanges(value: string, scope?: LoginValueScope, spacedWord = false): Iterable<CredentialRange> {
   const separators = new RegExp(LOGIN_SEPARATOR);
@@ -731,6 +782,9 @@ function* loginValueRanges(value: string, scope?: LoginValueScope, spacedWord = 
     if (separator === ':' && isStyleRule(reader, value, match.index, start, scope?.style?.(match.index) === true)) continue;
     const between = scope?.between(nameEnd - 1, start);
     if (between === 'control') continue;
+    const script = scope?.script?.(match.index);
+    const code = script && scriptPlace(value, script, { start: match.index, end: nameEnd, quote: match[2] ?? '' }, separator, start);
+    if (script && !code) continue;
     // The quotes around a name alone do not hold its value.
     const enclosing = enclosedAt(nameQuoted ? start : nameEnd - 1);
     // The arrow of `name => value` does not end a tag.
@@ -745,14 +799,14 @@ function* loginValueRanges(value: string, scope?: LoginValueScope, spacedWord = 
       if (!kind || (/(?:^|[^\w)\]*]|(?<!\*)\*)[.#]$/.test(before) && !/\s$/.test(match[0]))) continue;
       // A name inside a hidden value only tells which part of it the page can repeat.
       const limit = Math.min(value.length, scope?.limit(prefixStart, start) ?? value.length);
-      const bound = Math.min(limit, enclosing.attribute, start < hidden ? Math.min(hidden, start + COPIED_LENGTH) : Infinity);
+      const bound = Math.min(limit, code?.end ?? enclosing.attribute, start < hidden ? Math.min(hidden, start + COPIED_LENGTH) : Infinity);
       if (start >= bound) continue;
       if (start < hidden && (nestedLength -= bound - start) < 0) continue;
-      const openBound = Math.min(bound, tagEnd);
-      const found = loginValueAt(value, {
+      const openBound = Math.min(bound, tagEnd, code?.stringEnd ?? Infinity);
+      const found = code?.end !== undefined ? trimmedRange(value, start, bound) : loginValueAt(value, {
         kind, separator, spacedWord, nameQuoted, prefixStart, from: scope?.start?.(prefixStart) ?? 0, start, bound, openBound, lineEnd: Math.min(openBound, newline), wordsBound: Math.min(start < hidden ? bound : limit, newline), sameBlock: !between,
       }, unclosed, reader);
-      if (!found) continue;
+      if (!found || code?.counts?.(value.slice(found.start, Math.min(found.end, found.start + COPIED_LENGTH))) === false) continue;
       covered = Math.max(covered, found.close);
       if (found.end > found.start) yield { start: found.start, end: found.end, prefixStart };
     }

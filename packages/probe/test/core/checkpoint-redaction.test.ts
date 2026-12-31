@@ -1810,6 +1810,22 @@ describe('checkpoint redaction', () => {
     ['<script>const name = "password"; const value = "Show this";</script><p>Show this</p>', '<script>const name = "password"; const value = "Show this";</script><p>Show this</p>'],
     ['<p>Password: test-value-99</p><p>Copy test-value-99cookie]: id=test-cookie-12</p>', '<p>Password: [REDACTED]</p><p>Copy [REDACTED]cookie]: [REDACTED]</p>'],
     ['<script>const token = getToken();\nfunction getToken(){}</script>', '<script>const token = getToken();\nfunction getToken(){}</script>'],
+    ...[
+      '<script>var t={email:!0,password:!0,range:!0};function f(){return 1}</script>', '<script>switch(x){case "password": return show(field, "step-12");}</script>',
+      '<script>const s = {user: null, token: localStorage.getItem("t"), theme: "dark"};</script>', '<script>s = {\n  // the login\n  token: token, user: user,\n  password: this.form.password\n}</script>',
+      '<script>f({password:function(e){return e.x+"abc-12345"},b:2})</script>', '<script>const {token:e,password:t}=n;run(e)</script>', '<script>const f = token => parse(token, 1), g = 1;</script>',
+      '<script>i.type = show ? "password" : "text"; j = a ? b.token : c.id</script>', '<script>s = "Password: " + pw + " is wrong";</script>', '<script>s = `token: ${token}, user: ${user}`;</script>',
+      '<script>s = `<b>${t({token:a,b:"x"})}</b>`;</script>', `<script>s = '<td>Token:</td><td>' + t;</script>`, '<script>x({cookie:document.cookie,b:"a=b"})</script>', '<p>a</p><script>x({token:a,b:c})</script><p>b</p>',
+      '<script>x.token = base64Token;\ny()</script>', '<button onclick="login({password: pw.value, user: u.value}); go(1)">x</button>', `<div x-data="{password:!0,show:!1,user:'a'}">x</div>`, '<script>a = b / 2; r = /["\'/]token:/; x({token:a,b:c})</script>',
+    ].map(page => [page, page]),
+    ['<script>x({token: abc12345xyz, b: 1})</script>', '<script>x({token: [REDACTED], b: 1})</script>'], ['<script>x({token:e||"test-secret",b:1})</script>', '<script>x({token:[REDACTED],b:1})</script>'],
+    ['<script>x({pwd:abc12345xyz})</script>', '<script>x({pwd:[REDACTED]})</script>'], ['<script>x([{b:1,token:e||"test-secret"}])</script>', '<script>x([{b:1,token:[REDACTED]}])</script>'],
+    ['<script>x({password: decode("test-value-1") , b: 1})</script>', '<script>x({password: [REDACTED] , b: 1})</script>'], ['<script>type = a ? "token" : "test-value-1";</script>', '<script>type = a ? "token" : "[REDACTED]";</script>'],
+    ['<script type="application/json">{"id":7,"token":12345678,"theme":"dark"}</script>', '<script type="application/json">{"id":7,"token":[REDACTED],"theme":"dark"}</script>'],
+    [String.raw`<script>s = "{\"token\":12345678,\"theme\":\"dark\"}";</script>`, String.raw`<script>s = "{\"token\":[REDACTED],\"theme\":\"dark\"}";</script>`],
+    ['<script type="text/yaml">password: hunter\nuser: ann</script>', '<script type="text/yaml">password: [REDACTED]\nuser: ann</script>'],
+    [String.raw`<script>s = "\"token:abc12345"; t = "cookie:"; f(1)</script>`, String.raw`<script>s = "\"token:[REDACTED]"; t = "cookie:"; f(1)</script>`],
+    ['<script>s = "token: test,value;1 b"; // password: test,2</script>', '<script>s = "token: [REDACTED] b"; // password: [REDACTED]</script>'],
     ['<p>password = required</p><b>required</b>', '<p>password = required</p><b>required</b>'],
     ['<p>Password: test-value-99</p><p>Copy test-value-99cookie: id=test-cookie-12</p>', '<p>Password: [REDACTED]</p><p>Copy [REDACTED]cookie: [REDACTED]</p>'],
     ['<p>Password: test-value-99</p><p>Copy test-value-99Bearer test-token-12</p>', '<p>Password: [REDACTED]</p><p>Copy [REDACTED]Bearer [REDACTED]</p>'],
@@ -1826,6 +1842,29 @@ describe('checkpoint redaction', () => {
     ['<p>pwd="token=" test-value-1</p>', /test-value-1/], [`<p>pwd='secret=' ready test-value-1</p>`, /ready|test-value-1/], ['<p>pwd="api_key="test-value-1 test-value-2</p>', /test-value-/],
   ])('reads a name inside the value of another name in %j', (page, value) => {
     expect(redactCheckpointHtml(page, new Set(), undefined, []).value).not.toMatch(value);
+  });
+
+  it.each([
+    ['<script>const headers = { Authorization: "Bearer " + token };\nfetch("/api/orders");\nsetTitle("Order summary");</script>'], ['<script>h={Authorization:t}; open("/api/orders", "Order summary");</script>'],
+    ['<script>h = {Authorization: token, url: "/api/orders", title: "Order summary"}</script>'], ['<script>send("Authorization: Bearer " + token);\nopen("/api/orders", "Order summary")</script>'],
+    ['<script>h.Authorization = "Bearer " + token\nopen("/api/orders", "Order summary")</script>'], [`<button onclick='go({Authorization: "Bearer " + token}, "/api/orders", "Order summary")'>x</button>`],
+    ['<pre><b>Authorization</b>: <i>"Bearer "</i> + token };\nfetch(<i>"/api/orders"</i>, <i>"Order summary"</i>);</pre>'],
+  ])('keeps the strings of later statements readable beside the header in %j', page => {
+    for (const rest of ['<h1>Order summary</h1><a href="/api/orders">Orders</a>', ...(page.endsWith('</script>') ? [' <b>Orders</b> <a href="/api/orders">Order summary</a>'] : [])]) {
+      const { value } = redactCheckpointHtml(page + rest, new Set(), undefined, [], (values, texts) => createCheckpointValueRanges(values, texts, { literalMarkers: true }));
+      expect(value.slice(-rest.length)).toBe(rest);
+    }
+  });
+
+  it.each([
+    ['<script>h = { Authorization: "Bearer " + "test-value-1" }; x("later")</script>'], ['<script>h = { Authorization: "Token " +\n  // the key\n  f(a, "test-value-1") };</script>'],
+    ['<script>h = { Authorization: new\nString("test-value-1") };</script>'], ['<script>send("Authorization: Token " + "test-value-1");</script>'], ['<script>h = {Authorization: t}; g = {Authorization: "Token " + "test-value-1"}</script>'],
+    ['<pre>curl -H "Authorization: Digest\n  a="x", b="test-value-1""</pre>'], ['<pre>Authorization: "Digest\n  a=\'x\', b=\'test-value-1\'"</pre>'],
+    ['<script>h = {Authorization: "Bearer " + t, client_secret: "test-value-1"}</script>'], ['<p>Authorization: Digest a="x", b="test-value-1"</p>'], ['<p>Authorization: Digest a="x"; b="test-value-1"</p>'],
+  ])('masks the copy of a string that belongs to the header in %j', page => {
+    const credentials: CheckpointTextCredential[] = [];
+    redactCheckpointHtml(page, new Set(), undefined, credentials);
+    expect(createCheckpointValueRedactor(new Set(), credentials, { literalMarkers: true })('Copy test-value-1 ready').value).toBe('Copy [REDACTED] ready');
   });
 
   it('keeps a page whose short values after pwd do not all fit the matcher', () => {

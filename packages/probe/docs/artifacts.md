@@ -132,9 +132,13 @@ characters`), and so does a password that reads like a sentence. In a checkpoint
 only ordinary words stay readable elsewhere on the page. Objects and lists inside a text (`"token": {"id": "value"}`)
 and values under general names such as `key: value` are not recognized. The rules and custom properties of a `<style>`
 element or a `style` attribute stay as they are. In other text, so do selectors such as `input[type="password"]:focus`
-and custom properties with a plain style value, such as `--token: 12px`. In a checkpoint, a word without quotes after a
-spaced equals sign (`token = value`) is often code: it is replaced only at the end of its line, with at least eight
-characters and a digit or hyphen. Check a file before you share it.
+and custom properties with a plain style value, such as `--token: 12px`. In a checkpoint, the code of a `<script>`
+element or of an attribute such as `onclick` is read as code: a value without quotes is replaced only when its
+expression holds a string, a longer number or a word of letters and digits (`token: "value"`, `token: a || "value"`),
+so `password: form.value` and `token: load("key")` stay, and so do the words of a condition or a `case` label. A mask
+after a name with `authorization` can still go on to the end of the script. In a checkpoint, a word without quotes
+after a spaced equals sign (`token = value`) is often code: it is replaced only at the end of its line, with at least
+eight characters and a digit or hyphen. Check a file before you share it.
 
 ### Checkpoint snapshots
 
