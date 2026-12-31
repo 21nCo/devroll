@@ -2,6 +2,21 @@
 
 Changes to the Diffpanel packages on npm: `diffpanel`, `@diffpanel/cli`, `@diffpanel/storage` and `@diffpanel/git`.
 
+## 0.0.11
+
+`diffpanel` 0.0.11 and `@diffpanel/cli` 0.0.11. `@diffpanel/storage` stays at 0.0.4 and `@diffpanel/git` at 0.0.3. After
+updating, run `npx diffpanel serve --stop` and start `serve` again. Your saved reviews stay.
+
+A local proxy that is already running keeps running. On macOS and Linux, `npx devroll@latest dev proxy restart` changes it
+to the new way of taking its settings, with the same addresses. Stop programs that still use Devroll 0.1.x or DevFn first,
+and update them.
+
+### Changed
+
+- **Works beside Devroll 0.2.0.** Diffpanel now includes `@devroll/dev` 0.2.0, whose shared proxy takes its settings
+  through a socket file on macOS and Linux. Diffpanel 0.0.10 cannot use such a proxy and then shows an address with a
+  port instead of `https://diffpanel.localhost`.
+
 ## 0.0.10
 
 `diffpanel` 0.0.10 and `@diffpanel/cli` 0.0.10. `@diffpanel/storage` stays at 0.0.4 and `@diffpanel/git` at 0.0.3. After
