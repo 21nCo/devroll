@@ -202,8 +202,18 @@ async function checkBare(cwd) {
   `);
 }
 
+async function checkDevDependencies(cwd, additional = []) {
+  const names = await installedNames(join(cwd, "node_modules"));
+  for (const name of ["@devroll/dev", "@runfn/core", "@runfn/ssh", "yaml", ...additional]) {
+    assert(names.includes(name), `Expected the consumer to install ${name}`);
+  }
+  for (const name of ["@clifn/core", "typescript", "koffi"]) {
+    assert(!names.includes(name), `Expected the consumer to omit ${name}`);
+  }
+}
+
 async function checkDev(cwd) {
-  assert.deepEqual(await installedNames(join(cwd, "node_modules")), ["@devroll/dev", "yaml"]);
+  await checkDevDependencies(cwd);
   evaluate(`
     import assert from "node:assert/strict";
     import { access } from "node:fs/promises";
@@ -227,7 +237,7 @@ async function checkDev(cwd) {
 }
 
 async function checkHarness(cwd) {
-  assert.deepEqual(await installedNames(join(cwd, "node_modules")), ["@devroll/dev", "@devroll/harness", "yaml"]);
+  await checkDevDependencies(cwd, ["@devroll/harness"]);
   assert((await lstat(join(installed(cwd, "harness"), "dist", "example-adapter.js"))).isFile());
   evaluate(`
     import assert from "node:assert/strict";

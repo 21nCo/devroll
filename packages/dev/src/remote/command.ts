@@ -36,9 +36,15 @@ type StartOptions = {
 export async function remoteProvider(machine: RegisteredMachine) {
   try {
     const [{ runfn }, { ssh }] = await Promise.all([import("@runfn/core"), import("@runfn/ssh")]);
-    const [sshProgram, keyscan] = await Promise.all([hostProgram("ssh"), hostProgram("ssh-keyscan")]);
+    const sshEnv = { PATH: (searchPathValue(process.env) ?? "").split(path.delimiter)
+      .filter((folder) => !/[%$\r\n]/.test(folder) && (process.platform !== "win32" || path.parse(folder).root.length > 1))
+      .join(path.delimiter) };
+    const [sshProgram, keyscan] = await Promise.all([hostProgram("ssh", sshEnv), hostProgram("ssh-keyscan", sshEnv)]).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      throw new DevFnError("DEVFN_REMOTE_UNAVAILABLE", "Install the OpenSSH client (ssh and ssh-keyscan) outside this project. Run devroll up locally.");
+    });
     const adapter = await ssh({ ...machine, name: "ssh", mode: "folder", isolation: "none",
-      sshPath: sshProgram.file, sshKeyscanPath: keyscan.file, searchPath: searchPathValue(sshProgram.env),
+      sshPath: sshProgram.file, sshKeyscanPath: keyscan.file, searchPath: sshProgram.env.PATH,
     });
     const run = runfn({ providers: [adapter] });
     const caps = run.capabilities("ssh");

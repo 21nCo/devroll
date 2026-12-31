@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/index.js";
 import { validateDevFnConfig } from "../../src/config/index.js";
+import { withProjectFolders } from "../../src/config/host-programs.js";
 import { resolveInstanceIdentity } from "../../src/core/identity.js";
 import { readStableRemoteReceipt, writeReceipt } from "../../src/core/runtime.js";
 import { withInstanceLifecycleLock } from "../../src/core/outputs.js";
@@ -12,12 +13,13 @@ import type { LifecycleReceipt } from "../../src/core/types.js";
 import { FilePortRegistry, writeLocalNameClaims } from "../../src/ports/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 import { remoteProfile } from "../../src/remote/profile.js";
-import { recoverRemote, startRemote, stopRemote } from "../../src/remote/command.js";
+import { recoverRemote, remoteProvider, startRemote, stopRemote } from "../../src/remote/command.js";
+import type { RegisteredMachine } from "../../src/remote/machines.js";
 import { machineInUse, readRecoveryClaim, recordMachineClaim, withMachineClaimLock } from "../../src/remote/receipt.js";
 
 const mocks = vi.hoisted(() => ({
   stopByOperation: vi.fn(), removeInstance: vi.fn(), stopGroup: vi.fn(), registration: vi.fn(), close: vi.fn(),
-  readSource: vi.fn(), releaseClaim: vi.fn(),
+  readSource: vi.fn(), releaseClaim: vi.fn(), ssh: vi.fn(),
   proxyHasSocket: vi.fn(), repairRoute: vi.fn(), restartProxy: vi.fn(), spawnRemote: vi.fn(),
 }));
 vi.mock("node:child_process", async (original) => {
@@ -36,7 +38,10 @@ vi.mock("node:fs/promises", async (original) => {
   } };
 });
 vi.mock("../../src/remote/source.js", () => ({ readRemoteSource: mocks.readSource }));
-vi.mock("@runfn/ssh", () => ({ ssh: () => ({ close: mocks.close, stopByOperation: mocks.stopByOperation }) }));
+vi.mock("@runfn/ssh", () => ({ ssh: (settings: unknown) => {
+  mocks.ssh(settings);
+  return { close: mocks.close, stopByOperation: mocks.stopByOperation };
+} }));
 vi.mock("@runfn/core", () => ({ runfn: () => ({
   capabilities: () => ({ persistent: true, privateForward: true, supervisedService: true, workspaceApply: true, exec: true }),
 }) }));
@@ -87,6 +92,28 @@ beforeEach(async () => {
   };
 });
 afterEach(() => rm(directory, { recursive: true, force: true }));
+
+it.skipIf(process.platform === "win32")("passes only installed OpenSSH paths that the provider accepts", async () => {
+  const checkoutBin = path.join(receipt.root, "bin");
+  const unsupportedBin = path.join(directory, "bin$tools");
+  const installedBin = path.join(directory, "bin");
+  for (const bin of [checkoutBin, unsupportedBin, installedBin]) {
+    await mkdir(bin, { recursive: true });
+    for (const tool of ["ssh", "ssh-keyscan"]) await writeFile(path.join(bin, tool), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  }
+  const search = [checkoutBin, unsupportedBin, installedBin].join(path.delimiter);
+  vi.stubEnv("PATH", search);
+  try {
+    const provider = await withProjectFolders([receipt.root], () => remoteProvider({ name: machine } as RegisteredMachine));
+    await provider.close();
+    expect(mocks.ssh).toHaveBeenCalledWith(expect.objectContaining({
+      sshPath: path.join(installedBin, "ssh"),
+      sshKeyscanPath: path.join(installedBin, "ssh-keyscan"),
+      searchPath: installedBin,
+    }));
+    expect(process.env.PATH).toBe(search);
+  } finally { vi.unstubAllEnvs(); }
+});
 
 it("stops an ambiguous create without consulting the active machine list", async () => {
   await mkdir(receipt.root);
