@@ -507,6 +507,7 @@ function wordReader(value: string) {
     brace: sign(/[{};]/g),
     quotedAt: quotedTextReader(value),
     equals: sign(/=/g),
+    closingTag: sign(/(?:<|&lt;)\\?\/[a-z]/gi),
     quotedTagEnd: sign(new RegExp(QUOTED_TAG_END)),
     /** Where the run of `>` starts that ends at this position. */
     tagEnd(end: number) {
@@ -642,7 +643,10 @@ function loginValueAt(value: string, place: LoginValuePlace, unclosed: Set<strin
     return { start: quoted.start, end, close: quoted.close ?? end };
   }
   if (kind === 'session' || (separator === '=' && !place.spacedWord)) return undefined;
-  let end = Math.min(openBound, reader.blank(start)?.start ?? value.length);
+  // Behind a colon the value ends with the element that the text spells out around it.
+  const elementEnd = separator === '=' ? Infinity : reader.closingTag(start)?.start ?? Infinity;
+  const textEnd = Math.min(lineEnd, elementEnd);
+  let end = Math.min(openBound, elementEnd, reader.blank(start)?.start ?? value.length);
   // The value of a cookie has a name of its own.
   if (kind === 'cookie' && (reader.equals(start)?.start ?? end) >= end) return undefined;
   end = withoutClosing(reader, value, prefixStart, start, end, from);
@@ -653,9 +657,9 @@ function loginValueAt(value: string, place: LoginValuePlace, unclosed: Set<strin
   if (!HAS_WORD.test(word)) return undefined;
   if (kind === 'cookie') {
     if (!word.includes('=')) return undefined;
-    end = withoutClosing(reader, value, prefixStart, start, lineEnd, from);
+    end = withoutClosing(reader, value, prefixStart, start, textEnd, from);
   } else if (PLAIN_WORD.test(word)) {
-    const plainEnd = sameBlock ? plainWordsEnd(value, start, end, wordsBound) : undefined;
+    const plainEnd = sameBlock ? plainWordsEnd(value, start, end, Math.min(wordsBound, elementEnd)) : undefined;
     if (plainEnd === undefined) return undefined;
     end = withoutClosing(reader, value, prefixStart, start, Math.min(plainEnd, openBound), from);
   }
@@ -707,6 +711,8 @@ function isStyleRule(reader: ReturnType<typeof wordReader>, value: string, nameS
   if (brace === undefined || value[brace] !== '{') return false;
   if (inStyle && selector) return true;
   const rest = value.slice(stateEnd, Math.min(brace, stateEnd + 1_024));
+  // In a style element a list of selectors can start with the name of an element.
+  if (inStyle) return true;
   if (stateEnd + rest.length < brace) return false;
   if (!selector) return /^(?:\([^()]*\))?\s*$/.test(rest);
   return !LINE_WITHOUT_COMMA.test(rest) && !WORD_WITH_DIGIT.test(rest) && !/^\{\s*["']/.test(value.slice(brace, brace + 64));
@@ -841,6 +847,7 @@ function nameStarts(first: number, nameEnd: number, scope?: LoginValueScope): nu
 // A tag that a text spells out can name a value in another attribute: `<meta name="csrf-token" content="...">`.
 const NAMED_VALUE = /\b(?:name|property|itemprop|http-equiv)\s{0,8}=\s{0,8}\\*["']?([\w-]{1,64})(?=[\\"'\s])[^<>]{0,200}?\s((?:content|value)\s{0,8}=\s{0,8})(?=\\*["'])/gi;
 const VALUE_NAMED = /\s((?:content|value)\s{0,8}=\s{0,8})(?=((\\*["'])[^"'<>]{1,500}\3[^<>]{0,200}?\s(?:name|property|itemprop|http-equiv)\s{0,8}=\s{0,8}\\*["']?([\w-]{1,64})(?=[\\"'\s/>])))/gi;
+const BETWEEN_VARIABLES = /["']\s*(?:[,;]|(?:const|let|var)\s)/;
 const IN_TAG = /<[a-z][\w:-]*\s[^<>]*$/i;
 
 function* namedValueRanges(value: string): Iterable<CredentialRange> {
@@ -852,8 +859,12 @@ function* namedValueRanges(value: string): Iterable<CredentialRange> {
   for (const { index, text, name, start, attribute } of found) {
     if (!isLoginValueName(name) && !/^set-cookie$/i.test(name)) continue;
     // With blanks around the equals sign, two variables in code look the same.
-    if (/\s=|=\s/.test(text) && !IN_TAG.test(value.slice(Math.max(0, index - 512), index + 1))) continue;
+    const spaced = /\s=|=\s/.test(text);
+    const variables = (spaced || BETWEEN_VARIABLES.test(text)) && !IN_TAG.test(value.slice(Math.max(0, index - 512), index + 1));
+    if (spaced && variables) continue;
     const quoted = quotedText(value, start, Math.min(value.length, start + 4_096));
+    // So do two that a comma, a semicolon or a declaration separates, unless the value has letters and digits.
+    if (variables && quoted && !looksLikeValue(value.slice(quoted.start, quoted.end))) continue;
     if (quoted?.end !== undefined && /\S/.test(value.slice(quoted.start, quoted.end))) yield { start: quoted.start, end: quoted.end, prefixStart: start - attribute.length };
   }
 }

@@ -1827,6 +1827,16 @@ describe('checkpoint redaction', () => {
     ['<div data-x="[{&quot;token&quot;:12345},{&quot;user&quot;:&quot;A&quot;}]">x</div>', '<div data-x="[{&quot;token&quot;:[REDACTED]},{&quot;user&quot;:&quot;A&quot;}]">x</div>'],
     [`<div data-x='{token:12345,user:1}'>12 users</div>`, `<div data-x='{token:[REDACTED],user:1}'>12 users</div>`],
     [`<p>{"token":<b>123</b>,"user":"A"}</p><!--{"token":12345,"user":"A"}-->`, `<p>{"token":<b>[REDACTED]</b>,"user":"A"}</p><!--{"token":[REDACTED],"user":"A"}-->`],
+    ...[
+      '<script>const name="password", value="Show this hint";</script><p>Show this hint</p>', '<style>auth-token:defined, button {font:inherit}</style>', '<style>x-token:not(.a) > b,\ni:hover{top:0}</style>',
+    ].map(page => [page, page]),
+    [`<script>el.innerHTML='<p>Token: abc12345</p><p>Status:</p><b>Ready</b>'</script>`, `<script>el.innerHTML='<p>Token: [REDACTED]</p><p>Status:</p><b>Ready</b>'</script>`],
+    [String.raw`<script>s = "<td>Token: abc12345<\/td><td>Ready<\/td>"</script>`, String.raw`<script>s = "<td>Token: [REDACTED]<\/td><td>Ready<\/td>"</script>`],
+    ['<script type="text/template"><p>Token: expired</p><p>Status</p></script>', '<script type="text/template"><p>Token: [REDACTED]</p><p>Status</p></script>'],
+    ['<script>if(a)/"/.test(b)&&c();x({token:d,user:e});y({password:f,g:h})</script>', '<script>if(a)/"/.test(b)&&c();x({token:d,user:e});y({password:f,g:h})</script>'],
+    ['<script>if (isReady) /token:test-value-1/.test(input);</script>', '<script>if (isReady) /token:[REDACTED]/.test(input);</script>'],
+    ['<script type="application/json">{"token":12345.6789,"user":"A"}</script>', '<script type="application/json">{"token":[REDACTED],"user":"A"}</script>'],
+    ['<script>x({token:.5,password:1.25,b:f(a).c/2})</script>', '<script>x({token:.5,password:1.25,b:f(a).c/2})</script>'],
     ['<script type="text/yaml">password: hunter\nuser: ann</script>', '<script type="text/yaml">password: [REDACTED]\nuser: ann</script>'],
     [String.raw`<script>s = "\"token:abc12345"; t = "cookie:"; f(1)</script>`, String.raw`<script>s = "\"token:[REDACTED]"; t = "cookie:"; f(1)</script>`],
     ['<script>s = "token: test,value;1 b"; // password: test,2</script>', '<script>s = "token: [REDACTED] b"; // password: [REDACTED]</script>'],
@@ -1852,6 +1862,7 @@ describe('checkpoint redaction', () => {
     ['<script>const headers = { Authorization: "Bearer " + token };\nfetch("/api/orders");\nsetTitle("Order summary");</script>'], ['<script>h={Authorization:t}; open("/api/orders", "Order summary");</script>'],
     ['<script>h = {Authorization: token, url: "/api/orders", title: "Order summary"}</script>'], ['<script>send("Authorization: Bearer " + token);\nopen("/api/orders", "Order summary")</script>'],
     ['<script>h.Authorization = "Bearer " + token\nopen("/api/orders", "Order summary")</script>'], [`<button onclick='go({Authorization: "Bearer " + token}, "/api/orders", "Order summary")'>x</button>`],
+    ['<script>headers.Authorization = token; document.title = "Order summary"; a.href = "/api/orders";</script>'], ['<script>send("Authorization: Bearer ", "Order summary", "/api/orders", 3)</script>'],
     ['<pre><b>Authorization</b>: <i>"Bearer "</i> + token };\nfetch(<i>"/api/orders"</i>, <i>"Order summary"</i>);</pre>'],
   ])('keeps the strings of later statements readable beside the header in %j', page => {
     for (const rest of ['<h1>Order summary</h1><a href="/api/orders">Orders</a>', ...(page.endsWith('</script>') ? [' <b>Orders</b> <a href="/api/orders">Order summary</a>'] : [])]) {
@@ -1863,12 +1874,19 @@ describe('checkpoint redaction', () => {
   it.each([
     ['<script>h = { Authorization: "Bearer " + "test-value-1" }; x("later")</script>'], ['<script>h = { Authorization: "Token " +\n  // the key\n  f(a, "test-value-1") };</script>'],
     ['<script>h = { Authorization: new\nString("test-value-1") };</script>'], ['<script>send("Authorization: Token " + "test-value-1");</script>'], ['<script>h = {Authorization: t}; g = {Authorization: "Token " + "test-value-1"}</script>'],
+    ['<script type="text/yaml">Authorization: Digest a="x", b="test-value-1"</script>'], ['<script>// Authorization: Token "x", "test-value-1"</script>'], ['<script>send("Authorization: Token ", "test-value-1", "later")</script>'], ['<script>h.Authorization = ("Token " + a) + "test-value-1";</script>'],
     ['<pre>curl -H "Authorization: Digest\n  a="x", b="test-value-1""</pre>'], ['<pre>Authorization: "Digest\n  a=\'x\', b=\'test-value-1\'"</pre>'],
     ['<script>h = {Authorization: "Bearer " + t, client_secret: "test-value-1"}</script>'], ['<p>Authorization: Digest a="x", b="test-value-1"</p>'], ['<p>Authorization: Digest a="x"; b="test-value-1"</p>'],
   ])('masks the copy of a string that belongs to the header in %j', page => {
     const credentials: CheckpointTextCredential[] = [];
     redactCheckpointHtml(page, new Set(), undefined, credentials);
     expect(createCheckpointValueRedactor(new Set(), credentials, { literalMarkers: true })('Copy test-value-1 ready').value).toBe('Copy [REDACTED] ready');
+  });
+
+  it.each([['strings', `<script>x("Authorization="+"a"${',"b"'.repeat(60_000)})</script>`], ['commas', `<pre>x "Authorization: a"${','.repeat(200_000)}</pre>`]])('reads a header before a long list of %s in linear time', (_name, page) => {
+    const started = process.cpuUsage();
+    redactCheckpointHtml(page, new Set(), undefined, []);
+    expectCpuTimeBelow(started, 2_000);
   });
 
   it('keeps a page whose short values after pwd do not all fit the matcher', () => {

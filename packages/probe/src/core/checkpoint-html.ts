@@ -3,7 +3,7 @@ import {
   appendRedaction, applyRedactions, decodeBasicPair, isLoginValueName, isPlainText, isSensitiveAttributeName, authorizationValueStarts, quotedText, quotedTextReader, hasKnownAssignmentName, snapshotAttributeRedactions, snapshotTextRedactions,
   spanKey, type LoginValueScope, type RedactionRange, type ShownLine, type SnapshotCredentialSpan, KNOWN_SCHEME,
 } from '../storage/index.js';
-import { readScript, type ScriptText } from '../storage/script-text.js';
+import { looksLikeValue, readScript, type ScriptText } from '../storage/script-text.js';
 
 const REDACTED = '[REDACTED]';
 const FIELD_HINTS = [
@@ -552,6 +552,8 @@ const isMask = (text: string) => !/[\p{L}\p{N}]/u.test(text.replace(/\[?REDACTED
 const STRINGS = /"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|`(?:[^`\\]|\\[^])*`/g;
 const NEXT_PROPERTY = /^,\s*["'`]?[\w$-]+["'`]?\s*:/;
 const NEXT_STATEMENT = /^;?\s*(?:[\w$.]+\(|(?:const|let|var|if|for|return|function)\b)|^;[^\S\n]*\n\s*(?![\w-]+\*?=\S)/;
+// A header that a script holds as text, such as `Authorization: Digest a="x", b="y"`.
+const HEADER_TEXT = /^\s*[\w-]+\s+[\w-]+\*?\s*=/;
 const JOINED_BRACKET = /^\)\s*(?:[+&~]|\.(?!\w)|\|\||<<)/;
 const VALUE_NAME = /[\w-]{0,256}$/;
 const QUOTE_ENTITY = /&(?:(quot|#34|#x22)|(apos|#39|#x27)|#96|#x60);/gi;
@@ -559,8 +561,9 @@ const QUOTE_ENTITY = /&(?:(quot|#34|#x22)|(apos|#39|#x27)|#96|#x60);/gi;
 /**
  * Where the expression of an authorization value ends. The mask can go on over later statements, whose strings do not
  * belong to the value. `quote` opens the string that holds the name. Without quotes, a header has parameters of its own.
+ * In the code of a script the value ends with its first expression, or with the next one when only that spells out a value.
  */
-function headerExpressionEnd(match: string, quote: string): number {
+function headerExpressionEnd(match: string, quote: string, inCode: boolean): number {
   // Quotes that are written as entities are read as quotes, at the same place.
   const source = quote + match.replace(QUOTE_ENTITY, (entity, double, single) => (double ? '"' : single ? "'" : '`').padStart(entity.length));
   const script = readScript(source);
@@ -572,9 +575,14 @@ function headerExpressionEnd(match: string, quote: string): number {
     const after = source.charAt(first.end);
     if ((!closed && after !== '$') || (quote && closed && /\w/.test(after))) return match.length;
   }
-  for (let end = script.expressionEnd(0); end < source.length; end = script.expressionEnd(end + 1)) {
+  const code = inCode && !HEADER_TEXT.test(source);
+  // Where the first word stands outside the strings.
+  const word = string && !code ? source.replace(STRINGS, text => ' '.repeat(text.length)).search(/\w/) : -1;
+  const firstEnd = script.expressionEnd(0);
+  const inNext = code && source[firstEnd] === ',' && !looksLikeValue(source.slice(0, firstEnd)) && looksLikeValue(source.slice(firstEnd, script.expressionEnd(firstEnd + 1)));
+  for (let end = firstEnd; end < source.length; end = script.expressionEnd(end + 1)) {
     const rest = source.slice(end, end + 256);
-    const goesOn = rest[0] === ',' ? !NEXT_PROPERTY.test(rest) && !(string && /\w/.test(source.slice(0, end).replace(STRINGS, '')))
+    const goesOn = code ? JOINED_BRACKET.test(rest) || (inNext && end === firstEnd) : rest[0] === ',' ? !NEXT_PROPERTY.test(rest) && !(word >= 0 && word < end)
       : /[;\n]/.test(rest[0]!) ? string ? /^\s*["'`]/.test(rest) : !NEXT_STATEMENT.test(rest) : JOINED_BRACKET.test(rest);
     if (!goesOn) return Math.max(0, end - quote.length);
   }
@@ -590,11 +598,11 @@ function quoteBefore(text: string, name: number, prefix: string): string {
 
 /**
  * Record the forms in which a page can repeat an authorization value, also without its scheme, and its long parameters.
- * `quote` opens the string that holds the name of the header.
+ * `quote` opens the string that holds the name of the header. With `inCode`, the name stands in the code of a script.
  */
 function rememberHeader(
   context: CredentialSink, prefix: string, match: string, delimiters: ValueDelimiters,
-  fragments?: CheckpointTextCredential['fragments'], joined?: boolean, quote = '',
+  fragments?: CheckpointTextCredential['fragments'], joined?: boolean, quote = '', inCode = false,
 ) {
   // Masks alone are not a value.
   if (!context.textCredentials || !match.replaceAll(REDACTED, '').trim()) return;
@@ -606,7 +614,7 @@ function rememberHeader(
   const values: string[] = [];
   let headerStart = 0;
   let opening = quote;
-  const addHeader = (header: string) => values.push(whole && !headerStart ? header : header.slice(0, headerExpressionEnd(header, opening)));
+  const addHeader = (header: string) => values.push(whole && !headerStart ? header : header.slice(0, headerExpressionEnd(header, opening, inCode)));
   for (const { index, start } of authorizationValueStarts(match)) {
     headers.push(match.slice(headerStart, index));
     addHeader(match.slice(headerStart, index));
@@ -653,14 +661,17 @@ function rememberHeader(
  */
 function recordCredential(
   text: string, { prefixStart, start, end, added, header }: CredentialSpan, context: CredentialSink,
-  { joined, enclosed, fragments, inTag }: {
+  { joined, enclosed, fragments, inTag, login }: {
     joined?: boolean; enclosed?: boolean; fragments?: CheckpointTextCredential['fragments'] | undefined; inTag?: ((position: number) => boolean) | undefined;
+    login?: LoginValueScope | undefined;
   } = {},
 ) {
   const prefix = text.slice(prefixStart, start).trimEnd();
   const match = text.slice(start, end);
   const name = prefix.search(AUTHORIZATION_NAME);
-  if (name >= 0 && (header || !inTag?.(prefixStart + name))) rememberHeader(context, prefix, match, { quoted: AFTER_OPENING_QUOTE.test(prefix) }, fragments, joined, quoteBefore(text, prefixStart, prefix));
+  const script = name >= 0 ? login?.script?.(prefixStart + name) : undefined;
+  const inCode = script !== undefined && !script.text.partAt(prefixStart + name - script.start)?.comment;
+  if (name >= 0 && (header || !inTag?.(prefixStart + name))) rememberHeader(context, prefix, match, { quoted: AFTER_OPENING_QUOTE.test(prefix) }, fragments, joined, quoteBefore(text, prefixStart, prefix), inCode);
   if (header) return;
   // After a colon, a value of ordinary words is hidden in its place only. Its copies are words of the page.
   const colon = !prefix.includes('=') && /:\W*$/.test(prefix);
@@ -701,7 +712,7 @@ function recordCredential(
       const nextDelimiters = delimitersAt(match, name, span.prefixStart, end === text.length && span.end === match.length);
       if (span.header) {
         const header = match.slice(span.start, span.end);
-        if (!headers.has(header) && !inTag?.(start + span.prefixStart)) rememberHeader(context, name, header, nextDelimiters, undefined, undefined, quoteBefore(match, span.prefixStart, name));
+        if (!headers.has(header) && !inTag?.(start + span.prefixStart)) rememberHeader(context, name, header, nextDelimiters, undefined, undefined, quoteBefore(match, span.prefixStart, name), inCode);
         headers.add(header);
       } else rememberForms(name, match.slice(span.start, span.end), match.charAt(span.prefixStart - 1), nextDelimiters);
     }
@@ -863,7 +874,7 @@ function scanMarkupCredentials(
   const credentials: CredentialSpan[] | undefined = context.textCredentials && [];
   const ranges = scanCheckpointCredentials(value, [], undefined, { ranges: credentials, line, login });
   if (!credentials) return ranges;
-  for (const credential of credentials) recordCredential(value, credential, context, { enclosed, inTag });
+  for (const credential of credentials) recordCredential(value, credential, context, { enclosed, inTag, login });
   return ranges;
 }
 
@@ -1182,10 +1193,10 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
           }
         }
       }
-      recordCredential(joinedText, credential, context, { joined: true, fragments, inTag });
+      recordCredential(joinedText, credential, context, { joined: true, fragments, inTag, login });
       // The text after an inline element can also be separate from the header inside it.
       const inner = scopeEnd?.(credential.prefixStart, credential.start) ?? credential.end;
-      if (inner > credential.start && inner < credential.end) recordCredential(joinedText, { ...credential, end: inner, added: true }, context, { joined: true, inTag });
+      if (inner > credential.start && inner < credential.end) recordCredential(joinedText, { ...credential, end: inner, added: true }, context, { joined: true, inTag, login });
     }
     const addTextEdits = (span: JoinedTextSpan, spanRanges: readonly RedactionRange[]) => {
       const { value, sensitive } = span;
@@ -1211,8 +1222,9 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       local.length = 0;
       // A node-local match can end where the joined text has no word boundary.
       const copied = propagate ? shortCopyRanges(value, propagate) ?? [] : [];
-      const spanMatches = scanCheckpointCredentials(value, mergeRedactions(joined, copied), undefined, { ranges: textCredentials && local, line: position => inTag(joinedStart + position) ? undefined : ({ end: value.length, node: { start: 0, end: value.length }, wraps: !span.scope?.lineBreaks }), login: textScope(span.scope?.tag, value) });
-      for (const credential of local) recordCredential(value, credential, context, { joined: true, inTag: position => inTag(joinedStart + position) });
+      const own = textScope(span.scope?.tag, value);
+      const spanMatches = scanCheckpointCredentials(value, mergeRedactions(joined, copied), undefined, { ranges: textCredentials && local, line: position => inTag(joinedStart + position) ? undefined : ({ end: value.length, node: { start: 0, end: value.length }, wraps: !span.scope?.lineBreaks }), login: own });
+      for (const credential of local) recordCredential(value, credential, context, { joined: true, inTag: position => inTag(joinedStart + position), login: own });
       addTextEdits(span, spanMatches);
     }
   }

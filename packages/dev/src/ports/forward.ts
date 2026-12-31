@@ -121,11 +121,11 @@ export async function listeners443(run: (program: "netstat" | "lsof", args: stri
   const named = await run("lsof", ["-nP", "-iTCP:443", "-sTCP:LISTEN"]).then(({ stdout }) => lsofRows(stdout), () => []);
   if (!listeners) return { listeners: named.map(({ listener }) => listener), error };
   // Two programs can listen on one address, so each row of the inventory takes the next name of its address and family.
-  // Processes of one program that share a socket count once.
+  // Processes that share a socket count once.
   const names = new Map<string, Listener[]>();
   const seen = new Set<string>();
   for (const { listener, key, socket } of named) {
-    const place = `${key} ${socket} ${listener.command}`;
+    const place = `${key} ${socket}`;
     if (!seen.has(place)) names.set(key, [...(names.get(key) ?? []), listener]);
     seen.add(place);
   }

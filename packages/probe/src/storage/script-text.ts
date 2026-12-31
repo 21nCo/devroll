@@ -18,6 +18,9 @@ const OPERATOR = /[-+*/%?:&|^=<>,([{!~.;]/;
 const CONTINUES = /[-+*/%?:&|^=<>,.([`)\]};]/;
 const WITH_DIGIT = /(?<![\w-])(?=[\w-]*[a-z])(?=[\w-]*\d)[\w-]{6,}/i;
 const LONG_NUMBER = /^\d[\w$]{3,}/;
+const DECIMAL = /\d+\.\d+(?:e[-+]?\d+)?(?![\w$.])/iy;
+/** Words whose brackets hold a condition, with a statement behind them. */
+const CONTROL_WORD = /^(?:if|while|for|with)$/;
 /** How much of a string is searched for a value. */
 const SEARCHED_LENGTH = 1_000;
 
@@ -45,13 +48,15 @@ export function readScript(text: string): ScriptText {
   const closes = new Map<number, { sign: number; matched: boolean }>();
   const brackets: number[] = [];
   const braces: number[] = [];
-  const open: Array<{ sign: number; kind: string; brace: number }> = [];
+  const open: Array<{ sign: number; kind: string; brace: number; control: boolean }> = [];
   const opened: Record<string, number> = { '(': 0, '[': 0, '{': 0, '${': 0 };
   // Where a value can stand, by the bracket that holds it, or by the brace for a string inside the brackets of a call.
   const values = new Map<string, number[]>();
   let brace = -1;
   let last = '';
   let lastWord = '';
+  // Whether the last word is the name of a property, `a.with(0, 1)`.
+  let property = false;
   let newline = -1;
   let lineWithoutPattern = -1;
 
@@ -70,14 +75,14 @@ export function readScript(text: string): ScriptText {
     partStarts.push(start);
     partEnds.push(end);
   };
-  const push = (position: number, kind: string) => {
+  const push = (position: number, kind: string, control = false) => {
     addSign(position);
     const sign = signs.length - 1;
-    open.push({ sign, kind, brace });
+    open.push({ sign, kind, brace, control });
     opened[kind]!++;
     if (kind.endsWith('{')) brace = sign;
   };
-  /** Close the bracket of this kind. Those inside it that did not close end with it. */
+  /** Close the bracket of this kind, and tell whether it held a condition. Those inside it that did not close end with it. */
   const close = (position: number, kind: string) => {
     const matches = opened[kind]! > 0;
     const sign = signs.length;
@@ -87,8 +92,9 @@ export function readScript(text: string): ScriptText {
       opened[bracketed.kind]!--;
       brace = bracketed.brace;
       closes.set(bracketed.sign, { sign, matched: bracketed.kind === kind });
-      if (bracketed.kind === kind) break;
+      if (bracketed.kind === kind) return bracketed.control;
     }
+    return false;
   };
   /** Without an operator on either side, a line break ends the statement. */
   const next = (sign: string) => {
@@ -169,14 +175,15 @@ export function readScript(text: string): ScriptText {
       if (end !== undefined) addPart(position, end);
       position = end ?? position + 1;
     } else if (sign === '(' || sign === '[' || sign === '{') {
-      push(position, sign);
+      push(position, sign, sign === '(' && !property && CONTROL_WORD.test(lastWord));
       position++;
     } else if (sign === '}' && open.at(-1)?.kind === '${') {
       close(position, '${');
       position = template(position + 1, position + 1);
       continue;
     } else if (sign in CLOSING) {
-      close(position, CLOSING[sign]!);
+      // Behind a condition a statement starts, so that a slash does not divide.
+      if (close(position, CLOSING[sign]!)) last = ';';
       position++;
     } else if (sign === ',' || sign === ';') {
       addSign(position);
@@ -188,11 +195,14 @@ export function readScript(text: string): ScriptText {
         lastWord = '';
         continue;
       }
-      const end = WORD.lastIndex;
+      DECIMAL.lastIndex = position;
+      const decimal = before !== '.' && DECIMAL.test(text);
+      const end = decimal ? DECIMAL.lastIndex : WORD.lastIndex;
       const word = text.slice(position, Math.min(end, position + SEARCHED_LENGTH));
-      if ((WITH_DIGIT.test(word) || LONG_NUMBER.test(word)) && before !== '.' && !/[.(]/.test(text.charAt(end))) addValue(`in ${bracket()}`, position);
+      if ((WITH_DIGIT.test(word) || LONG_NUMBER.test(word) || (decimal && looksLikeValue(word))) && before !== '.' && !/[.(]/.test(text.charAt(end))) addValue(`in ${bracket()}`, position);
       last = 'a';
       lastWord = end - position <= 16 ? word : '';
+      property = before === '.';
       position = end;
       continue;
     }
