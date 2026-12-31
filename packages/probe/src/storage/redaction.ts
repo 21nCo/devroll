@@ -134,7 +134,15 @@ function* credentialWordRanges(value: string): Iterable<RedactionRange> {
 }
 
 const AUTHORIZATION_NAME = /authorization[\w-]*/gi;
-const NAME_SEPARATOR = /\\*["'`]?(?:\s*\])?\s*(?:=>|:=|[:=])\s*/y;
+// What a name can go on with: `.value`, `[0]`, `["value"]` or `?.[0]`.
+const NAME_PART = String.raw`(?:\??\.[\w$-]+|(?:\?\.)?\[[^[\]\n:=]{0,64}\])`;
+const PLAIN_NAME = { names: AUTHORIZATION_NAME, separator: /\\*["'`]?\]?\s*(?:=>|:=|[:=])\s*/y };
+const WHOLE_NAME = {
+  names: new RegExp(`${AUTHORIZATION_NAME.source}${NAME_PART}*`, 'gi'),
+  separator: new RegExp(String.raw`\\*["'\x60]?(?:\s*\])?${NAME_PART}{0,8}\s*(?:=>|:=|[:=])\s*`, 'y'),
+};
+// In `src/authorization.ts:12:5` the colon follows the name of a file.
+const SOURCE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|py|rb|go|rs|java|kt|php|cs|swift|s?css|html?)$/i;
 
 /**
  * Find what follows a name with "authorization" and its `:` or `=`, up to the end of the line. The indented lines after
@@ -142,13 +150,14 @@ const NAME_SEPARATOR = /\\*["'`]?(?:\s*\])?\s*(?:=>|:=|[:=])\s*/y;
  * line that closes it, or to the end of the text. So does a range of `others`, which are in order, and the value of
  * another such name in the masked text.
  */
-function* authorizationRanges(value: string, others: readonly RedactionRange[]): Iterable<RedactionRange> {
+function* authorizationRanges(value: string, others: readonly RedactionRange[], { names, separator }: typeof PLAIN_NAME): Iterable<RedactionRange> {
   let range: RedactionRange | undefined;
   let other = 0;
-  for (const { index, 0: name } of value.matchAll(AUTHORIZATION_NAME)) {
-    NAME_SEPARATOR.lastIndex = index + name.length;
-    if (!NAME_SEPARATOR.test(value)) continue;
-    const start = NAME_SEPARATOR.lastIndex;
+  for (const { index, 0: name } of value.matchAll(names)) {
+    if (value[index + name.length] === ':' && SOURCE_FILE.test(name.slice(-8))) continue;
+    separator.lastIndex = index + name.length;
+    if (!separator.test(value)) continue;
+    const start = separator.lastIndex;
     if (range && index < range.end) {
       // A name at the end of a masked line can have its value on the next one.
       if (start <= range.end) continue;
@@ -649,7 +658,9 @@ function redactString(input: string): string {
   const known = knownCredentialRanges(value);
   const withQuotes = ({ start, end }: RedactionRange) => (
     /^["']$/.test(value.charAt(start - 1)) && value[start - 1] === value[end] ? { start: start - 1, end: end + 1 } : { start, end });
-  const lines = authorizationRanges(value, mergeRanges(known.map(withQuotes)));
+  const others = mergeRanges(known.map(withQuotes));
+  // Plain names are also read on their own: the quotes after a longer name can hide where the value of a plain one ends.
+  const lines = [PLAIN_NAME, WHOLE_NAME].flatMap(kind => [...authorizationRanges(value, others, kind)]);
   const merged = mergeRanges([...known, ...credentialWordRanges(value), ...lines]);
   const ends = new Map(merged.map(({ start, end }) => [start, end]));
   // A mask that goes past one quote of a quoted value takes both in, so that a second pass reads the same text.

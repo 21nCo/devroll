@@ -134,7 +134,16 @@ describe('redactSensitiveData', () => {
     [`headers[ 'Authorization' ] = Digest response="synthetic-a"`, `headers[ 'Authorization' ] = [REDACTED]`],
     ['headers["authorization"\t]: synthetic-a ready', 'headers["authorization"\t]: [REDACTED]'],
     [String.raw`headers[ \"Authorization\" ] = synthetic-a ready`, String.raw`headers[ \"Authorization\" ] = [REDACTED]`],
-  ])('masks an authorization value after a name in brackets in event text: %s', (line, expected) => {
+    ['headers["authorization.value"] = "synthetic-a"', 'headers["authorization.value"] = [REDACTED]'],
+    ['Authorization[0] = synthetic-a', 'Authorization[0] = [REDACTED]'],
+    ['authorization[]=synthetic-a ready', 'authorization[]=[REDACTED]'],
+    ['req.headers.authorization.value: Digest synthetic-a', 'req.headers.authorization.value: [REDACTED]'],
+    [`headers['authorization'][ 0 ].raw = synthetic-a`, `headers['authorization'][ 0 ].raw = [REDACTED]`],
+    ['headers?.authorization?.["value"] = synthetic-a', 'headers?.authorization?.["value"] = [REDACTED]'],
+    ['authorization[authorization:synthetic-a]', 'authorization[authorization:[REDACTED]'],
+    ['authorization.a=""authorization"="\nsynthetic-a"', 'authorization.a=[REDACTED]'],
+    ['{"authorization.ts": "synthetic-a"}', '{"authorization.ts": [REDACTED]'],
+  ])('masks an authorization value after a name in brackets or with more parts in event text: %s', (line, expected) => {
     expectMasked(line, expected);
     expectMasked(`${line}\nhost: test`, `${expected}\nhost: test`);
   });
@@ -147,7 +156,8 @@ describe('redactSensitiveData', () => {
     [String.raw`{\"header\":\"Basic ${basicPayload}\"} now`, String.raw`{\"header\":\"Basic [REDACTED]\"} now`],
   ])('masks the word after Basic in event text: %s', expectMasked);
 
-  it.each(['The Basic plan costs 5', 'Basic Overview', 'Authorization is required', 'authorization:'])('keeps ordinary event text: %s', line => {
+  it.each(['The Basic plan costs 5', 'Basic Overview', 'Authorization is required', 'authorization:', 'Authorization. Next: ready',
+    'at check (src/authorization.ts:12:5) after 3 ms', 'src/authorization-check.test.tsx: line 4 is not used'])('keeps ordinary event text: %s', line => {
     expect(redactSensitiveData({ line })).toEqual({ value: { line }, redactionCount: 0, redactedPaths: [] });
   });
 
@@ -179,7 +189,7 @@ describe('redactSensitiveData', () => {
     expect(words(redactSensitiveData(line).value).filter(word => !kept.includes(word))).toEqual([]);
   });
 
-  it.each(['\\', '"', '\\"', '[', '{', '[}', '{[', ']', ' ]', ' ', '\n ', 'authorization "', 'authorization', 'authorization: ', 'authorization: x\n', 'authorization:\n', 'authorization:"', 'authorization\\', 'Bearer x ', 'Basic ', 'token="'])(
+  it.each(['\\', '"', '\\"', '[', '{', '[}', '{[', ']', ' ]', ' ', '\n ', 'authorization "', 'authorization.', 'authorization[', 'authorization[0]', '"authorization"].a', 'authorization["a.', '.a', 'authorization', 'authorization: ', 'authorization: x\n', 'authorization:\n', 'authorization:"', 'authorization\\', 'Bearer x ', 'Basic ', 'token="'])(
     'reads 80,000 repeats in event text in under 500 ms of CPU time: %j', text => {
       for (const start of ['', 'authorization: ', 'authorization: "', 'authorization: [']) {
         const line = `${start}${text.repeat(80_000)}q\n`;
