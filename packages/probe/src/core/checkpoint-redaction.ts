@@ -228,8 +228,8 @@ const FIELD_COPY_LENGTH = 4;
 const LARGE_VALUE_LENGTH = 64 * 1024;
 // The end of a longer name is enough to find the short value after it.
 const MAX_CONTEXT_PREFIX_LENGTH = 1024;
-// eslint-disable-next-line no-control-regex -- JSON escapes every control character
 const AFTER_COLON = /(?::=?|=>)\W*$/;
+// eslint-disable-next-line no-control-regex -- JSON escapes every control character
 const NEEDS_JSON_ESCAPE = /["\\\u0000-\u001f\uD800-\uDFFF]/;
 const ARIA_INVISIBLE = /[\u200b\u00ad]/;
 const WHITESPACE = /\s/;

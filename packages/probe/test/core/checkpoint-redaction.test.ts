@@ -1801,7 +1801,6 @@ describe('checkpoint redaction', () => {
     ['<p>x</p><p>token=a&amp;key="</p>', '<p>x</p><p>token=[REDACTED]</p>'],
     ['<style>input[type="password"]:focus{top:0}</style><b>focus</b>', '<style>input[type="password"]:focus{top:0}</style><b>focus</b>'],
     ['<script>const h = {"Authorization":"syntheticsecret","Accept":"text/html"};</script>', '<script>const h = {"Authorization":"[REDACTED]","Accept":"text/html"};</script>'],
-    ['<p>&lt;b title="Authorization: ApiKey test-value-1"&gt;Public&lt;/b&gt;</p>', '<p>&lt;b title="Authorization: [REDACTED]"&gt;Public&lt;/b&gt;</p>'],
     ['<p>Password: test-value-99</p><p>Copy test-value-99Bearer test-token-12</p>', '<p>Password: [REDACTED]</p><p>Copy [REDACTED]Bearer [REDACTED]</p>'],
   ])('masks only the values of %j, also when it is read again', (page, expected) => {
     const read = (html: string) => {

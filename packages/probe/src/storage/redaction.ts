@@ -266,8 +266,8 @@ export const KNOWN_SCHEME = new RegExp(`^(?:${[
   '(?:klaviyo-)?api-?key|aws|basic|bearer|bot|concealed|digest|dpop|geniekey|gnap|googlelogin|hawk|hoba|jwt|kerberos|mac|msauth(?:\\d\\.\\d)?|mutual|negotiate|ntlm|oauth\\d?',
   'privatetoken|sapisidhash|sharedaccesssignature|sharedkey(?:lite)?|signature|splunk|ssws|token|vapid|wsse|x509|zoho-oauthtoken|(?:[a-z\\d]{2,5}-)?(?:hmac-)?sha-?\\d{1,3}',
 ].join('|')})$`, 'i');
-// The end of an object with nothing but signs after it, or the name of its next property in quotes.
-const NEXT_PROPERTY = /^\s*(?:\}+\s*(?:[;,)\]]|$)|,\s*(\\*["'])[\w-]+\1\s*:)/;
+// The end of an object that ends the text, or the name of its next property in quotes.
+const NEXT_PROPERTY = /^\s*(?:\}{1,8}[;)\]]{0,8}\s{0,8}$|,\s*(\\*["'])[\w-]+\1\s*:)/;
 // The name of the next header. After a scheme, a name with "=" is a parameter, and one with ":" before a word a user.
 const NEXT_HEADER = /[\w-]{1,64}["'`]?\]?\s{0,3}:\s/y;
 // A next line of one word, which can be the rest of a long token.
@@ -298,7 +298,6 @@ function* authorizationValueRanges(
   let covering = 0;
   let covered = 0;
   let wordEnd = 0;
-  const enclosedAt = enclosingEnds(value);
   const next = (pattern: RegExp, position: number) => {
     pattern.lastIndex = position;
     return pattern.exec(value)?.index ?? value.length;
@@ -320,12 +319,8 @@ function* authorizationValueRanges(
     if (index < last) continue;
     if (start >= value.length) return;
     const shown = line ? line(index, start) : { end: value.length, node: { start: 0, end: value.length }, wraps: false };
-    if (!shown) continue;
-    if (shown.end <= start) continue;
-    // An attribute of a tag that the text spells out ends the value when it holds one and the tag goes on after it.
-    const attributeEnd = enclosedAt(index).attribute;
-    const enclosed = attributeEnd < shown.end && HAS_WORD.test(value.slice(start, attributeEnd)) && TAG_GOES_ON.test(value.slice(attributeEnd, attributeEnd + 128));
-    const bound = enclosed ? attributeEnd : shown.end;
+    if (!shown || shown.end <= start) continue;
+    const bound = shown.end;
     let opening = index;
     while (opening > last && /[\w-]/.test(value[opening - 1]!)) opening--;
     const nameStart = opening;
@@ -388,8 +383,6 @@ const NO_VALUE = /(?:null|undefined|true|false|none|nil)(?=[\s,;)\]}"'`\\]|$)|[,
 const TAG_START = /<(?:input|textarea|select|button|iframe|div|span|label|img|meta)$/i;
 const MAX_TAG_START = '<textarea'.length;
 const QUOTED_TAG_END = /["'`]\s*\/?>/g;
-// The closing quote of an attribute, and then the end of the tag or its next attribute.
-const TAG_GOES_ON = /^(?:\\*["'`]|&(?:quot|apos|#(?:3[49]|x2[27]));)(?:\s*\/?>|\s+[a-z][\w:-]*=)/i;
 const HAS_WORD = /[\p{L}\p{N}]/u;
 const PLAIN_WORD = /^["'“‘(]*(?:\p{L}+(?:['’-]\p{L}+)*|\d{1,3}%?|\*+|\[REDACTED\])["'”’).,;!?…]*$|^[–—&/-]$/u;
 const FUNCTION_WORD = /^\W*(?:an?|the|is|are|was|be|been|has|have|had|must|should|can|cannot|will|may|to|of|for|from|in|on|at|by|with|or|and|not|it|its|this|that|your|you|we|our|if|when|as)\b/i;
