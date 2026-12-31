@@ -119,14 +119,18 @@ Sensitive values are redacted before persistence/export where required by the co
   `Cookie:` line
 - a `<meta>` tag or other element whose `name`, `property`, `itemprop` or `http-equiv` is such a name has its `content`
   or `value` replaced
+- after a name with `authorization` and its `:` or `=`, event text hides the rest of the line and the indented lines
+  after it. A checkpoint masks the whole value, with any scheme, and its copies on the page with and without the scheme
+- in the findings of an audit and in visual comparisons, the name of an element is masked on its own, so the
+  measurement after it stays readable
+- auth-profile storage-state paths are omitted from exported structures by default
+- export warnings note when sensitive auth-profile references were omitted
 
 This reading of text has limits. After a colon, a value of one or two ordinary words is replaced too, because it cannot
 be told apart from a password (`Token: expired`), while a sentence stays readable (`Password: must be at least 8
 characters`), and so does a password that reads like a sentence. In a checkpoint, copies of a replaced value that is only
 ordinary words stay readable elsewhere on the page. Objects and lists inside a text (`"token": {"id": "value"}`) and values under
 general names such as `key: value` are not recognized. Check a file before you share it.
-- auth-profile storage-state paths are omitted from exported structures by default
-- export warnings note when sensitive auth-profile references were omitted
 
 ### Checkpoint snapshots
 
@@ -140,7 +144,7 @@ Checkpoint capture masks the form values and credentials it recognizes before it
 - A credential recognized in page text or markup is masked where Probe recognizes it in the snapshot files.
 - A property name of a custom snapshot that holds a credential is masked too. When two names of an object would become the same, the later one is written as `[REDACTED]_2`, `[REDACTED]_3` and so on.
 
-Capture fails before writing any file when the snapshots cannot be masked safely, for example when literal markup in a sensitive textarea hides its end tag. The number and the length of the longer values on a page do not matter. For values of up to seven characters there is a limit: together with the names in front of them, different ones have room for about four million characters. Beyond that no file is written, and the error says so with `retryable: false`, because the same page fails again. Show less of this data on the page, then create the checkpoint again.
+Capture fails before writing any file when the snapshots cannot be masked safely, for example when literal markup in a sensitive textarea hides its end tag. The number and the length of the longer values on a page do not matter. Values of up to seven characters have a limit: all different ones on a page, each counted with up to 1,024 characters of the name in front of it, can have about four million characters together. When a page exceeds it, the error says so and has `retryable: false`, because the same page would fail again. Show less of this data on the page, then create the checkpoint again.
 
 Screenshots, videos and traces show the page as it is. They are not masked.
 

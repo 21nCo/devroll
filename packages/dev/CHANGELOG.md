@@ -2,6 +2,12 @@
 
 `@devroll/dev` and, below it, the `@devfn/*` packages it replaces.
 
+## @devroll/dev, unreleased
+
+### Fixed
+
+- Port 443 on macOS: `attach()` and `devroll dev forward-443 check` look at every listener that `netstat` or `lsof` reports. A program that listens on port 443 beyond this computer is named even when only `lsof` sees it.
+
 ## @devroll/dev 0.2.0
 
 ### Added
