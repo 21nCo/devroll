@@ -20,6 +20,19 @@ it('reports each missing control even when the labels are identical', () => {
   expect(new Set(findings.map(finding => finding.findingId)).size).toBe(2);
 });
 
+it('pairs a uniquely tagged control before another control at the same position', () => {
+  const removed = row('first', 'save', 'save-first', 'Save', 0);
+  const survivor = row('second', 'save', 'save-second', 'Save', 200);
+  const findings = diffSemanticLayouts({
+    baselineKey: 'key', baselineLayoutPath: 'base.json', currentLayoutPath: 'cur.json', diffPath: 'diff.json',
+    baselineLayout: { elements: [removed, survivor] },
+    currentLayout: { elements: [{ ...survivor, elementId: removed.elementId, bounds: removed.bounds }] },
+  });
+  expect(findings.map(finding => [finding.category, finding.evidenceReferences[1]])).toEqual([
+    ['missing-element', 'base.json:first'], ['moved-element', 'cur.json:first'],
+  ]);
+});
+
 describe('semantic layout diff with masked identifiers', () => {
   it('reserves matching bounds when the first row with a masked ID is removed', () => {
     const baseline = [row('a', '[REDACTED]', '', 'Save', 0), row('b', '[REDACTED]', '', 'Save', 200)];

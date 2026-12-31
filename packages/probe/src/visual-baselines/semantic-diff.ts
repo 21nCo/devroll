@@ -122,6 +122,14 @@ function pairIdentities(baseline: LayoutElement[], current: LayoutElement[], pro
   const pairs = new Map<LayoutElement, LayoutElement>();
   const matched = new Set<LayoutElement>();
   const candidates = current.filter(row => !protectFindings || !isProtected(semanticIdentity(row)));
+  const baselineTestIds = indexUniqueBy(baseline, publicTestId);
+  const currentTestIds = indexUniqueBy(current, publicTestId);
+  const keyByDistinctTestId = (row: LayoutElement) => {
+    const key = publicTestId(row);
+    if (key && baselineTestIds.get(key) && currentTestIds.get(key)
+      && (!protectFindings || !isProtected(semanticIdentity(row)))) return key;
+    return undefined;
+  };
   const keyAtSamePosition = (row: LayoutElement) => {
     const stationary = stationaryIdentity(row);
     return stationary && JSON.stringify([semanticIdentity(row), stationary]);
@@ -133,7 +141,7 @@ function pairIdentities(baseline: LayoutElement[], current: LayoutElement[], pro
     const key = publicLabelIdentity(row) && labelKey(row);
     return key && baselineLabels.get(key) && currentLabels.get(key) ? key : undefined;
   };
-  for (const keyOf of [keyByDistinctLabel, keyAtSamePosition,
+  for (const keyOf of [keyByDistinctTestId, keyByDistinctLabel, keyAtSamePosition,
     (row: LayoutElement) => fallbackKey(row, true, null, null),
     (row: LayoutElement) => semanticIdentity(row)]) {
     const queues = new Map<string, LayoutElement[]>();
