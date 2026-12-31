@@ -168,6 +168,22 @@ it('refuses a registry removed during its side-file checks while lock slots rema
   await expect(lstat(registry)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
+it('refuses a registry that is removed with all its slots during its side-file checks', async () => {
+  await write();
+  const registry = await databasePath(/[\\/]registry\.sqlite$/);
+  let removed = false;
+  hook.look = async (filename, real) => {
+    if (!removed && path.basename(filename) === 'registry.sqlite-journal') {
+      removed = true;
+      for (const name of await readdir(path.dirname(registry))) await unlink(path.join(path.dirname(registry), name));
+    }
+    return real(filename);
+  };
+  await expect(write('changed')).rejects.toMatchObject({ code: 'E_STORAGE_WRITE_FAILED', message: 'Ownership registry disappeared during acquisition.' });
+  hook.look = undefined;
+  await expect(lstat(registry)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
 it('refuses a registry removed after another owner made its slots since the first listing', async () => {
   const args = { repoRoot: root, artifactRoot: '.artifacts' };
   const registry = path.join(root, '.artifacts/.ownership/registry.sqlite');

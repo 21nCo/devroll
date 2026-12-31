@@ -42,13 +42,16 @@ export class SessionOwnership {
     const fold = alternate === directory;
     const keys = [...(input.sessionId === undefined ? [] : [`session:${input.sessionId}`]), `run:${input.runId}`].map(key => fold ? key.toLowerCase() : key).sort();
     const registryPath = path.join(directory, 'registry.sqlite');
+    const established = await safeFile(registryPath);
     await safeSideFiles(registryPath);
-    let registryInfo = await safeFile(registryPath);
     // An established registry needs only the listing under its write lock. On
     // bootstrap, a slot proves a registry existed before we create one.
-    if (!registryInfo && (await readdir(directory)).some(name => slotFilename.test(name))) {
-      registryInfo = await safeFile(registryPath);
-      if (!registryInfo) throw ownershipFailure('Ownership registry disappeared while lock slots remain.');
+    if (!await safeFile(registryPath)) {
+      const slotsRemain = (await readdir(directory)).some(name => slotFilename.test(name));
+      if (slotsRemain && (established || !await safeFile(registryPath))) {
+        throw ownershipFailure('Ownership registry disappeared while lock slots remain.');
+      }
+      if (established) throw ownershipFailure('Ownership registry disappeared during acquisition.');
     }
     const registry = new DatabaseSync(registryPath);
     const slots: HeldSlot[] = [];
