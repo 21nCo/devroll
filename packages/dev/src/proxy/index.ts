@@ -1172,10 +1172,10 @@ export class CaddyProxyController implements SupervisorController {
     }
   }
 
-  /** Run an action under the routing and proxy locks every route change takes. */
-  public async whileRoutingLocked<T>(action: () => Promise<T>): Promise<T> {
+  /** Run an action under the routing and proxy locks every route change takes. `signal` ends the wait for either lock. */
+  public async whileRoutingLocked<T>(action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
-    return await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, action, { timeoutMs: PROXY_LOCK_TIMEOUT_MS }));
+    return await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, action, { timeoutMs: PROXY_LOCK_TIMEOUT_MS, signal }), { signal });
   }
 
   public async remoteRouteUsesSocket(route: ProxyRoute): Promise<boolean | undefined> {
@@ -1265,15 +1265,16 @@ export class CaddyProxyController implements SupervisorController {
    * without routes of services verified gone, when no live DevFn Caddy is
    * recorded. It starts on the ports the stopped Caddy recorded, else
    * `ports` (the last ones the supervisor saw running). `proceed` is asked
-   * under the locks before anything can start Caddy.
+   * under the locks before anything can start Caddy. `signal` ends the wait
+   * for the locks.
    */
-  public async restartIfStopped({ ports, proceed, onNoRoutes }: { ports?: ProxySettings; proceed?: () => Promise<boolean>; onNoRoutes?: () => Promise<void> } = {}): Promise<ProxyRestartOutcome> {
+  public async restartIfStopped({ ports, proceed, onNoRoutes, signal }: { ports?: ProxySettings; proceed?: () => Promise<boolean>; onNoRoutes?: () => Promise<void>; signal?: AbortSignal } = {}): Promise<ProxyRestartOutcome> {
     return await this.whileRoutingLocked(async () => {
       const running = await this.ownerPid();
       if (running !== undefined) return { outcome: "running", pid: running };
       await this.assertProxyShareable();
       return await this.startStopped(ports, { proceed, onNoRoutes });
-    });
+    }, signal);
   }
 
   private get newOwnerPath(): string { return `${this.ownerPath}.new`; }

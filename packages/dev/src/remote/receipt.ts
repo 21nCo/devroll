@@ -38,6 +38,8 @@ interface ClaimOwnership {
   projectName: string;
   registration: string;
   controller?: RemoteRuntimeRecord["controller"];
+  /** The invocation of `controller`, which holds its port lease. Absent in older claims. */
+  invocationId?: string;
 }
 
 interface MachineClaim {
@@ -98,7 +100,8 @@ export async function recordMachineClaim(stateDir: string, receipt: LifecycleRec
   }
   const ownership = {
     root: receipt.root, projectName, registration: remote.registration,
-    controller: remote.controller ?? previous?.ownership?.controller,
+    ...(remote.controller ? { controller: remote.controller, invocationId: receipt.invocationId }
+      : { controller: previous?.ownership?.controller, invocationId: previous?.ownership?.invocationId }),
   };
   await writePrivateJson(file, { machine: remote.machine, reservation: remote.operationId, ownership });
 }
@@ -114,6 +117,9 @@ export async function readRecoveryClaim(stateDir: string, instanceId: string) {
   if (owner.controller !== undefined && (!Number.isSafeInteger(owner.controller?.pid) ||
       typeof owner.controller.birthSignature !== "string" || typeof owner.controller.startedAt !== "string")) {
     throw new DevFnError("DEVFN_RUNTIME_INVALID", "The recorded local helper identity is invalid.");
+  }
+  if (owner.invocationId !== undefined && typeof owner.invocationId !== "string") {
+    throw new DevFnError("DEVFN_RUNTIME_INVALID", "The recorded local helper invocation is invalid.");
   }
   return { ...claim, ownership: owner };
 }

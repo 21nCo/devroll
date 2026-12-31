@@ -276,7 +276,7 @@ async function waitForRemote(config: DevFnConfig, receipt: LifecycleReceipt, aut
         signal?.throwIfAborted();
         if (routed === true) return { ok: true, ...current, routes: routeReports(current) };
         if (routed === false) await proxy.repairRemoteRoute(route, signal);
-        else await proxy.restartIfStopped({ proceed: async () => !signal?.aborted });
+        else await proxy.restartIfStopped({ proceed: async () => !signal?.aborted, signal });
       }
     }
     if (current?.state === "failed" &&
@@ -394,7 +394,7 @@ async function requireMissingCheckout(root: string) {
 export async function recoverRemote(stateDir: string, instanceId: string, announce: (text: string) => void) {
   return withMachineClaimLock(stateDir, instanceId, async () => {
     const { machine, reservation, ownership } = await readRecoveryClaim(stateDir, instanceId);
-    const { root, projectName, registration, controller } = ownership;
+    const { root, projectName, registration, controller, invocationId } = ownership;
     await requireMissingCheckout(root);
     const registered = await readRegisteredMachine(stateDir, machine);
     if (registered?.revision !== registration) {
@@ -409,7 +409,8 @@ export async function recoverRemote(stateDir: string, instanceId: string, announ
       finally { await close(); }
       if (keptPath) announce(`Retained files on ${machine} at ${keptPath}. To remove them, run on ${machine}: rm -r -- '${keptPath}'`);
       await new CaddyProxyController(stateDir).removeInstance(instanceId);
-      await releaseRemotePorts(stateDir, instanceId);
+      // A restored checkout may already run locally under this instance, so only the stopped helper's lease ends here.
+      if (invocationId) await releaseRemotePorts(stateDir, instanceId, invocationId);
     } catch {
       throw new DevFnError("DEVFN_REMOTE_STOP_UNCONFIRMED", `Cleanup unconfirmed. Retry devroll dev machine recover ${instanceId}.`);
     }
@@ -418,7 +419,7 @@ export async function recoverRemote(stateDir: string, instanceId: string, announ
   });
 }
 
-async function releaseRemotePorts(stateDir: string, instanceId: string, invocationId?: string) {
+async function releaseRemotePorts(stateDir: string, instanceId: string, invocationId: string) {
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
   await withRoutingLock(stateDir, () => registry.release({ instanceId, invocationId }));
 }

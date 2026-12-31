@@ -10,7 +10,7 @@ import { resolveInstanceIdentity } from "../../src/core/identity.js";
 import { readStableRemoteReceipt, writeReceipt } from "../../src/core/runtime.js";
 import { withInstanceLifecycleLock } from "../../src/core/outputs.js";
 import type { LifecycleReceipt } from "../../src/core/types.js";
-import { FilePortRegistry, writeLocalNameClaims } from "../../src/ports/index.js";
+import { FilePortRegistry, withFileLock, writeLocalNameClaims } from "../../src/ports/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 import { remoteProfile } from "../../src/remote/profile.js";
 import { recoverRemote, remoteProvider, startRemote, stopRemote } from "../../src/remote/command.js";
@@ -203,7 +203,8 @@ it("reports the original app failure after a second up instead of waiting for it
   ]);
 });
 
-it.each(["stopped", "legacy"])("checks the private route before reporting ready with a %s local proxy", async (proxyState) => {
+/** A live helper whose private route is recorded, and the start that waits for it. */
+async function startWithPrivateRoute(signal: AbortSignal) {
   const inputs = await prepareFailedPreview();
   const identity = await resolveInstanceIdentity(receipt.projectId, receipt.root);
   const preview = await remoteProfile(inputs.config, receipt.root, inputs.manifest, undefined, {}, identity);
@@ -215,18 +216,44 @@ it.each(["stopped", "legacy"])("checks the private route before reporting ready 
     pid: process.pid, birthSignature: (await processBirthSignature(process.pid))!, startedAt: new Date().toISOString(),
   };
   await writeReceipt(receipt);
-  mocks.proxyHasSocket.mockResolvedValueOnce(proxyState === "legacy" ? false : undefined).mockResolvedValue(true);
   const refresh = path.join(receipt.runtimeDir, "remote-refresh.json");
-  const start = startRemote({ ...inputs, localNames: receipt.localNames, signal: AbortSignal.timeout(3_000) });
+  const start = startRemote({ ...inputs, localNames: receipt.localNames, signal });
   const acknowledge = async () => {
     await expect.poll(() => readFile(refresh, "utf8").catch(() => undefined), { timeout: 2_000 }).toBeTypeOf("string");
     receipt.state = "ready";
     receipt.remote!.lastRefreshId = JSON.parse(await readFile(refresh, "utf8")).operationId;
     await writeReceipt(receipt);
   };
+  return { start, acknowledge };
+}
+
+it.each(["stopped", "legacy"])("checks the private route before reporting ready with a %s local proxy", async (proxyState) => {
+  mocks.proxyHasSocket.mockResolvedValueOnce(proxyState === "legacy" ? false : undefined).mockResolvedValue(true);
+  const { start, acknowledge } = await startWithPrivateRoute(AbortSignal.timeout(3_000));
   await Promise.all([expect(start).resolves.toMatchObject({ ok: true, state: "ready" }), acknowledge()]);
   expect(proxyState === "legacy" ? mocks.repairRoute : mocks.restartProxy).toHaveBeenCalledOnce();
   expect(mocks.proxyHasSocket).toHaveBeenCalledTimes(2);
+});
+
+it.each(["routing.lock", "proxy.lock"])("ends the wait for a held %s when startup is stopped while Caddy is down", async (lock) => {
+  const { CaddyProxyController } = await vi.importActual<typeof import("../../src/proxy/index.js")>("../../src/proxy/index.js");
+  mocks.proxyHasSocket.mockResolvedValue(undefined);
+  mocks.restartProxy.mockImplementation((options) => new CaddyProxyController(stateDir).restartIfStopped(options));
+  const abort = new AbortController();
+  const { start, acknowledge } = await startWithPrivateRoute(abort.signal);
+  const ended = start.catch((error: unknown) => error);
+  // The start takes the routing lock itself before it waits for the helper.
+  await expect.poll(() => readFile(path.join(receipt.runtimeDir, "remote-refresh.json"), "utf8").catch(() => undefined),
+    { timeout: 2_000 }).toBeTypeOf("string");
+  await withFileLock(path.join(stateDir, lock), async () => {
+    await acknowledge();
+    await expect.poll(() => mocks.restartProxy.mock.calls.length, { timeout: 2_000 }).toBe(1);
+    await sleep(100);
+    abort.abort();
+    await expect(Promise.race([ended, sleep(750, "still waiting for lock", { ref: false })]))
+      .resolves.toMatchObject({ name: "AbortError" });
+  });
+  await ended;
 });
 
 it("starts a replacement helper with the recorded manifest when the requested path is an alias", async () => {
@@ -299,9 +326,8 @@ it("retries a failed claim release through down without repeating confirmed clea
   expect(mocks.stopByOperation).toHaveBeenCalledTimes(1);
 });
 
-it("releases the recorded gate lease without releasing a different invocation", async () => {
-  await prepareFailedPreview();
-  await writeReceipt(receipt);
+/** Active leases of the recorded invocation and of another one of the same instance. */
+async function reserveTwoInvocations() {
   const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
   for (const invocationId of [receipt.invocationId, "test-other-invocation"]) {
     await registry.reserve({
@@ -310,12 +336,40 @@ it("releases the recorded gate lease without releasing a different invocation", 
     });
     await registry.markActive(invocationId);
   }
+  return async () => Object.fromEntries((await registry.read()).allocations.map(({ invocationId, state }) => [invocationId, state]));
+}
+
+it("releases the recorded gate lease without releasing a different invocation", async () => {
+  await prepareFailedPreview();
+  await writeReceipt(receipt);
+  const leases = await reserveTwoInvocations();
   await expect(stopRemote(receipt, stateDir)).resolves.toMatchObject({ ok: true });
-  const { allocations } = await registry.read();
-  expect(allocations).toEqual(expect.arrayContaining([
-    expect.objectContaining({ invocationId: receipt.invocationId, state: "released" }),
-    expect.objectContaining({ invocationId: "test-other-invocation", state: "active" }),
-  ]));
+  expect(await leases()).toEqual({ [receipt.invocationId]: "released", "test-other-invocation": "active" });
+});
+
+it.each(["released", "active"])("recovery leaves a newer local run's lease alone (helper lease afterwards: %s)", async (helperLease) => {
+  receipt.remote!.controller = { pid: 123, birthSignature: "test-helper", startedAt: date };
+  await recordMachineClaim(stateDir, receipt);
+  if (helperLease === "active") { // A claim from before the invocation was recorded cannot name the helper's lease.
+    const file = path.join(stateDir, "remote-active", instanceId + ".json");
+    const claim = JSON.parse(await readFile(file, "utf8"));
+    delete claim.ownership.invocationId;
+    await writeFile(file, JSON.stringify(claim));
+  }
+  const leases = await reserveTwoInvocations();
+  await expect(recoverRemote(stateDir, instanceId, announce)).resolves.toMatchObject({ ok: true });
+  expect(await leases()).toEqual({ [receipt.invocationId]: helperLease, "test-other-invocation": "active" });
+});
+
+it("keeps naming the last helper's invocation until its replacement is recorded", async () => {
+  const controller = { pid: 123, birthSignature: "test-helper", startedAt: date };
+  const claimed = async (invocationId: string, next?: typeof controller) => {
+    await recordMachineClaim(stateDir, { ...receipt, invocationId, remote: { ...receipt.remote!, controller: next } });
+    return (await readRecoveryClaim(stateDir, instanceId)).ownership;
+  };
+  expect(await claimed("first", controller)).toMatchObject({ controller, invocationId: "first" });
+  expect(await claimed("second")).toMatchObject({ controller, invocationId: "first" });
+  expect(await claimed("second", { ...controller, pid: 124 })).toMatchObject({ controller: { pid: 124 }, invocationId: "second" });
 });
 
 it.each(["runtime", "instance", "machine claim"])("ends the %s lock wait when startup expires", async (lock) => {
