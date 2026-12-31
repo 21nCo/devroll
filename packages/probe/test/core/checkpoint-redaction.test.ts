@@ -47,6 +47,31 @@ describe('checkpoint redaction', () => {
     ...options,
   });
 
+  // Each page with its mask. A second pass over the result changes nothing.
+  const expectStable = (page: string, expected = page) => {
+    const first = scanCheckpointHtml(page).result.value;
+    expect(first).toBe(expected);
+    expect(scanCheckpointHtml(first).result.value).toBe(first);
+  };
+
+  it.each([
+    ['<table><tr><td>Token:</td><td>test-1</td></tr><tr><td>Password:</td><td>test-2</td></tr></table>', '<table><tr><td>Token:</td><td>[REDACTED]</td></tr><tr><td>Password:</td><td>[REDACTED]</td></tr></table>'],
+    ['<p>Public</p><p>api_key:<b>test-one</b></p>', '<p>Public</p><p>api_key:<b>[REDACTED]</b></p>'],
+    ['<b>token:test-one</b>secret:<i>test-two</i>', '<b>token:[REDACTED]</b>secret:<i>[REDACTED]</i>'],
+    ['<div>pass<button>word:test-one</button></div>', '<div>pass<button>word:[REDACTED]</button></div>'],
+    ['<p>password=token":"test one" <b>Public</b></p>', '<p>password=[REDACTED] <b>Public</b></p>'],
+    ['<p>password="token: " Public</p>', '<p>password="[REDACTED]" Public</p>'],
+    ['<script>x = "Password:<input name=q>"</script>', undefined],
+    ['<p>pwd:1token: test-2 b</p>', '<p>pwd:[REDACTED] [REDACTED] b</p>'],
+    ['<p>Password: this is the token: test-one</p>', '<p>Password: this is the token: [REDACTED]</p>'],
+  ])('masks the value of a login name in one pass in %s', (page, expected) => { expectStable(page, expected); });
+
+  it('finds a copy of a value whose name stands inside another hidden value', () => {
+    const { result, redact } = scanCheckpointHtml('<p>Cookie: a="token:test-value-1</p>');
+    expect(result.value).toBe('<p>Cookie: [REDACTED]</p>');
+    expect(redact('Copy test-value-1').value).toBe('Copy [REDACTED]');
+  });
+
   describe('in a property name of a snapshot', () => {
     const page = '<p>api_key: test-value-1</p><p>Public</p>';
     const layoutOf = async (layout: unknown, options: Partial<CreateCheckpointOptions> = {}, domSnapshot = page) => {

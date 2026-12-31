@@ -334,6 +334,8 @@ const COOKIE_NAME = /(?:^|_)cookies?$/;
 const LOGIN_SEPARATOR = /(?<![\w-])([\w-]+)(\\*["'`”’]|&(?:quot|apos|#(?:3[49]|x2[27]));)?\]?\s{0,8}(=>|:=|:(?!:)|=(?![=>~]))[^\S\n]{0,64}(?:\n[^\S\n]{0,64}(?=\\*["'`]))?/gi;
 const WORD_BEFORE = /[a-z]+ $/i;
 const NO_VALUE = /(?:null|undefined|true|false|none|nil)(?=[\s,;)\]}"'`\\]|$)|[,;)\]}]|[[{(]|\*+(?=\s|$)|\[REDACTED\]/iy;
+// A tag that the text spells out after a value, or in its place.
+const TAG_START = /<(?:input|textarea|select|button|iframe|div|span|label|img|meta)$/i;
 const TAG_END = /["'`]\s*\/?>|\/?>+$/;
 const HAS_WORD = /[\p{L}\p{N}]/u;
 const PLAIN_WORD = /^["'“‘(]*(?:\p{L}+(?:['’-]\p{L}+)*|\d{1,3}%?|\*+|\[REDACTED\])["'”’).,;!?…]*$|^[–—&/-]$/u;
@@ -354,18 +356,107 @@ export function isPlainText(text: string): boolean {
 }
 
 export interface LoginValueScope {
+  /** Where the text starts that a name at this position can belong to. */
+  start?(position: number): number;
   limit(prefixStart: number, payloadStart: number): number;
   /** What stands between a name and its value: another block, or a form control that takes the value. */
-  between(prefixStart: number, payloadStart: number): 'block' | 'control' | undefined;
+  between(nameLast: number, payloadStart: number): 'block' | 'control' | undefined;
 }
 
 /** The end of a value without the end of a tag that the text spells out, and without a quote that opened before the name. */
-function withoutClosing(value: string, prefixStart: number, start: number, end: number): number {
+function withoutClosing(value: string, prefixStart: number, start: number, end: number, from = 0): number {
   const text = value.slice(start, end);
   const tagEnd = text.search(TAG_END);
-  const before = value.slice(Math.max(0, prefixStart - 200), prefixStart).split('\n').at(-1)!;
+  const before = value.slice(Math.max(from, prefixStart - 200), prefixStart).split('\n').at(-1)!;
   const closing = ['"', "'", '`', '&quot;'].filter(quote => before.split(quote).length % 2 === 0).map(quote => text.indexOf(quote));
-  return start + Math.min(text.length, ...[tagEnd, ...closing].filter(index => index >= 0));
+  const cut = Math.min(text.length, ...[tagEnd, ...closing].filter(index => index >= 0));
+  // An unquoted value has no opening quote, so a quote at its end belongs to the text around it.
+  let last = cut;
+  while (last > 0 && /["'`\s]/.test(text[last - 1]!)) last--;
+  while (last < cut && last > 0 && text[last - 1] === '\\') last--;
+  return start + last;
+}
+
+type LoginNameKind = 'value' | 'cookie' | 'session' | undefined;
+
+function loginNameKind(name: string, before: string): LoginNameKind {
+  if (isLoginValueName(name)) return 'value';
+  if (/^keys?$/i.test(name) && isLoginValueName(`${WORD_BEFORE.exec(before)?.[0] ?? ''}${name}`)) return 'value';
+  const words = wordsOfName(name);
+  return COOKIE_NAME.test(words) ? 'cookie' : words === 'session' ? 'session' : undefined;
+}
+
+/** How much of the names inside hidden values is read in one text, so that the time does not depend on their number. */
+const MAX_NESTED_LENGTH = 64 * 1024;
+
+interface LoginValuePlace {
+  kind: NonNullable<LoginNameKind>;
+  separator: string;
+  nameQuoted: boolean;
+  prefixStart: number;
+  /** Where the text starts that the name belongs to. */
+  from: number;
+  start: number;
+  /** Where the value ends at the latest. */
+  bound: number;
+  lineEnd: number;
+  sameBlock: boolean;
+}
+
+/** Find the value after a name and its separator. `unclosed` holds the quotes that are known to stay open. */
+function loginValueAt(value: string, place: LoginValuePlace, unclosed: Set<string>): (RedactionRange & { close: number }) | undefined {
+  const { kind, separator, nameQuoted, prefixStart, from, start, bound, lineEnd, sameBlock } = place;
+  OPENING_QUOTE.lastIndex = start;
+  const opening = OPENING_QUOTE.exec(value)?.[0];
+  // Probe's own reports show the ID of a session in backticks.
+  if (kind === 'session' && opening === '`' && !nameQuoted) return undefined;
+  if (opening) {
+    const key = `${opening} ${bound}`;
+    const quoted = unclosed.has(key) ? { start: start + opening.length } : quotedText(value, start, bound);
+    if (!quoted) return undefined;
+    // Once a quote stays open up to a place, every later one of its kind does too.
+    if (quoted.end === undefined) unclosed.add(key);
+    const end = quoted.end ?? withoutClosing(value, prefixStart, quoted.start, lineEnd, from);
+    if (!(quoted.end === undefined ? HAS_WORD : /\S/).test(value.slice(quoted.start, end)) || value.startsWith(REDACTED, quoted.start)) return undefined;
+    return { start: quoted.start, end, close: quoted.close ?? end };
+  }
+  if (separator === '=' || kind === 'session') return undefined;
+  let end = start;
+  while (end < bound && !/\s/.test(value[end]!)) end++;
+  end = withoutClosing(value, prefixStart, start, end, from);
+  const tag = value.slice(start, end).search(TAG_START);
+  if (tag >= 0) end = start + tag;
+  const word = value.slice(start, end);
+  if (!HAS_WORD.test(word)) return undefined;
+  if (kind === 'cookie') {
+    if (!word.includes('=')) return undefined;
+    end = withoutClosing(value, prefixStart, start, lineEnd, from);
+  } else if (PLAIN_WORD.test(word)) {
+    const plainEnd = sameBlock ? plainWordsEnd(value, start, end, lineEnd) : undefined;
+    if (plainEnd === undefined) return undefined;
+    end = withoutClosing(value, prefixStart, start, plainEnd, from);
+  }
+  return end > start ? { start, end, close: end } : undefined;
+}
+
+/** Read the ordinary words that follow on the line, up to the next name with a value. A sentence is not a value. */
+function plainWordsEnd(value: string, start: number, firstEnd: number, lineEnd: number): number | undefined {
+  let words = 1;
+  let sentence = FUNCTION_WORD.test(value.slice(start, firstEnd));
+  let end = firstEnd;
+  for (let next = firstEnd; next < lineEnd;) {
+    while (next < lineEnd && /\s/.test(value[next]!)) next++;
+    const wordStart = next;
+    while (next < lineEnd && !/\s/.test(value[next]!)) next++;
+    const word = value.slice(wordStart, next);
+    // A mask can stand for such a name and its value.
+    if (!word || /[:=]|\[REDACTED\]/.test(word)) break;
+    if (!PLAIN_WORD.test(word)) return end;
+    words++;
+    sentence ||= FUNCTION_WORD.test(word);
+    end = next;
+  }
+  return words >= 3 && sentence ? undefined : end;
 }
 
 /** Find the values that follow a login name and a colon, or another separator that `assignmentRanges` does not read. */
@@ -373,80 +464,54 @@ function* loginValueRanges(value: string, scope?: LoginValueScope): Iterable<Cre
   const separators = new RegExp(LOGIN_SEPARATOR);
   const unclosed = new Set<string>();
   let newline = -1;
+  let covered = 0;
+  let nestedLength = MAX_NESTED_LENGTH;
   for (let match = separators.exec(value); match; match = separators.exec(value)) {
-    const [, name, nameQuote, separator] = match;
-    const prefixStart = match.index;
+    const nameEnd = match.index + match[1]!.length;
+    const nameQuoted = match[2] !== undefined;
+    const separator = match[3]!;
     const start = separators.lastIndex;
-    const before = value.slice(Math.max(0, prefixStart - 16), prefixStart);
-    const named = isLoginValueName(name!) || (/^keys?$/i.test(name!) && isLoginValueName(`${WORD_BEFORE.exec(before)?.[0] ?? ''}${name}`));
-    const words = wordsOfName(name!);
-    const cookie = !named && COOKIE_NAME.test(words);
-    const session = !named && words === 'session';
-    if (!named && !cookie && !session) continue;
-    // A style rule for a class or an ID, such as `.token:hover`.
-    if (/(?:^|[^\w)\]])[.#]$/.test(before) && !/\s$/.test(match[0])) continue;
-    // The assignment rule reads a value that directly follows the name and the equals sign.
-    if (separator === '=' && !nameQuote && value[prefixStart + name!.length] === '=' && start === prefixStart + name!.length + 1) continue;
+    separators.lastIndex = nameEnd;
     NO_VALUE.lastIndex = start;
     if (start >= value.length || NO_VALUE.test(value)) continue;
-    const between = scope?.between(prefixStart, start);
+    // The assignment rule reads a value that directly follows the name and the equals sign.
+    if (separator === '=' && !nameQuoted && value[nameEnd] === '=' && start === nameEnd + 1) continue;
+    const between = scope?.between(nameEnd - 1, start);
     if (between === 'control') continue;
-    const bound = Math.min(value.length, scope?.limit(prefixStart, start) ?? value.length);
     // The search goes on from the last line break, so that a text without one is read once.
     if (newline < start) newline = (value.indexOf('\n', start) + 1 || value.length + 1) - 1;
-    const lineEnd = Math.min(bound, newline);
-
-    OPENING_QUOTE.lastIndex = start;
-    const opening = OPENING_QUOTE.exec(value)?.[0];
-    // Probe's own reports show the ID of a session in backticks.
-    if (session && opening === '`' && !nameQuote) continue;
-    if (opening) {
-      const key = `${opening} ${bound}`;
-      const quoted = unclosed.has(key) ? { start: start + opening.length } : quotedText(value, start, bound);
-      if (!quoted) continue;
-      // Once a quote stays open up to a place, every later one of its kind does too.
-      if (quoted.end === undefined) unclosed.add(key);
-      const end = quoted.end ?? withoutClosing(value, prefixStart, quoted.start, lineEnd);
-      if (quoted.end === undefined && !HAS_WORD.test(value.slice(quoted.start, end))) continue;
-      separators.lastIndex = Math.max(start, quoted.close ?? end);
-      if (end > quoted.start && !value.startsWith(REDACTED, quoted.start)) yield { start: quoted.start, end, prefixStart };
-      continue;
+    const hidden = covered;
+    for (const prefixStart of nameStarts(match.index < hidden && hidden < nameEnd ? hidden : match.index, nameEnd, scope)) {
+      const before = value.slice(Math.max(0, prefixStart - 16), prefixStart);
+      const kind = loginNameKind(value.slice(prefixStart, nameEnd), before);
+      // A style rule for a class or an ID, such as `.token:hover`.
+      if (!kind || (/(?:^|[^\w)\]])[.#]$/.test(before) && !/\s$/.test(match[0]))) continue;
+      // A name inside a hidden value only tells which part of it the page can repeat.
+      const bound = Math.min(value.length, scope?.limit(prefixStart, start) ?? value.length, start < hidden ? Math.min(hidden, start + COPIED_LENGTH) : Infinity);
+      if (start >= bound) continue;
+      if (start < hidden && (nestedLength -= bound - start) < 0) continue;
+      const found = loginValueAt(value, {
+        kind, separator, nameQuoted, prefixStart, from: scope?.start?.(prefixStart) ?? 0, start, bound, lineEnd: Math.min(bound, newline), sameBlock: !between,
+      }, unclosed);
+      if (!found) continue;
+      covered = Math.max(covered, found.close);
+      if (found.end > found.start) yield { start: found.start, end: found.end, prefixStart };
     }
-    if (separator === '=' || session) continue;
-    let end = start;
-    while (end < bound && !/\s/.test(value[end]!)) end++;
-    end = withoutClosing(value, prefixStart, start, end);
-    if (!HAS_WORD.test(value.slice(start, end))) continue;
-    if (cookie) {
-      if (!value.slice(start, end).includes('=')) continue;
-      end = withoutClosing(value, prefixStart, start, lineEnd);
-    } else if (PLAIN_WORD.test(value.slice(start, end))) {
-      if (between) continue;
-      // Read the ordinary words that follow on the line, up to the next name with a value.
-      let words = 1;
-      let sentence = FUNCTION_WORD.test(value.slice(start, end));
-      let last = end;
-      for (let next = end; next < lineEnd;) {
-        while (next < lineEnd && /\s/.test(value[next]!)) next++;
-        const first = next;
-        while (next < lineEnd && !/\s/.test(value[next]!)) next++;
-        const word = value.slice(first, next);
-        if (!word || /[:=]/.test(word)) break;
-        if (!PLAIN_WORD.test(word)) {
-          words = 0;
-          break;
-        }
-        words++;
-        sentence ||= FUNCTION_WORD.test(word);
-        last = next;
-      }
-      if (words >= 3 && sentence) continue;
-      end = withoutClosing(value, prefixStart, start, last);
-    }
-    if (end <= start) continue;
-    separators.lastIndex = end;
-    yield { start, end, prefixStart };
   }
+}
+
+/**
+ * Where a name can start. Without a gap, the text of the block before stands right before it, and so does a value that
+ * ends with its element. A name can also go on over elements, so every start counts.
+ */
+function nameStarts(first: number, nameEnd: number, scope?: LoginValueScope): number[] {
+  const starts: number[] = [];
+  for (let end = nameEnd; scope?.start && starts.length < 3;) {
+    end = scope.start(end - 1);
+    if (end <= first) break;
+    starts.push(end);
+  }
+  return [first, ...starts.reverse()];
 }
 
 // A tag that a text spells out can name a value in another attribute: `<meta name="csrf-token" content="...">`.
@@ -462,7 +527,7 @@ function* namedValueRanges(value: string): Iterable<CredentialRange> {
   for (const { name, start, attribute } of found) {
     if (!isLoginValueName(name) && !/^set-cookie$/i.test(name)) continue;
     const quoted = quotedText(value, start, Math.min(value.length, start + 4_096));
-    if (quoted?.end !== undefined && quoted.end > quoted.start) yield { start: quoted.start, end: quoted.end, prefixStart: start - attribute.length };
+    if (quoted?.end !== undefined && /\S/.test(value.slice(quoted.start, quoted.end))) yield { start: quoted.start, end: quoted.end, prefixStart: start - attribute.length };
   }
 }
 
@@ -701,16 +766,38 @@ function credentialSpans(value: string) {
   return { spans, add };
 }
 
+/** Fit each login value whose name stands in an assigned value to the mask of that value. */
+function withinAssignments(
+  value: string, logins: CredentialRange[], assignments: readonly CredentialRange[], limit: SnapshotCredentialCollector['limit'],
+): CredentialRange[] {
+  let next = 0;
+  let wordEnd = 0;
+  return logins.flatMap(login => {
+    while (next < assignments.length && assignments[next]!.end <= login.prefixStart!) next++;
+    const assigned = assignments[next];
+    if (!assigned || assigned.start > login.prefixStart! || login.end <= assigned.end) return [login];
+    const quote = value[assigned.start - 1]!;
+    // The quotes around an assigned value end every value inside them.
+    if (/["']/.test(quote) && value[assigned.end] === quote) {
+      return login.start < assigned.end ? [{ ...login, end: assigned.end }] : [];
+    }
+    if (login.start > assigned.end) return [login];
+    // Another pass reads the assignment around the mask up to the next blank.
+    if (wordEnd < login.end) wordEnd = login.end + value.slice(login.end).search(/\s|$/);
+    return [{ ...login, maskEnd: Math.max(login.end, Math.min(wordEnd, limit?.(assigned.prefixStart!, assigned.start) ?? value.length)) }];
+  });
+}
+
 /** Merge secret ranges before replacing so overlapping rules cannot hide one another. */
 export function snapshotTextRedactions(
   value: string, formValueRanges: readonly RedactionRange[] = [], spanEdges?: ReadonlySet<number>,
   collector?: SnapshotCredentialCollector,
 ): RedactionRange[] {
   const hasCredentialPrefix = /(?:=|bearer|sk_|ghp_|xox|authorization)/i.test(value);
-  const logins = loginRanges(value, collector?.login);
+  const assignments = hasCredentialPrefix ? [...assignmentRanges(value, true, collector?.limit, KNOWN_ASSIGNMENT_KEY)] : [];
+  const logins = withinAssignments(value, loginRanges(value, collector?.login), assignments, collector?.limit);
   if (!formValueRanges.length && !hasCredentialPrefix && !logins.length) return [];
   const sources: Iterable<CredentialRange>[] = [formValueRanges, logins];
-  const assignments = hasCredentialPrefix ? [...assignmentRanges(value, true, collector?.limit, KNOWN_ASSIGNMENT_KEY)] : [];
   if (hasCredentialPrefix) {
     sources.unshift(bearerRanges(value), assignments, secretRanges(value));
   }
@@ -733,6 +820,7 @@ export function snapshotTextRedactions(
   // A copy can leave out the characters that fill up a token, so its span is collected with and without them.
   const words = credentialSpans(value);
   const filled = credentialSpans(value);
+  let login = false;
   while (true) {
     let index = -1;
     let earliest = Infinity;
@@ -749,7 +837,11 @@ export function snapshotTextRedactions(
     const end = prefixStart === undefined || range.header
       ? range.end : Math.min(range.end, collector?.limit?.(prefixStart, payloadStart) ?? range.end);
     if (end > start) {
-      appendRedaction(merged, { start, end: range.maskEnd ?? end });
+      // Two masks without a gap would be read as one value again.
+      const previous = merged.at(-1);
+      const joins = previous?.end === start && (login || sources[index] === logins);
+      appendRedaction(merged, { start: joins ? previous.start : start, end: range.maskEnd ?? end });
+      login = sources[index] === logins;
       if (prefixStart !== undefined && collector?.ranges) {
         const header = range.header && { header: true };
         words.add({ start, end: Math.min(wordEnd, end), prefixStart, ...header });

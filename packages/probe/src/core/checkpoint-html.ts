@@ -1093,9 +1093,18 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
         node: { start: joinedStart, end: joinedStart + text.length }, wraps: !scope?.lineBreaks,
       };
     };
+    // Where the block or element starts that the text of each node belongs to.
+    const starts = new Uint32Array(ends.length);
+    for (let index = 1; index < starts.length; index++) {
+      const { boundary, controls, joinedStart, scope } = textRun[index]!;
+      const previous = textRun[index - 1]!;
+      const separate = boundary || controls !== previous.controls || (scope?.block ?? 0) !== (previous.scope?.block ?? 0);
+      starts[index] = separate ? joinedStart : starts[index - 1]!;
+    }
     const login: LoginValueScope | undefined = spanAt && {
-      between(prefixStart, payloadStart) {
-        const name = spanAt[prefixStart]!;
+      start: position => starts[spanAt[position]!]!,
+      between(nameLast, payloadStart) {
+        const name = spanAt[nameLast]!;
         const first = spanAt[payloadStart]!;
         if (textRun[name]!.controls !== textRun[first]!.controls) return 'control';
         const sameBlock = (textRun[name]!.scope?.block ?? 0) === (textRun[first]!.scope?.block ?? 0);
