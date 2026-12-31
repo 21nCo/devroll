@@ -72,6 +72,7 @@ describe("Devroll routing", () => {
     ["domains", "unregister", "example.test"],
     ["oauth-relay"], ["oauth-relay", "status"], ["oauth-relay", "start", "example.test", "--host", "auth"], ["oauth-relay", "stop"],
     ["setup", "--dry-run"],
+    ["proxy", "restart"], ["proxy", "restart", "--json"],
     ["forward-443", "check", "--check-host", "test.localhost"], ["forward-443", "print", "--no-ipv6"],
     ["forward-443", "install", "--dry-run", "--ipv6"], ["forward-443", "undo", "--dry-run"],
     ["tunnel"], ["tunnel", "list"],
@@ -138,7 +139,7 @@ describe("Devroll routing", () => {
   it.each([[], ["--stdio"]].map(args => ({ args })))("runs unified MCP with $args", async ({ args }) => {
     const { context } = output();
     expect(await run(["mcp", ...args], context)).toBe(0);
-    expect(serveMcp).toHaveBeenCalledExactlyOnceWith(context, "0.1.1");
+    expect(serveMcp).toHaveBeenCalledExactlyOnceWith(context, "0.2.0");
   });
 
   it("keeps Dev failure JSON on stdout", async () => {
@@ -188,7 +189,7 @@ describe("Devroll routing", () => {
 });
 
 describe("Devroll shell", () => {
-  const rootHelp = `Devroll 0.1.1
+  const rootHelp = `Devroll 0.2.0
 
 Usage: devroll <command> [options]
 
@@ -211,10 +212,10 @@ Run devroll <command> --help for options.
     { args: ["--help"], expected: rootHelp },
     { args: ["help", "--json"], expected: JSON.stringify({ ok: true, help: rootHelp }) + "\n" },
     { args: ["--help", "--json"], expected: JSON.stringify({ ok: true, help: rootHelp }) + "\n" },
-    { args: ["version"], expected: "0.1.1\n" },
-    { args: ["--version"], expected: "0.1.1\n" },
-    { args: ["version", "--json"], expected: '{"ok":true,"version":"0.1.1"}\n' },
-    { args: ["--version", "--json"], expected: '{"ok":true,"version":"0.1.1"}\n' },
+    { args: ["version"], expected: "0.2.0\n" },
+    { args: ["--version"], expected: "0.2.0\n" },
+    { args: ["version", "--json"], expected: '{"ok":true,"version":"0.2.0"}\n' },
+    { args: ["--version", "--json"], expected: '{"ok":true,"version":"0.2.0"}\n' },
     { args: ["list"], expected: "Diffpanel  preview  diffpanel\nIterbar    preview  iterbar\n" },
     { args: ["list", "--help"], expected: "Usage: devroll list [--json]\n" },
     { args: ["mcp", "--help"], expected: "Usage: devroll mcp [--stdio]\n       devroll mcp trust FILE...\n" },

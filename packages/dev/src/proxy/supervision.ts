@@ -6,8 +6,10 @@ import path from "node:path";
 
 import { hostEnvironment, hostProjects } from "../config/host-programs.js";
 import { PS } from "../config/system-programs.js";
-import { isProcessId, parseProxyOwner, PortRegistryError, proxyOwnerStatus, type ProxyOwner, type ProxySettings } from "../ports/index.js";
-import { processBirthSignature, processIdentityStatus } from "../processes/index.js";
+import { PROXY_PROTOCOL } from "./bundled/compat.js";
+import { usesOtherAuthority } from "./settings-access.js";
+import { caddyEnvironment, isProcessId, parseProxyOwner, PortRegistryError, proxyOwnerStatus, type ProxyOwner, type ProxySettings } from "../ports/index.js";
+import { processBirthSignature, processIdentityStatus, stopProcessGroup } from "../processes/index.js";
 
 /** Caddy's stdout and stderr, and the supervisor's own lines, appended in the state directory. */
 export const CADDY_LOG_FILE = "caddy.log";
@@ -53,6 +55,8 @@ export interface ProxySupervisorRecord {
   updatedAt: string;
   /** The last time a running supervisor wrote to this record; a supervisor found dead without a stop recorded was last alive then. */
   heartbeatAt?: string;
+  /** The highest proxy protocol this supervisor can start again; 1 when absent. */
+  protocol?: number;
   /** Who started this supervisor and where it sits, so a later unexplained loss can be traced to its launcher. */
   launcher?: SupervisorLauncher;
   /** Newest last, at most 20. */
@@ -296,7 +300,15 @@ async function describeLauncherFacts(signal: AbortSignal): Promise<SupervisorLau
 export async function ensureProxySupervisor(stateDir: string, command = defaultSupervisorCommand(), env: NodeJS.ProcessEnv = process.env): Promise<number | undefined> {
   const directory = path.resolve(stateDir);
   let previous = await readSupervisorRecord(directory);
-  if (previous && !supervisionEnded(previous)) {
+  // An older version's supervisor starts Caddy its own way, and none at all for routes of a newer protocol.
+  const older = previous && !supervisionEnded(previous) && process.platform !== "win32" && (previous.protocol ?? 1) < PROXY_PROTOCOL;
+  // With another data directory than the running Caddy's, a successor would start it with another certificate authority.
+  const owner = await readOwner(directory);
+  const keep = older && owner !== undefined && (owner.protocol ?? 1) <= (previous?.protocol ?? 1) && await usesOtherAuthority(owner, env);
+  if (older && !keep) {
+    await stopProxySupervisor(directory);
+    previous = await readSupervisorRecord(directory) ?? previous;
+  } else if (previous && !supervisionEnded(previous)) {
     const alive = await supervisorAlive(previous);
     // A signal can end this supervisor during the identity check; one that recorded its stop is replaced, not reused.
     const current = await readSupervisorRecord(directory);
@@ -308,7 +320,9 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
   const launcher = await describeSupervisorLauncher();
   // The supervisor runs in the state directory and cannot tell which projects started it, so it gets them and a PATH without them.
   const projects = await hostProjects();
-  const hostEnv = await hostEnvironment(env);
+  // The recorded authority leads it to Caddy's data directory. Without one, a directory named relative to this folder is made
+  // absolute here, because the supervisor runs in the state directory.
+  const hostEnv = await hostEnvironment(owner?.authority === undefined ? caddyEnvironment(env) : env);
   // A Caddy runs and holds the log, so it is not renamed here.
   const log = await openCaddyLog(directory, false);
   let child: ChildProcess;
@@ -331,8 +345,14 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
     }
     return undefined;
   }
-  writeSupervisorRecord(directory, { pid: child.pid, birthSignature, startedAt, state: "watching", updatedAt: startedAt, launcher, events: previous?.events ?? [] });
+  writeSupervisorRecord(directory, { pid: child.pid, birthSignature, startedAt, state: "watching", updatedAt: startedAt, protocol: PROXY_PROTOCOL, launcher, events: previous?.events ?? [] });
   return child.pid;
+}
+
+/** Stop the recorded supervisor and wait for its end. It records its stop itself, so the next activation starts another one. */
+export async function stopProxySupervisor(stateDir: string): Promise<void> {
+  const record = await readSupervisorRecord(path.resolve(stateDir));
+  if (record && await supervisorAlive(record)) await stopProcessGroup(record, "the proxy supervisor", 3_000);
 }
 
 /** The later of the record's heartbeat and update times, ignoring any that is not a valid timestamp. */
@@ -513,7 +533,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
           if (previous?.pid === process.pid && previous.birthSignature === selfBirth) return true;
           if (previous && !supervisionEnded(previous) && await supervisorAlive(previous)) return false;
           const now = new Date().toISOString();
-          writeSupervisorRecord(stateDir, { pid: process.pid, birthSignature: selfBirth, startedAt: now, state: "watching", updatedAt: now, events: previous?.events ?? [] });
+          writeSupervisorRecord(stateDir, { pid: process.pid, birthSignature: selfBirth, startedAt: now, state: "watching", updatedAt: now, protocol: PROXY_PROTOCOL, events: previous?.events ?? [] });
           return true;
         });
         if (!initialized) return;

@@ -51,7 +51,8 @@ const isGuardRecord = (name) => [DIRECTORY_RECORD, LOCK_RECORD, FOLDER_RECORD, R
 // cache and tsx's per-user cache, which the tsx loader that runs TypeScript fixtures names
 // exactly so. Any other entry, such as a test's own mkdtemp("tsx-") folder, is a leftover.
 const TOOL_CACHES = ["node-compile-cache", `tsx-${process.geteuid?.() ?? os.userInfo().username}`];
-const isToolCache = (name) => TOOL_CACHES.includes(name);
+// DevFn's own folder for Caddy's socket file, when a state directory's path is too long for one.
+const isToolCache = (name) => TOOL_CACHES.includes(name) || /^devfn-[0-9a-f]{8}$/.test(name);
 
 /**
  * Links the tool caches of the original temp folder into a new temp folder, so tools started

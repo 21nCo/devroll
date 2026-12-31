@@ -1,6 +1,6 @@
 {
   "name": "@devroll/dev",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Run worktree development environments and manage local routes.",
   "type": "module",
   "license": "MIT",

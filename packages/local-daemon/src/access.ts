@@ -59,7 +59,7 @@ const forbiddenOrigin = (policy: AccessPolicy) =>
  * another port) is refused, so a page that rebinds its own host name to 127.0.0.1 cannot reach the daemon. The
  * policy's extra hosts are the only exception.
  */
-function addressedToDaemon(headers: IncomingHttpHeaders, policy: AccessPolicy): boolean {
+export function addressedToDaemon(headers: IncomingHttpHeaders, policy: AccessPolicy): boolean {
   return headers.host === `${DAEMON_HOST}:${policy.port}` || addressedToExtraHost(headers, policy);
 }
 
@@ -76,7 +76,7 @@ function isBrowserRequest(headers: IncomingHttpHeaders): boolean {
 }
 
 /** Compares a presented token with the daemon's in constant time. */
-function tokenMatches(presented: string | null, token: string): boolean {
+export function tokenMatches(presented: string | null, token: string): boolean {
   if (presented === null) return false;
   const left = Buffer.from(presented);
   const right = Buffer.from(token);

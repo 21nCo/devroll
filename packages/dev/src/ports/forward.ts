@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { request, type RequestOptions } from "node:https";
-import { connect as tlsConnect } from "node:tls";
+import { connect as tlsConnect, type TLSSocket } from "node:tls";
 import { promisify } from "node:util";
 
 import { systemProgram } from "../config/system-programs.js";
@@ -97,29 +97,47 @@ export function parseListeners443(output: string): Listener[] {
   return listeners;
 }
 
-/** The machine-wide inventory decides; lsof only names the processes it can see. */
-async function listeners443(): Promise<{ listeners: Listener[]; error?: string }> {
-  let listeners: Listener[];
+interface ListenerScan { listeners: Listener[]; error?: string }
+
+/**
+ * The machine-wide inventory decides; lsof only names the processes it can see. Without a readable inventory, which
+ * macOS can leave empty although netstat ends well, the result has what lsof sees and says in `error` that it is not all.
+ */
+export async function listeners443(run: (program: "netstat" | "lsof", args: string[]) => Promise<{ stdout: string; stderr: string }> = async (program, args) =>
+  await execFileAsync(systemProgram(program), args, { timeout: 10_000, maxBuffer: 16 * 1024 * 1024 })): Promise<ListenerScan> {
+  let listeners: Listener[] | undefined;
+  let error = "";
   try {
-    const { stdout, stderr } = await execFileAsync(systemProgram("netstat"), ["-an", "-p", "tcp"], { timeout: 10_000, maxBuffer: 16 * 1024 * 1024 });
-    if (stderr.trim() !== "" || !/^Proto\s/m.test(stdout)) return { listeners: [], error: `The netstat socket inventory is incomplete${stderr.trim() ? `: ${stderr.trim().split("\n")[0]}` : ""}.` };
-    listeners = parseNetstat443(stdout);
-  } catch (error) {
-    return { listeners: [], error: `Could not list listeners with netstat: ${(error as Error).message}` };
-  }
-  try {
-    const named = parseListeners443((await execFileAsync(systemProgram("lsof"), ["-nP", "-iTCP:443", "-sTCP:LISTEN"], { timeout: 10_000 })).stdout);
-    listeners = listeners.map((listener) => ({ ...listener, command: named.find((item) => item.address === listener.address)?.command ?? listener.command }));
-  } catch { /* lsof exits 1 when it sees nothing; the netstat inventory already decided */ }
-  return { listeners };
+    const { stdout, stderr } = await run("netstat", ["-an", "-p", "tcp"]);
+    if (stderr.trim() === "" && /^Proto\s/m.test(stdout)) listeners = parseNetstat443(stdout);
+    else error = `netstat ${stdout.trim() === "" ? "listed nothing" : "gave an incomplete list"}${stderr.trim() ? `: ${stderr.trim().split("\n")[0]}` : ""}`;
+  } catch (failure) { error = `netstat failed: ${(failure as Error).message.split("\n")[0]}`; }
+  // lsof exits 1 when it sees nothing.
+  const named = await run("lsof", ["-nP", "-iTCP:443", "-sTCP:LISTEN"]).then(({ stdout }) => parseListeners443(stdout), () => []);
+  if (!listeners) return { listeners: named, error };
+  return { listeners: listeners.map((listener) => ({ ...listener, command: named.find((item) => item.address === listener.address)?.command ?? listener.command })) };
 }
 
-export interface ForwardProbe { address: string; ok: boolean; status?: number; trusted?: boolean; error?: string }
+export interface ForwardProbe {
+  address: string;
+  ok: boolean;
+  status?: number;
+  trusted?: boolean;
+  /**
+   * With `root`: whether the program that gave this answer showed a certificate for the name that leads to that root, on
+   * the same connection. Only a program that can use the authority's keys can; one that merely passes the bytes on to it
+   * cannot read or change them.
+   */
+  proven?: boolean;
+  error?: string;
+}
 
 export interface ForwardProbeOptions {
   /** Accept the TLS handshake for the host alone, which its proxy completes before anything listens on the upstream port. */
   handshakeOnly?: boolean;
   signal?: AbortSignal;
+  /** The root certificate of the proxy's authority; the result then has `proven`. */
+  root?: string;
   /** Defaults to 443; tests probe a listener of their own. */
   port?: number;
 }
@@ -136,9 +154,9 @@ function destroyOnAbort(connection: { destroy(error?: Error): unknown; once(even
 }
 
 /** TLS handshake and one HTTPS request to `host` through the given loopback address on port 443; the name is sent as SNI and Host. */
-export async function probeForward(address: string, host: string, { handshakeOnly, signal, port = 443 }: ForwardProbeOptions = {}): Promise<ForwardProbe> {
+export async function probeForward(address: string, host: string, { handshakeOnly, signal, root, port = 443 }: ForwardProbeOptions = {}): Promise<ForwardProbe> {
   const handshake = await new Promise<{ trusted: boolean } | { error: string }>((resolve) => {
-    const socket = tlsConnect({ host: address, port, servername: host, rejectUnauthorized: false, timeout: 8_000 }, () => {
+    const socket = tlsConnect({ host: address, port, servername: host, rejectUnauthorized: false, timeout: 8_000, ...(handshakeOnly && root !== undefined ? { ca: root } : {}) }, () => {
       const trusted = socket.authorized;
       socket.end();
       resolve({ trusted });
@@ -148,10 +166,14 @@ export async function probeForward(address: string, host: string, { handshakeOnl
     destroyOnAbort(socket, signal);
   });
   if ("error" in handshake) return { address, ok: false, error: handshake.error };
-  if (handshakeOnly) return { address, ok: true, trusted: handshake.trusted };
-  const options: RequestOptions = { host: address, port, servername: host, headers: { host }, path: "/", method: "HEAD", rejectUnauthorized: false, timeout: 8_000 };
+  if (handshakeOnly) return { address, ok: true, ...(root === undefined ? { trusted: handshake.trusted } : { proven: handshake.trusted }) };
+  const options: RequestOptions = { host: address, port, servername: host, headers: { host }, path: "/", method: "HEAD", rejectUnauthorized: false, timeout: 8_000, agent: false, ...(root === undefined ? {} : { ca: root }) };
   return await new Promise((resolve) => {
-    const req = request(options, (response) => { response.resume(); resolve({ address, ok: true, status: response.statusCode ?? 0, trusted: handshake.trusted }); });
+    const req = request(options, (response) => {
+      const proven = (response.socket as TLSSocket).authorized;
+      response.resume();
+      resolve({ address, ok: true, status: response.statusCode ?? 0, trusted: handshake.trusted, ...(root === undefined ? {} : { proven }) });
+    });
     req.on("error", (error) => resolve({ address, ok: false, trusted: handshake.trusted, error: error.message }));
     req.on("timeout", () => { req.destroy(); resolve({ address, ok: false, error: "timed out" }); });
     destroyOnAbort(req, signal);
@@ -166,26 +188,42 @@ export interface ForwardCheckResult {
   probes: ForwardProbe[];
   listeners: Listener[];
   problems: string[];
+  /** What is worth knowing and does not speak against the forward. */
+  notes?: string[];
+  /** Why `listeners` may lack some of the machine's listeners. */
+  listenersError?: string;
 }
 
-/** Runs without privileges. The IPv4 probe and the listener scan decide; `::1` is reported but only the IPv4 forward is required. */
+/**
+ * Runs without privileges. The IPv4 probe and the listener scan decide; `::1` is reported but only the IPv4 forward is
+ * required. The scan looks for another program on port 443. When it cannot list every listener, the answers replace it:
+ * each address that answers must then have a `proven` one from DevFn's proxy, which takes a probe with its `root`.
+ */
 export async function checkForward(
   host: string,
   probe: (address: string, host: string) => Promise<ForwardProbe> = probeForward,
-  scan: () => Promise<{ listeners: Listener[]; error?: string }> = listeners443,
+  scan: () => Promise<ListenerScan> = listeners443,
 ): Promise<ForwardCheckResult> {
   if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i.test(host)) {
     throw Object.assign(new Error("--check-host must be a hostname such as rhombus.localhost."), { code: "DEVFN_RUNTIME_INVALID" });
   }
   const problems: string[] = [];
+  const notes: string[] = [];
   const probes = [await probe("127.0.0.1", host)];
   if (await isPortAvailable(0, "tcp", "::1")) probes.push(await probe("::1", host));
-  if (!probes[0].ok) problems.push(`https://${host} did not answer through 127.0.0.1:443 (${probes[0].error ?? "no response"}). Start a preview that serves ${host}, and check the forward is installed.`);
+  if (!probes[0].ok) problems.push(`https://${host} did not answer through 127.0.0.1:443 (${probes[0].error?.trim() ?? "no response"}). Start a preview that serves ${host}, and check the forward is installed.`);
   const scanned = await scan();
   const wide = scanned.listeners.filter((listener) => !listener.loopback);
   if (wide.length) problems.push(`Non-loopback listener on port 443: ${wide.map((listener) => `${listener.command} on ${listener.address}`).join(", ")}.`);
   const direct = scanned.listeners.filter((listener) => listener.loopback);
   if (direct.length) problems.push(`A process listens directly on loopback port 443 (${direct.map((listener) => `${listener.command} on ${listener.address}`).join(", ")}), so a response there cannot show the forward works. The redirect itself creates no listener.`);
-  if (scanned.error) problems.push(scanned.error);
-  return { ok: problems.length === 0, host, curl: `curl https://${host}`, probes, listeners: scanned.listeners, problems };
+  if (scanned.error) {
+    const unlisted = `The programs that listen on port 443 could not be listed (${scanned.error})`;
+    // Nobody listens where the connection is refused.
+    const answering = probes.filter((item) => item.ok || !/ECONNREFUSED/.test(item.error ?? ""));
+    const unproven = probes[0].ok ? answering.filter((item) => !item.proven).map((item) => item.address) : [];
+    if (unproven.length) problems.push(`Port 443 answers for https://${host}, but not provably from DevFn's proxy on ${unproven.join(" and ")}. ${unlisted}, so another program may answer there.`);
+    else notes.push(probes[0].ok ? `${unlisted}. The answer on port 443 comes from DevFn's proxy: its certificate shows that.` : `${unlisted}.`);
+  }
+  return { ok: problems.length === 0, host, curl: `curl https://${host}`, probes, listeners: scanned.listeners, problems, ...(notes.length ? { notes } : {}), ...(scanned.error ? { listenersError: scanned.error } : {}) };
 }

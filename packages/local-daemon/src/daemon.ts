@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
-import { authorize, authorizePreflight, DAEMON_HOST, isPreflight, OriginAllowList } from "./access.js";
+import { addressedToDaemon, authorize, authorizePreflight, DAEMON_HOST, isPreflight, OriginAllowList } from "./access.js";
 import { daemonFile, type DaemonFileOwner } from "./daemon-file.js";
 import { DaemonHttpError, notFound, rejectUpgrade, sendEmpty, sendJson } from "./http.js";
 
@@ -47,14 +47,16 @@ export interface StartLocalDaemonOptions<Route, Info extends LocalDaemonInfo> {
   readonly dataDirectory: string;
   /** Defaults to a free port. A requested port is used as-is. */
   readonly port?: number;
-  /** Adds product metadata to the daemon info. The listener supplies the address, token and process fields. */
-  readonly describe: (info: LocalDaemonInfo) => Info;
+  /** Adds product metadata to the daemon info. The listener supplies the address, token and process fields. No route is ready before it answers. */
+  readonly describe: (info: LocalDaemonInfo) => Info | Promise<Info>;
   readonly routes: {
     match(method: string, pathname: string): RouteMatch<Route>;
     handle(route: Route, context: LocalRouteContext<Info>): Promise<void> | void;
   };
   /** Reads the credential using the product's HTTP authorization format. */
   readonly readToken: (request: IncomingMessage) => string | null;
+  /** Refuses service-worker script requests on an accepted Host before checking credentials or routes. */
+  readonly refuseServiceWorker?: (request: IncomingMessage, response: ServerResponse) => void;
   readonly upgrade?: {
     readToken(request: IncomingMessage): string | null;
     accept(request: IncomingMessage, url: URL, socket: Duplex, head: Buffer): boolean;
@@ -141,6 +143,9 @@ export async function startOwnedLocalDaemon<Route, Info extends LocalDaemonInfo>
   const handleRequest = async (request: IncomingMessage, response: ServerResponse) => {
     let cors: OutgoingHttpHeaders = {};
     try {
+      if (options.refuseServiceWorker && request.headers["service-worker"] !== undefined && addressedToDaemon(request.headers, policy)) {
+        return options.refuseServiceWorker(request, response);
+      }
       if (isPreflight(request.method, request.headers)) {
         const decision = authorizePreflight(request.headers, policy);
         if (!decision.allowed) throw decision.error;
@@ -230,7 +235,7 @@ export async function startOwnedLocalDaemon<Route, Info extends LocalDaemonInfo>
     server.on("error", onError);
     policy.port = (server.address() as AddressInfo).port;
     const baseInfo = { host: DAEMON_HOST, port: policy.port, token, pid: process.pid, startedAt: new Date().toISOString() } as const;
-    info = { ...options.describe(baseInfo), ...baseInfo };
+    info = { ...(await options.describe(baseInfo)), ...baseInfo };
     publishing = true;
     await file.publish(info);
     ready = true;

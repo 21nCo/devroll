@@ -10,13 +10,18 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./page-key": {
+      "types": "./dist/page-key.d.ts",
+      "import": "./dist/page-key.js",
+      "default": "./dist/page-key.js"
     }
   },
   "engines": {
     "node": ">=22.13"
   },
   "scripts": {
-    "build": "tsup src/index.ts --format esm --dts --sourcemap --clean",
+    "build": "tsup src/index.ts src/page-key.ts --format esm --dts --sourcemap --clean",
     "clean": "rm -rf dist coverage",
     "lint": "eslint src",
     "test": "vitest run",

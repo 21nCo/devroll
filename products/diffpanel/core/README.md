@@ -59,6 +59,7 @@ npx diffpanel doctor --verify
 | `content <run-id> <file-id> <before\|after>` | Read immutable file content for an editor diff |
 | `prune` | Delete expired runs and collect unreferenced blobs |
 | `serve` | Run the local review daemon and the review web app, and print its address, normally `https://diffpanel.localhost` (`--port`, default 7377 or `DIFFPANEL_PORT`; `--stop` stops it) |
+| `open [link]` | Open the review app, or the page of a posted link, in your browser (`--print` prints the path of the private file that opens it) |
 | `export <review-id>` | Write a review as an HTML file, or a ZIP file when its images are over 25 MB, with its JSON source, and print both paths (`--report <item-id>` for one report, `--out <dir>`, `--json` for the paths and the number of screenshots) |
 | `doctor` | Print the installation and storage configuration; `--verify` checks saved runs; `--linear` reads one issue with `DIFFPANEL_LINEAR_API_KEY` to show whether the key works (it never prints the key) |
 
@@ -87,6 +88,10 @@ repository and every decision citing that repository uses the verdict's full com
 
 Run `npx devroll dev setup` to do the setup later.
 
+The printed address and posted links only send you on to the app, whose own port is new each time `serve` starts. The
+first link you open after a start shows a page with a button that opens the app in your default browser.
+`npx diffpanel open` does the same from a terminal.
+
 After upgrading, run `npx diffpanel serve --stop` and start `serve` again, so the running daemon is the new version.
 
 In the app you read reports, make decisions and submit them. Accept the rest and Submit act only on what you
@@ -100,6 +105,19 @@ confirmed: if the plan or a decision changed in the meantime, they are refused a
   colour schemes.
 - **Screenshots:** `npx diffpanel assets add <file...>`, or the `add_assets` tool, stores PNG, JPEG or WebP images in
   the library. A review that names an image the library does not hold is refused with `asset_missing`.
+
+### On a computer that several people use
+
+This matters only on a computer that several people use with their own accounts.
+
+- The page opens only from your own account on this computer, and each start has a new key.
+- After Diffpanel has stopped, another program on the same computer may take its address. Start Diffpanel again before
+  you open the page. You then see the review app, or a page with the button "Open Diffpanel" or "Open this review"; a
+  page that looks different is not ours. Such a program gets no working key and no saved review.
+- Something you send in the very moment of a stop may not arrive at Diffpanel. Send it again after the start.
+- A page that is already open stays visible after a stop, with a warning. Close the tab when others use the computer too.
+- Old keys stay in the browser's storage and open nothing any more. Clearing the site's data for `127.0.0.1` removes
+  them.
 
 ### Configuration
 

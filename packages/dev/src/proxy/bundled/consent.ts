@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 
-import { defaultStateDir, effectiveProxySettings, FORWARD_TARGET_PORT, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, probeForward, requestedProxySettings, withFileLock, type ProxySettings } from "../../ports/index.js";
+import { caddyEnvironment, caddyRootCertificatePath, defaultStateDir, effectiveProxySettings, FORWARD_TARGET_PORT, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, probeForward, requestedProxySettings, withFileLock, type ProxySettings } from "../../ports/index.js";
 
 import { findHostProgram } from "../../config/host-programs.js";
 import { describeProtocolMismatch, unsupportedProxy } from "./compat.js";
@@ -134,18 +134,13 @@ interface Context { env: NodeJS.ProcessEnv; stateDir: string; system: SetupSyste
 
 const context = (options: SetupOptions): Context => {
   const env = options.env ?? process.env;
-  return { env, stateDir: path.resolve(options.stateDir ?? defaultStateDir(env)), system: { ...defaultSystem(env), ...options.system } };
+  return { env, stateDir: path.resolve(options.stateDir ?? defaultStateDir(env)), system: { ...defaultSystem(caddyEnvironment(env)), ...options.system } };
 };
 const home = (env: NodeJS.ProcessEnv): string => env.HOME || homedir();
 const quote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
-/** The root certificate of the CA Caddy creates for this user; its private key stays beside it, readable by the user only. */
-function rootCertificatePath({ env, system }: Context): string {
-  const data = env.XDG_DATA_HOME ? path.join(env.XDG_DATA_HOME, "caddy")
-    : system.platform === "darwin" ? path.join(home(env), "Library", "Application Support", "Caddy") : path.join(home(env), ".local", "share", "caddy");
-  return path.join(data, "pki", "authorities", "local", "root.crt");
-}
+const rootCertificatePath = ({ env, system }: Context): string => caddyRootCertificatePath(env, system.platform);
 
 /** The CA certificate re-encoded, so nothing but one certificate can reach a trust store or a script; undefined when there is none. */
 async function rootCertificate(setup: Context): Promise<string | undefined> {

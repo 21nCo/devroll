@@ -23,6 +23,7 @@
   import JsonDrawer from "../submit/JsonDrawer.svelte";
   import SubmitActions from "../submit/SubmitActions.svelte";
   import SubmittedView from "../submit/SubmittedView.svelte";
+  import { connection } from "./connection.svelte";
   import ReviewHeader from "./ReviewHeader.svelte";
   import ReviewSidebar from "./ReviewSidebar.svelte";
   import { matchesStale, type ReviewBasisCheck } from "../stale/model";
@@ -111,6 +112,8 @@
   let reviewState = $state<"idle" | "loading" | "ready" | "missing" | "error">("idle");
   let reviewError = $state<string | null>(null);
   let stream = $state<StreamStatus>("connecting");
+  /** The lasting link of what is shown, which leads to the daemon that runs now. */
+  const lasting = $derived(route && `${connection.links}${location.pathname}${location.hash}`);
   let json = $state(false);
   /** The report on screen, as the review screen reports it. */
   let shownReport = $state<string>();
@@ -821,12 +824,18 @@
   });
 </script>
 
-<div class="app">
+<div class="app" class:cut={connection.lost}>
+  {#if connection.lost}
+    <p class="lost" role="alert">
+      <span><strong>Diffpanel has stopped or started again.</strong> This page no longer updates, and new decisions are not saved.</span>
+      <a class="btn sm" href={lasting}>Open again</a>
+    </p>
+  {/if}
   <ReviewSidebar {reviews} {activeId} now={now ?? clock} loading={!listLoaded} unavailable={listError !== null}
     schemaOpen={route.kind === "schema"} archiveOpen={route.kind === "archive"} autoArchiveDays={hostSession?.autoArchive.days} appearance={hostSession?.appearance}
     onopen={(reviewId) => navigate(reviewId)} onschema={() => navigate(null, SCHEMA_PATH)} onarchive={() => navigate(null, ARCHIVE_PATH)} onsettings={hostSession ? openSettings : undefined} />
   <main bind:this={mainPane} style:--dp-bar-height="{barHeight}px">
-    {#if listError}
+    {#if listError && !connection.lost}
       <p class="notice xs" role="alert">Could not load the review list: {listError}</p>
     {/if}
     {#if route.kind === "review"}
@@ -871,7 +880,7 @@
               <button type="button" class="btn sm" onclick={retryBasis}>Retry basis check</button>
             </div>
           {/if}
-          {#if reviewError && !reviewBehindList}<p class="notice xs" role="alert">Could not refresh this review: {reviewError}</p>{/if}
+          {#if reviewError && !reviewBehindList && !connection.lost}<p class="notice xs" role="alert">Could not refresh this review: {reviewError}</p>{/if}
           {#if shown.decisions.state === "submitted"}<SubmittedView review={shown} onjson={() => (json = true)} />{/if}
           {#key shown.request.reviewId}
             <ReviewScreen review={shown} client={decisions} {reportClient} {submitting} {reportWriting} checkingBasis={decisionsWaitForBasis} {basisCheck} {basisError} onrefresh={client.requestRefresh?.bind(client)} loadSeries={client.getSeries?.bind(client)}
@@ -886,7 +895,7 @@
           {#if exporting && client.writeExport}
             <ExportSheet
               review={exporting.review}
-              client={{ writeExport: client.writeExport.bind(client), exportForm: client.exportForm?.bind(client) }}
+              client={{ writeExport: client.writeExport.bind(client), exportForm: client.exportForm?.bind(client), downloadExport: client.downloadExport }}
               reportId={exporting.reportId}
               initial={exporting.initial}
               backup={shown.request.revision === exporting.review.request.revision ? (shown.backup ?? null) : (exporting.review.backup ?? null)}
@@ -927,6 +936,8 @@
 
 <style>
   .app { display: flex; height: 100vh; }
+  .app.cut { display: grid; grid-template: auto minmax(0, 1fr) / auto minmax(0, 1fr); }
+  .lost { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0; padding: 8px 20px; background: var(--dp-warn-soft); color: var(--dp-warn-text); }
   main { flex: 1; min-width: 0; overflow: auto; position: relative; }
   .empty { display: grid; gap: 6px; padding: 48px 20px; max-width: 560px; }
   .notice { margin: 8px 20px 0; padding: 6px 10px; border-radius: 7px; background: var(--dp-warn-soft); color: var(--dp-warn-text); }

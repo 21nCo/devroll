@@ -1,6 +1,6 @@
 /// <reference lib="es2024.string" />
 import {
-  DaemonHttpError, decodeUtf8, invalidRequest, mediaType, notFound, readBody, sendEmpty, sendJson,
+  daemonOrigin, DaemonHttpError, decodeUtf8, invalidRequest, mediaType, notFound, OPEN_PATH, PROOF_PATH, readBody, sendEmpty, sendJson,
   type LocalDaemonInfo, type LocalRouteContext, type RouteMatch,
 } from "@devroll/local-daemon";
 import type { ConfirmedDecision } from "diffpanel";
@@ -25,6 +25,7 @@ const collectionPath = "/api/reviews";
 const reviewEndpoint = `${collectionPath}/:reviewId`;
 const seriesEndpoint = "/api/series/:seriesId";
 const assetEndpoint = "/assets/_";
+export const ASK_PATH = "/open-here";
 // The "-confirmed" addresses require the owner's confirmation. An older daemon ignores confirmation fields it does
 // not know, but refuses an address it does not know.
 const actions = [
@@ -35,7 +36,8 @@ const actions = [
 type ReviewAction = typeof actions[number];
 type ArchiveRoute = "archive-review" | "unarchive-review" | "archive-series" | "unarchive-series";
 type ApiRoute = "list" | "publish" | "get" | "series" | ArchiveRoute | "download-export" | "write-export" | HostRoute | AssetRoute | ReviewAction;
-export type ReviewRoute = ApiRoute | "stop" | "page" | "asset";
+export type AccessRoute = "open" | "prove" | "ask" | "page-state" | "keep";
+export type ReviewRoute = ApiRoute | AccessRoute | "stop" | "page" | "asset";
 type Context = LocalRouteContext<LocalDaemonInfo>;
 type Body = Record<string, unknown>;
 
@@ -51,6 +53,11 @@ function endpoint(name: ReviewRoute, method: HttpMethod, path: string): Route & 
 const router = createRouter({
   routes: [
     endpoint("stop", "POST", "/shutdown"),
+    endpoint("open", "POST", OPEN_PATH),
+    endpoint("prove", "GET", `${PROOF_PATH}/:value`),
+    endpoint("ask", "POST", ASK_PATH),
+    endpoint("page-state", "GET", "/api/page"),
+    endpoint("keep", "PUT", "/api/page"),
     ...["/", "/r/:reviewId", "/r/:reviewId/r/:itemId", "/r/:reviewId/r/:itemId/a/:anchor", "/schema", "/archive"]
       .flatMap((path) => [endpoint("page", "GET", path), endpoint("page", "HEAD", path)]),
     endpoint("asset", "GET", assetEndpoint),
@@ -100,12 +107,16 @@ function encodeApiReviewId(id: string): string {
   return id === "." || id === ".." ? `:${id}` : encodeURIComponent(id);
 }
 
-function reviewLocator({ host, port }: LocalDaemonInfo, id: string) {
-  const origin = `http://${host}:${port}`;
+/** The origin of links that stay good after a restart: the signpost, or the daemon's own address without one. */
+export function linkOrigin({ host, port, linkPort = port }: LocalDaemonInfo & { linkPort?: number }): string {
+  return daemonOrigin({ host, port: linkPort });
+}
+
+function reviewLocator(info: LocalDaemonInfo, id: string) {
   const pageSegment = encodePageReviewId(id);
   const apiSegment = encodeApiReviewId(id);
   return {
-    links: { url: `${origin}/r/${pageSegment}`, apiUrl: `${origin}${collectionPath}/${apiSegment}` },
+    links: { url: `${linkOrigin(info)}/r/${pageSegment}`, apiUrl: `${daemonOrigin(info)}${collectionPath}/${apiSegment}` },
     encodedLength: Math.max(pageSegment.length, apiSegment.length),
   };
 }
@@ -163,7 +174,7 @@ function searchInteger(raw: string, field: string, minimum = 1): number {
   return integer(Number(raw), field, minimum);
 }
 
-async function readJson(request: Context["request"]): Promise<Body> {
+export async function readJson(request: Context["request"]): Promise<Body> {
   if (mediaType(request) !== "application/json") throw invalidRequest("Expected application/json", 415);
   const input = decodeUtf8(await readBody(request, MAX_BODY_BYTES), "Request body");
   let body: unknown;
@@ -347,7 +358,7 @@ async function dispatch(
           // A click retains its answer for a late counterpart. Without a click ID, only overlapping requests share this entry.
           () => attemptId !== null, false, connection.signal,
         ))
-        : { page: () => built.page(true), form: () => built.form(true) });
+        : { page: () => built.page(true, connection.signal), form: () => built.form(true, connection.signal) });
       return pair ? downloadPairs.use(pair.id, pair.wanted, exports.now, build, use) : use(await build());
     };
     try {

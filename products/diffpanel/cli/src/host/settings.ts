@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize } from "node:path";
 import { editorIds, type EditorId, type HostInfo } from "diffpanel";
+import { invalidRequest } from "@devroll/local-daemon";
 import { AUTO_ARCHIVE_DAYS, type AutoArchiveDays } from "@diffpanel/storage/reviews";
 
 export const SETTINGS_KIND = "diffpanel.settings/1";
@@ -27,7 +28,13 @@ export interface HostSettings {
   /** Archive finished reviews and reports after this many days; null is Never. */
   autoArchiveDays: AutoArchiveDays | null;
   appearance: Appearance;
+  /** What the review app keeps in the browser under its own names, because its address changes at each start. */
+  page?: Record<string, string>;
 }
+
+const pageEntry = ([name, value]: [string, unknown]) =>
+  /^diffpanel:(screenshot-compare-mode$|roadmap-open:)/.test(name) && name.length <= 9_000 && typeof value === "string" && value.length <= 100;
+const MAX_PAGE_ENTRIES = 200;
 
 export const DEFAULT_AUTO_ARCHIVE_DAYS: AutoArchiveDays = 30;
 
@@ -76,6 +83,9 @@ function sanitize(value: unknown): HostSettings {
   // A missing or unknown value keeps the default; only an explicit null means Never.
   if (isAutoArchiveDays(stored.autoArchiveDays)) settings.autoArchiveDays = stored.autoArchiveDays;
   if (isAppearance(stored.appearance)) settings.appearance = stored.appearance;
+  if (typeof stored.page === "object" && stored.page !== null) {
+    settings.page = Object.fromEntries(Object.entries(stored.page).filter(pageEntry)) as Record<string, string>;
+  }
   if (Array.isArray(stored.roots)) {
     for (const root of stored.roots) {
       try {
@@ -169,6 +179,15 @@ export class SettingsStore {
       if (roots) settings.roots = [...new Set(roots)];
       if (days !== undefined) settings.autoArchiveDays = days;
       if (appearance !== undefined) settings.appearance = appearance;
+    });
+  }
+
+  /** Keeps one thing the review app remembers, and forgets the ones that changed longest ago. */
+  keepPage(name: string, value: string): Promise<HostSettings> {
+    if (!pageEntry([name, value])) throw invalidRequest("Unknown page setting");
+    return this.update((settings) => {
+      const others = Object.entries(settings.page ?? {}).filter(([other]) => other !== name);
+      settings.page = Object.fromEntries([...others, [name, value]].slice(-MAX_PAGE_ENTRIES));
     });
   }
 

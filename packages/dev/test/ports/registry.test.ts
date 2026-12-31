@@ -54,7 +54,7 @@ describe("FilePortRegistry", () => {
   }
   it("retains an expired cross-protocol proxy claim when an IPv6 listener is hidden from OS inspection", async ({ skip }) => await withCaddyAdminPort(async () => {
     // The claim retires at the end only when the admin port is provably free.
-    if (!await isPortAvailable(adminPort, "tcp", "127.0.0.1")) skip(`127.0.0.1:${adminPort} is in use, so listener absence cannot be proven on this host.`);
+    if (process.platform === "win32" && !await isPortAvailable(adminPort, "tcp", "127.0.0.1")) skip(`127.0.0.1:${adminPort} is in use, so listener absence cannot be proven on this host.`);
     const dir = await mkdtemp(path.join(tmpdir(), "devfn-ipv6-claim-"));
     const port = await allocateEphemeralPort();
     const registry = new FilePortRegistry(path.join(dir, "registry.json"));
@@ -925,8 +925,8 @@ esac
   });
 
   it("keeps the last listener claim through a route-free release while a listener remains on a claimed port", async ({ skip }) => await withCaddyAdminPort(async () => {
-    // Retirement needs conclusive listener evidence, which a busy Caddy admin port denies.
-    if (!await isPortAvailable(adminPort, "tcp", "127.0.0.1")) skip(`127.0.0.1:${adminPort} is in use, so listener absence cannot be proven on this host.`);
+    // Retirement needs conclusive listener evidence, which a busy Caddy admin port denies on Windows.
+    if (process.platform === "win32" && !await isPortAvailable(adminPort, "tcp", "127.0.0.1")) skip(`127.0.0.1:${adminPort} is in use, so listener absence cannot be proven on this host.`);
     const dir = await mkdtemp(path.join(tmpdir(), "devfn-release-listener-"));
     const registry = new FilePortRegistry(path.join(dir, "registry.json"));
     const port = await allocateEphemeralPort();
@@ -948,8 +948,25 @@ esac
     }
   }));
 
+  it.skipIf(process.platform === "win32")("retires a listener claim while another program holds the admin port setting", async () => await withCaddyAdminPort(async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "devfn-claim-admin-"));
+    const registry = new FilePortRegistry(path.join(dir, "registry.json"));
+    const holder = net.createServer();
+    try {
+      // Already taken is just as good.
+      await new Promise<void>((resolve, reject) => { holder.once("error", (error: NodeJS.ErrnoException) => { if (error.code === "EADDRINUSE") resolve(); else reject(error); }); holder.listen(adminPort, "127.0.0.1", () => resolve()); });
+      expect(await isPortAvailable(adminPort, "tcp", "127.0.0.1")).toBe(false);
+      await registry.reserve({ projectId: "app", instanceId: "proxy", invocationId: "start", profile: "default", requests: [], proxyListenerPorts: [await allocateEphemeralPort()] });
+      await registry.release({ invocationId: "start", errorCode: "DEVFN_PROXY_RELOAD_FAILED" });
+      expect((await registry.read()).invocations.filter((item) => item.proxyClaimRetained)).toEqual([]);
+    } finally {
+      if (holder.listening) await new Promise<void>((resolve) => holder.close(() => resolve()));
+      await rm(dir, { recursive: true, force: true });
+    }
+  }));
+
   it("retires a verified-dead lifecycle's listener claim although a foreign process took its leased port", async ({ skip }) => await withCaddyAdminPort(async () => {
-    if (!await isPortAvailable(adminPort, "tcp", "127.0.0.1")) skip(`127.0.0.1:${adminPort} is in use, so listener absence cannot be proven on this host.`);
+    if (process.platform === "win32" && !await isPortAvailable(adminPort, "tcp", "127.0.0.1")) skip(`127.0.0.1:${adminPort} is in use, so listener absence cannot be proven on this host.`);
     const dir = await mkdtemp(path.join(tmpdir(), "devfn-dead-claim-foreign-"));
     const registry = new FilePortRegistry(path.join(dir, "registry.json"));
     const foreign = net.createServer();

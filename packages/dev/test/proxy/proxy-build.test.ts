@@ -13,6 +13,6 @@ vi.mock("node:fs", async (importOriginal) => {
 
 it.each(["@devfn/proxy", "@devroll/dev", "@example/other"])("identifies the shared proxy build from %s", (name) => {
   readPackage.mockClear().mockReturnValue(JSON.stringify({ name, version: "0.1.0" }));
-  expect(currentProxyBuild()).toEqual(name === "@example/other" ? { protocol: 1 } : { protocol: 1, version: "0.1.0" });
+  expect(currentProxyBuild()).toEqual(name === "@example/other" ? { protocol: 2, supports: [1, 2] } : { protocol: 2, supports: [1, 2], version: "0.1.0" });
   expect(readPackage).toHaveBeenCalledWith(new URL("../../package.json", import.meta.url), "utf8");
 });
