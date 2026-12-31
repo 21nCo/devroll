@@ -93,14 +93,19 @@ it('tests the address pattern once for the known address and once for the read o
 
 it('matches many addresses without counting the cost of each call', async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'devroll-flow-many-')));
+  const run = vi.spyOn(Script.prototype, 'runInContext');
   try {
     const sinks = { network: 'network.ndjson' };
     const result = await evaluateFlowCheck({ command: 'expect.network', urlMatches: '/orders$', min: 20_000 }, 0, {
       repoRoot: root, signal: new AbortController().signal, sinks, flowStart: {}, page: samplePage(),
-      flushEvents: () => writeFile(path.join(root, sinks.network), (JSON.stringify({ ...network, status: 201 }) + '\n').repeat(20_000)),
+      flushEvents: () => writeFile(path.join(root, sinks.network), Array.from({ length: 20_000 }, (_, index) =>
+        `${JSON.stringify({ ...network, url: `https://test.local/api/${index}/orders`, status: 201 })}\n`,
+      ).join('')),
     });
     expect(result).toMatchObject({ actual: 20_000, passed: true });
+    expect(run.mock.calls.length).toBeLessThanOrEqual(100);
   } finally {
+    run.mockRestore();
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000);

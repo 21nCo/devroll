@@ -29,19 +29,23 @@ const EVENT_RECORD_LIMIT = 1024 * 1024;
 const RETRY_INTERVAL_MS = 50;
 const SAMPLE_LIMIT_MS = 2000;
 const PATTERN_LIMIT_MS = 1000;
-const testPattern = new Script('new RegExp(pattern).test(url)');
+const PATTERN_BATCH_SIZE = 256;
+const testPattern = new Script(`(() => {
+  const matcher = new RegExp(pattern);
+  return Array.from(urls, url => matcher.test(url));
+})()`);
 
 class PatternTimeout extends Error {}
 
 /** Tests addresses against a flow's pattern, which may take PATTERN_LIMIT_MS for the whole check. */
-function createPatternTest(pattern: string): (url: string) => boolean {
-  const context = createContext({ pattern, url: '' });
+function createPatternTest(pattern: string): (urls: string[]) => boolean[] {
+  const context = createContext({ pattern, urls: [] });
   let remaining = PATTERN_LIMIT_MS;
-  return url => {
-    context.url = url;
+  return urls => {
+    context.urls = urls;
     const started = performance.now();
     try {
-      if (remaining >= 1) return testPattern.runInContext(context, { timeout: Math.ceil(remaining) }) as boolean;
+      if (remaining >= 1) return testPattern.runInContext(context, { timeout: Math.ceil(remaining) }) as boolean[];
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw error;
     } finally {
@@ -188,8 +192,24 @@ async function checkEvents(step: EventCheck, options: FlowCheckOptions): Promise
   const positions = sinceStep ? options.previousStepStart : options.flowStart;
   const pattern = network?.urlMatches === undefined ? undefined : createPatternTest(network.urlMatches);
   const events: FlowAssertionEvent[] = [];
+  const pending: Array<FlowAssertionEvent & { url: string }> = [];
   let matches = 0;
   let partial = false;
+  const countMatch = (record: FlowAssertionEvent) => {
+    matches++;
+    rememberEvent(events, record);
+  };
+  const flushPatternBatch = () => {
+    if (!pattern || !pending.length) return;
+    const results = pattern(pending.map(({ url }) => url));
+    for (const [index, record] of pending.entries()) if (results[index]) countMatch(record);
+    pending.length = 0;
+  };
+  const markPartial = (record: FlowAssertionEvent) => {
+    flushPatternBatch(); // Keep evidence in the same order as the records.
+    partial = true;
+    rememberEvent(events, record);
+  };
   if (!positions) return { passed: true, actual: 0, evidence: {} }; // No preceding step.
 
   for (const kind of kinds) {
@@ -202,28 +222,29 @@ async function checkEvents(step: EventCheck, options: FlowCheckOptions): Promise
       let matched: boolean;
       if (network) {
         if (event.type === NETWORK_CAPTURE_PARTIAL_EVENT_TYPE) {
-          partial = true;
-          rememberEvent(events, record);
+          markPartial(record);
           continue;
         }
         if (event.type !== NETWORK_REQUEST_EVENT_TYPE) continue;
         const parsed = networkRequestEventSchema.safeParse(event);
         if (!parsed.success) {
-          partial = true;
-          rememberEvent(events, record);
+          markPartial(record);
           continue;
         }
         const request = parsed.data;
         const status = 'status' in request ? request.status : undefined;
         if ('outcomeUnavailable' in request || ('interrupted' in request && request.interrupted)
           || (status === undefined && 'failureText' in request && request.failureText === 'Response unavailable after request completion')) {
-          partial = true;
-          rememberEvent(events, record);
+          markPartial(record);
           continue;
         }
-        matched = (network.method === undefined || network.method === request.method)
-          && statusMatches(network.status, status)
-          && (pattern ? pattern(request.url) : request.url.includes(network.urlContains!));
+        if ((network.method !== undefined && network.method !== request.method) || !statusMatches(network.status, status)) continue;
+        if (pattern) {
+          pending.push({ url: request.url, relativePath: record.relativePath, lineNumber: record.lineNumber });
+          if (pending.length === PATTERN_BATCH_SIZE) flushPatternBatch();
+          continue;
+        }
+        matched = request.url.includes(network.urlContains!);
       } else if (kind === 'console' && event.type === 'console' && typeof event.level === 'string') {
         matched = event.level === 'error';
       } else if (kind === 'page-errors' && event.type === 'page-error') {
@@ -231,12 +252,10 @@ async function checkEvents(step: EventCheck, options: FlowCheckOptions): Promise
       } else {
         throw createProbefnError({ code: 'E_STORAGE_WRITE_FAILED', message: 'A flow check encountered an unexpected event record.' });
       }
-      if (matched) {
-        matches++;
-        rememberEvent(events, record);
-      }
+      if (matched) countMatch(record);
     }
   }
+  flushPatternBatch();
   const passed = network ? matches >= (network.min ?? 1) : matches === 0;
   return {
     passed,
@@ -295,13 +314,13 @@ async function readFormValues(page: Page, selector = ':root', frameLimitMs?: num
 }
 
 /** `remember` gets a result as soon as it is known, its text hidden, in case the step ends before the form values are read. */
-async function observePage(step: PageCheck, page: Page, remember: (observation: BoundedObservation) => void, urlPattern?: (url: string) => boolean): Promise<BoundedObservation> {
+async function observePage(step: PageCheck, page: Page, remember: (observation: BoundedObservation) => void, urlPattern?: (urls: string[]) => boolean[]): Promise<BoundedObservation> {
   // The page is read after its frames, so a step with a short deadline waits less for a frame that does not answer.
   const frameLimitMs = Math.min(1000, (step.timeoutMs ?? 5000) / 4);
   const observed = (formValues: string[] | undefined, actual: Observation['actual'], passed: boolean) =>
     boundObservation(step, { actual, passed, evidence: {} }, formValues);
   if (step.command === 'expect.url') {
-    const matches = (url: string) => urlPattern ? urlPattern(url) : matchesText(url, step);
+    const matches = (url: string) => urlPattern ? urlPattern([url])[0]! : matchesText(url, step);
     const known = page.url();
     remember(observed(undefined, known, matches(known)));
     const { value: url, formValues } = await readPageWithFormValues(page, ':root', () => document.URL, undefined, frameLimitMs)
