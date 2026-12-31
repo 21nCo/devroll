@@ -22,6 +22,18 @@ async function fixture() {
 }
 const interrupt = (signal: string) => new DevFnError("DEVFN_START_INTERRUPTED", `interrupted by ${signal}`, { signal });
 const leases = async (stateDir: string) => (await new FilePortRegistry(path.join(stateDir, "registry.json")).read()).allocations.filter((item) => item.state !== "released");
+const listening = validateDevFnConfig({ ...config(), ports: { web: { env: "PORT" } }, processes: { web: { ...config().processes!.web,
+  command: [process.execPath, "-e", "require('node:http').createServer((_q, r) => r.end()).listen(Number(process.env.PORT), '127.0.0.1')"], health: { type: "http", port: "web", timeoutMs: 20_000 } } } });
+
+async function checkReadyStart(
+  options: { config: typeof listening; root: string; stateDir: string },
+  check: () => Promise<void>,
+) {
+  try { await check(); }
+  finally {
+    await expect(new DevFnOrchestrator().down(options)).resolves.toMatchObject({ state: "stopped" });
+  }
+}
 
 describe("aborting a start", () => {
   it("fails with the abort reason, leaving no lease or receipt, when the signal fires before anything starts", async () => {
@@ -57,8 +69,7 @@ describe("aborting a start", () => {
     const { root, stateDir } = await fixture();
     const controller = new AbortController();
     const { instanceId } = await resolveInstanceIdentity("start-abort-fixture", root);
-    const listening = validateDevFnConfig({ ...config(), ports: { web: { env: "PORT" } }, processes: { web: { ...config().processes!.web,
-      command: [process.execPath, "-e", "require('node:http').createServer((_q, r) => r.end()).listen(Number(process.env.PORT), '127.0.0.1')"], health: { type: "http", port: "web", timeoutMs: 20_000 } } } });
+    const options = { config: listening, root, stateDir };
     let during: string | undefined;
     const spy = vi.spyOn(openPorts, "lifecyclePortWarnings").mockImplementation(async () => {
       during = (await readReceipt(listening, root, instanceId))?.state;
@@ -66,26 +77,47 @@ describe("aborting a start", () => {
       return ["test warning"];
     });
     try {
-      const outcome = await new DevFnOrchestrator().up({ config: listening, root, stateDir, signal: controller.signal }).catch((error: unknown) => error);
-      expect(during).toBe("ready");
-      if (code === "DEVFN_START_TIMEOUT") {
-        expect(outcome).toMatchObject({ state: "ready", warnings: ["test warning"] });
-        await new DevFnOrchestrator().down({ config: listening, root, stateDir });
-      } else expect(outcome).toMatchObject({ code, details: { cleanup: { errors: [] } } });
-      expect(await leases(stateDir)).toEqual([]);
+      await checkReadyStart(options, async () => {
+        const orchestrator = new DevFnOrchestrator();
+        const outcome = await orchestrator.up({ ...options, signal: controller.signal }).catch((error: unknown) => error);
+        expect(during).toBe("ready");
+        if (code === "DEVFN_START_TIMEOUT") {
+          expect(outcome).toMatchObject({ state: "ready", warnings: ["test warning"] });
+          await orchestrator.down(options);
+        } else expect(outcome).toMatchObject({ code, details: { cleanup: { errors: [] } } });
+        expect(await leases(stateDir)).toEqual([]);
 
-      // A repeated start of a running project fails at an interrupt too, and leaves the project running.
-      spy.mockResolvedValueOnce([]);
-      await new DevFnOrchestrator().up({ config: listening, root, stateDir });
-      const repeated = new AbortController();
-      spy.mockImplementation(async () => { repeated.abort(new DevFnError(code, "test abort")); return []; });
-      const again = await new DevFnOrchestrator().up({ config: listening, root, stateDir, signal: repeated.signal }).catch((error: unknown) => error);
-      expect(again).toMatchObject(code === "DEVFN_START_TIMEOUT" ? { alreadyRunning: true } : { code });
-      spy.mockResolvedValue([]);
-      expect(await new DevFnOrchestrator().status({ config: listening, root, stateDir })).toMatchObject({ ok: true, state: "ready" });
-      await new DevFnOrchestrator().down({ config: listening, root, stateDir });
+        // A repeated start of a running project fails at an interrupt too, and leaves the project running.
+        spy.mockResolvedValueOnce([]);
+        await orchestrator.up(options);
+        const repeated = new AbortController();
+        spy.mockImplementation(async () => { repeated.abort(new DevFnError(code, "test abort")); return []; });
+        const again = await orchestrator.up({ ...options, signal: repeated.signal }).catch((error: unknown) => error);
+        expect(again).toMatchObject(code === "DEVFN_START_TIMEOUT" ? { alreadyRunning: true } : { code });
+        spy.mockResolvedValue([]);
+        expect(await orchestrator.status(options)).toMatchObject({ ok: true, state: "ready" });
+      });
     } finally {
       spy.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("stops the ready process when a check fails", async () => {
+    const { root, stateDir } = await fixture();
+    const options = { config: listening, root, stateDir };
+    const orchestrator = new DevFnOrchestrator();
+    const failedCheck = new Error("test check failed after startup");
+    try {
+      await expect(checkReadyStart(options, async () => {
+        await orchestrator.up(options);
+        throw failedCheck;
+      })).rejects.toBe(failedCheck);
+      expect(await leases(stateDir)).toEqual([]);
+      const { instanceId } = await resolveInstanceIdentity(listening.project.id, root);
+      expect(await readReceipt(listening, root, instanceId)).toMatchObject({ state: "stopped" });
+    } finally {
+      await orchestrator.down(options);
       await rm(root, { recursive: true, force: true });
     }
   }, 60_000);
