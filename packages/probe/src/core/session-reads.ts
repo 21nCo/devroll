@@ -177,16 +177,27 @@ async function resolveReadRoot(options: SessionReadOptions): Promise<ReadRoot> {
     throw storageFailure('Invalid artifact root.');
   }
   const absolute = path.resolve(requestedRepo, requested);
-  const relative = isWithinRoot(requestedRepo, absolute)
-    ? path.relative(requestedRepo, absolute)
-    : path.relative(repoRoot, absolute);
+  const relative = await artifactPathFromRepo(absolute, requestedRepo, repoRoot);
   const artifact = path.resolve(repoRoot, relative);
-  if (!isWithinRoot(repoRoot, artifact)) throw storageFailure('Artifact root escapes the repository.');
   return {
     repoRoot,
     artifactRoot: relative.split(path.sep).join('/') || '.',
     stateDirectory: path.join(artifact, 'session-state'),
   };
+}
+
+async function artifactPathFromRepo(absolute: string, requestedRepo: string, repoRoot: string): Promise<string> {
+  if (isWithinRoot(requestedRepo, absolute)) return path.relative(requestedRepo, absolute);
+  if (isWithinRoot(repoRoot, absolute)) return path.relative(repoRoot, absolute);
+
+  // The working directory can already be canonical while an absolute argument
+  // still uses a link to the repository. Keep the suffix for the contained reads
+  // to check, since links within the repository are refused by those reads.
+  for (let prefix = absolute; ; prefix = path.dirname(prefix)) {
+    if (await canonicalRepoRoot(prefix).catch(() => undefined) === repoRoot) return path.relative(prefix, absolute);
+    if (prefix === path.dirname(prefix)) break;
+  }
+  throw storageFailure('Artifact root escapes the repository.');
 }
 
 async function loadSession(root: ReadRoot, sessionId: string): Promise<StateRead> {
