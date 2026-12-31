@@ -177,6 +177,8 @@ describe('redactSensitiveData', () => {
     [`Sent Basic ${urlPayload} now`, 'Sent Basic [REDACTED] now'],
     [`Sent Basic ${basicPayload}-synthetic now`, 'Sent Basic [REDACTED] now'],
     [`Sent Basic Basic ${basicPayload} now`, 'Sent Basic Basic [REDACTED] now'],
+    // Without the key, the hyphen before it completes the pair.
+    ['Sent Basic dGVzdDpzeW50aGV0aWF-ghp_test} now', 'Sent Basic [REDACTED] now'],
     [String.raw`{\"header\":\"Basic ${basicPayload}\"} now`, String.raw`{\"header\":\"Basic [REDACTED]\"} now`],
   ])('masks the word after Basic in event text: %s', expectMasked);
 
@@ -213,7 +215,7 @@ describe('redactSensitiveData', () => {
     expect(words(redactSensitiveData(line).value).filter(word => !kept.includes(word))).toEqual([]);
   });
 
-  it.each(['\\', '"', '\\"', '[', '{', '[}', '{[', ']', ' ]', ' ', '\n ', 'authorization "', 'authorization.', 'authorization[', 'authorization[0]', '"authorization"].a', 'authorization["a.', '.a', 'authorization', 'authorization: ', 'authorization: x\n', 'authorization:\n', 'authorization:"', 'authorization\\', 'Bearer x ', 'Basic ', 'token="', 'token=a&', 'token=a&b_token="', 'token="a b"&'])(
+  it.each(['\\', '"', '\\"', '[', '{', '[}', '{[', ']', ' ]', ' ', '\n ', 'authorization "', 'authorization.', 'authorization[', 'authorization[0]', '"authorization"].a', 'authorization["a.', '.a', 'authorization', 'authorization: ', 'authorization: x\n', 'authorization:\n', 'authorization:"', 'authorization\\', 'Bearer x ', 'Basic ', 'Basic dGVzdDF-ghp_x ', 'token="', 'token=a&', 'token=a&b_token="', 'token="a b"&'])(
     'reads 80,000 repeats in event text in under 500 ms of CPU time: %j', text => {
       for (const start of ['', 'authorization: ', 'authorization: "', 'authorization: [']) {
         const line = `${start}${text.repeat(80_000)}q\n`;

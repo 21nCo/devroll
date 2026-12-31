@@ -635,7 +635,7 @@ function knownCredentialRanges(value: string): RedactionRange[] {
   const read = (rule: (text: string) => Iterable<RedactionRange>) => {
     const ranges = [...rule(text)];
     // Each rule reads the text that the one before has masked. A filler of equal length keeps the positions.
-    text = replaceRanges(text, ranges, ({ start, end }) => '*'.repeat(end - start));
+    text = fillRanges(text, ranges);
     return ranges;
   };
   const bearers = read(bearerRanges);
@@ -644,6 +644,8 @@ function knownCredentialRanges(value: string): RedactionRange[] {
   const others = [read(secretRanges), read(masked => mergeRanges(loginRanges(masked)))].flat();
   return [...bearers, ...assignments, ...others, ...quotedInsideRanges(withoutBearers, assignments, KNOWN_ASSIGNMENT_KEY)];
 }
+
+const fillRanges = (value: string, ranges: Iterable<RedactionRange>) => replaceRanges(value, ranges, ({ start, end }) => '*'.repeat(end - start));
 
 function mergeRanges(ranges: RedactionRange[]): RedactionRange[] {
   const merged: RedactionRange[] = [];
@@ -663,7 +665,9 @@ function redactString(input: string): string {
   const others = mergeRanges(known.map(withQuotes));
   // Plain names are also read on their own: the quotes after a longer name can hide where the value of a plain one ends.
   const lines = [PLAIN_NAME, WHOLE_NAME].flatMap(kind => [...authorizationRanges(value, others, kind)]);
-  const merged = mergeRanges([...known, ...credentialWordRanges(value), ...lines]);
+  // A pair can end where the mask of a known form begins.
+  const words = [value, fillRanges(value, mergeRanges([...known]))].flatMap(text => [...credentialWordRanges(text)]);
+  const merged = mergeRanges([...known, ...words, ...lines]);
   const ends = new Map(merged.map(({ start, end }) => [start, end]));
   // A mask that goes past one quote of a quoted value takes both in, so that a second pass reads the same text.
   const quoted = known.filter(({ start, end }) => ends.get(start) !== end).map(withQuotes);
