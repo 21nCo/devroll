@@ -1,6 +1,6 @@
 import { types } from 'node:util';
 import {
-  applyRedactions, isSensitiveDataKey, redactSnapshotText, snapshotTextRedactions, type RedactionRange,
+  applyRedactions, isSensitiveDataKey, redactSnapshotText, snapshotTextRedactions, withCredentialsAfter, type RedactionRange,
 } from '../storage/index.js';
 
 import { mergeRedactions, type CheckpointTextCredential, type RedactedText } from './checkpoint-html.js';
@@ -134,8 +134,14 @@ export class CheckpointMatcherLimitError extends Error {
 
 function createMatcher() {
   const patterns = new Map<string, number>();
+  const optional = new Map<string, number>();
   let totalLength = 0;
   return {
+    /** Add a pattern that is left out when the matcher has no room for it. */
+    addOptional(pattern: string, length: number) {
+      if (!optional.has(pattern)) totalLength += pattern.length;
+      optional.set(pattern, Math.max(optional.get(pattern) ?? 0, length));
+    },
     add(pattern: string, length: number) {
       if (!patterns.has(pattern)) totalLength += pattern.length;
       patterns.set(pattern, Math.max(patterns.get(pattern) ?? 0, length));
@@ -143,7 +149,7 @@ function createMatcher() {
     /** Whether patterns of this total length can be added without exceeding the limit. */
     fits: (length: number) => totalLength + length <= MAX_MATCHER_LENGTH,
     compile() {
-      if (!patterns.size) return undefined;
+      if (!patterns.size && !optional.size) return undefined;
       // Patterns share the states of a common beginning, so the limit applies to states.
       const capacity = Math.min(totalLength, MAX_MATCHER_LENGTH) + 1;
 
@@ -171,12 +177,17 @@ function createMatcher() {
       };
 
       let size = 1;
-      for (const [pattern, length] of patterns) {
+      for (const [pattern, length, canMiss] of [...[...patterns].map(entry => [...entry, false] as const), ...[...optional].map(entry => [...entry, true] as const)]) {
         let state = 0;
+        let fits = true;
         for (let index = 0; index < pattern.length; index++) {
           const code = pattern.charCodeAt(index);
           let next = child(state, code);
           if (!next) {
+            if (canMiss && size + pattern.length - index > MAX_MATCHER_LENGTH + 1) {
+              fits = false;
+              break;
+            }
             if (size > MAX_MATCHER_LENGTH) throw new CheckpointMatcherLimitError();
             next = size++;
             edge[next] = code;
@@ -189,7 +200,7 @@ function createMatcher() {
           }
           state = next;
         }
-        lengths[state] = length;
+        if (fits) lengths[state] = Math.max(lengths[state]!, length);
       }
 
       // Build failure links in breadth-first order so each suffix already
@@ -218,6 +229,7 @@ const LARGE_VALUE_LENGTH = 64 * 1024;
 // The end of a longer name is enough to find the short value after it.
 const MAX_CONTEXT_PREFIX_LENGTH = 1024;
 // eslint-disable-next-line no-control-regex -- JSON escapes every control character
+const AFTER_COLON = /(?::=?|=>)\W*$/;
 const NEEDS_JSON_ESCAPE = /["\\\u0000-\u001f\uD800-\uDFFF]/;
 const ARIA_INVISIBLE = /[\u200b\u00ad]/;
 const WHITESPACE = /\s/;
@@ -345,8 +357,10 @@ export function createCheckpointValueRanges(
     if (payloads?.has(payload)) return;
     if (!payloads) knownContexts.set(prefix, payloads = new Set());
     payloads.add(payload);
-    shortContexts.add(prefix + payload, payload.length);
-    if (prefix) shortContexts.add(prefix + ' ' + payload, payload.length);
+    // The copies of values after a colon are looked for as far as there is room. Each value is masked in its place.
+    const add = AFTER_COLON.test(prefix) ? shortContexts.addOptional : shortContexts.add;
+    add(prefix + payload, payload.length);
+    if (prefix) add(prefix + ' ' + payload, payload.length);
     maxShortLength = Math.max(maxShortLength, payload.length);
   };
 
@@ -425,6 +439,8 @@ export function createCheckpointValueRanges(
   // Browser captures keep their own substitutions distinct from literal page text.
   const boundary = captureMarker ?? (literalMarkers ? '' : REDACTED);
 
+  // A property name counts when it is such a form as a whole and, unlike the words of a header, has letters and digits.
+  const apartNames = new Set([...apart].filter(form => form.length >= DISTINCTIVE_VALUE_LENGTH && /^(?=.*[a-z])(?=.*\d)\S+$/i.test(form)));
   let compared = withApart;
   const scan = (text: string, allowShort: boolean): RedactionRange[] => {
     const normalized = allowShort && hasShortValues ? normalizeAriaText(text) : '';
@@ -499,8 +515,7 @@ export function createCheckpointValueRanges(
     return scan(value, false).map(({ start, end }) => ({ start: starts[start]!, end: starts[end]! }));
   };
 
-  // A header can hold words that are also property names, so its forms do not count there.
-  return (text, allowShort = true, propertyName = false) => {
+  const copies = (text: string, allowShort: boolean, propertyName: boolean) => {
     compared = propertyName ? hashed : withApart;
     let matches = scan(text, allowShort);
     if (shortWords.size && !propertyName) {
@@ -523,6 +538,11 @@ export function createCheckpointValueRanges(
       matches = mergeRedactions(matches, found.map(({ start, end }) => ({ start: starts[start]!, end: starts[end]! })));
     }
     return matches;
+  };
+  // A header can hold words that are also property names, so parts of its forms do not count there.
+  return (text, allowShort = true, propertyName = false) => {
+    if (propertyName) return apartNames.has(text) ? [{ start: 0, end: text.length }] : copies(text, allowShort, true);
+    return withCredentialsAfter(text, copies(text, allowShort, false));
   };
 }
 

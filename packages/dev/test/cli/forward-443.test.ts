@@ -261,3 +261,13 @@ describe("forward-443 check", () => {
     await expect(checkForward("a b; id")).rejects.toThrow(/hostname/);
   });
 });
+
+describe("two programs on one address of port 443", () => {
+  const lsof = "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\nfirst 101 me 10u IPv4 0xa 0t0 TCP *:443 (LISTEN)\nsecond 102 me 10u IPv6 0xb 0t0 TCP *:443 (LISTEN)\n";
+  const row = (family: string) => `${family}       0      0  *.443          *.*                    LISTEN\n`;
+  it.each([[["tcp4"]], [["tcp4", "tcp6"]]])("names both with the inventory rows %j", async (families) => {
+    const netstat = `Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)\n${families.map(row).join("")}`;
+    const { listeners } = await listeners443(async (program) => ({ stderr: "", stdout: program === "netstat" ? netstat : lsof }));
+    expect(listeners.map(({ command }) => command)).toEqual(["first", "second"]);
+  });
+});

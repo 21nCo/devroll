@@ -1,7 +1,7 @@
 import { ErrorCodes, foreignContent, html as htmlNames, Token, Tokenizer, TokenizerMode } from 'parse5';
 import {
   appendRedaction, applyRedactions, decodeBasicPair, isLoginValueName, isPlainText, isSensitiveAttributeName, authorizationValueStarts, quotedText, snapshotAttributeRedactions, snapshotTextRedactions,
-  spanKey, type LoginValueScope, type RedactionRange, type ShownLine, type SnapshotCredentialSpan,
+  spanKey, type LoginValueScope, type RedactionRange, type ShownLine, type SnapshotCredentialSpan, KNOWN_SCHEME,
 } from '../storage/index.js';
 
 const REDACTED = '[REDACTED]';
@@ -574,11 +574,6 @@ const AUTHORIZATION_NAME = /authorization/i;
 const PLAIN_PARAMETER = /(?<![\w-])[\w-]+\*?\s*=\s*([^\s,;"']+)/g;
 // The first word of a value is its scheme or, when it does not read like a word, the credential.
 const SCHEME = /^[A-Z]?[a-z]+$/;
-// The names of schemes, which a page can also show without a credential.
-const KNOWN_SCHEME = new RegExp(`^(?:${[
-  '(?:klaviyo-)?api-?key|aws|basic|bearer|bot|concealed|digest|dpop|geniekey|gnap|googlelogin|hawk|hoba|jwt|kerberos|mac|msauth(?:\\d\\.\\d)?|mutual|negotiate|ntlm|oauth\\d?',
-  'privatetoken|sapisidhash|sharedaccesssignature|sharedkey(?:lite)?|signature|splunk|ssws|token|vapid|wsse|x509|zoho-oauthtoken|(?:[a-z\\d]{2,5}-)?(?:hmac-)?sha-?\\d{1,3}',
-].join('|')})$`, 'i');
 const NAME_ALONE = /^(?=[^]{1,64}$)\W*[a-z_-]*authorization[a-z_-]*\W*$/i;
 
 // Between any two quotes, and between two of one kind, a value can hold a string that the page repeats.
@@ -816,10 +811,10 @@ function spelledTags(text: string, noscript = false): (position: number) => bool
   return position => inside[position] === 1;
 }
 
-/** Find and record the credentials in one decoded attribute, comment or other markup span. A tag shows no line of text. */
 // In the names of a tag and its attributes a colon does not separate a name from a value.
 const MARKUP: LoginValueScope = { between: () => 'control', limit: (_prefixStart, payloadStart) => payloadStart };
 
+/** Find and record the credentials in one decoded attribute, comment or other markup span. A tag shows no line of text. */
 function scanMarkupCredentials(
   value: string, context: CredentialSink, enclosed = false, inTag?: (position: number) => boolean, login?: LoginValueScope,
 ): RedactionRange[] {

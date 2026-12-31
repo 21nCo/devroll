@@ -174,4 +174,14 @@ describe('semantic layout diff with masked identifiers', () => {
     expectCpuTimeBelow(start, 2000);
     expect(findings).toEqual([]);
   });
+
+  it('leaves a credential in a label out of the finding ID', () => {
+    const named = (x: number) => ({ ...row('a', '', '', 'Authorization.value: ApiKey test-value-99', x), selectorHints: {} });
+    const findings = diffSemanticLayouts({
+      baselineKey: 'key', baselineLayoutPath: 'base.json', currentLayoutPath: 'cur.json', diffPath: 'diff.json',
+      baselineLayout: { elements: [named(0)] }, currentLayout: { elements: [named(200)] },
+    });
+    expect(findings.map(finding => finding.findingId)).toEqual(['rf_moved_row_1']);
+    expect(JSON.stringify(findings)).not.toMatch(/value[-_]99/);
+  });
 });

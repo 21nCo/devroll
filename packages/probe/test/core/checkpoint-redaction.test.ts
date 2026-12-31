@@ -10,7 +10,8 @@ import { ArtifactStore, snapshotTextRedactions, type SnapshotCredentialSpan } fr
 import { scanCheckpointHtml } from '../checkpoint-redaction.js';
 import { expectCheckpointFilesAbsent, expectCpuTimeBelow, readCheckpointJson } from '../checkpoints.js';
 import { compileCheckpointForms } from '../../src/core/checkpoint-long-pattern.js';
-import { createCheckpointValueRedactor } from '../../src/core/checkpoint-redaction.js';
+import { redactCheckpointHtml, type CheckpointTextCredential } from '../../src/core/checkpoint-html.js';
+import { createCheckpointValueRanges, createCheckpointValueRedactor } from '../../src/core/checkpoint-redaction.js';
 import {
   CapturedCheckpointAccessibility, CapturedCheckpointDom, createCheckpoint, recordCheckpointMetadataRedactions,
   type CheckpointCaptureSource, type CreateCheckpointOptions,
@@ -1794,5 +1795,35 @@ describe('checkpoint redaction', () => {
     for (const file of await writtenFiles(`<p>TOKEN=a${'%20'.repeat(1_100)}</p><p>banana</p>`, ['banana'])) {
       expect(file).toContain('banana');
     }
+  });
+
+  it.each([
+    ['<p>x</p><p>token=a&amp;key="</p>', '<p>x</p><p>token=[REDACTED]</p>'],
+    ['<style>input[type="password"]:focus{top:0}</style><b>focus</b>', '<style>input[type="password"]:focus{top:0}</style><b>focus</b>'],
+    ['<script>const h = {"Authorization":"syntheticsecret","Accept":"text/html"};</script>', '<script>const h = {"Authorization":"[REDACTED]","Accept":"text/html"};</script>'],
+    ['<p>&lt;b title="Authorization: ApiKey test-value-1"&gt;Public&lt;/b&gt;</p>', '<p>&lt;b title="Authorization: [REDACTED]"&gt;Public&lt;/b&gt;</p>'],
+    ['<p>Password: test-value-99</p><p>Copy test-value-99Bearer test-token-12</p>', '<p>Password: [REDACTED]</p><p>Copy [REDACTED]Bearer [REDACTED]</p>'],
+  ])('masks only the values of %j, also when it is read again', (page, expected) => {
+    const read = (html: string) => {
+      const credentials: CheckpointTextCredential[] = [];
+      return redactCheckpointHtml(html, new Set(), undefined, credentials, (values, texts) => createCheckpointValueRanges(values, texts, { literalMarkers: true })).value;
+    };
+    expect(read(page)).toBe(expected);
+    expect(read(expected)).toBe(expected);
+  });
+
+  it('masks a property name that is the credential of a header, and keeps schemes, header names and parameters', () => {
+    const credentials: CheckpointTextCredential[] = [];
+    redactCheckpointHtml('<p>Authorization: ApiKey test-key-name-1</p><p>Authorization: EG1-HMAC-SHA256 client_token="test-value-22"</p>', new Set(), undefined, credentials);
+    const redact = createCheckpointValueRedactor(new Set(), credentials, { literalMarkers: true });
+    expect(redact('test-key-name-1', false, true)).toEqual({ value: '[REDACTED]', redactionCount: 1 });
+    for (const name of ['ApiKey', 'EG1-HMAC-SHA256', 'Authorization', 'client_token']) expect(redact(name, false, true).value).toBe(name);
+  });
+
+  it('keeps a page whose short values after a colon do not all fit the matcher', () => {
+    const credentials = Array.from({ length: 4_200 }, (_, index) => ({ prefix: `${index}_${'x'.repeat(1_010)}_token:`, payload: 't3st', fragments: [] }));
+    const redact = createCheckpointValueRedactor(new Set(), [...credentials, { prefix: 'token=', payload: 'ab12', fragments: [] }], { literalMarkers: true });
+    expect(redact('Copy token=ab12 ready').value).toBe('Copy token=[REDACTED] ready');
+    expect(redact('t3st').value).toBe('[REDACTED]');
   });
 });

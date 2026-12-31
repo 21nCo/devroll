@@ -261,6 +261,13 @@ export function* authorizationValueStarts(value: string): Iterable<{ index: numb
 const AFTER_STRING = /[,;]|(?<=\s)(?:--?\w|https?:)|[\w-]{1,64}["'`]?\]?\s{0,3}[:=](?!=)/y;
 // A scheme without a credential. With digits, only the names of known methods count.
 const SCHEME_ALONE = /^(?:[A-Za-z]+(?:-[A-Za-z]+)*|(?=[\w-]*(?:AWS4|HMAC|SHA-?\d|OAuth))[\w-]+)(?:\\[nrt])*$/i;
+// The names of schemes, which a page can also show without a credential.
+export const KNOWN_SCHEME = new RegExp(`^(?:${[
+  '(?:klaviyo-)?api-?key|aws|basic|bearer|bot|concealed|digest|dpop|geniekey|gnap|googlelogin|hawk|hoba|jwt|kerberos|mac|msauth(?:\\d\\.\\d)?|mutual|negotiate|ntlm|oauth\\d?',
+  'privatetoken|sapisidhash|sharedaccesssignature|sharedkey(?:lite)?|signature|splunk|ssws|token|vapid|wsse|x509|zoho-oauthtoken|(?:[a-z\\d]{2,5}-)?(?:hmac-)?sha-?\\d{1,3}',
+].join('|')})$`, 'i');
+// The end of an object with nothing but signs after it, or the name of its next property in quotes.
+const NEXT_PROPERTY = /^\s*(?:\}+\s*(?:[;,)\]]|$)|,\s*(\\*["'])[\w-]+\1\s*:)/;
 // The name of the next header. After a scheme, a name with "=" is a parameter, and one with ":" before a word a user.
 const NEXT_HEADER = /[\w-]{1,64}["'`]?\]?\s{0,3}:\s/y;
 // A next line of one word, which can be the rest of a long token.
@@ -291,16 +298,18 @@ function* authorizationValueRanges(
   let covering = 0;
   let covered = 0;
   let wordEnd = 0;
+  const enclosedAt = enclosingEnds(value);
   const next = (pattern: RegExp, position: number) => {
     pattern.lastIndex = position;
     return pattern.exec(value)?.index ?? value.length;
   };
   /** Whether the text in quotes is a whole value. */
-  const complete = (text: ReturnType<typeof quotedText>, start: number, bound: number): text is { start: number; end: number; close: number } => {
+  const complete = (text: ReturnType<typeof quotedText>, start: number, bound: number, property: boolean): text is { start: number; end: number; close: number } => {
     if (text?.end === undefined || text.end < start) return false;
     const string = value.slice(Math.max(start, text.start), text.end);
     // A quote inside `${}` can be the first one of another string.
-    if ([SCHEME_ALONE, UNFINISHED_STRING].some(pattern => pattern.test(string.slice(-64))) || PLACEHOLDER.test(string) || string.lastIndexOf('${') > string.lastIndexOf('}')) return false;
+    const alone = SCHEME_ALONE.test(string.slice(-64)) && !(property && !KNOWN_SCHEME.test(string) && NEXT_PROPERTY.test(value.slice(text.close, text.close! + 128)));
+    if (alone || UNFINISHED_STRING.test(string.slice(-64)) || PLACEHOLDER.test(string) || string.lastIndexOf('${') > string.lastIndexOf('}')) return false;
     // A mask that takes in the closing quote leaves none for another pass.
     while (crossing < assigned.length && assigned[crossing]!.end <= text.end) crossing++;
     if (crossing < assigned.length && assigned[crossing]!.start < text.end) return false;
@@ -311,8 +320,12 @@ function* authorizationValueRanges(
     if (index < last) continue;
     if (start >= value.length) return;
     const shown = line ? line(index, start) : { end: value.length, node: { start: 0, end: value.length }, wraps: false };
-    if (!shown || shown.end <= start) continue;
-    const bound = shown.end;
+    if (!shown) continue;
+    if (shown.end <= start) continue;
+    // An attribute of a tag that the text spells out ends the value when it holds one and the tag goes on after it.
+    const attributeEnd = enclosedAt(index).attribute;
+    const enclosed = attributeEnd < shown.end && HAS_WORD.test(value.slice(start, attributeEnd)) && TAG_GOES_ON.test(value.slice(attributeEnd, attributeEnd + 128));
+    const bound = enclosed ? attributeEnd : shown.end;
     let opening = index;
     while (opening > last && /[\w-]/.test(value[opening - 1]!)) opening--;
     const nameStart = opening;
@@ -324,7 +337,7 @@ function* authorizationValueRanges(
 
     const range = { start, end: bound };
     let maskEnd = bound;
-    if ((!inHeader || opening >= shown.node.start && string?.end !== start) && complete(string, start, bound)) {
+    if ((!inHeader || opening >= shown.node.start && string?.end !== start) && complete(string, start, bound, quoted && opening < nameStart && /[{,]\s*$/.test(value.slice(Math.max(0, opening - 64), opening)))) {
       if (!inHeader) range.start = string.start;
       range.end = maskEnd = string.end;
     } else {
@@ -365,11 +378,18 @@ const LOGIN_NAME = /(?:password|passwd|passphrase|passcode|pwd|secret|token|(?:^
 const COOKIE_NAME = /(?:^|_)cookies?$/;
 // A name in quotes can have a blank before its separator. Two colons are part of an address or a selector.
 const LOGIN_SEPARATOR = /(?<![\w-])([\w-]+)(\\*["'`”’]|&(?:quot|apos|#(?:3[49]|x2[27]));)?\]?\s{0,8}(=>|:=|:(?!:)|=(?![=>~]))[^\S\n]{0,64}(?:\n[^\S\n]{0,64}(?=\\*["'`]))?/gi;
+// The state of an element in a style rule: `input[type="password"]:focus {`.
+const STYLE_STATE = /(?:-(?:webkit|moz|ms|o)-[\w-]+|active|any-link|autofill|blank|checked|default|defined|disabled|empty|enabled|first(?:-child|-of-type)?|focus(?:-visible|-within)?|has|hover|in-range|indeterminate|invalid|is|last-child|last-of-type|link|not|nth-[a-z-]+|only-child|only-of-type|optional|out-of-range|placeholder-shown|read-only|read-write|required|root|target|user-invalid|user-valid|valid|visited|where)(?![\w-])(?=\s*[({,>+~.:#[]|\s|$)/iy;
+// What stands before a custom property of a style rule: `{--token: 4px;`.
+const STYLE_PROPERTY = /(?:[{;}]|\*\/)\s*$/;
 const WORD_BEFORE = /[a-z]+ $/i;
 const NO_VALUE = /(?:null|undefined|true|false|none|nil)(?=[\s,;)\]}"'`\\]|$)|[,;)\]}]|[[{(]|\*+(?=\s|$)|\[REDACTED\]/iy;
 // A tag that the text spells out after a value, or in its place.
 const TAG_START = /<(?:input|textarea|select|button|iframe|div|span|label|img|meta)$/i;
-const TAG_END = /["'`]\s*\/?>|\/?>+$/;
+const MAX_TAG_START = '<textarea'.length;
+const QUOTED_TAG_END = /["'`]\s*\/?>/g;
+// The closing quote of an attribute, and then the end of the tag or its next attribute.
+const TAG_GOES_ON = /^(?:\\*["'`]|&(?:quot|apos|#(?:3[49]|x2[27]));)(?:\s*\/?>|\s+[a-z][\w:-]*=)/i;
 const HAS_WORD = /[\p{L}\p{N}]/u;
 const PLAIN_WORD = /^["'“‘(]*(?:\p{L}+(?:['’-]\p{L}+)*|\d{1,3}%?|\*+|\[REDACTED\])["'”’).,;!?…]*$|^[–—&/-]$/u;
 const FUNCTION_WORD = /^\W*(?:an?|the|is|are|was|be|been|has|have|had|must|should|can|cannot|will|may|to|of|for|from|in|on|at|by|with|or|and|not|it|its|this|that|your|you|we|our|if|when|as)\b/i;
@@ -396,10 +416,46 @@ export interface LoginValueScope {
   between(nameLast: number, payloadStart: number): 'block' | 'control' | undefined;
 }
 
+/** Finds the next place of a sign for positions that mostly go up, so that each part of the text is searched once. */
+function nextPlace(find: (position: number) => { start: number; end: number } | undefined) {
+  let from = 0;
+  let found: { start: number; end: number } | undefined = { start: -1, end: -1 };
+  return (position: number) => {
+    if (position < from || (found && found.start < position)) found = find(position);
+    from = position;
+    return found;
+  };
+}
+
+/** What the words of a text are read with. Names without a value between them share the end of their word. */
+function wordReader(value: string) {
+  const sign = (pattern: RegExp) => nextPlace(position => {
+    pattern.lastIndex = position;
+    const match = pattern.exec(value);
+    return match ? { start: match.index, end: pattern.lastIndex } : undefined;
+  });
+  let tail = { start: -1, end: -1 };
+  return {
+    blank: sign(/\s/g),
+    equals: sign(/=/g),
+    quotedTagEnd: sign(new RegExp(QUOTED_TAG_END)),
+    /** Where the run of `>` starts that ends at this position. */
+    tagEnd(end: number) {
+      if (tail.end !== end) {
+        let start = end;
+        while (start > 0 && value[start - 1] === '>') start--;
+        tail = { start: start < end && value[start - 1] === '/' ? start - 1 : start, end };
+      }
+      return tail.start;
+    },
+  };
+}
+
 /** The end of a value without the end of a tag that the text spells out, and without a quote that opened before the name. */
-function withoutClosing(value: string, prefixStart: number, start: number, end: number, from = 0): number {
+function withoutClosing(reader: ReturnType<typeof wordReader>, value: string, prefixStart: number, start: number, end: number, from = 0): number {
   const text = value.slice(start, end);
-  const tagEnd = text.search(TAG_END);
+  const quotedEnd = reader.quotedTagEnd(start);
+  const tagEnd = Math.min(quotedEnd && quotedEnd.end <= end ? quotedEnd.start : end, Math.max(start, reader.tagEnd(end))) - start;
   const before = value.slice(Math.max(from, prefixStart - 200), prefixStart).split('\n').at(-1)!;
   const closing = ['"', "'", '`', '&quot;'].filter(quote => before.split(quote).length % 2 === 0).map(quote => text.indexOf(quote));
   const cut = Math.min(text.length, ...[tagEnd, ...closing].filter(index => index >= 0));
@@ -481,7 +537,6 @@ const MAX_NESTED_LENGTH = 64 * 1024;
 
 interface LoginValuePlace {
   kind: NonNullable<LoginNameKind>;
-  separator: string;
   nameQuoted: boolean;
   prefixStart: number;
   /** Where the text starts that the name belongs to. */
@@ -498,8 +553,8 @@ interface LoginValuePlace {
 }
 
 /** Find the value after a name and its separator. `unclosed` holds the quotes that are known to stay open. */
-function loginValueAt(value: string, place: LoginValuePlace, unclosed: Set<string>): (RedactionRange & { close: number }) | undefined {
-  const { kind, separator, nameQuoted, prefixStart, from, start, bound, openBound, lineEnd, wordsBound, sameBlock } = place;
+function loginValueAt(value: string, place: LoginValuePlace, unclosed: Set<string>, reader: ReturnType<typeof wordReader>): (RedactionRange & { close: number }) | undefined {
+  const { kind, nameQuoted, prefixStart, from, start, bound, openBound, lineEnd, wordsBound, sameBlock } = place;
   OPENING_QUOTE.lastIndex = start;
   const opening = OPENING_QUOTE.exec(value)?.[0];
   // Probe's own reports show the ID of a session in backticks.
@@ -510,25 +565,27 @@ function loginValueAt(value: string, place: LoginValuePlace, unclosed: Set<strin
     if (!quoted) return undefined;
     // Once a quote stays open up to a place, every later one of its kind does too.
     if (quoted.end === undefined) unclosed.add(key);
-    const end = quoted.end ?? withoutClosing(value, prefixStart, quoted.start, lineEnd, from);
+    const end = quoted.end ?? withoutClosing(reader, value, prefixStart, quoted.start, lineEnd, from);
     if (!(quoted.end === undefined ? HAS_WORD : /\S/).test(value.slice(quoted.start, end)) || value.startsWith(REDACTED, quoted.start)) return undefined;
     return { start: quoted.start, end, close: quoted.close ?? end };
   }
-  if (separator === '=' || kind === 'session') return undefined;
-  let end = start;
-  while (end < openBound && !/\s/.test(value[end]!)) end++;
-  end = withoutClosing(value, prefixStart, start, end, from);
-  const tag = value.slice(start, end).search(TAG_START);
-  if (tag >= 0) end = start + tag;
+  if (kind === 'session') return undefined;
+  let end = Math.min(openBound, reader.blank(start)?.start ?? value.length);
+  // The value of a cookie has a name of its own.
+  if (kind === 'cookie' && (reader.equals(start)?.start ?? end) >= end) return undefined;
+  end = withoutClosing(reader, value, prefixStart, start, end, from);
+  const tagStart = Math.max(start, end - MAX_TAG_START);
+  const tag = value.slice(tagStart, end).search(TAG_START);
+  if (tag >= 0) end = tagStart + tag;
   const word = value.slice(start, end);
   if (!HAS_WORD.test(word)) return undefined;
   if (kind === 'cookie') {
     if (!word.includes('=')) return undefined;
-    end = withoutClosing(value, prefixStart, start, lineEnd, from);
+    end = withoutClosing(reader, value, prefixStart, start, lineEnd, from);
   } else if (PLAIN_WORD.test(word)) {
     const plainEnd = sameBlock ? plainWordsEnd(value, start, end, wordsBound) : undefined;
     if (plainEnd === undefined) return undefined;
-    end = withoutClosing(value, prefixStart, start, Math.min(plainEnd, openBound), from);
+    end = withoutClosing(reader, value, prefixStart, start, Math.min(plainEnd, openBound), from);
   }
   return end > start ? { start, end, close: end } : undefined;
 }
@@ -553,11 +610,21 @@ function plainWordsEnd(value: string, start: number, firstEnd: number, lineEnd: 
   return words >= 3 && sentence ? undefined : end;
 }
 
+/** Whether a colon belongs to a style rule: a selector goes on with a state, or a custom property starts with two dashes. */
+function isStyleRule(value: string, nameStart: number, nameEnd: number, start: number): boolean {
+  if (value.startsWith('--', nameStart)) return STYLE_PROPERTY.test(value.slice(Math.max(0, nameStart - 64), nameStart));
+  if (value[start - 1] !== ':') return false;
+  STYLE_STATE.lastIndex = start;
+  return STYLE_STATE.test(value)
+    && (value[start - 2] === ']' || /[.#]/.test(value.charAt(nameStart - 1)) || /^(?:\([^()]*\))?\s*\{/.test(value.slice(STYLE_STATE.lastIndex, STYLE_STATE.lastIndex + 64)));
+}
+
 /** Find the values that follow a login name and a colon, or another separator that `assignmentRanges` does not read. */
 function* loginValueRanges(value: string, scope?: LoginValueScope): Iterable<CredentialRange> {
   const separators = new RegExp(LOGIN_SEPARATOR);
   const unclosed = new Set<string>();
   const enclosedAt = enclosingEnds(value);
+  const reader = wordReader(value);
   let newline = -1;
   let covered = 0;
   let nestedLength = MAX_NESTED_LENGTH;
@@ -571,6 +638,7 @@ function* loginValueRanges(value: string, scope?: LoginValueScope): Iterable<Cre
     if (start >= value.length || NO_VALUE.test(value)) continue;
     // The assignment rule reads a value that directly follows the name and the equals sign.
     if (separator === '=' && !nameQuoted && value[nameEnd] === '=' && start === nameEnd + 1) continue;
+    if (separator === ':' && isStyleRule(value, match.index, nameEnd, start)) continue;
     const between = scope?.between(nameEnd - 1, start);
     if (between === 'control') continue;
     // The quotes around a name alone do not hold its value.
@@ -592,8 +660,8 @@ function* loginValueRanges(value: string, scope?: LoginValueScope): Iterable<Cre
       if (start < hidden && (nestedLength -= bound - start) < 0) continue;
       const openBound = Math.min(bound, tagEnd);
       const found = loginValueAt(value, {
-        kind, separator, nameQuoted, prefixStart, from: scope?.start?.(prefixStart) ?? 0, start, bound, openBound, lineEnd: Math.min(openBound, newline), wordsBound: Math.min(start < hidden ? bound : limit, newline), sameBlock: !between,
-      }, unclosed);
+        kind, nameQuoted, prefixStart, from: scope?.start?.(prefixStart) ?? 0, start, bound, openBound, lineEnd: Math.min(openBound, newline), wordsBound: Math.min(start < hidden ? bound : limit, newline), sameBlock: !between,
+      }, unclosed, reader);
       if (!found) continue;
       covered = Math.max(covered, found.close);
       if (found.end > found.start) yield { start: found.start, end: found.end, prefixStart };
@@ -790,6 +858,7 @@ function* quotedInsideRanges(
   const nonBlank = /\S/g;
   /** The closing quote, or undefined when there is none in the scope of the name. */
   const closingQuote = (opening: number, name: number) => {
+    if (opening + 1 >= value.length) return undefined;
     const bound = Math.min(value.length, limit?.(name, opening + 1) ?? value.length);
     let end = opening + 1;
     while (end < bound && value[end] !== value[opening]) end += value[end] === '\\' ? 2 : 1;
@@ -800,7 +869,7 @@ function* quotedInsideRanges(
     key.lastIndex = isQuote(value[start]) ? (closingQuote(start, prefixStart!) ?? start) + 1 : start;
     for (let name = key.exec(value); name && name.index < end; name = key.exec(value)) {
       const opening = key.lastIndex + 1;
-      if (opening >= end || value[opening - 1] !== '=' || !isQuote(value[opening]) || !names.test(name[0])) continue;
+      if (opening >= end || value[opening - 1] !== '=' || !isQuote(value[opening]) || !(names.test(name[0]) || isLoginValueName(name[0]))) continue;
       const close = closingQuote(opening, name.index);
       if (close === undefined) continue;
       key.lastIndex = close + 1;
@@ -814,6 +883,18 @@ function* quotedInsideRanges(
       break;
     }
   }
+}
+
+/** Add the known credentials that start where a masked copy ends, as another pass would read them. */
+export function withCredentialsAfter(value: string, copies: RedactionRange[]): RedactionRange[] {
+  if (!copies.length || !/bearer|sk_|ghp_|xox/i.test(value)) return copies;
+  const edges = new Set(copies.map(({ end }) => end));
+  const found = [
+    ...credentialRangesAtSpanEdges(value, edges, /Bearer\s+/gi, /[A-Za-z0-9._~+/=-]+/y, true),
+    ...credentialRangesAtSpanEdges(value, edges, /sk_(?:live|test)_|ghp_/g, /[A-Za-z0-9]+/y),
+    ...credentialRangesAtSpanEdges(value, edges, /xox[baprs]-/g, /[A-Za-z0-9-]+/y),
+  ].filter(({ prefixStart }) => edges.has(prefixStart!));
+  return found.length ? mergeRanges([...copies, ...found]) : copies;
 }
 
 export function redactSnapshotText(

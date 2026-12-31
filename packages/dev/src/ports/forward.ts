@@ -116,8 +116,19 @@ export async function listeners443(run: (program: "netstat" | "lsof", args: stri
   // lsof exits 1 when it sees nothing.
   const named = await run("lsof", ["-nP", "-iTCP:443", "-sTCP:LISTEN"]).then(({ stdout }) => parseListeners443(stdout), () => []);
   if (!listeners) return { listeners: named, error };
-  const onlyNamed = named.filter((item) => !listeners.some((listener) => listener.address === item.address));
-  return { listeners: [...listeners.map((listener) => ({ ...listener, command: named.find((item) => item.address === listener.address)?.command ?? listener.command })), ...onlyNamed] };
+  // Two programs can listen on one address, one for each family, so each row of the inventory takes the next name.
+  const names = new Map<string, Listener[]>();
+  for (const item of named) {
+    const known = names.get(item.address) ?? [];
+    if (!known.some(({ command }) => command === item.command)) names.set(item.address, [...known, item]);
+  }
+  const last = new Map<string, string>();
+  const rows = listeners.map((listener) => {
+    const command = names.get(listener.address)?.shift()?.command ?? last.get(listener.address) ?? listener.command;
+    last.set(listener.address, command);
+    return { ...listener, command };
+  });
+  return { listeners: [...rows, ...[...names.values()].flat()] };
 }
 
 export interface ForwardProbe {
