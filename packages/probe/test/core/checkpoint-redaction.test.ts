@@ -66,6 +66,18 @@ describe('checkpoint redaction', () => {
     ['<p>Password: this is the token: test-one</p>', '<p>Password: this is the token: [REDACTED]</p>'],
   ])('masks the value of a login name in one pass in %s', (page, expected) => { expectStable(page, expected); });
 
+  it.each([
+    [`<noscript><p title='<input name="\n  csrf-token:test-1"'>Public</p></noscript>`, `<noscript><p title='<input name="\n  csrf-token:[REDACTED]"'>Public</p></noscript>`],
+    ['<noscript><title><textarea title="\naccessToken:test-1"></title></noscript>', '<noscript><title><textarea title="\naccessToken:[REDACTED]"></title></noscript>'],
+    ['<noscript><p title="<iframe title=&quot;\n\ndbPassword:test-1&quot;>">Public</p></noscript>', '<noscript><p title="<iframe title=&quot;\n\ndbPassword:[REDACTED]&quot;>">Public</p></noscript>'],
+    [`<script>s = '<input title="Password:" class="Public">'</script>`, undefined],
+    [`<script>s = '<input name="a"\n token:>Public'</script>`, undefined],
+    [`<script>s = '<b title="token: test-1 x" id="y">Public</b>'</script>`, `<script>s = '<b title="token: [REDACTED] x" id="y">Public</b>'</script>`],
+    ['<p>&lt;b "token" => "test-1"</p>', '<p>&lt;b "token" => "[REDACTED]"</p>'],
+    ['<!--<input client_secret:Sign in testvalue >-->', '<!--<input client_secret:[REDACTED] >-->'],
+    ['<p>a <b>token: test-1"x</b></p>', '<p>a <b>token: [REDACTED]</b></p>'],
+  ])('leaves the quote and the tag end around the text of a value in %s', (page, expected) => { expectStable(page, expected); });
+
   it('finds a copy of a value whose name stands inside another hidden value', () => {
     const { result, redact } = scanCheckpointHtml('<p>Cookie: a="token:test-value-1</p>');
     expect(result.value).toBe('<p>Cookie: [REDACTED]</p>');

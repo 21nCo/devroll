@@ -377,6 +377,63 @@ function withoutClosing(value: string, prefixStart: number, start: number, end: 
   return start + last;
 }
 
+const NO_END = { attribute: Infinity, tag: Infinity };
+// A tag that a text spells out, a value in quotes inside it, and what can close either. A run of backslashes is read once.
+const SPELLED = /<[a-z][\w:-]*|(=\s{0,8})?((?<!\\)\\*["'`]|&(?:quot|apos|#(?:3[49]|x2[27]));)|\/?>/gi;
+const MAX_NESTED_TAGS = 6;
+
+interface Enclosure { quote?: string; end: number; parent: Enclosure | undefined; depth: number }
+
+/**
+ * Read the tags that a text spells out by their own grammar, also over line breaks and inside one another. Tells for a
+ * position where the quoted attribute value and the tag end that hold it. What has no closing sign has no end.
+ */
+function enclosingEnds(value: string): (position: number) => { attribute: number; tag: number } {
+  if (!/<[a-z]/i.test(value)) return () => NO_END;
+  const changes: Array<{ at: number; inside: Enclosure | undefined }> = [];
+  let inside: Enclosure | undefined;
+  const enter = (at: number, next: Enclosure | undefined) => {
+    inside = next;
+    changes.push({ at, inside });
+  };
+  for (const { 0: sign, 1: equals = '', 2: quote, index } of value.matchAll(SPELLED)) {
+    const end = index + sign.length;
+    if (sign.startsWith('<')) {
+      // A new tag takes the place of one that did not end.
+      const parent: Enclosure | undefined = inside?.quote === undefined ? inside?.parent : inside;
+      const depth = (parent?.depth ?? 0) + 1;
+      if (depth <= MAX_NESTED_TAGS) enter(end, { end: Infinity, parent, depth });
+    } else if (quote === undefined) {
+      if (!inside || inside.quote !== undefined) continue;
+      inside.end = index;
+      enter(end, inside.parent);
+    } else {
+      let closed = inside;
+      while (closed && closed.quote !== quote) closed = closed.parent;
+      if (closed) {
+        // A quote between a separator and a word opens a value inside this one.
+        if (!/[\s/<>\\]/.test(value[end] ?? ' ') && /[:=,([{]\s*$/.test(value.slice(Math.max(0, index - 8), index) + equals)) continue;
+        closed.end = index + equals.length;
+        enter(end, closed.parent);
+      } else if (equals && inside && inside.quote === undefined) {
+        enter(end, { quote, end: Infinity, parent: inside, depth: inside.depth });
+      }
+    }
+  }
+  let next = 0;
+  return position => {
+    while (next < changes.length && changes[next]!.at <= position) next++;
+    while (next > 0 && changes[next - 1]!.at > position) next--;
+    let enclosure = changes[next - 1]?.inside;
+    const ends = { ...NO_END };
+    if (enclosure?.quote === undefined) ends.tag = enclosure?.end ?? Infinity;
+    for (; enclosure; enclosure = enclosure.parent) {
+      if (enclosure.quote !== undefined) ends.attribute = Math.min(ends.attribute, enclosure.end);
+    }
+    return ends;
+  };
+}
+
 type LoginNameKind = 'value' | 'cookie' | 'session' | undefined;
 
 function loginNameKind(name: string, before: string): LoginNameKind {
@@ -399,13 +456,17 @@ interface LoginValuePlace {
   start: number;
   /** Where the value ends at the latest. */
   bound: number;
+  /** The same for a value that has no closing quote. */
+  openBound: number;
   lineEnd: number;
+  /** How far the words after the value tell whether it is a sentence, also behind the tag that holds it. */
+  wordsBound: number;
   sameBlock: boolean;
 }
 
 /** Find the value after a name and its separator. `unclosed` holds the quotes that are known to stay open. */
 function loginValueAt(value: string, place: LoginValuePlace, unclosed: Set<string>): (RedactionRange & { close: number }) | undefined {
-  const { kind, separator, nameQuoted, prefixStart, from, start, bound, lineEnd, sameBlock } = place;
+  const { kind, separator, nameQuoted, prefixStart, from, start, bound, openBound, lineEnd, wordsBound, sameBlock } = place;
   OPENING_QUOTE.lastIndex = start;
   const opening = OPENING_QUOTE.exec(value)?.[0];
   // Probe's own reports show the ID of a session in backticks.
@@ -422,7 +483,7 @@ function loginValueAt(value: string, place: LoginValuePlace, unclosed: Set<strin
   }
   if (separator === '=' || kind === 'session') return undefined;
   let end = start;
-  while (end < bound && !/\s/.test(value[end]!)) end++;
+  while (end < openBound && !/\s/.test(value[end]!)) end++;
   end = withoutClosing(value, prefixStart, start, end, from);
   const tag = value.slice(start, end).search(TAG_START);
   if (tag >= 0) end = start + tag;
@@ -432,9 +493,9 @@ function loginValueAt(value: string, place: LoginValuePlace, unclosed: Set<strin
     if (!word.includes('=')) return undefined;
     end = withoutClosing(value, prefixStart, start, lineEnd, from);
   } else if (PLAIN_WORD.test(word)) {
-    const plainEnd = sameBlock ? plainWordsEnd(value, start, end, lineEnd) : undefined;
+    const plainEnd = sameBlock ? plainWordsEnd(value, start, end, wordsBound) : undefined;
     if (plainEnd === undefined) return undefined;
-    end = withoutClosing(value, prefixStart, start, plainEnd, from);
+    end = withoutClosing(value, prefixStart, start, Math.min(plainEnd, openBound), from);
   }
   return end > start ? { start, end, close: end } : undefined;
 }
@@ -463,6 +524,7 @@ function plainWordsEnd(value: string, start: number, firstEnd: number, lineEnd: 
 function* loginValueRanges(value: string, scope?: LoginValueScope): Iterable<CredentialRange> {
   const separators = new RegExp(LOGIN_SEPARATOR);
   const unclosed = new Set<string>();
+  const enclosedAt = enclosingEnds(value);
   let newline = -1;
   let covered = 0;
   let nestedLength = MAX_NESTED_LENGTH;
@@ -478,6 +540,10 @@ function* loginValueRanges(value: string, scope?: LoginValueScope): Iterable<Cre
     if (separator === '=' && !nameQuoted && value[nameEnd] === '=' && start === nameEnd + 1) continue;
     const between = scope?.between(nameEnd - 1, start);
     if (between === 'control') continue;
+    // The quotes around a name alone do not hold its value.
+    const enclosing = enclosedAt(nameQuoted ? start : nameEnd - 1);
+    // The arrow of `name => value` does not end a tag.
+    const tagEnd = separator === '=>' && enclosing.tag < start ? Infinity : enclosing.tag;
     // The search goes on from the last line break, so that a text without one is read once.
     if (newline < start) newline = (value.indexOf('\n', start) + 1 || value.length + 1) - 1;
     const hidden = covered;
@@ -487,11 +553,13 @@ function* loginValueRanges(value: string, scope?: LoginValueScope): Iterable<Cre
       // A style rule for a class or an ID, such as `.token:hover`.
       if (!kind || (/(?:^|[^\w)\]])[.#]$/.test(before) && !/\s$/.test(match[0]))) continue;
       // A name inside a hidden value only tells which part of it the page can repeat.
-      const bound = Math.min(value.length, scope?.limit(prefixStart, start) ?? value.length, start < hidden ? Math.min(hidden, start + COPIED_LENGTH) : Infinity);
+      const limit = Math.min(value.length, scope?.limit(prefixStart, start) ?? value.length);
+      const bound = Math.min(limit, enclosing.attribute, start < hidden ? Math.min(hidden, start + COPIED_LENGTH) : Infinity);
       if (start >= bound) continue;
       if (start < hidden && (nestedLength -= bound - start) < 0) continue;
+      const openBound = Math.min(bound, tagEnd);
       const found = loginValueAt(value, {
-        kind, separator, nameQuoted, prefixStart, from: scope?.start?.(prefixStart) ?? 0, start, bound, lineEnd: Math.min(bound, newline), sameBlock: !between,
+        kind, separator, nameQuoted, prefixStart, from: scope?.start?.(prefixStart) ?? 0, start, bound, openBound, lineEnd: Math.min(openBound, newline), wordsBound: Math.min(start < hidden ? bound : limit, newline), sameBlock: !between,
       }, unclosed);
       if (!found) continue;
       covered = Math.max(covered, found.close);
