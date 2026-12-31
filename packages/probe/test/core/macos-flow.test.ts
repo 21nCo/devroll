@@ -146,6 +146,28 @@ describe('macOS flow adapter', () => {
     expect(markdown).not.toContain('Browser:');
   });
 
+  it('masks login values in the stored tree and keeps the rest', async () => {
+    const field = (fields: Record<string, unknown>, children: unknown[] = []) => ({ role: 'AXTextField', enabled: true, ...fields, children });
+    const tree = field({ role: 'AXApplication', title: 'Fixture' }, [
+      field({ identifier: 'note', value: 'token=test-tree-one and Bearer test-tree-two' }),
+      field({ identifier: 'password-field', value: 'test-tree-three' }),
+      field({ title: 'API key', value: 'test-tree-four' }, [field({ identifier: 'deep', title: 'access_token=test-tree-five', value: 'test-tree-four' })]),
+      field({ role: 'AXCheckBox', identifier: 'remember-password', value: 1, frame: { x: 1, y: 2, width: 3, height: 4 } }),
+      field({ role: 'AXStaticText', identifier: 'greeting-label', value: 'Hello, Ada!' }),
+    ]);
+    const { promise } = await run(flow([{ command: 'app.tree', name: 'tree' }]), ['--tree', JSON.stringify(tree)]);
+    const result = await promise;
+    const stored = await readFile(path.resolve(projectRoot, result.steps[0]!.artifactPath!), 'utf8');
+    expect(stored).not.toMatch(/test-tree-/);
+    expect(JSON.parse(stored)).toEqual(field({ role: 'AXApplication', title: 'Fixture' }, [
+      field({ identifier: 'note', value: 'token=[REDACTED] and Bearer [REDACTED]' }),
+      field({ identifier: 'password-field', value: '[REDACTED]' }),
+      field({ title: 'API key', value: '[REDACTED]' }, [field({ identifier: 'deep', title: 'access_token=[REDACTED]', value: '[REDACTED]' })]),
+      field({ role: 'AXCheckBox', identifier: 'remember-password', value: 1, frame: { x: 1, y: 2, width: 3, height: 4 } }),
+      field({ role: 'AXStaticText', identifier: 'greeting-label', value: 'Hello, Ada!' }),
+    ]));
+  });
+
   it('rejects an unsupported key or modifier and names the failing field', async () => {
     for (const step of [{ command: 'app.press', key: 'hyper' }, { command: 'app.press', key: 'a', modifiers: ['meta'] }]) {
       const error = await failure(run({ ...flow([]), steps: [step] }).then(({ promise }) => promise));

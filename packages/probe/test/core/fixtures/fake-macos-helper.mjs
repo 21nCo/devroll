@@ -1,5 +1,5 @@
 // Fake probefn-macos-helper for adapter tests: speaks macos-helper/PROTOCOL.md over stdio.
-// Behaviour switches: --crash-on <type>, --hang-on <type>, --garbage-on <type>, --protocol <n>.
+// Behaviour switches: --crash-on <type>, --hang-on <type>, --garbage-on <type>, --protocol <n>, --tree <json>.
 import readline from 'node:readline';
 
 const args = process.argv.slice(2);
@@ -58,7 +58,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       return reply(id, {});
     }
     case 'screenshot': if (!session) return fail(id, 'no_session', 'no launch or attach yet'); return reply(id, { width: 2, height: 2, png });
-    case 'tree': if (!session) return fail(id, 'no_session', 'no launch or attach yet'); return reply(id, { tree: { role: 'AXApplication', enabled: true, children: [] } });
+    case 'tree': if (!session) return fail(id, 'no_session', 'no launch or attach yet'); return reply(id, { tree: JSON.parse(option('--tree') ?? '{"role":"AXApplication","enabled":true,"children":[]}') });
     case 'quit': if (!session) return fail(id, 'no_session', 'no launch or attach yet'); session = undefined; return reply(id, {});
     case 'shutdown': reply(id, {}); return process.exit(0);
     default: return fail(id, 'unknown_type', type);
