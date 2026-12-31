@@ -266,3 +266,51 @@ describe('redactSensitiveData', () => {
     }
   });
 });
+
+describe('values that follow a login name', () => {
+  const masks = (text: string) => [redactSensitiveData(text).value, redactKnownCredentials(text), redactSnapshotText(text).value];
+
+  it.each([
+    ['{"api_key": "test-value-1", "ok": "Ada"}', '{"api_key": "[REDACTED]", "ok": "Ada"}'],
+    ['{"accessToken":"test \\" value"}', '{"accessToken":"[REDACTED]"}'],
+    ['say {\\"client_secret\\":\\"test-value-1\\"} now', 'say {\\"client_secret\\":\\"[REDACTED]\\"} now'],
+    ["{ password: 'test value', user: 'Ada' }", "{ password: '[REDACTED]', user: 'Ada' }"],
+    ['password: test-value-1 user: Ada', 'password: [REDACTED] user: Ada'],
+    ['X-api-key: test-value-1\nAccept: text/html', 'X-api-key: [REDACTED]\nAccept: text/html'],
+    ['API key: test-value-1', 'API key: [REDACTED]'],
+    ['Cookie: sid=test1; theme=dark\nHost: example.test', 'Cookie: [REDACTED]\nHost: example.test'],
+    ['"token" => "test value"', '"token" => "[REDACTED]"'],
+    ['secret := "test value"', 'secret := "[REDACTED]"'],
+    ['password = "test value"', 'password = "[REDACTED]"'],
+    ['"session": "test-value-1"', '"session": "[REDACTED]"'],
+    ['password: correct horse battery staple', 'password: [REDACTED]'],
+    ['Token: expired', 'Token: [REDACTED]'],
+    ['password: "test value\nnext line', 'password: "[REDACTED]\nnext line'],
+    ['say "token: test-value-1" now', 'say "token: [REDACTED]" now'],
+    ["say 'password: horse battery' now", "say 'password: [REDACTED]' now"],
+    ['<p title="token: test-value-1">Ada</p>', '<p title="token: [REDACTED]">Ada</p>'],
+  ])('masks the value in %j and reads its own result the same', (text, expected) => {
+    expect(masks(text)).toEqual([expected, expected, expected]);
+    expect(masks(expected)).toEqual([expected, expected, expected]);
+  });
+
+  it.each([
+    'Password: must be at least 8 characters', 'Enter your password: it is on the card', 'Your token is ready: open the page',
+    'token: null, password: undefined', '"token": ""', 'token::before', '<x-token:>', '.token:hover { color: red }', 'max_tokens: 4096', 'keyboard: us',
+    'password_hint: blue', '- Session: `sess_example`', 'Session: Opening talk', 'Cookies: accepted', 'token: {"id": 1}',
+  ])('keeps %j', text => {
+    expect(masks(text)).toEqual([text, text, text]);
+  });
+
+  it('masks a field with a login name that the shorter list leaves out', () => {
+    expect(redactSensitiveData({ pwd: 'test-value-1', otp: '123456', privateKey: 'test-value-2', keyboard: 'us' }).value)
+      .toEqual({ pwd: '[REDACTED]', otp: '[REDACTED]', privateKey: '[REDACTED]', keyboard: 'us' });
+  });
+
+  it.each(['token = f(“', 'token: “\n', 'token: \\"', 'password: the ', 'token:', 'a-b_'])('reads many repeats of %j in linear time', part => {
+    const text = part.repeat(Math.ceil(400_000 / part.length));
+    const started = process.cpuUsage();
+    redactSensitiveData(text);
+    expectCpuTimeBelow(started, 2_000);
+  });
+});

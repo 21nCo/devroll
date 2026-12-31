@@ -33,7 +33,7 @@ Use `events console`, `events network`, or `events page-errors` to read saved ev
 
 Artifact-only export writes a full report and returns its path, trace reference, and included evidence. This keeps long event lists out of the response. Keep the artifact store and saved auth profiles private.
 
-**Keep checkpoints private.** Checkpoint files can hold secrets: a password or token stays readable when the page writes it in an unusual form. Do not share or commit them.
+**Keep checkpoints private.** Probe hides the secrets it recognizes, but checkpoint files can still hold some: Probe looks for known names and forms, and a secret without them stays readable. Do not share or commit them.
 
 ## MCP and SDK
 

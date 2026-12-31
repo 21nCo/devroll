@@ -19,7 +19,7 @@ export interface RedactionResult<TValue> {
 }
 
 export function isSensitiveDataKey(key: string, keepProbefnIds = true): boolean {
-  return !(keepProbefnIds && PROBEFN_ID_KEYS.has(key)) && SENSITIVE_KEY_PATTERN.test(key);
+  return !(keepProbefnIds && PROBEFN_ID_KEYS.has(key)) && (SENSITIVE_KEY_PATTERN.test(key) || isLoginValueName(key));
 }
 
 /**
@@ -327,11 +327,138 @@ function* authorizationValueRanges(
   }
 }
 
-/** Mask the credentials of known forms only: bearer tokens, assignments to a sensitive name, and known key prefixes. */
+// The words that end a name which means a login value itself. `keyboard`, `tokens` or `token_type` do not.
+const LOGIN_NAME = /(?:password|passwd|passphrase|passcode|pwd|secret|token|(?:^|_)(?:jwt|otp|sid)|csrf|xsrf|(?:api|access|secret|private|auth|signing|encryption|client|master)_?key|sess(?:ion)?_?id)$/;
+const COOKIE_NAME = /(?:^|_)cookies?$/;
+// A name in quotes can have a blank before its separator. Two colons are part of an address or a selector.
+const LOGIN_SEPARATOR = /(?<![\w-])([\w-]+)(\\*["'`”’]|&(?:quot|apos|#(?:3[49]|x2[27]));)?\]?\s{0,8}(=>|:=|:(?!:)|=(?![=>~]))[^\S\n]{0,64}(?:\n[^\S\n]{0,64}(?=\\*["'`]))?/gi;
+const WORD_BEFORE = /[a-z]+ $/i;
+const NO_VALUE = /(?:null|undefined|true|false|none|nil)(?=[\s,;)\]}"'`\\]|$)|[,;)\]}]|[[{(]|\*+(?=\s|$)|\[REDACTED\]/iy;
+const TAG_END = /["'`]\s*\/?>|\/?>+$/;
+const HAS_WORD = /[\p{L}\p{N}]/u;
+const PLAIN_WORD = /^["'“‘(]*(?:\p{L}+(?:['’-]\p{L}+)*|\d{1,3}%?|\*+|\[REDACTED\])["'”’).,;!?…]*$|^[–—&/-]$/u;
+const FUNCTION_WORD = /^\W*(?:an?|the|is|are|was|be|been|has|have|had|must|should|can|cannot|will|may|to|of|for|from|in|on|at|by|with|or|and|not|it|its|this|that|your|you|we|our|if|when|as)\b/i;
+
+function wordsOfName(name: string): string {
+  return name.replace(/([a-z\d])([A-Z])/g, '$1_$2').replace(/[\s-]+/g, '_').toLowerCase();
+}
+
+/** Whether a name means a login value itself, such as `api_key`, `csrf-token` or `dbPassword`. */
+export function isLoginValueName(name: string): boolean {
+  return LOGIN_NAME.test(wordsOfName(name));
+}
+
+/** Whether a text holds ordinary words only, so that hiding its copies would hide the words everywhere. */
+export function isPlainText(text: string): boolean {
+  return text.trim().split(/\s+/).every(word => /^\p{P}*\p{L}+(?:['’]\p{L}+)?\p{P}*$/u.test(word));
+}
+
+export interface LoginValueScope {
+  limit(prefixStart: number, payloadStart: number): number;
+  /** What stands between a name and its value: another block, or a form control that takes the value. */
+  between(prefixStart: number, payloadStart: number): 'block' | 'control' | undefined;
+}
+
+/** The end of a value without the end of a tag that the text spells out, and without a quote that opened before the name. */
+function withoutClosing(value: string, prefixStart: number, start: number, end: number): number {
+  const text = value.slice(start, end);
+  const tagEnd = text.search(TAG_END);
+  const before = value.slice(Math.max(0, prefixStart - 200), prefixStart).split('\n').at(-1)!;
+  const closing = ['"', "'", '`', '&quot;'].filter(quote => before.split(quote).length % 2 === 0).map(quote => text.indexOf(quote));
+  return start + Math.min(text.length, ...[tagEnd, ...closing].filter(index => index >= 0));
+}
+
+/** Find the values that follow a login name and a colon, or another separator that `assignmentRanges` does not read. */
+function* loginValueRanges(value: string, scope?: LoginValueScope): Iterable<CredentialRange> {
+  const separators = new RegExp(LOGIN_SEPARATOR);
+  const unclosed = new Set<string>();
+  let newline = -1;
+  for (let match = separators.exec(value); match; match = separators.exec(value)) {
+    const [, name, nameQuote, separator] = match;
+    const prefixStart = match.index;
+    const start = separators.lastIndex;
+    const before = value.slice(Math.max(0, prefixStart - 16), prefixStart);
+    const named = isLoginValueName(name!) || (/^keys?$/i.test(name!) && isLoginValueName(`${WORD_BEFORE.exec(before)?.[0] ?? ''}${name}`));
+    const words = wordsOfName(name!);
+    const cookie = !named && COOKIE_NAME.test(words);
+    const session = !named && words === 'session';
+    if (!named && !cookie && !session) continue;
+    // A style rule for a class or an ID, such as `.token:hover`.
+    if (/(?:^|[^\w)\]])[.#]$/.test(before) && !/\s$/.test(match[0])) continue;
+    // The assignment rule reads a value that directly follows the name and the equals sign.
+    if (separator === '=' && !nameQuote && value[prefixStart + name!.length] === '=' && start === prefixStart + name!.length + 1) continue;
+    NO_VALUE.lastIndex = start;
+    if (start >= value.length || NO_VALUE.test(value)) continue;
+    const between = scope?.between(prefixStart, start);
+    if (between === 'control') continue;
+    const bound = Math.min(value.length, scope?.limit(prefixStart, start) ?? value.length);
+    // The search goes on from the last line break, so that a text without one is read once.
+    if (newline < start) newline = (value.indexOf('\n', start) + 1 || value.length + 1) - 1;
+    const lineEnd = Math.min(bound, newline);
+
+    OPENING_QUOTE.lastIndex = start;
+    const opening = OPENING_QUOTE.exec(value)?.[0];
+    // Probe's own reports show the ID of a session in backticks.
+    if (session && opening === '`' && !nameQuote) continue;
+    if (opening) {
+      const key = `${opening} ${bound}`;
+      const quoted = unclosed.has(key) ? { start: start + opening.length } : quotedText(value, start, bound);
+      if (!quoted) continue;
+      // Once a quote stays open up to a place, every later one of its kind does too.
+      if (quoted.end === undefined) unclosed.add(key);
+      const end = quoted.end ?? withoutClosing(value, prefixStart, quoted.start, lineEnd);
+      if (quoted.end === undefined && !HAS_WORD.test(value.slice(quoted.start, end))) continue;
+      separators.lastIndex = Math.max(start, quoted.close ?? end);
+      if (end > quoted.start && !value.startsWith(REDACTED, quoted.start)) yield { start: quoted.start, end, prefixStart };
+      continue;
+    }
+    if (separator === '=' || session) continue;
+    let end = start;
+    while (end < bound && !/\s/.test(value[end]!)) end++;
+    end = withoutClosing(value, prefixStart, start, end);
+    if (!HAS_WORD.test(value.slice(start, end))) continue;
+    if (cookie) {
+      if (!value.slice(start, end).includes('=')) continue;
+      end = withoutClosing(value, prefixStart, start, lineEnd);
+    } else if (PLAIN_WORD.test(value.slice(start, end))) {
+      if (between) continue;
+      // Read the ordinary words that follow on the line, up to the next name with a value.
+      let words = 1;
+      let sentence = FUNCTION_WORD.test(value.slice(start, end));
+      let last = end;
+      for (let next = end; next < lineEnd;) {
+        while (next < lineEnd && /\s/.test(value[next]!)) next++;
+        const first = next;
+        while (next < lineEnd && !/\s/.test(value[next]!)) next++;
+        const word = value.slice(first, next);
+        if (!word || /[:=]/.test(word)) break;
+        if (!PLAIN_WORD.test(word)) {
+          words = 0;
+          break;
+        }
+        words++;
+        sentence ||= FUNCTION_WORD.test(word);
+        last = next;
+      }
+      if (words >= 3 && sentence) continue;
+      end = withoutClosing(value, prefixStart, start, last);
+    }
+    if (end <= start) continue;
+    separators.lastIndex = end;
+    yield { start, end, prefixStart };
+  }
+}
+
+function loginRanges(value: string, scope?: LoginValueScope): CredentialRange[] {
+  return [...loginValueRanges(value, scope)];
+}
+
+/** Mask the credentials of known forms only: bearer tokens, values under a sensitive name, and known key prefixes. */
 export function redactKnownCredentials(value: string): string {
   const bearer = value.replace(BEARER_PATTERN, 'Bearer [REDACTED]');
   const assignments = applyRedactions(bearer, assignmentRanges(bearer, true, undefined, KNOWN_ASSIGNMENT_KEY)).value;
-  return assignments.replace(SECRET_VALUE_PATTERN, REDACTED);
+  const secrets = assignments.replace(SECRET_VALUE_PATTERN, REDACTED);
+  return applyRedactions(secrets, mergeRanges(loginRanges(secrets))).value;
 }
 
 /** The same ranges as `redactKnownCredentials` masks, one list for each rule. */
@@ -343,7 +470,7 @@ function knownCredentialRanges(value: string): RedactionRange[] {
     text = replaceRanges(text, ranges, ({ start, end }) => '*'.repeat(end - start));
     return ranges;
   };
-  return [read(bearerRanges), read(masked => assignmentRanges(masked, true, undefined, KNOWN_ASSIGNMENT_KEY)), read(secretRanges)].flat();
+  return [read(bearerRanges), read(masked => assignmentRanges(masked, true, undefined, KNOWN_ASSIGNMENT_KEY)), read(secretRanges), read(text => mergeRanges(loginRanges(text)))].flat();
 }
 
 function mergeRanges(ranges: RedactionRange[]): RedactionRange[] {
@@ -402,12 +529,14 @@ interface SnapshotCredentialCollector {
   limit?(prefixStart: number, payloadStart: number): number;
   /** The line that shows an authorization value, or undefined when no value follows. */
   line?(prefixStart: number, payloadStart: number): ShownLine | undefined;
+  /** Where the values end that follow a login name and a colon. */
+  login?: LoginValueScope | undefined;
   ranges: SnapshotCredentialSpan[] | undefined;
 }
 
 /** Whether an attribute with this name has its whole value masked. */
 export function isSensitiveAttributeName(name: string): boolean {
-  return SENSITIVE_ASSIGNMENT_KEY.test(name) || SENSITIVE_KEY_PATTERN.test(name);
+  return SENSITIVE_ASSIGNMENT_KEY.test(name) || SENSITIVE_KEY_PATTERN.test(name) || isLoginValueName(name);
 }
 
 /** Mask the whole value under a sensitive name. Otherwise mask its credentials, which a caller may have found already. */
@@ -561,8 +690,9 @@ export function snapshotTextRedactions(
   collector?: SnapshotCredentialCollector,
 ): RedactionRange[] {
   const hasCredentialPrefix = /(?:=|bearer|sk_|ghp_|xox|authorization)/i.test(value);
-  if (!formValueRanges.length && !hasCredentialPrefix) return [];
-  const sources: Iterable<CredentialRange>[] = [formValueRanges];
+  const logins = loginRanges(value, collector?.login);
+  if (!formValueRanges.length && !hasCredentialPrefix && !logins.length) return [];
+  const sources: Iterable<CredentialRange>[] = [formValueRanges, logins];
   const assignments = hasCredentialPrefix ? [...assignmentRanges(value, true, collector?.limit, KNOWN_ASSIGNMENT_KEY)] : [];
   if (hasCredentialPrefix) {
     sources.unshift(bearerRanges(value), assignments, secretRanges(value));

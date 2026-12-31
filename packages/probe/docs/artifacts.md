@@ -114,12 +114,21 @@ a later release.
 Sensitive values are redacted before persistence/export where required by the contract.
 
 - secrets that Probe recognizes are replaced with `[REDACTED]`
+- in text, this includes the value after a name such as `password`, `api_key`, `client_secret` or `accessToken`:
+  `name=value`, `name: value`, a header line such as `X-Api-Key: value`, JSON such as `{"api_key": "value"}`, and a
+  `Cookie:` line
+
+This reading of text has limits. After a colon, a value of one or two ordinary words is replaced too, because it cannot
+be told apart from a password (`Token: expired`), while a sentence stays readable (`Password: must be at least 8
+characters`), and so does a password that reads like a sentence. In a checkpoint, copies of a replaced value that is only
+ordinary words stay readable elsewhere on the page. Objects and lists inside a text (`"token": {"id": "value"}`) and values under
+general names such as `key: value` are not recognized. Check a file before you share it.
 - auth-profile storage-state paths are omitted from exported structures by default
 - export warnings note when sensitive auth-profile references were omitted
 
 ### Checkpoint snapshots
 
-**Keep checkpoints private.** Checkpoint files can hold secrets: a password or token stays readable when the page writes it in an unusual form. Do not share or commit them.
+**Keep checkpoints private.** Probe hides the secrets it recognizes, but checkpoint files can still hold some: Probe looks for known names and forms, and a secret without them stays readable. Do not share or commit them.
 
 Checkpoint capture masks the form values and credentials it recognizes before it writes the DOM, accessibility, layout and style files:
 

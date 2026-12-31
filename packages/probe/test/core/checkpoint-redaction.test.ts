@@ -47,6 +47,21 @@ describe('checkpoint redaction', () => {
     ...options,
   });
 
+  it.each([
+    ['<p>{"api_key": "test-value-1"}</p><p>Copy test-value-1</p>', '<p>{"api_key": "[REDACTED]"}</p><p>Copy [REDACTED]</p>'],
+    ['<script>let a = {"token":"test-value-1"}</script><i title="test-value-1">P</i>', '<script>let a = {"token":"[REDACTED]"}</script><i title="[REDACTED]">P</i>'],
+    ['<p><b>Password:</b> <span>test-value-1</span> Public</p>', '<p><b>Password:</b> <span>[REDACTED]</span> Public</p>'],
+    ['<table><tr><td>Token:</td><td>test-value-1</td></tr></table>', '<table><tr><td>Token:</td><td>[REDACTED]</td></tr></table>'],
+    ['<p>password: hunter<br>Next</p><p>hunter</p>', '<p>password: [REDACTED]<br>Next</p><p>hunter</p>'],
+    ['<label>Password:</label><input><button>Sign in</button>', undefined],
+    ['<label>Password:</label><button>Sign in</button>', undefined],
+    ['<p>Token:</p><p>Overview</p>', undefined],
+    ['<p>Password: must be at least 8 characters</p>', undefined],
+  ])('masks what follows a login name and a colon in %s', async (page, expected) => {
+    await capture({ domSnapshot: async () => page, accessibilitySnapshot: async () => '- paragraph: Public', layoutSnapshot: async () => ({}) });
+    expect(await readCheckpointJson(root, store.getCheckpointPaths('run_example', 'form').domPath)).toBe(expected ?? page);
+  });
+
   it('writes masked password and bearer values and records how many were replaced', async () => {
     await capture({});
     const paths = store.getCheckpointPaths('run_example', 'form');

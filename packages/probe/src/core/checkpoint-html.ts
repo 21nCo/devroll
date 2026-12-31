@@ -1,7 +1,7 @@
 import { ErrorCodes, foreignContent, html as htmlNames, Token, Tokenizer, TokenizerMode } from 'parse5';
 import {
-  appendRedaction, applyRedactions, decodeBasicPair, isSensitiveAttributeName, authorizationValueStarts, quotedText, snapshotAttributeRedactions, snapshotTextRedactions,
-  spanKey, type RedactionRange, type ShownLine, type SnapshotCredentialSpan,
+  appendRedaction, applyRedactions, decodeBasicPair, isPlainText, isSensitiveAttributeName, authorizationValueStarts, quotedText, snapshotAttributeRedactions, snapshotTextRedactions,
+  spanKey, type LoginValueScope, type RedactionRange, type ShownLine, type SnapshotCredentialSpan,
 } from '../storage/index.js';
 
 const REDACTED = '[REDACTED]';
@@ -639,7 +639,10 @@ function recordCredential(
   const name = prefix.search(AUTHORIZATION_NAME);
   if (name >= 0 && (header || !inTag?.(prefixStart + name))) rememberHeader(context, prefix, match, { quoted: AFTER_OPENING_QUOTE.test(prefix) }, fragments, joined);
   if (header) return;
-  const assigned = prefix.includes('=') || AFTER_OPENING_QUOTE.test(prefix);
+  // After a colon, a value of ordinary words is hidden in its place only. Its copies are words of the page.
+  const colon = !prefix.includes('=') && /:\W*$/.test(prefix);
+  if (colon && isPlainText(match)) return;
+  const assigned = prefix.includes('=') || AFTER_OPENING_QUOTE.test(prefix) || (colon && /\d/.test(match));
   const delimitersAt = (source: string, name: string, nameStart: number, last: boolean): ValueDelimiters => ({
     enclosed: enclosed === true && last,
     quoted: AFTER_OPENING_QUOTE.test(name),
@@ -691,6 +694,7 @@ interface CredentialCollector {
   /** The end of the element that holds the value. A value in quotes goes on up to it. */
   scopeEnd?(prefixStart: number, payloadStart: number): number;
   line?(prefixStart: number, payloadStart: number): ShownLine | undefined;
+  login?: LoginValueScope | undefined;
 }
 
 /** Find values that do not directly follow the equals sign, or whose quotes the shared scan does not read. */
@@ -764,7 +768,7 @@ function scanCheckpointCredentials(
   const credentials = collector?.ranges;
   // The shared scan with its own limits always counts. Everything below only adds to what it finds.
   const shared = snapshotTextRedactions(value, existing, edges, collector && {
-    ranges: credentials, ...(collector.line && { line: collector.line }), ...(collector.scopeEnd && { limit: collector.scopeEnd }),
+    ranges: credentials, ...(collector.line && { line: collector.line }), login: collector.login, ...(collector.scopeEnd && { limit: collector.scopeEnd }),
   });
   if (!/[=?]|Basic\s|Bearer/i.test(value)) return shared;
   let joinedPrefixes: Set<number> | undefined;
@@ -804,12 +808,15 @@ function spelledTags(text: string, noscript = false): (position: number) => bool
 }
 
 /** Find and record the credentials in one decoded attribute, comment or other markup span. A tag shows no line of text. */
+// In the names of a tag and its attributes a colon does not separate a name from a value.
+const MARKUP: LoginValueScope = { between: () => 'control', limit: (_prefixStart, payloadStart) => payloadStart };
+
 function scanMarkupCredentials(
-  value: string, context: CredentialSink, enclosed = false, inTag?: (position: number) => boolean,
+  value: string, context: CredentialSink, enclosed = false, inTag?: (position: number) => boolean, login?: LoginValueScope,
 ): RedactionRange[] {
   const line = (position: number) => inTag?.(position) ? undefined : { end: value.length, node: { start: 0, end: value.length }, wraps: false };
   const credentials: CredentialSpan[] | undefined = context.textCredentials && [];
-  const ranges = scanCheckpointCredentials(value, [], undefined, { ranges: credentials, line });
+  const ranges = scanCheckpointCredentials(value, [], undefined, { ranges: credentials, line, login });
   if (!credentials) return ranges;
   for (const credential of credentials) recordCredential(value, credential, context, { enclosed, inTag });
   return ranges;
@@ -954,7 +961,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
     addSpanEdits(edits, span, scan ? scan(span.value) : context.formValueRanges?.(span.value, false) ?? scanMarkupCredentials(span.value, context, false, spelledTags(span.value, context.noscriptFragment)));
   }
 
-  const scanTag = (start: number, end: number) => scanSpan(start, end, value => scanMarkupCredentials(value, context, false, () => true));
+  const scanTag = (start: number, end: number) => scanSpan(start, end, value => scanMarkupCredentials(value, context, false, () => true, MARKUP));
   // Whether the tags are the ones that a text element, comment or noscript element spells out.
   const inTag = controlsOnly || context.noscriptFragment ? () => true : undefined;
 
@@ -1077,13 +1084,23 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
         node: { start: joinedStart, end: joinedStart + text.length }, wraps: !scope?.lineBreaks,
       };
     };
+    const login: LoginValueScope | undefined = spanAt && {
+      between(prefixStart, payloadStart) {
+        const name = spanAt[prefixStart]!;
+        const first = spanAt[payloadStart]!;
+        if (textRun[name]!.controls !== textRun[first]!.controls) return 'control';
+        const sameBlock = (textRun[name]!.scope?.block ?? 0) === (textRun[first]!.scope?.block ?? 0);
+        return name === first || (sameBlock && ends[name]! > payloadStart) ? undefined : 'block';
+      },
+      limit: (prefixStart, payloadStart) => Math.min(ends[spanAt[payloadStart]!]!, scopeEnd!(prefixStart, payloadStart)),
+    };
     const propagate = context.formValueRanges;
     const ranges = propagate ? blockStarts.flatMap((start, index) => {
       const block = joinedText.slice(start, blockStarts[index + 1]);
       return (shortCopyRanges(block, propagate) ?? propagate(block, false))
         .map(range => ({ start: start + range.start, end: start + range.end }));
     })
-      : scanCheckpointCredentials(joinedText, [], edges, { ranges: credentials, line, ...(limit && { limit, scopeEnd }) });
+      : scanCheckpointCredentials(joinedText, [], edges, { ranges: credentials, line, login, ...(limit && { limit, scopeEnd }) });
     for (const credential of credentials ?? []) {
       let fragments: CheckpointTextCredential['fragments'] | undefined;
       if (spanAt) {
