@@ -787,6 +787,7 @@ function spelledTags(text: string, noscript = false): (position: number) => bool
 
 // In the names of a tag and its attributes a colon does not separate a name from a value.
 const MARKUP: LoginValueScope = { between: () => 'control', limit: (_prefixStart, payloadStart) => payloadStart };
+const STYLE_TEXT: LoginValueScope = { between: () => undefined, limit: () => Infinity, style: () => true };
 
 /** Find and record the credentials in one decoded attribute, comment or other markup span. A tag shows no line of text. */
 function scanMarkupCredentials(
@@ -1070,7 +1071,9 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       const separate = boundary || controls !== previous.controls || (scope?.block ?? 0) !== (previous.scope?.block ?? 0);
       starts[index] = separate ? joinedStart : starts[index - 1]!;
     }
-    const login: LoginValueScope | undefined = spanAt && {
+    const inStyle = ({ scope }: JoinedTextSpan) => scope?.tag === 'style';
+    const login: LoginValueScope | undefined = !spanAt ? inStyle(textRun[0]!) ? STYLE_TEXT : undefined : {
+      style: position => inStyle(textRun[spanAt[position]!]!),
       start: position => starts[spanAt[position]!]!,
       between(nameLast, payloadStart) {
         const name = spanAt[nameLast]!;
@@ -1133,7 +1136,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       local.length = 0;
       // A node-local match can end where the joined text has no word boundary.
       const copied = propagate ? shortCopyRanges(value, propagate) ?? [] : [];
-      const spanMatches = scanCheckpointCredentials(value, mergeRedactions(joined, copied), undefined, { ranges: textCredentials && local, line: position => inTag(joinedStart + position) ? undefined : ({ end: value.length, node: { start: 0, end: value.length }, wraps: !span.scope?.lineBreaks }) });
+      const spanMatches = scanCheckpointCredentials(value, mergeRedactions(joined, copied), undefined, { ranges: textCredentials && local, line: position => inTag(joinedStart + position) ? undefined : ({ end: value.length, node: { start: 0, end: value.length }, wraps: !span.scope?.lineBreaks }), login: inStyle(span) ? STYLE_TEXT : undefined });
       for (const credential of local) recordCredential(value, credential, context, { joined: true, inTag: position => inTag(joinedStart + position) });
       addTextEdits(span, spanMatches);
     }

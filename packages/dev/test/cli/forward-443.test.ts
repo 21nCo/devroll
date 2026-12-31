@@ -277,6 +277,9 @@ describe("two programs on one address of port 443", () => {
 
   it("names both when they have one name, and a name only on the family it listens on", async () => {
     expect(await commands(["tcp4"], lsof.replace("first", "second"))).toEqual(["second", "second"]);
+    const same = lsof.replace("first", "second").replace("IPv6", "IPv4");
+    expect(await commands(["tcp4"], same)).toEqual(["second", "second"]);
+    expect(await commands(["tcp4"], same.replace("0xb", "0xa"))).toEqual(["second"]);
     expect(await commands(["tcp6", "tcp4"])).toEqual(["second", "first"]);
     expect(await commands(["tcp4", "tcp6"], lsof.replace(/first.*\n/, ""))).toEqual(["unknown", "second"]);
   });

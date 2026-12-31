@@ -128,12 +128,13 @@ Sensitive values are redacted before persistence/export where required by the co
 
 This reading of text has limits. After a colon, a value of one or two ordinary words is replaced too, because it cannot
 be told apart from a password (`Token: expired`), while a sentence stays readable (`Password: must be at least 8
-characters`), and so does a password that reads like a sentence. In a checkpoint, copies of a replaced value that is only
-ordinary words stay readable elsewhere on the page. Objects and lists inside a text (`"token": {"id": "value"}`) and values under
-general names such as `key: value` are not recognized. Style rules such as `input[type="password"]:focus {` and custom
-properties with a plain style value, such as `--token: 12px`, stay as they are. In a checkpoint, a word without quotes after
-a spaced equals sign (`token = value`) is often code: it is replaced only at the end of its line, with at least eight
-characters and a digit or hyphen. Check a file before you share it.
+characters`), and so does a password that reads like a sentence. In a checkpoint, copies of a replaced value that is
+only ordinary words stay readable elsewhere on the page. Objects and lists inside a text (`"token": {"id": "value"}`)
+and values under general names such as `key: value` are not recognized. The rules and custom properties of a `<style>`
+element stay as they are. In other text, so do selectors such as `input[type="password"]:focus` and custom properties
+with a plain style value, such as `--token: 12px`. In a checkpoint, a word without quotes after a spaced equals sign
+(`token = value`) is often code: it is replaced only at the end of its line, with at least eight characters and a digit
+or hyphen. Check a file before you share it.
 
 ### Checkpoint snapshots
 

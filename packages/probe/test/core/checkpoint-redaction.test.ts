@@ -1802,6 +1802,12 @@ describe('checkpoint redaction', () => {
     ['<style>input[type="password"]:focus{top:0}</style><b>focus</b>', '<style>input[type="password"]:focus{top:0}</style><b>focus</b>'],
     ['<script>const h = {"Authorization":"syntheticsecret","Accept":"text/html"};</script>', '<script>const h = {"Authorization":"[REDACTED]","Accept":"text/html"};</script>'],
     ['<script>const h = {"Authorization":"syntheticsecret","Accept.Type":"text/html"};</script>', '<script>const h = {"Authorization":"[REDACTED]","Accept.Type":"text/html"};</script>'],
+    ['<script>const h = {"Authorization":"syntheticsecret","Accept\\"Type":"text/html"};</script>', '<script>const h = {"Authorization":"[REDACTED]","Accept\\"Type":"text/html"};</script>'],
+    ...['input[type="password"]:default{top:0}', '.x-token:root{top:0}', '.x { --token: 12345; }', '.x{--token:Inter4;--b:1}', '[data-token]:unknown-state(2),\nb{top:0}'].flatMap(rule =>
+      [`<style>${rule}</style>`, `<p>a</p><style>${rule}</style><p>b</p>`].map(page => [page, page])),
+    ['<p>.x { --token: a1b2c3d4 }</p><style>b{top:0}</style>', '<p>.x { --token: [REDACTED] }</p><style>b{top:0}</style>'],
+    ['<script>const name = "password"; const value = "Show this";</script><p>Show this</p>', '<script>const name = "password"; const value = "Show this";</script><p>Show this</p>'],
+    ['<p>Password: test-value-99</p><p>Copy test-value-99cookie]: id=test-cookie-12</p>', '<p>Password: [REDACTED]</p><p>Copy [REDACTED]cookie]: [REDACTED]</p>'],
     ['<script>const token = getToken();\nfunction getToken(){}</script>', '<script>const token = getToken();\nfunction getToken(){}</script>'],
     ['<p>password = required</p><b>required</b>', '<p>password = required</p><b>required</b>'],
     ['<p>Password: test-value-99</p><p>Copy test-value-99cookie: id=test-cookie-12</p>', '<p>Password: [REDACTED]</p><p>Copy [REDACTED]cookie: [REDACTED]</p>'],

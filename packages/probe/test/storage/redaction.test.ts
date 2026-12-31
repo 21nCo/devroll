@@ -367,6 +367,8 @@ describe('values that follow a login name', () => {
     'input#password:focus-visible > b{top:0}', '[data-token]:not(.x){top:0}', 'input[type="password"]:-webkit-autofill{top:0}', '.x{--token:12px;--secret-token: 4px}', 'my-token:hover {top:0}',
     '[data-token]:after{a:b}', 'input[type="password"]:before,.x-token:after {a:b}', 'input[type=password]:lang(en){a:b}', 'input[type="password"]:-internal-autofill-selected{a:b}',
     'input[type=password]:focus .hint,\nb{top:0}', '.x{--token: var(--y);--token-color:#a1b2c3;--token-font: serif}', "$('#password:visible')",
+    '.x{--token: 0.5rem;--b: 1}', '.x{--token: .5s ease}', '$("input[type=\'password\']:not([disabled])").each(f)', '$("input[type=password]:focus, input.b").val();', 'const s="input[type=password]:focus + label";',
+    '$("[data-token]:not(.x)").val();', 'const name = "password"; const value = "Show this";', 'const value = "Show this"; const name = "password";',
   ])('keeps the style rule %j', text => {
     expect(masks(text)).toEqual([text, text, text]);
   });
@@ -375,6 +377,8 @@ describe('values that follow a login name', () => {
     ['user.password:test-value-1', 'user.password:[REDACTED]'], ['config["token"]:test-value-1', 'config["token"]:[REDACTED]'], ['--token: test-value-1', '--token: [REDACTED]'],
     ['login db.password:root', 'login db.password:[REDACTED]'], ['app.token:root.a1b2c3d4e5', 'app.token:[REDACTED]'], ['Started {--token: a1b2c3d4}', 'Started {--token: [REDACTED]'],
     ['config["password"]:focus+test-value-99', 'config["password"]:[REDACTED]'],
+    ['config["password"]:focus+test-value-99\n{"status":"ready"}', 'config["password"]:[REDACTED]\n{"status":"ready"}'], ['db.password:active\n{"status":"ready"}', 'db.password:[REDACTED]\n{"status":"ready"}'],
+    ['db.password:focus+test-value-99 {', 'db.password:[REDACTED] {'],
   ])('masks the value in %j, which is not a style rule', (text, expected) => {
     expect(masks(text)[0]).toBe(expected);
   });

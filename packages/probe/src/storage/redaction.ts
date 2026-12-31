@@ -305,8 +305,10 @@ export const KNOWN_SCHEME = new RegExp(`^(?:${[
   '(?:klaviyo-)?api-?key|aws|basic|bearer|bot|concealed|digest|dpop|geniekey|gnap|googlelogin|hawk|hoba|jwt|kerberos|mac|msauth(?:\\d\\.\\d)?|mutual|negotiate|ntlm|oauth\\d?',
   'privatetoken|sapisidhash|sharedaccesssignature|sharedkey(?:lite)?|signature|splunk|ssws|token|vapid|wsse|x509|zoho-oauthtoken|(?:[a-z\\d]{2,5}-)?(?:hmac-)?sha-?\\d{1,3}',
 ].join('|')})$`, 'i');
-// The end of an object that ends the text, or the name of its next property in quotes.
-const NEXT_PROPERTY = /^\s*(?:\}{1,8}[;)\]]{0,8}\s{0,8}$|,\s*(\\*["'])(?:[^"'\\\n]|\\[\w/]){1,100}\1\s*:)/;
+// The end of an object that ends the text, and what stands before the name of its next property in quotes.
+const OBJECT_END = /^\s*\}{1,8}[;)\]]{0,8}\s{0,8}$/;
+const BEFORE_PROPERTY = /\s{0,64},\s{0,64}(?=\\*["'])/y;
+const PROPERTY_COLON = /\s{0,64}:/y;
 // The name of the next header. After a scheme, a name with "=" is a parameter, and one with ":" before a word a user.
 const NEXT_HEADER = /[\w-]{1,64}["'`]?\]?\s{0,3}:\s/y;
 // A next line of one word, which can be the rest of a long token.
@@ -341,12 +343,22 @@ function* authorizationValueRanges(
     pattern.lastIndex = position;
     return pattern.exec(value)?.index ?? value.length;
   };
+  /** Whether an object ends at this place, or goes on with its next property. */
+  const propertyEnds = (position: number) => {
+    if (OBJECT_END.test(value.slice(position, position + 128))) return true;
+    BEFORE_PROPERTY.lastIndex = position;
+    if (!BEFORE_PROPERTY.test(value)) return false;
+    const name = quotedText(value, BEFORE_PROPERTY.lastIndex, Math.min(value.length, BEFORE_PROPERTY.lastIndex + 256));
+    if (name?.close === undefined || value.slice(name.start, name.end).includes('\n')) return false;
+    PROPERTY_COLON.lastIndex = name.close;
+    return PROPERTY_COLON.test(value);
+  };
   /** Whether the text in quotes is a whole value. */
   const complete = (text: ReturnType<typeof quotedText>, start: number, bound: number, property: boolean): text is { start: number; end: number; close: number } => {
     if (text?.end === undefined || text.end < start) return false;
     const string = value.slice(Math.max(start, text.start), text.end);
     // A quote inside `${}` can be the first one of another string.
-    const alone = SCHEME_ALONE.test(string.slice(-64)) && !(property && !KNOWN_SCHEME.test(string) && NEXT_PROPERTY.test(value.slice(text.close, text.close! + 128)));
+    const alone = SCHEME_ALONE.test(string.slice(-64)) && !(property && !KNOWN_SCHEME.test(string) && propertyEnds(text.close!));
     if (alone || UNFINISHED_STRING.test(string.slice(-64)) || PLACEHOLDER.test(string) || string.lastIndexOf('${') > string.lastIndexOf('}')) return false;
     // A mask that takes in the closing quote leaves none for another pass.
     while (crossing < assigned.length && assigned[crossing]!.end <= text.end) crossing++;
@@ -411,17 +423,28 @@ function* authorizationValueRanges(
 const LOGIN_NAME = /(?:password|passwd|passphrase|passcode|pwd|secret|token|(?:^|_)(?:jwt|otp|sid)|csrf|xsrf|(?:api|access|secret|private|auth|signing|encryption|client|master)_?key|sess(?:ion)?_?id)$/;
 const COOKIE_NAME = /(?:^|_)cookies?$/;
 // A name in quotes can have a blank before its separator. Two colons are part of an address or a selector.
-const LOGIN_SEPARATOR = /(?<![\w-])([\w-]+)(\\*["'`”’]|&(?:quot|apos|#(?:3[49]|x2[27]));)?\]?\s{0,8}(=>|:=|:(?!:)|=(?![=>~]))[^\S\n]{0,64}(?:\n[^\S\n]{0,64}(?=\\*["'`]))?/gi;
-// The state or part of an element in a style rule, and what goes on with the rule: `input[type="password"]:focus {`. The
-// states `root` and `default` are left out, because they also occur as passwords.
+const NAME_END = /(\\*["'`”’]|&(?:quot|apos|#(?:3[49]|x2[27]));)?\]?\s{0,8}(=>|:=|:(?!:)|=(?![=>~]))/.source;
+const LOGIN_SEPARATOR = new RegExp(`(?<![\\w-])([\\w-]+)${NAME_END}[^\\S\\n]{0,64}(?:\\n[^\\S\\n]{0,64}(?=\\\\*["'\`]))?`, 'gi');
+// A name of its own only behind a mask, such as `cookie:` or `otp:`.
+const NAME_AT_EDGE = new RegExp(`[\\w-]{1,64}${NAME_END}`, 'iy');
+// The state or part of an element in a selector: `input[type="password"]:focus {`. Outside a style element, `root` and
+// `default` are left out, because they also occur as passwords.
 const STYLE_STATE = new RegExp(`(?:-(?:webkit|moz|ms|o|internal)-[\\w-]+|(?:${[
   'active|after|any-link|autofill|before|blank|buffering|checked|defined|dir|disabled|empty|enabled|first(?:-child|-letter|-line|-of-type)?|focus(?:-visible|-within)?|fullscreen',
   'future|has|hidden|host(?:-context)?|hover|in-range|indeterminate|invalid|is|lang|last(?:-child|-of-type)?|link|modal|muted|not|nth-[a-z-]+|only-child|only-of-type|open|optional',
   'out-of-range|past|paused|placeholder-shown|playing|popover-open|read-only|read-write|required|scope|selected|state|target(?:-within)?|user-invalid|user-valid|valid|visible|visited|where',
-].join('|')})(?![\\w-]))(?:\\(|\\s*[{,>+~]|[.:#[]|\\s+[.#[*:a-z]|(["'\`]\\s*[,)]))`, 'iy');
+].join('|')}))(?![\\w-])`, 'iy');
+const ANY_STATE = /-?[a-z][a-z-]*(?![\w-])/iy;
+// What stands before a name in an attribute selector: `[type="`, or a bracket that no word stands before in a string.
+const ATTRIBUTE_VALUE = /\[[\w-]+\s?[~|^$*]?=\s?(?:\\*["'][^"'\]\n]*)?$/;
+const ATTRIBUTE_ALONE = /["'`]\[$/;
+const STRING_END = /["'`]\s*[,)]/y;
+// A selector that goes on up to its brace on one line. Of its words, only the names of headings have digits.
+const SELECTOR_REST = /^(?:[^\n,]|,\s*)*$/;
+const WORD_WITH_DIGIT = /[\s,>+~](?!h[1-6](?![\w-]))[a-z-]*\d/i;
 // What stands before a custom property of a style rule, `{--token: 4px;`, and the values that it can have.
 const STYLE_PROPERTY = /(?:[{;}]|\*\/)\s*$/;
-const STYLE_VALUE = /(?:[-+]?(?:\d{1,4}|\d*\.\d+|\d+(?:%|px|r?em|r?ex|r?lh|ch|[dls]?v(?:[hwib]|min|max)|m?s|deg|g?rad|turn|fr|pt|pc|[cm]m|in))|#(?:[\da-f]{3,4}){1,2}|-{0,2}[a-z]+(?:-[a-z]+)*)(?![\w%.#-])|["'][a-z][a-z ,-]*["']/iy;
+const STYLE_VALUE = /(?:[-+]?(?:\d{1,4}|\d*\.\d+|(?:\d+|\d*\.\d+)(?:%|px|r?em|r?ex|r?lh|ch|[dls]?v(?:[hwib]|min|max)|m?s|deg|g?rad|turn|fr|pt|pc|[cm]m|in))|#(?:[\da-f]{3,4}){1,2}|-{0,2}[a-z]+(?:-[a-z]+)*)(?![\w%.#-])|["'][a-z][a-z ,-]*["']/iy;
 const WORD_BEFORE = /[a-z]+ $/i;
 const NO_VALUE = /(?:null|undefined|true|false|none|nil)(?=[\s,;)\]}"'`\\]|$)|[,;)\]}]|[[{(]|\*+(?=\s|$)|\[REDACTED\]/iy;
 // A tag that the text spells out after a value, or in its place.
@@ -450,6 +473,8 @@ export interface LoginValueScope {
   /** Where the text starts that a name at this position can belong to. */
   start?(position: number): number;
   limit(prefixStart: number, payloadStart: number): number;
+  /** Whether the text at this position is the content of a style element. */
+  style?(position: number): boolean;
   /** What stands between a name and its value: another block, or a form control that takes the value. */
   between(nameLast: number, payloadStart: number): 'block' | 'control' | undefined;
 }
@@ -653,21 +678,34 @@ function plainWordsEnd(value: string, start: number, firstEnd: number, lineEnd: 
   return words >= 3 && sentence ? undefined : end;
 }
 
-/** Whether a colon belongs to a style rule: a selector goes on with a state, or a custom property starts with two dashes. */
-function isStyleRule(reader: ReturnType<typeof wordReader>, value: string, nameStart: number, start: number): boolean {
-  if (value.startsWith('--', nameStart)) {
-    STYLE_VALUE.lastIndex = start;
-    return STYLE_VALUE.test(value) && STYLE_PROPERTY.test(value.slice(Math.max(0, nameStart - 64), nameStart));
-  }
+const startsAt = (pattern: RegExp, value: string, position: number) => {
+  pattern.lastIndex = position;
+  return pattern.test(value);
+};
+
+/**
+ * Whether a colon belongs to a style rule: a selector goes on with a state, or a custom property starts with two dashes.
+ * In a style element the grammar is known. Another text must show that it holds a rule.
+ */
+function isStyleRule(reader: ReturnType<typeof wordReader>, value: string, nameStart: number, start: number, inStyle: boolean): boolean {
+  const before = value.slice(Math.max(0, nameStart - 128), nameStart);
+  if (value.startsWith('--', nameStart)) return inStyle || (startsAt(STYLE_VALUE, value, start) && STYLE_PROPERTY.test(before));
   if (value[start - 1] !== ':') return false;
-  STYLE_STATE.lastIndex = start;
-  const state = STYLE_STATE.exec(value);
-  if (!state) return false;
+  const known = startsAt(STYLE_STATE, value, start);
+  const stateEnd = STYLE_STATE.lastIndex;
+  const bracket = value[start - 2] === ']';
+  const selector = bracket || /[.#]$/.test(before);
+  if (!known && !(inStyle && selector && startsAt(ANY_STATE, value, start))) return false;
+  if (bracket && (ATTRIBUTE_VALUE.test(before) || ATTRIBUTE_ALONE.test(before))) return true;
   // In a script the selector is a string of its own. In a rule it goes on up to the brace.
-  const selector = value[start - 2] === ']' || /[.#]/.test(value.charAt(nameStart - 1));
-  if (state[1]) return selector;
+  if (known && selector && !bracket && startsAt(STRING_END, value, stateEnd)) return true;
   const brace = reader.brace(start)?.start;
-  return brace !== undefined && value[brace] === '{' && (selector || (brace - start < 128 && /^[\w-]+(?:\([^()]*\))?\s*$/.test(value.slice(start, brace))));
+  if (brace === undefined || value[brace] !== '{') return false;
+  if (inStyle && selector) return true;
+  const rest = value.slice(stateEnd, Math.min(brace, stateEnd + 1_024));
+  if (stateEnd + rest.length < brace) return false;
+  if (!selector) return /^(?:\([^()]*\))?\s*$/.test(rest);
+  return SELECTOR_REST.test(rest) && !WORD_WITH_DIGIT.test(rest) && !/^\{\s*["']/.test(value.slice(brace, brace + 64));
 }
 
 /** Find the values that follow a login name and a colon, or another separator that `assignmentRanges` does not read. */
@@ -689,7 +727,7 @@ function* loginValueRanges(value: string, scope?: LoginValueScope, spacedWord = 
     if (start >= value.length || NO_VALUE.test(value)) continue;
     // The assignment rule reads a value that directly follows the name and the equals sign.
     if (separator === '=' && !nameQuoted && value[nameEnd] === '=' && start === nameEnd + 1) continue;
-    if (separator === ':' && isStyleRule(reader, value, match.index, start)) continue;
+    if (separator === ':' && isStyleRule(reader, value, match.index, start, scope?.style?.(match.index) === true)) continue;
     const between = scope?.between(nameEnd - 1, start);
     if (between === 'control') continue;
     // The quotes around a name alone do not hold its value.
@@ -736,16 +774,19 @@ function nameStarts(first: number, nameEnd: number, scope?: LoginValueScope): nu
 
 // A tag that a text spells out can name a value in another attribute: `<meta name="csrf-token" content="...">`.
 const NAMED_VALUE = /\b(?:name|property|itemprop|http-equiv)\s{0,8}=\s{0,8}\\*["']?([\w-]{1,64})(?=[\\"'\s])[^<>]{0,200}?\s((?:content|value)\s{0,8}=\s{0,8})(?=\\*["'])/gi;
-const VALUE_NAMED = /\s((?:content|value)\s{0,8}=\s{0,8})(?=(\\*["'])[^"'<>]{1,500}\2[^<>]{0,200}?\s(?:name|property|itemprop|http-equiv)\s{0,8}=\s{0,8}\\*["']?([\w-]{1,64})(?=[\\"'\s/>]))/gi;
+const VALUE_NAMED = /\s((?:content|value)\s{0,8}=\s{0,8})(?=((\\*["'])[^"'<>]{1,500}\3[^<>]{0,200}?\s(?:name|property|itemprop|http-equiv)\s{0,8}=\s{0,8}\\*["']?([\w-]{1,64})(?=[\\"'\s/>])))/gi;
+const IN_TAG = /<[a-z][\w:-]*\s[^<>]*$/i;
 
 function* namedValueRanges(value: string): Iterable<CredentialRange> {
   if (!/(?:content|value)\s{0,8}=\s{0,8}\\*["']/i.test(value)) return;
   const found = [
-    ...[...value.matchAll(NAMED_VALUE)].map(match => ({ name: match[1]!, start: match.index + match[0].length, attribute: match[2]! })),
-    ...[...value.matchAll(VALUE_NAMED)].map(match => ({ name: match[3]!, start: match.index + match[0].length, attribute: match[1]! })),
+    ...[...value.matchAll(NAMED_VALUE)].map(({ 0: text, 1: name, 2: attribute, index }) => ({ index, text, name: name!, attribute: attribute!, start: index + text.length })),
+    ...[...value.matchAll(VALUE_NAMED)].map(({ 0: text, 1: attribute, 2: after, 4: name, index }) => ({ index, text: text + after, name: name!, attribute: attribute!, start: index + text.length })),
   ];
-  for (const { name, start, attribute } of found) {
+  for (const { index, text, name, start, attribute } of found) {
     if (!isLoginValueName(name) && !/^set-cookie$/i.test(name)) continue;
+    // With blanks around the equals sign, two variables in code look the same.
+    if (/\s=|=\s/.test(text) && !IN_TAG.test(value.slice(Math.max(0, index - 512), index + 1))) continue;
     const quoted = quotedText(value, start, Math.min(value.length, start + 4_096));
     if (quoted?.end !== undefined && /\S/.test(value.slice(quoted.start, quoted.end))) yield { start: quoted.start, end: quoted.end, prefixStart: start - attribute.length };
   }
@@ -940,9 +981,6 @@ function* quotedInsideRanges(
     }
   }
 }
-
-// A name of its own only behind a mask, such as `cookie:` or `otp:`.
-const NAME_AT_EDGE = /[\w-]{1,64}\\*["'`]?\s{0,8}[:=]/y;
 
 /** Add the known credentials that start where a masked copy ends, as another pass would read them. */
 export function withCredentialsAfter(value: string, copies: RedactionRange[]): RedactionRange[] {

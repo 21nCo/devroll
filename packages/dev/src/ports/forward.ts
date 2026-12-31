@@ -73,10 +73,10 @@ export interface Listener { command: string; address: string; loopback: boolean 
 const isLoopbackAddress = (address: string) => address === "::1" || address === "127.0.0.1" || /^127\.\d+\.\d+\.\d+$/.test(address);
 
 /** A listener and what one program needs to find it in the list of another: the family and the address. */
-interface Found { listener: Listener; key: string }
+interface Found { listener: Listener; key: string; socket: string }
 
-const found = (command: string, address: string, family: string): Found =>
-  ({ listener: { command, address, loopback: isLoopbackAddress(address) }, key: `${family.endsWith("4") ? 4 : 6} ${address}` });
+const found = (command: string, address: string, family: string, socket = ""): Found =>
+  ({ socket, listener: { command, address, loopback: isLoopbackAddress(address) }, key: `${family.endsWith("4") ? 4 : 6} ${address}` });
 
 function netstatRows(output: string): Found[] {
   return output.split("\n").flatMap((line) => {
@@ -90,8 +90,8 @@ function netstatRows(output: string): Found[] {
 
 function lsofRows(output: string): Found[] {
   return output.split("\n").slice(1).flatMap((line) => {
-    const match = /^(\S+)\s.*?\s(IPv[46])\s.*\sTCP\s+(\S+):443\s+\(LISTEN\)\s*$/.exec(line.trim());
-    return match ? [found(match[1], match[3].replace(/^\[|\]$/g, ""), match[2])] : [];
+    const match = /^(\S+)\s.*?\s(IPv[46])\s+(\S+)\s.*\sTCP\s+(\S+):443\s+\(LISTEN\)\s*$/.exec(line.trim());
+    return match ? [found(match[1], match[4].replace(/^\[|\]$/g, ""), match[2], match[3])] : [];
   });
 }
 
@@ -121,10 +121,13 @@ export async function listeners443(run: (program: "netstat" | "lsof", args: stri
   const named = await run("lsof", ["-nP", "-iTCP:443", "-sTCP:LISTEN"]).then(({ stdout }) => lsofRows(stdout), () => []);
   if (!listeners) return { listeners: named.map(({ listener }) => listener), error };
   // Two programs can listen on one address, so each row of the inventory takes the next name of its address and family.
+  // Processes of one program that share a socket count once.
   const names = new Map<string, Listener[]>();
-  for (const { listener, key } of named) {
-    const known = names.get(key) ?? [];
-    if (!known.some(({ command }) => command === listener.command)) names.set(key, [...known, listener]);
+  const seen = new Set<string>();
+  for (const { listener, key, socket } of named) {
+    const place = `${key} ${socket} ${listener.command}`;
+    if (!seen.has(place)) names.set(key, [...(names.get(key) ?? []), listener]);
+    seen.add(place);
   }
   const last = new Map<string, string>();
   const rows = listeners.map(({ listener, key }) => {
