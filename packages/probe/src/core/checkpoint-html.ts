@@ -60,11 +60,11 @@ const MAX_VALUE_OPERANDS = 16;
 const SPACED_VALUE = /(?=[\w.~+/-]*[\d-])[\w.~+/-]{8,}=*(?=[:?!*…,”’)]*[ \t]*(?:[\r\n]|$))/y;
 // Bounds the ends that are tried for a Basic payload split over elements.
 const MAX_PAYLOAD_EDGES = 64;
-// Guessed ends above this length would fill the matcher. A longer value is compared as it was written, or up to
-// its closing quote or URL separator. Its decoded forms are compared while the matcher has room for them.
+// A longer value is compared as it was written, or up to its closing quote or URL separator, and in the decoded
+// forms of these two. Its end is not guessed.
 const MAX_DERIVED_FORM_LENGTH = 16 * 1024;
-// A longer form does not have to fit into the matcher.
-const MAX_REQUIRED_FORM_LENGTH = 1024;
+// A longer form is recorded as `long`.
+const MAX_PLAIN_FORM_LENGTH = 1024;
 // The start of a URL parameter whose name can hold more than the word before its equals sign.
 const URL_PARAMETER_START = /[?&#](?:amp;)?[\w.~%[\]-]*$/;
 const MAX_PARAMETER_NAME_LENGTH = 128;
@@ -272,10 +272,10 @@ interface ControlFragment {
 type HtmlFragment = ControlFragment | { kind: 'fallback'; text: FallbackText };
 
 /**
- * A short value found `anywhere` in a text, a long form that is `optional` when the matcher is full, or a form of an
- * authorization header, which is found `apart` from the matcher.
+ * A short value found `anywhere` in a text, a `long` form of a value, or a form of an authorization header, which is
+ * found `apart` from the matcher.
  */
-type CredentialMatching = 'anywhere' | 'optional' | 'apart' | undefined;
+type CredentialMatching = 'anywhere' | 'long' | 'apart' | undefined;
 
 export interface CheckpointTextCredential {
   prefix: string;
@@ -515,8 +515,8 @@ function credentialForms(match: string, delimiters: ValueDelimiters, added = fal
   const forms = new Map<string, CredentialMatching>();
   const add = (form: string, pair = false) => {
     if (REDACTED.includes(form)) return; // Part of a mask is not a credential.
-    const optional = form !== match && form.length > MAX_REQUIRED_FORM_LENGTH;
-    forms.set(form, optional ? 'optional' : pair ? 'anywhere' : forms.get(form));
+    const long = form !== match && form.length > MAX_PLAIN_FORM_LENGTH;
+    forms.set(form, long ? 'long' : pair ? 'anywhere' : forms.get(form));
   };
   add(match);
   if (exact) add(exact);

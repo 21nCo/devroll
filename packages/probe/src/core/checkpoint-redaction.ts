@@ -4,9 +4,7 @@ import {
 } from '../storage/index.js';
 
 import { mergeRedactions, type CheckpointTextCredential, type RedactedText } from './checkpoint-html.js';
-import {
-  compileAnchoredCheckpointPatterns, compileCheckpointForms, compileEscapedCheckpointPattern, compileLiteralCheckpointPattern, FORM_ANCHOR_LENGTH,
-} from './checkpoint-long-pattern.js';
+import { compileCheckpointForms, FORM_START_LENGTH } from './checkpoint-long-pattern.js';
 
 const REDACTED = '[REDACTED]';
 const { isRawJSON } = JSON as typeof JSON & { isRawJSON?: (value: unknown) => boolean };
@@ -210,7 +208,6 @@ const DISTINCTIVE_VALUE_LENGTH = 8;
 // A copied PIN or one-time code. Shorter values also occur as ordinary counts and labels.
 const FIELD_COPY_LENGTH = 4;
 const LARGE_VALUE_LENGTH = 64 * 1024;
-const MAX_LARGE_VALUES = 4;
 // eslint-disable-next-line no-control-regex -- JSON escapes every control character
 const NEEDS_JSON_ESCAPE = /["\\\u0000-\u001f\uD800-\uDFFF]/;
 const ARIA_INVISIBLE = /[\u200b\u00ad]/;
@@ -349,7 +346,7 @@ export function createCheckpointValueRanges(
     else if (normalized.length >= FIELD_COPY_LENGTH) exactShortValues.add(normalized);
   }
   for (const { prefix, payload, fragments, matching } of textCredentials) {
-    if (matching === 'optional' || matching === 'apart') continue;
+    if (matching === 'long' || matching === 'apart') continue;
     const normalized = normalizeAriaText(payload);
     const distinctive = normalized.length >= DISTINCTIVE_VALUE_LENGTH;
     if (matching === 'anywhere' || distinctive) addLongValue(payload, normalized);
@@ -380,11 +377,8 @@ export function createCheckpointValueRanges(
     }
   }
 
-  // Optional forms come last. They take the room that is left, and one more pass finds all the others.
-  // That pass cannot find a short text, so the short variant of an optional form needs its place in the matcher too.
-  const requiredVariants = variants.size;
   for (const { payload, matching } of textCredentials) {
-    if (matching === 'optional') addLongValue(payload, normalizeAriaText(payload));
+    if (matching === 'long') addLongValue(payload, normalizeAriaText(payload));
   }
 
   // Last, so that a value which is compared in another way keeps its place there.
@@ -401,36 +395,20 @@ export function createCheckpointValueRanges(
     }
   }
 
-  // Cap the independent scans so the number of captured form values does
-  // not multiply scan time. The shared matcher handles the other values.
-  const large: ReturnType<typeof compileLiteralCheckpointPattern>[] = [];
-  const remaining: string[] = [];
-  let largeValues = 0;
-  const required: string[] = [];
-  const optionalVariants: string[] = [];
-  for (const value of variants) {
-    (required.length < requiredVariants || value.length < FORM_ANCHOR_LENGTH ? required : optionalVariants).push(value);
+  // The matcher takes the short patterns, which only it can find, and then as many others as it has room for.
+  // One more pass finds all the rest by their hashes, however many there are and however long they are.
+  const writtenForms = (values: Iterable<string>) => [...values].flatMap(value => {
+    return NEEDS_JSON_ESCAPE.test(value) ? [value, JSON.stringify(value).slice(1, -1)] : [value];
+  });
+  const patterns = writtenForms(variants).sort((left, right) => left.length - right.length);
+  const others: string[] = [];
+  for (const pattern of patterns) {
+    if (pattern.length < FORM_START_LENGTH || (pattern.length < LARGE_VALUE_LENGTH && longValues.fits(pattern.length))) {
+      longValues.add(pattern, pattern.length);
+    } else others.push(pattern);
   }
-  for (const [index, value] of [...required, ...optionalVariants].entries()) {
-    const optional = index >= required.length;
-    const written = NEEDS_JSON_ESCAPE.test(value) ? [value, JSON.stringify(value).slice(1, -1)] : [value];
-    const separate = value.length >= LARGE_VALUE_LENGTH && largeValues < MAX_LARGE_VALUES;
-    if (separate) {
-      largeValues++;
-      large.push(compileLiteralCheckpointPattern(value));
-      const escaped = written.length > 1 ? compileEscapedCheckpointPattern(value) : undefined;
-      if (escaped) large.push(escaped);
-    } else if (optional && !longValues.fits(written.reduce((sum, { length }) => sum + length, 0))) {
-      remaining.push(...written);
-    } else {
-      for (const pattern of written) longValues.add(pattern, pattern.length);
-    }
-  }
-  if (remaining.length) large.push(compileAnchoredCheckpointPatterns(remaining));
-  const withApart = [...large];
-  if (apart.size) {
-    withApart.push(compileCheckpointForms([...apart].flatMap(value => NEEDS_JSON_ESCAPE.test(value) ? [value, JSON.stringify(value).slice(1, -1)] : [value])));
-  }
+  const hashed = others.length ? [compileCheckpointForms(others)] : [];
+  const withApart = apart.size ? [...hashed, compileCheckpointForms(writtenForms(apart))] : hashed;
   const long = longValues.compile();
   const short = shortContexts.compile();
   const hasShortValues = Boolean(short || exactShortValues.size || startFragments.size || endFragments.size);
@@ -490,15 +468,15 @@ export function createCheckpointValueRanges(
       }
       matches.push({ start, end });
     }
-    for (const scanLarge of compared) {
-      const escapedMatches: RedactionRange[] = [];
+    for (const scanHashed of compared) {
+      const hashedMatches: RedactionRange[] = [];
       let start = 0;
       for (let marker = boundary ? text.indexOf(boundary) : -1; marker !== -1; marker = text.indexOf(boundary, start)) {
-        scanLarge(text, start, marker, escapedMatches);
+        scanHashed(text, start, marker, hashedMatches);
         start = marker + boundary.length;
       }
-      scanLarge(text, start, text.length, escapedMatches);
-      matches = mergeRedactions(matches, escapedMatches);
+      scanHashed(text, start, text.length, hashedMatches);
+      matches = mergeRedactions(matches, hashedMatches);
     }
     return matches;
   };
@@ -513,7 +491,7 @@ export function createCheckpointValueRanges(
 
   // A header can hold words that are also property names, so its forms do not count there.
   return (text, allowShort = true, propertyName = false) => {
-    compared = propertyName ? large : withApart;
+    compared = propertyName ? hashed : withApart;
     let matches = scan(text, allowShort);
     if (shortWords.size && !propertyName) {
       const words: RedactionRange[] = [];

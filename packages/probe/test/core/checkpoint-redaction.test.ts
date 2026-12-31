@@ -9,6 +9,7 @@ import { ArtifactStore, snapshotTextRedactions, type SnapshotCredentialSpan } fr
 
 import { scanCheckpointHtml } from '../checkpoint-redaction.js';
 import { expectCheckpointFilesAbsent, expectCpuTimeBelow, readCheckpointJson } from '../checkpoints.js';
+import { compileCheckpointForms } from '../../src/core/checkpoint-long-pattern.js';
 import { createCheckpointValueRedactor } from '../../src/core/checkpoint-redaction.js';
 import {
   CapturedCheckpointAccessibility, CapturedCheckpointDom, createCheckpoint, recordCheckpointMetadataRedactions,
@@ -1159,7 +1160,7 @@ describe('checkpoint redaction', () => {
 
   it('finds decoded values beyond the room of the matcher in one pass', () => {
     const credentials = Array.from({ length: 700 }, (_, index) => ({
-      prefix: '', payload: `test-long-${index}-`.padEnd(17_000, 'yz'), matching: 'optional' as const, fragments: [],
+      prefix: '', payload: `test-long-${index}-`.padEnd(17_000, 'yz'), matching: 'long' as const, fragments: [],
     }));
     const redact = createCheckpointValueRedactor(new Set(), credentials);
     const text = `${'test-long-'.repeat(100_000)} ${credentials[699]!.payload} Public`;
@@ -1172,7 +1173,7 @@ describe('checkpoint redaction', () => {
 
   it('compares no more long decoded values with a text than can fit in it', () => {
     const credentials = Array.from({ length: 2_000 }, (_, index) => ({
-      prefix: '', payload: 'z'.repeat(5_000) + index, matching: 'optional' as const, fragments: [],
+      prefix: '', payload: 'z'.repeat(5_000) + index, matching: 'long' as const, fragments: [],
     }));
     const redact = createCheckpointValueRedactor(new Set(), credentials);
     const text = 'z'.repeat(4_900);
@@ -1185,11 +1186,11 @@ describe('checkpoint redaction', () => {
   // Written with an escape and wide gaps in a script, and with single spaces where the page shows it.
   const spacedValue = 'test only spaced value';
   const spacedCredential = {
-    prefix: '', payload: spacedValue.replaceAll(' ', ' '.repeat(500)), matching: 'optional' as const, fragments: [],
+    prefix: '', payload: spacedValue.replaceAll(' ', ' '.repeat(500)), matching: 'long' as const, fragments: [],
   };
   it('masks the short text of a long decoded value when the other decoded values fill the matcher', () => {
     const credentials = Array.from({ length: 700 }, (_, index) => ({
-      prefix: '', payload: `test-long-${index}-`.padEnd(17_000, 'yz'), matching: 'optional' as const, fragments: [],
+      prefix: '', payload: `test-long-${index}-`.padEnd(17_000, 'yz'), matching: 'long' as const, fragments: [],
     }));
     for (const room of [0, 1, 20]) {
       // A last value leaves this much room in the matcher.
@@ -1199,49 +1200,98 @@ describe('checkpoint redaction', () => {
     }
   });
 
-  it('masks the short text of a decoded value or writes nothing when the values of a page reach the limit of the matcher', async () => {
+  it('masks the short text of a decoded value when the values of a page fill the matcher', async () => {
     const script = (name: string, value: string) => `<script>const ${name} = "${value}";</script>`;
     // Each value counts twice, as written and with its backslash escaped.
     const filler = (count: number) => Array.from({ length: count }, (_, index) => script(`token${index}`, `\\x74est-fill-${String(index).padStart(3, '0')}-${'yz'.repeat(6_000)}`)).join('');
     const spaced = script('token', `\\x74est${spacedCredential.payload.slice(4)}`);
-    const write = vi.spyOn(store, 'writeArtifact');
-    const outcomes: string[] = [];
-    // Small steps in the length of the padding end with no room for the short text, and the last page is beyond the limit.
+    // Small steps in the length of the padding fill the matcher to its last character, and the last page is beyond it.
     for (const [count, padding] of [[168, 5_990], [168, 6_010], [168, 6_030], [168, 6_050], [168, 6_070], [168, 6_090], [168, 6_110], [180, 0]] as const) {
       await rm(root, { recursive: true, force: true });
       await mkdir(root);
-      write.mockClear();
-      const saved = await savedDom(`${filler(count)}${script('tokenPad', 'p'.repeat(padding))}${spaced}<p>${spacedValue}</p><p>Public</p>`)
-        .catch((error: { cause?: Error }) => error);
-      if (typeof saved === 'string') {
-        outcomes.push(saved.slice(saved.lastIndexOf('</script>') + 9));
-        continue;
-      }
-      outcomes.push(String(saved.cause?.message));
-      expect(write).not.toHaveBeenCalled();
-      await expectCheckpointFilesAbsent(root, store.getCheckpointPaths('run_example', 'form'));
+      const saved = String(await savedDom(`${filler(count)}${script('tokenPad', 'p'.repeat(padding))}${spaced}<p>${spacedValue}</p><p>Public</p>`));
+      expect(saved.slice(saved.lastIndexOf('</script>') + 9)).toBe('<p>[REDACTED]</p><p>Public</p>');
+      expect(saved).not.toContain('est-fill-');
     }
-    expect(new Set(outcomes)).toEqual(new Set(['<p>[REDACTED]</p><p>Public</p>', 'Checkpoint values exceed the redaction matcher limit']));
   });
 
-  it('refuses text that repeats the start of a long decoded value without end', () => {
+  it('finds the same places by hashes as a plain comparison does', () => {
+    let state = 11;
+    const random = (limit: number) => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fffffff) % 65_521 % limit;
+    const word = (length: number, letters: number) => Array.from({ length }, () => 'abcd'[random(letters)]).join('');
+    let found = 0;
+    for (let round = 0; round < 2_000; round++) {
+      const letters = 1 + random(4);
+      const shared = word(200, letters);
+      // Many patterns begin alike, and some are the beginning of others.
+      const patterns = Array.from({ length: 1 + random(30) }, () => {
+        const start = random(100);
+        return random(2) ? shared.slice(start, start + 8 + random(90)) : word(8 + random(60), letters);
+      });
+      let text = '';
+      while (text.length < 400) text += random(3) ? word(1 + random(20), letters) : patterns[random(patterns.length)]!;
+      const [from, to] = [random(20), text.length - random(20)];
+      const expected = Array.from(text, () => false);
+      for (const pattern of patterns) {
+        for (let at = text.indexOf(pattern, from); at >= 0 && at + pattern.length <= to; at = text.indexOf(pattern, at + 1)) {
+          expected.fill(true, at, at + pattern.length);
+        }
+      }
+      const ranges: Array<{ start: number; end: number }> = [];
+      compileCheckpointForms(patterns)(text, from, to, ranges);
+      const covered = Array.from(text, () => false);
+      for (const { start, end } of ranges) covered.fill(true, start, end);
+      expect(covered).toEqual(expected);
+      found += ranges.length;
+    }
+    expect(found).toBeGreaterThan(2_000);
+  });
+
+  it('compares text that repeats the start of many long values in linear time', () => {
     const credentials = Array.from({ length: 700 }, (_, index) => ({
-      prefix: '', payload: 'z'.repeat(17_000) + index, matching: 'optional' as const, fragments: [],
+      prefix: '', payload: 'z'.repeat(17_000) + index, matching: 'long' as const, fragments: [],
     }));
     const redact = createCheckpointValueRedactor(new Set(['test-form-value'.repeat(280_000)]), credentials);
     const start = process.cpuUsage();
-    expect(() => redact('z'.repeat(1024 * 1024), false)).toThrow('Checkpoint values exceed the redaction matcher limit');
+    expect(redact('z'.repeat(1024 * 1024), false).redactionCount).toBe(0);
     expectCpuTimeBelow(start, 2_000);
+    expect(redact(`Public ${'z'.repeat(17_100)}699 Public`, false).value).toBe(`Public ${'z'.repeat(100)}[REDACTED] Public`);
   });
 
-  it('writes nothing of a page whose many long values share a repeating beginning', async () => {
-    const write = vi.spyOn(store, 'writeArtifact');
+  it('masks many long values that share a repeating beginning', async () => {
     const html = Array.from({ length: 18 }, (_, index) => `<script>TOKEN=${JSON.stringify(String.raw`x\n%20`.repeat(8_774) + index)};</script>`).join('');
-    await expect(savedDom(html)).rejects.toMatchObject({
-      code: 'E_CHECKPOINT_CAPTURE_FAILED', cause: { message: 'Checkpoint values exceed the redaction matcher limit' },
-    });
-    expect(write).not.toHaveBeenCalled();
-    await expectCheckpointFilesAbsent(root, store.getCheckpointPaths('run_example', 'form'));
+    expect(await savedDom(html)).toBe('<script>TOKEN=[REDACTED]</script>'.repeat(18));
+  });
+
+  // Together the values of a page have five million characters, more than the matcher holds.
+  const valueText = (index: number) => `v${String(index).padStart(3, '0')}${'0123456789abcdefghijklmnopqrstuvwxy'.repeat(1_714)}`.slice(0, 60_000);
+  const spelled = (part: string) => (value: string) => value.replace(/.{40}/g, `$&${part}`);
+  const asWritten = (value: string) => value;
+  it.each<[string, (value: string) => string, (value: string) => string]>([
+    ['a Bearer value that ends in an equals sign', value => `${value}=`, value => `<p>Bearer ${value}</p>`],
+    ['a Bearer value that ends in other signs', value => `${value}~-+/`, value => `<p>Bearer ${value}</p>`],
+    ['an encoded pair after Basic', value => Buffer.from(`user:${value}`).toString('base64').slice(0, 60_000), value => `<p>Authorization: Basic ${value}</p>`],
+    ['authorization in typographic quotes', asWritten, value => `<p>authorization=“${value}”</p>`],
+    ['authorization in typographic quotes with escapes', spelled('+a%2F\\/'), value => `<p>authorization=“${value}”</p>`],
+    ['a token in typographic quotes with escapes', spelled('+a%2F\\/'), value => `<p>token=“${value}”</p>`],
+    ['a token in a script with escapes', spelled('%2F\\/'), value => `<script>token="${value}";</script>`],
+    ['a token in a script with blanks and escapes', spelled('\\/'), value => `<script>token = "${value}";</script>`],
+    ['a token inside a script string', asWritten, value => `<script>x="token=\\"${value}\\"";</script>`],
+    ['authorization in a script with escapes', spelled('%2F\\/'), value => `<script>authorization="${value}";</script>`],
+    ['authorization in a link with escapes', spelled('+a%2F'), value => `<a href="/a?authorization=${value}&amp;b=1">x</a>`],
+    ['a password control', asWritten, value => `<input type="password" value="${value}">`],
+  ])('saves a page with five million characters of %s', async (_, shape, form) => {
+    const values = Array.from({ length: Math.ceil(5_000_000 / shape(valueText(0)).length) }, (__, index) => shape(valueText(index)));
+    const copy = values.at(-1)!;
+    const saved = String(await savedDom(`${values.map(form).join('')}<p>Copy ${copy} Public</p>`, [valueText(0)]));
+    expect(saved.length).toBeLessThan(20_000);
+    expect(saved.endsWith('<p>Copy [REDACTED] Public</p>')).toBe(true);
+    expect(saved).not.toMatch(/v\d{3}0123|0123456789|MDEyMzQ1|IzNDU2/);
+  });
+
+  it('masks nine control values of 1 MiB each', async () => {
+    const values = Array.from({ length: 9 }, (_, index) => String(index).repeat(1024 * 1024));
+    expect(await savedDom(`<p>Copy ${values[8]} Public</p>`, values)).toBe('<p>Copy [REDACTED] Public</p>');
   });
 
   it.each(['"', "'", '`', String.raw`\"`])('compares a long URL parameter that ends at the quote %s', async quote => {
@@ -1552,10 +1602,6 @@ describe('checkpoint redaction', () => {
   it.each<[string, Partial<CheckpointCaptureSource>]>([
     ['only accessibility reports a sensitive control and layout is not bound to it', {
       domSnapshot: async () => '<p>Public</p>', layoutSnapshot: async () => ({ elements: [{ text: 'Public' }] }),
-    }],
-    ['its control values exceed the matcher limit', {
-      accessibilitySnapshot: async () => new CapturedCheckpointAccessibility('- paragraph: Public',
-        Array.from({ length: 9 }, (_, index) => String(index).repeat(1024 * 1024)), 0),
     }],
   ])('rejects a capture before writing when %s', async (_, source) => {
     const write = vi.spyOn(store, 'writeArtifact');

@@ -12,7 +12,7 @@ import type { CheckpointManifest } from '../../src/contracts/index.js';
 import { isProbefnError } from '../../src/contracts/errors.js';
 import { ArtifactStore } from '../../src/storage/index.js';
 
-import { compileEscapedCheckpointPattern } from '../../src/core/checkpoint-long-pattern.js';
+import { compileCheckpointForms } from '../../src/core/checkpoint-long-pattern.js';
 import { createCheckpointValueRedactor } from '../../src/core/checkpoint-redaction.js';
 import {
   CapturedCheckpointAccessibility, createCheckpoint, recordCheckpointMetadataRedactions,
@@ -558,10 +558,10 @@ describe('checkpoints', () => {
     const prefix = escapedBoundaryMismatch(escaped);
     const text = prefix + escaped;
     const matches: Array<{ start: number; end: number }> = [];
-    compileEscapedCheckpointPattern(escapedBoundaryValue)!(text, 0, text.length, matches);
+    compileCheckpointForms([escaped])(text, 0, text.length, matches);
     await expectLinearCpuTime(size => {
       const sized = escapedBoundaryMismatch(escaped, size) + escaped;
-      return () => compileEscapedCheckpointPattern(escapedBoundaryValue)!(sized, 0, sized.length, []);
+      return () => compileCheckpointForms([escaped])(sized, 0, sized.length, []);
     });
     expect(matches).toEqual([{ start: prefix.length, end: text.length }]);
   });
@@ -666,7 +666,7 @@ describe('checkpoints', () => {
       expect(isProbefnError(error)).toBe(true);
       expect(error).toMatchObject({
         code: 'E_CHECKPOINT_CAPTURE_FAILED',
-        message: 'Required checkpoint artifacts could not be captured.',
+        message: 'Required checkpoint artifacts could not be captured.', retryable: true,
       });
 
       await expect(
