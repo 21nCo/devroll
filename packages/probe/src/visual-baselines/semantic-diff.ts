@@ -359,13 +359,19 @@ function normalizeFindingSegment(value: string): string {
 
 function dedupeFindings(findings: RegressionFinding[]): RegressionFinding[] {
   const seen = new Set<string>();
-  return findings.filter((finding) => {
-    const signature = `${finding.category}:${finding.summary}`;
-    if (seen.has(signature)) {
-      return false;
+  const missingById = new Map<string, number>();
+  const result: RegressionFinding[] = [];
+  for (const finding of findings) {
+    if (finding.category === 'missing-element') {
+      const count = (missingById.get(finding.findingId) ?? 0) + 1;
+      missingById.set(finding.findingId, count);
+      result.push(count === 1 ? finding : { ...finding, findingId: `${finding.findingId}-${count}` });
+      continue;
     }
-
+    const signature = `${finding.category}:${finding.summary}`;
+    if (seen.has(signature)) continue;
     seen.add(signature);
-    return true;
-  });
+    result.push(finding);
+  }
+  return result;
 }

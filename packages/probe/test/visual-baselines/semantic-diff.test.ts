@@ -8,6 +8,18 @@ const row = (elementId: string, id: string, testId: string, name: string, x: num
   selectorHints: { id, testId }, bounds: { x, y: 0, width: 100, height: 20 },
 });
 
+it('reports each missing control even when the labels are identical', () => {
+  const baseline = [row('first', '', '', 'Save', 0), row('second', '', '', 'Save', 100), row('third', '', '', 'Save', 200)];
+  const findings = diffSemanticLayouts({
+    baselineKey: 'key', baselineLayoutPath: 'base.json', currentLayoutPath: 'cur.json', diffPath: 'diff.json',
+    baselineLayout: { elements: baseline }, currentLayout: { elements: [baseline[0]!] },
+  });
+  expect(findings.map(finding => [finding.category, finding.evidenceReferences[1]])).toEqual([
+    ['missing-element', 'base.json:second'], ['missing-element', 'base.json:third'],
+  ]);
+  expect(new Set(findings.map(finding => finding.findingId)).size).toBe(2);
+});
+
 describe('semantic layout diff with masked identifiers', () => {
   it('reserves matching bounds when the first row with a masked ID is removed', () => {
     const baseline = [row('a', '[REDACTED]', '', 'Save', 0), row('b', '[REDACTED]', '', 'Save', 200)];
