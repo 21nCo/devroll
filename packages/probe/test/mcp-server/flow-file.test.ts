@@ -31,6 +31,14 @@ it('loads a flow through a link to a file of the repository', async () => {
   expect(await new ProbefnRuntime(repoRoot).loadBrowserFlow('linked/flow.json')).toMatchObject({ steps: [{ command: 'report.export' }] });
 });
 
+it('names a flow file whose links form a loop', async () => {
+  const filename = path.join('flows', 'loop.json');
+  await symlink('loop.json', path.join(repoRoot, filename), 'file');
+  await expect(new ProbefnRuntime(repoRoot).loadBrowserFlow(filename)).rejects.toMatchObject({
+    code: 'E_CONFIG_INVALID', message: `Flow file ${filename} cannot be opened: symbolic links form a loop.`,
+  });
+});
+
 it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('says that a flow file cannot be opened without the right to read it', async () => {
   await chmod(path.join(repoRoot, 'flows/flow.json'), 0o000);
   await expect(new ProbefnRuntime(repoRoot).loadBrowserFlow('flows/flow.json')).rejects.toMatchObject({

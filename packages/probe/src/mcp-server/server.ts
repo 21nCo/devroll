@@ -2033,11 +2033,12 @@ async function readFlowFile(root: string, relative: string): Promise<string> {
   } catch (error) {
     if (isMissingPath(error)) throw error;
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    let message = 'Flow files must be regular files within the repository root, or links to one.';
+    if (code === 'EACCES' || code === 'EPERM') message = `Flow file ${relative} cannot be opened: permission denied.`;
+    if (code === 'ELOOP') message = `Flow file ${relative} cannot be opened: symbolic links form a loop.`;
     throw createProbefnError({
       code: 'E_CONFIG_INVALID',
-      message: code === 'EACCES' || code === 'EPERM'
-        ? `Flow file ${relative} cannot be opened: permission denied.`
-        : 'Flow files must be regular files within the repository root, or links to one.',
+      message,
       retryable: false,
       cause: error,
     });
