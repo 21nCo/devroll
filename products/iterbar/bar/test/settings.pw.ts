@@ -11,8 +11,8 @@ test("opens from the gear between Comment and Help, and shows the daemon's proce
   const order = await page.evaluate(() => [...document.querySelector("iterbar-bar")!.shadowRoot!.querySelectorAll(".toolbar > button")]
     .map((button) => (button as HTMLElement).dataset.role));
   // The icon-only tools sit together after the logo, then the labelled ones.
-  expect(order.slice(0, 4)).toEqual(["logo", "comment", "settings-toggle", "help-toggle"]);
-  expect(order.slice(4)).toEqual(["inbox-toggle", "variants-toggle", "dev-toggle"]);
+  expect(order.slice(0, 5)).toEqual(["logo", "comment", "chat-toggle", "settings-toggle", "help-toggle"]);
+  expect(order.slice(5)).toEqual(["inbox-toggle", "variants-toggle", "dev-toggle"]);
   await openPanel(page, "settings");
   await expect(inBar(page, ".panel-title")).toHaveText("Iterbar settings");
   await expect(inBar(page, "[data-role=panel]")).toHaveAttribute("data-mode", "sheet");

@@ -28,7 +28,7 @@
     "directory": "products/iterbar/bar"
   },
   "scripts": {
-    "build": "node scripts/brand-mark.mjs && tsup src/index.ts --format esm --no-splitting --dts --sourcemap --clean --loader .woff2=dataurl",
+    "build": "node scripts/brand-mark.mjs && tsup src/index.ts src/agent-ui.ts --format esm --no-splitting --external ./agent-ui.js --dts src/index.ts --sourcemap --clean --loader .woff2=dataurl",
     "clean": "rm -rf dist coverage test-results playwright-report",
     "lint": "node scripts/brand-mark.mjs && eslint src test playwright.config.ts vitest.config.ts",
     "test": "node scripts/brand-mark.mjs && vitest run",
@@ -38,10 +38,13 @@
   },
   "dependencies": {
     "@iterbar/variants": "workspace:*",
-    "@iterbar/core": "workspace:*"
+    "@iterbar/core": "workspace:*",
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@21n/fonts": "1.0.1",
+    "@devroll/capture": "workspace:*",
+    "@devroll/iteration": "workspace:*",
     "@iconify-json/ph": "1.2.2",
     "@iterbar/cli": "workspace:*",
     "@iterbar/controls": "workspace:*",

@@ -2,6 +2,7 @@ packages:
   - packages/*
   - products/*/*
   - products/iterbar/examples/*
+  - products/designplane/examples/*
 
 linkWorkspacePackages: true
 

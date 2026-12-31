@@ -1,0 +1,32 @@
+{
+  "name": "__NAME__",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "design": "designplane dev",
+    "check": "designplane check"
+  },
+  "dependencies": {
+    "@21n/fonts": "^1.0.1",
+    "@iterbar/react": "^__ITERBAR_VERSION__",
+    "@phosphor-icons/react": "^2.1.7",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@designplane/vite": "^__DESIGNPLANE_VERSION__",
+    "@iterbar/vite": "^__ITERBAR_VERSION__",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "@tailwindcss/vite": "^4.1.0",
+    "designplane": "^__DESIGNPLANE_VERSION__",
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.8.3",
+    "vite": "^7.3.8"
+  }
+}

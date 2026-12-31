@@ -4,6 +4,33 @@ Every Iterbar package (`iterbar`, `@iterbar/core`, `@iterbar/cli`, `@iterbar/var
 `@iterbar/bar`, `@iterbar/vite`, `@iterbar/react` and `@iterbar/svelte`) is released at one version, so one entry
 covers them all.
 
+## Unreleased
+
+The bar can talk to a coding agent on your machine, so a comment no longer needs a second window. It is optional: with
+no agent CLI installed the bar works as before, and the new controls say what is missing.
+
+- **Ask agent.** Every thread in the inbox has an "Ask agent" button. It opens a chat in that thread with Claude Code
+  or Codex, run by the daemon in the project's folder with the CLI and the sign-in you already have. The agent gets
+  the comment, its element, its replies and its screenshot's path with every message. Its steps, its questions before
+  a command it may not run on its own, a Stop button and "Undo last turn" all show in the thread.
+- **Chat.** A new toolbar button opens a chat that belongs to no comment, with earlier chats and an Agents view.
+- **Agent, model and permission.** The button under the message box picks the agent home (one per account, if you
+  keep several), the model, and whether the agent can edit or only read. Homes are kept in
+  `~/.config/devroll/agents.json`, shared with other devroll tools.
+- **One thread, one agent.** "Ask agent" hands the thread to the bar's agent: an agent waiting on the MCP server is
+  no longer given it and cannot claim it, and the skill tells that agent to leave it alone. When another agent already
+  works on a thread, "Ask agent" is off and says so. The thread goes to In progress while the bar's agent works and
+  shows "Agent replied" with its answer as a reply (stored as `needs-info`, as before). What you type to it is not a
+  reply in the thread. Turning "Ask agent" off takes the thread back from the bar's agent;
+  an agent waiting on the MCP server is not handed it, and hears of it again with your next reply in the thread.
+- **Deleting a thread** also deletes its chat with the bar's agent and stops that agent's session; archiving keeps both.
+- **Held reloads** also wait for a message you are writing to the bar's agent and for a turn it is running.
+- **Daemon.** New routes under `/iteration` and an event stream at `/iteration/events`, behind the same token, origin
+  and subprotocol checks as the rest, and `POST /feedback/:feedbackId/bar-agent` for the hand-over. A daemon that runs
+  the agent lists `agent` in its features (`daemon.json` and `GET /info`); the bar reads that, so with a daemon that
+  has none it asks for nothing and shows no agent controls. A feedback item has an optional `barAgent`. Agent chats are kept in `.iterbar/threads/`; feedback files are unchanged.
+  `@iterbar/cli` now depends on `@devroll/harness`, which starts the agent CLIs.
+
 ## 0.8.0
 
 The bar now shows whether an agent has seen your comment and is working on it, and agents can list the feedback nobody

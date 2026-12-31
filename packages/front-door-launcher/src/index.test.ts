@@ -470,6 +470,21 @@ describe("the front door's command", () => {
     expect(await npmCalls(log)).toEqual([]);
   });
 
+  it("restores the folder npx was called from before running the installed CLI", async () => {
+    const bin = await installCopy(temporary);
+    await fakeCli(temporary, version, "console.log(process.cwd());\n");
+    const caller = join(temporary, "work");
+    const result = runBin(bin, [], {
+      INIT_CWD: caller,
+      npm_command: "exec",
+      npm_lifecycle_event: "npx",
+      npm_lifecycle_script: '"sample"',
+      npm_package_json: join(temporary, "package.json"),
+    }, temporary);
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe(caller);
+  });
+
   it("fetches exactly its version into the user's folder when another one is installed, then runs it without npm", async () => {
     const bin = await installCopy(temporary);
     await fakeCli(temporary, "0.0.1");

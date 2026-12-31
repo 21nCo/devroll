@@ -317,6 +317,14 @@ export class DaemonConnection {
     return feedback.data;
   }
 
+  /** Hands an item to the bar's own agent, so no other agent takes it, or gives it back. Resolves with the updated item. */
+  async setBarAgent(feedbackId: string, on: boolean): Promise<Feedback> {
+    const response = await this.#userRequest("setBarAgent", { feedbackId }, JSON.stringify({ schemaVersion: SCHEMA_VERSION, on }));
+    const feedback = feedbackSchema.safeParse(response);
+    if (!feedback.success) throw new DaemonRequestError("The daemon's answer was not a feedback item.");
+    return feedback.data;
+  }
+
   /**
    * Posts the user's reply on an item from the inbox (`POST /feedback/:feedbackId/replies`); the item keeps its status.
    * Resolves with the updated item.
@@ -438,7 +446,7 @@ export class DaemonConnection {
 
   /** A request the user started from the inbox: refused while stopped, and a `401` stops the connection. */
   async #userRequest(
-    endpoint: "setStatus" | "setBatchSize" | "deleteFeedback" | "deleteAllFeedback" | "getInfo" | "shutdown",
+    endpoint: "setStatus" | "setBarAgent" | "setBatchSize" | "deleteFeedback" | "deleteAllFeedback" | "getInfo" | "shutdown",
     params: Readonly<Record<string, string>>, body?: string, detached = false,
   ): Promise<unknown> {
     if (this.#stopped) throw new DaemonRequestError("The bar is not connected to the daemon.");

@@ -106,8 +106,10 @@ test("a release target depends only on workspace packages released before it, pi
         const dependency = names.indexOf(name);
         assert(dependency !== -1, `${target.name} ${field} names ${name}, which is not a release target`);
         assert(dependency < index, `${name} must be released before ${target.name}, which depends on it`);
-        // pnpm packs workspace:* as the exact version; only iterbar's optional CLI peer takes a caret range.
-        const expected = target.name === "iterbar" && field === "peerDependencies" ? "workspace:^" : "workspace:*";
+        // pnpm packs workspace:* as the exact version; optional launcher CLI peers take a caret range.
+        const launcherPeer = (target.name === "iterbar" && name === "@iterbar/cli")
+          || (target.name === "designplane" && name === "@designplane/cli");
+        const expected = launcherPeer && field === "peerDependencies" ? "workspace:^" : "workspace:*";
         assert.equal(range, expected, `${target.name} must name ${name} as ${expected}`);
       }
     }

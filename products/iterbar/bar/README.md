@@ -36,6 +36,37 @@ when the toolbar is under it). Variants opens as a fixed-height popover above
 the toolbar, as wide as the toolbar, which widens to fit it while it is open.
 Counts are neutral (foreground on a muted fill), never the accent colour.
 
+**Agent chat.** When the daemon can run a coding agent (Claude Code or Codex,
+installed and signed in on this machine), the bar can talk to it. It is
+optional: without one the bar works as before and the controls below say what
+is missing.
+
+- Every thread in the inbox has an **Ask agent** button after its actions.
+  Pressed, the thread shows a chat in place of its reply list: your messages,
+  the agent's answers, a line for what it is doing, a card when it asks before
+  running something, Stop while it works and "Undo last turn" after. The agent
+  gets the comment, its element, the thread's replies and the path of its
+  screenshot with every message. While a turn runs the thread is In progress;
+  when it ends the thread goes to Needs info with the agent's answer as a
+  reply, and you mark it done as usual. Pressing the button again shows the
+  replies; the chat is kept.
+- The **Chat** button in the toolbar (the sparkle, after Comment) opens a
+  sheet with a chat that belongs to no comment. "Earlier chats" lists the
+  others, "New chat" starts one, and "Agents" lists the agent homes, with
+  what each one still needs (install, sign-in, or registering Iterbar's tools
+  for Codex).
+- The button under the message box names the agent home in use and opens the
+  choice of home, model and permission ("Can edit" or "Read-only"). "Manage
+  agents…" there opens the Agents view. The choice is kept per thread.
+- Enter sends and Shift+Enter starts a new line. The inbox's own keys are
+  unchanged, and Ask agent comes after a thread's other buttons in Tab order.
+
+The bar asks the daemon about agents only once the inbox or the Chat sheet is
+opened, and opens the agent event stream (`/iteration/events`) only after
+that answer arrives, so a daemon without the agent routes gets one round of
+requests and nothing more. The chat elements come from `@devroll/iteration`
+and take the bar's colours in both themes.
+
 **Comment pins.** Each thread on the current page that is still open, in
 progress or needing info shows a small comment pin on the top-right corner of
 its element, found again by the selector the bar recorded when the comment was

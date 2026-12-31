@@ -77,7 +77,7 @@ describe("daemon.json", () => {
     const { daemonFile } = iterbarPaths(root);
     const info = parseMessageJson(daemonInfoSchema, await readFile(daemonFile, "utf8"), "daemon.json");
     expect(info).toEqual(daemon.info);
-    expect(info).toMatchObject({ host: "127.0.0.1", pid: process.pid, projectRoot: root, features: ["expectedStatus", "controls", "announcement", "delivery", "keepDelivery", "reopenPending"] });
+    expect(info).toMatchObject({ host: "127.0.0.1", pid: process.pid, projectRoot: root, features: ["expectedStatus", "controls", "announcement", "delivery", "keepDelivery", "reopenPending", "agent"] });
     expect(info.token).toMatch(/^[0-9a-f]{64}$/);
     if (process.platform !== "win32") expect((await stat(daemonFile)).mode & 0o777).toBe(0o600);
     expect((await call(daemon, "/feedback")).status).toBe(200);
@@ -281,11 +281,12 @@ describe("feedback API", () => {
     const client = await events(daemon);
     const first = JSON.parse((await create(daemon, { feedback: { ...commentDraft, evidenceWindow: null } })).text) as Feedback;
     const second = JSON.parse((await create(daemon, { feedback: chooseVariantDraft })).text) as Feedback;
-    const info = (await (await call(daemon, "/info")).json()) as Record<string, unknown>;
-    expect(info).toEqual({
+    const info = {
       schemaVersion: 2, pid: process.pid, startedAt: daemon.info.startedAt, projectRoot: daemon.info.projectRoot,
       feedbackDirectory: iterbarPaths(daemon.info.projectRoot).feedbackDirectory,
-    });
+    };
+    expect(await (await call(daemon, "/info")).json()).toEqual(info);
+    expect(await (await call(daemon, "/info?features=1")).json()).toEqual({ ...info, features: daemon.info.features });
     const cleared = await call(daemon, "/feedback", { method: "DELETE" });
     expect(cleared.status).toBe(200);
     expect(await cleared.json()).toEqual({ schemaVersion: 2, deleted: 2, failed: 0, leftover: 0 });

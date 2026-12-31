@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "widths": [
+    390,
+    768,
+    1440
+  ],
+  "screens": [
+    {
+      "name": "landing",
+      "frames": [
+        "landing/nav",
+        "landing/hero",
+        "landing/features",
+        "landing/pricing",
+        "landing/testimonials",
+        "landing/footer"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "id": "route-home",
+      "title": "/",
+      "urlPath": "/"
+    }
+  ],
+  "tiles": {}
+}

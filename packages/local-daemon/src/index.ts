@@ -20,7 +20,23 @@ export {
   sendBytes,
   sendEmpty,
   sendJson,
+  sendPage,
+  type PageResponse,
 } from "./http.js";
-export { daemonOrigin } from "./page.js";
+export {
+  daemonOrigin,
+  serveStaticDirectory,
+  type StaticDirectoryOptions,
+} from "./page.js";
+export {
+  composeRoutes,
+  defineRoutes,
+  type ComposedRoute,
+  type ComposedRoutes,
+  type RouteEndpoint,
+  type RouteHandler,
+  type RouteModule,
+  type RouteParams,
+} from "./routes.js";
 export { createPageAccess, readOpenAddress, type PageAccess, type PageAccessOptions } from "./page-access.js";
 export { OPEN_PATH, PROOF_PATH } from "./page-key.js";

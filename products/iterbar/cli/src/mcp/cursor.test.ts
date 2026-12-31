@@ -124,6 +124,20 @@ describe("feedback cursor", () => {
   });
 });
 
+describe("an item the bar's own agent has", () => {
+  const handed = (id: string, createdMs: number, replies: ReplySpec[] = []) => ({ ...item(id, createdMs, replies), barAgent: { since: new Date(T0).toISOString() } });
+
+  it("gives a waiting agent no events, and counts them as seen", async () => {
+    const items = [handed("feedback-a", 0, [["reply-a", "user", MINUTE]]), item("feedback-b", 2 * MINUTE)];
+    expect(keys(ORIGIN_CURSOR, items)).toEqual(["feedback:feedback-b"]);
+    const observed = await observe(ORIGIN_CURSOR, items, () => Promise.resolve(undefined));
+    expect(observed.events.map((event) => event.key)).toEqual(["feedback:feedback-b"]);
+    // Taken back later, its earlier events are not handed out: only what the user does from then on is new.
+    const back = [item("feedback-a", 0, [["reply-a", "user", MINUTE], ["reply-b", "user", 3 * MINUTE]]), item("feedback-b", 2 * MINUTE)];
+    expect(keys(observed.cursor, back)).toEqual(["reply:reply-b"]);
+  });
+});
+
 describe("observe", () => {
   const burst = (count: number, from: number) => Array.from({ length: count }, (_, index) => item(`feedback-${from + index}`, from + index));
 

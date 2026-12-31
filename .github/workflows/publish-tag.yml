@@ -25,6 +25,10 @@ on:
       - 'iterbar-react-v*.*.*'
       - 'iterbar-svelte-v*.*.*'
       - 'iterbar-v*.*.*'
+      - 'designplane-core-v*.*.*'
+      - 'designplane-vite-v*.*.*'
+      - 'designplane-cli-v*.*.*'
+      - 'designplane-v*.*.*'
   workflow_dispatch:
     inputs:
       release_tag:
@@ -212,7 +216,8 @@ jobs:
           const devroll = (name) => name === "devroll" || name.startsWith("@devroll/");
           const iterbar = (name) => name === "iterbar" || name.startsWith("@iterbar/");
           const diffpanel = (name) => name === "diffpanel" || name === "@diffpanel/cli";
-          for (const sameFamily of [devroll, iterbar, diffpanel]) {
+          const designplane = (name) => name === "designplane" || name.startsWith("@designplane/");
+          for (const sameFamily of [devroll, iterbar, diffpanel, designplane]) {
             if (!sameFamily(manifest.name)) continue;
             for (const target of targets.filter(({ name }) => sameFamily(name))) {
               const version = read(target.path + "/package.json").version;
@@ -225,7 +230,9 @@ jobs:
           for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
             for (const [name, range] of Object.entries(manifest[field] ?? {})) {
               if (!range.startsWith("workspace:")) continue;
-              const expected = manifest.name === "iterbar" && name === "@iterbar/cli" && field === "peerDependencies"
+              const launcherPeer = (manifest.name === "iterbar" && name === "@iterbar/cli")
+                || (manifest.name === "designplane" && name === "@designplane/cli");
+              const expected = launcherPeer && field === "peerDependencies"
                 ? "workspace:^" : "workspace:*";
               const { version } = releaseTarget(name);
               const packedRange = expected === "workspace:^" ? `^${version}` : version;
@@ -277,6 +284,12 @@ jobs:
           elif [[ "${{ steps.resolve.outputs.pkg_name }}" == "@iterbar/cli" ]]; then
             # The Iterbar CLI has no root export: run its command instead.
             node node_modules/@iterbar/cli/dist/cli.js --help
+          elif [[ "$package_name" == "@designplane/cli" ]]; then
+            node node_modules/@designplane/cli/dist/cli.js --help
+          elif [[ "$package_name" == "designplane" ]]; then
+            node --input-type=module --eval 'const m = await import("designplane"); if (typeof m.designplaneEndpoints !== "object") throw new Error("designplane does not export @designplane/core")'
+            test ! -e node_modules/@designplane/cli
+            node node_modules/designplane/bin/designplane.mjs --help
           elif [[ "${{ steps.resolve.outputs.pkg_name }}" == "iterbar" ]]; then
             # The contracts import, without installing the CLI or its dependencies; the command then fetches the CLI
             # (released first, at this version) from npm and runs it.

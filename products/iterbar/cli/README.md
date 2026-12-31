@@ -27,6 +27,7 @@ iterbar init [--agent <name>] [--scope user|project] [--root <directory>] [--for
 iterbar dev [--root <directory>]
 iterbar mcp [--root <directory>]
 iterbar check [--root <directory>] [--config <file>] [--mode <mode>]
+iterbar agents [--file <path>]
 ```
 
 - `init` installs the `iterbar` agent skill into the agent's skills folder, registers the MCP server and prints the
@@ -61,10 +62,35 @@ iterbar check [--root <directory>] [--config <file>] [--mode <mode>]
   statically, while a build or bundled worker that the analysis did not read may use `Variants`, or when a build
   fails. See `@iterbar/vite`'s README. It writes the build's usual output.
 
+- `agents` lists the agents the bar's chat can run: Claude Code, Codex and every adapter named in
+  `~/.config/devroll/adapters.json`, with the reason for each entry that was skipped.
+
 `--root` defaults to the current directory.
 
 The library entries `@iterbar/cli/store` (the feedback store) and `@iterbar/cli/daemon` (`startDaemon`) are what
 `iterbar/store` and `iterbar/daemon` re-export.
+
+**Agent chat.** The daemon also serves the bar's agent chat: routes under `/iteration` and an event stream at
+`/iteration/events`, behind the same token, origin and subprotocol checks as its other routes. It starts Claude Code or
+Codex in the project's folder through `@devroll/harness`, with the CLI and sign-in already on the machine, at most
+three sessions at a time. Details:
+
+- Claude Code gets the project's Iterbar MCP server for the session. Codex reads MCP servers from its own home, so the
+  bar's Agents view offers "Register tools" per Codex home; it adds one `iterbar` entry and changes nothing else.
+- Iterbar's own tools need no approval, except `wait_for_feedback`, which a chat never needs; in a read-only chat only
+  the tools that read are allowed. Everything else the agent asks for goes to the bar as a question. The daemon never
+  starts an agent with its permission checks or sandbox turned off.
+- Before each turn the daemon records the project's files under `refs/iterbar/checkpoints/` in the project's git
+  repository, which is what "Undo last turn" restores. `.iterbar` is left out. A project that is not a git repository
+  has no undo.
+- Chats are kept in `.iterbar/threads/` and the last choice of agent in `.iterbar/defaults.json`. Agent homes are in
+  `~/.config/devroll/agents.json`. Feedback files are unchanged, and a chat about a comment refers to it by id.
+- Other agent CLIs run through adapters named in `~/.config/devroll/adapters.json`
+  (`{ "adapters": ["a-package-installed-in-that-folder", "/an/absolute/file.mjs"] }`), loaded when the daemon starts.
+  An adapter is code that runs inside the daemon with your rights: the file is read only when it, its folder and each
+  module belong to you and nobody else can write them, and nothing in a project or a request can add one. See
+  "Agents and adapters" in `@devroll/iteration`'s README.
+- If the agent service cannot start, the daemon says so and runs without it.
 
 The complete setup guide is the skill's `references/setup.md`: `skills/iterbar/references/setup.md` in this package
 (`node_modules/@iterbar/cli/skills/iterbar/references/setup.md` in a project), or

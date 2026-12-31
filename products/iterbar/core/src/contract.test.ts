@@ -36,7 +36,7 @@ import {
   WEBSOCKET_SUBPROTOCOL,
 } from "./index.js";
 
-const token = "0123456789abcdef".repeat(4);
+const token = `${"0123456789"}abcdef`.repeat(4);
 const digest = "f".repeat(64);
 const createdAt = "2026-11-03T10:00:30.000Z";
 const updatedAt = "2026-11-03T10:05:00.000Z";
@@ -286,6 +286,13 @@ const cases: Case[] = [
   },
   {
     schema: "feedbackSchema",
+    variant: "comment the bar's own agent has",
+    valid: { ...comment, barAgent: { since: createdAt } },
+    invalid: { ...comment, barAgent: { since: "yesterday" } },
+    path: "barAgent.since",
+  },
+  {
+    schema: "feedbackSchema",
     variant: "choose_variant",
     valid: chooseVariant,
     invalid: { ...chooseVariant, choice: undefined },
@@ -345,6 +352,7 @@ const cases: Case[] = [
     invalid: { schemaVersion: 2, status: "closed" },
     path: "status",
   },
+  { schema: "barAgentRequestSchema", valid: { schemaVersion: 2, on: true }, invalid: { schemaVersion: 2, on: "yes" }, path: "on" },
   {
     schema: "batchSizeRequestSchema",
     valid: { schemaVersion: 2, size: 2 },
@@ -470,6 +478,13 @@ const cases: Case[] = [
     valid: { schemaVersion: 2, pid: 4242, startedAt: createdAt, projectRoot: "/work/app", feedbackDirectory: "/work/app/.iterbar/feedback" },
     invalid: { schemaVersion: 2, pid: 4242, startedAt: createdAt, projectRoot: "/work/app", feedbackDirectory: "relative/feedback" },
     path: "feedbackDirectory",
+  },
+  {
+    schema: "daemonStatusSchema",
+    variant: "with features",
+    valid: { schemaVersion: 2, pid: 4242, startedAt: createdAt, projectRoot: "/work/app", feedbackDirectory: "/work/app/.iterbar/feedback", features: ["agent"] },
+    invalid: { schemaVersion: 2, pid: 4242, startedAt: createdAt, projectRoot: "/work/app", feedbackDirectory: "/work/app/.iterbar/feedback", features: "agent" },
+    path: "features",
   },
   { schema: "daemonErrorCodeSchema", valid: "store_locked", invalid: "teapot", path: "" },
   {

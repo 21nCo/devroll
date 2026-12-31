@@ -1,10 +1,11 @@
-import type { Feedback, FeedbackStatus } from "@iterbar/core";
+import { handledInBar, type Feedback, type FeedbackStatus } from "@iterbar/core";
 import { agentProgress, STATUS_LABELS } from "./agent-progress.js";
 import { MAX_COMMENT_LENGTH } from "./composer.js";
 import { h } from "./dom.js";
 import { threadEvidenceText } from "./evidence/view.js";
 import { icon, type IconName } from "./icons.js";
-import { formatLabel, labelTarget, labelTooltip } from "./pick/target.js";
+import { formatLabel, labelTarget, labelTooltip } from "@devroll/capture";
+import { agentReplied, askState, isBarAgentReply, otherAgentClaim, otherAgentNote, type AskState } from "./agent.js";
 import type { InboxFilter } from "./position.js";
 import { ThreadsState } from "./threads-state.js";
 
@@ -86,6 +87,11 @@ function replyAuthor(reply: Feedback["replies"][number]): string {
   return reply.author.name ? `Agent (${reply.author.name})` : "Agent";
 }
 
+/** The inbox is plain text. Keep the original for matching the copy in chat. */
+export function replyText(reply: Feedback["replies"][number]): string {
+  return isBarAgentReply(reply) ? reply.text.replace(/(?<!`)`([^`\n]+)`(?!`)/g, "$1") : reply.text;
+}
+
 function replyCount(feedback: Feedback): string {
   const count = feedback.replies.length;
   return count === 1 ? "1 reply" : `${count} replies`;
@@ -97,6 +103,32 @@ const REPLY_ERROR_PREFIX = "Your reply: ";
 /** Whether a thread takes a reply from the inbox: only while the agent is waiting on the user's answer. */
 export function acceptsReply(status: FeedbackStatus): boolean {
   return status === "needs-info";
+}
+
+/** What the inbox says for an item that waits on the user because the built-in agent finished a turn. */
+export const AGENT_REPLIED_LABEL = "Agent replied";
+
+/**
+ * The words of a thread's status badge. A built-in answer waiting on the user reads "Agent replied".
+ */
+export function statusLabel(feedback: Pick<Feedback, "status" | "replies">): string {
+  return agentReplied(feedback) ? AGENT_REPLIED_LABEL : STATUS_LABELS[feedback.status];
+}
+
+/** The built-in agent, as a thread row uses it. Absent where the bar has none. */
+export interface ThreadAgent {
+  /** Whether the rows offer the agent: not with a daemon that runs none. */
+  available(): boolean;
+  /** Whether a chat can be made now: the agent's part of the bar is loaded. */
+  ready(): boolean;
+  /** The chat of a feedback item's thread with the built-in agent, made on first use. */
+  chat(feedback: Feedback): HTMLElement;
+  /** Whether a reply is the copy of an answer the chat already shows. */
+  answered(feedbackId: string, reply: Feedback["replies"][number]): boolean;
+  /** Why the built-in agent cannot be used, or `null`. */
+  problem(): string | null;
+  /** Hands the item to the built-in agent, so no other agent takes it, or gives it back. */
+  hand(feedbackId: string, on: boolean): Promise<unknown>;
 }
 
 function plural(count: number, one: string, many = `${one}s`): string {
@@ -125,15 +157,49 @@ class ThreadItem {
   readonly #replyError = h("p", { class: "composer-error", role: "alert", "data-role": "reply-error", hidden: true });
   readonly #reply = h("div", { class: "thread-reply", "data-role": "thread-reply", hidden: true },
     this.#replyText, this.#replyError, h("div", { class: "composer-actions" }, h("span", { class: "spacer" }), this.#replySend));
+  readonly #agent: ThreadAgent | undefined;
+  /** Sends what the user writes in this thread to the built-in agent instead of leaving it for an agent that waits. */
+  readonly #ask = h("button", {
+    type: "button", class: "icon action ask-agent", "data-role": "ask-agent", "aria-pressed": "false",
+    "data-tip": "Ask agent", "data-tip-detail": "Chat here with Claude Code or Codex on your machine, about this comment",
+  }, icon("agent"), h("span", {}, "Ask agent"));
+  readonly #agentNote = h("p", { class: "muted agent-note", "data-role": "agent-note", hidden: true });
+  readonly #agentHost = h("div", { class: "thread-agent", "data-role": "thread-agent", hidden: true });
+  /** The user's choice for this row, until the item says the same; `null` follows whether the item is handed to the agent. */
+  #asking: boolean | null = null;
+  /** Why the last hand-over failed, shown under the row until the next try. */
+  #handError: string | null = null;
+  #agentShown = "";
+  #supportsDelivery = false;
+  #feedback: Feedback;
   #replying = false;
   #rendered = "";
   readonly id: string;
   status: FeedbackStatus = "open";
 
-  constructor(feedback: Feedback, supportsDelivery: boolean, onAction: (action: ThreadAction, id: string) => void, onReply?: (id: string, text: string) => Promise<void>) {
+  constructor(
+    feedback: Feedback, supportsDelivery: boolean, onAction: (action: ThreadAction, id: string) => void, onReply?: (id: string, text: string) => Promise<void>,
+    agent?: ThreadAgent,
+  ) {
     this.id = feedback.id;
+    this.#feedback = feedback;
     this.#onAction = onAction;
     this.#onReply = onReply;
+    this.#agent = agent;
+    this.#ask.addEventListener("click", () => {
+      const on = !this.asking;
+      this.#asking = on;
+      this.#handError = null;
+      this.syncAgent();
+      if (on) (this.#agentHost.firstElementChild as (HTMLElement & { focusComposer?: () => void }) | null)?.focusComposer?.();
+      // The daemon keeps other agents off the item from here on, or lets them have it again.
+      this.#agent?.hand(this.id, on).catch((error: unknown) => {
+        if (this.#asking !== on) return;
+        this.#asking = null;
+        this.#handError = `"Ask agent" could not be turned ${on ? "on" : "off"}: ${error instanceof Error ? error.message : String(error)}`;
+        this.syncAgent();
+      });
+    });
     this.#replyText.addEventListener("input", () => this.#renderReply());
     this.#replyText.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing) return;
@@ -146,13 +212,67 @@ class ThreadItem {
       h("label", { class: "thread-gutter" }, this.checkbox),
       h("details", {},
         h("summary", {}, h("span", { class: "thread-head" }, this.#badge, this.#count), this.#summary, this.#delivery),
-        h("div", { class: "thread-body" }, this.#content, this.#reply, this.#actions)));
+        h("div", { class: "thread-body" }, this.#content, this.#reply, this.#agentHost, this.#agentNote, this.#actions,
+          // Last in the row, so the keys reach the thread's own actions as before.
+          h("div", { class: "thread-ask" }, this.#ask))));
+    this.#ask.parentElement?.toggleAttribute("hidden", !agent?.available());
+    // The chat is made when the row is first opened with the agent on, not for every listed thread.
+    this.element.querySelector("details")?.addEventListener("toggle", () => this.syncAgent());
     this.update(feedback, supportsDelivery);
   }
 
+  /** Whether this thread's messages go to the built-in agent. */
+  get asking(): boolean {
+    return this.#askState().asking;
+  }
+
+  #askState(): AskState {
+    const agent = this.#agent?.available() ? this.#agent : undefined;
+    const claim = agent ? otherAgentClaim(this.#feedback) : null;
+    return askState({
+      choice: agent ? this.#asking : false,
+      handed: agent !== undefined && handledInBar(this.#feedback),
+      open: this.element.querySelector("details")?.open === true,
+      problem: agent?.problem() ?? null,
+      ready: agent?.ready() ?? false,
+      acceptsReply: this.#onReply !== undefined && acceptsReply(this.status),
+      claimed: claim ? otherAgentNote(claim) : null,
+    });
+  }
+
+  /**
+   * Brings the row in line with the built-in agent: its chat while the thread asks it (in place of the reply box),
+   * and the replies without the answers the chat shows. Cheap when nothing changed, as it runs on every agent event.
+   */
+  syncAgent(): void {
+    const agent = this.#agent;
+    if (!agent) return;
+    const available = agent.available();
+    const { asking, chat: mount, note: state, blocked } = this.#askState();
+    const note = state ?? this.#handError;
+    const hidden = asking ? this.#feedback.replies.filter((reply) => agent.answered(this.id, reply)).length : 0;
+    const shown = `${available}|${asking}|${mount}|${note ?? ""}|${hidden}|${blocked}`;
+    if (shown === this.#agentShown) return;
+    this.#agentShown = shown;
+    this.#ask.parentElement?.toggleAttribute("hidden", !available);
+    this.#ask.setAttribute("aria-pressed", String(asking));
+    this.#ask.disabled = blocked;
+    this.element.toggleAttribute("data-asking", asking);
+    this.#agentNote.hidden = note === null || !available;
+    this.#agentNote.textContent = note ?? "";
+    this.#agentHost.hidden = !mount;
+    if (mount) {
+      const chat = agent.chat(this.#feedback);
+      if (chat.parentElement !== this.#agentHost) this.#agentHost.replaceChildren(chat);
+    }
+    this.#rendered = "";
+    this.update(this.#feedback, this.#supportsDelivery);
+  }
+
   refreshProgress(feedback: Feedback, supportsDelivery: boolean, now: number): void {
+    this.#supportsDelivery = supportsDelivery;
     const progress = agentProgress(feedback, supportsDelivery, now);
-    const label = progress?.label ?? STATUS_LABELS[feedback.status];
+    const label = agentReplied(feedback) ? AGENT_REPLIED_LABEL : progress?.label ?? statusLabel(feedback);
     const detail = progress?.detail ?? "";
     if (this.#badge.textContent !== label) this.#badge.textContent = label;
     if (this.#delivery.hidden !== !progress) this.#delivery.hidden = !progress;
@@ -164,10 +284,16 @@ class ThreadItem {
     const rendered = JSON.stringify(feedback);
     if (rendered === this.#rendered) return;
     this.#rendered = rendered;
+    this.#feedback = feedback;
     this.status = feedback.status;
     this.element.dataset.status = feedback.status;
     this.#badge.dataset.status = feedback.status;
-    this.#showReply(this.#onReply !== undefined && acceptsReply(feedback.status));
+    this.#badge.toggleAttribute("data-agent-replied", agentReplied(feedback));
+    // The item now says what the user chose, so the row follows the item again (another tab may change it).
+    if (this.#asking !== null && handledInBar(feedback) === this.#asking) this.#asking = null;
+    const { asking, reply } = this.#askState();
+    this.#showReply(reply);
+    const replies = asking && this.#agent ? feedback.replies.filter((reply) => !this.#agent?.answered(this.id, reply)) : feedback.replies;
     const summary = summaryText(feedback);
     this.#summary.textContent = summary;
     this.checkbox.setAttribute("aria-label", `Select: ${summary.slice(0, 80)}`);
@@ -178,12 +304,14 @@ class ThreadItem {
       .filter(Boolean).join(" · ");
     this.#content.replaceChildren(
       ...(meta ? [h("p", { class: "thread-meta muted", title: label ? labelTooltip(label) : "" }, meta)] : []),
-      feedback.replies.length
-        ? h("ol", { class: "replies", "aria-label": "Replies" }, ...feedback.replies.map((reply) => h("li", { class: "reply", "data-author": reply.author.kind },
+      ...(replies.length === 0 && asking ? [] : [replies.length
+        ? h("ol", { class: "replies", "aria-label": "Replies" }, ...replies.map((reply) => h("li", { class: "reply", "data-author": reply.author.kind },
           h("span", { class: "reply-author" }, replyAuthor(reply)),
-          h("p", { class: "reply-text" }, reply.text))))
-        : h("p", { class: "muted" }, "No replies yet."),
+          h("p", { class: "reply-text" }, replyText(reply)))))
+        : h("p", { class: "muted" }, "No replies yet.")]),
     );
+    // A reply the chat now shows, or one it no longer hides, changes what the row lists; so does who has the item.
+    if (this.#agent) queueMicrotask(() => this.syncAgent());
     // The actions are rebuilt only when they change (a reply leaves them as they are, so focus and the next Enter stay
     // on the same action). When they change, focus stays on the same action if it remains, or moves to the first.
     const actions = ACTIONS.filter((action) => actionApplies(action, feedback.status));
@@ -277,6 +405,8 @@ export interface ThreadsPanelOptions {
   readonly announce?: (text: string) => void;
   /** A delete left room among the kept threads for older ones the bar knows of: a fresh listing brings them in. */
   readonly onNeedListing?: () => void;
+  /** The built-in agent each thread can ask; without it the rows are as before. */
+  readonly agent?: ThreadAgent;
 }
 
 /** A drag that selects the threads it passes over, from the row it started on. */
@@ -382,6 +512,11 @@ export class ThreadsPanel {
   /** Where the scrolling list starts on screen, below the filters and the selection row. */
   get listTop(): number {
     return this.#scroller.getBoundingClientRect().top;
+  }
+
+  /** Brings every row in line with the built-in agent's threads and availability. */
+  syncAgent(): void {
+    for (const row of this.#rows.values()) row.syncAgent();
   }
 
   /** Focuses the inbox's first control: the button of the filter shown. */
@@ -881,7 +1016,7 @@ export class ThreadsPanel {
       let row = this.#rows.get(item.id);
       if (row) row.update(item, this.#supportsDelivery);
       else {
-        row = new ThreadItem(item, this.#supportsDelivery, (action, id) => this.#act(action, [id]), this.#options.onReply && ((id, text) => this.#sendReply(id, text)));
+        row = new ThreadItem(item, this.#supportsDelivery, (action, id) => this.#act(action, [id]), this.#options.onReply && ((id, text) => this.#sendReply(id, text)), this.#options.agent);
         this.#rows.set(item.id, row);
       }
       row.selected = this.#selected.has(item.id);

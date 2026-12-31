@@ -1,6 +1,6 @@
 import { h } from "./dom.js";
 import { EvidenceToggle } from "./evidence/view.js";
-import { formatLabel, labelTooltip, type TargetLabel } from "./pick/target.js";
+import { formatLabel, labelTooltip, type TargetLabel } from "@devroll/capture";
 
 /** Longest comment the feedback contract accepts. */
 export const MAX_COMMENT_LENGTH = 20_000;

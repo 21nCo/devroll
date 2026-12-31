@@ -32,7 +32,7 @@ On macOS and Linux the shared proxy takes its settings through a socket file tha
 
 `DEVFN_PROXY_HTTP_PORT` and `DEVFN_PROXY_HTTPS_PORT` choose the listener ports. `DEVFN_PROXY_ADMIN_PORT` chooses a port on Windows only; on macOS and Linux it opens nothing and only names the admin port of a proxy that an earlier release started. See the [proxy reference](docs/content/docs/reference/proxy.md).
 
-The port, process, proxy, attach, and host program entry points do not need the optional TypeScript or CliFn peers. For SDK manifest loading, install `@clifn/core@0.13.2`. Executable manifests also need TypeScript. The CLI supplies both peers.
+The port, process, proxy, attach, and host program entry points do not need the optional TypeScript or CliFn peers. For SDK manifest loading, install `@clifn/core@0.15.0` or use an existing `@clifn/core@0.13.2` installation. Executable manifests also need TypeScript. The CLI supplies both peers.
 
 - [CLI reference](docs/content/docs/reference/cli.md)
 - [Migration](docs/modules/cli/MIGRATION.md)
