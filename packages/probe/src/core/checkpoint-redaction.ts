@@ -208,6 +208,8 @@ const DISTINCTIVE_VALUE_LENGTH = 8;
 // A copied PIN or one-time code. Shorter values also occur as ordinary counts and labels.
 const FIELD_COPY_LENGTH = 4;
 const LARGE_VALUE_LENGTH = 64 * 1024;
+// The end of a longer name is enough to find the short value after it.
+const MAX_CONTEXT_PREFIX_LENGTH = 1024;
 // eslint-disable-next-line no-control-regex -- JSON escapes every control character
 const NEEDS_JSON_ESCAPE = /["\\\u0000-\u001f\uD800-\uDFFF]/;
 const ARIA_INVISIBLE = /[\u200b\u00ad]/;
@@ -330,7 +332,8 @@ export function createCheckpointValueRanges(
     }
   };
 
-  const addContext = (prefix: string, payload: string) => {
+  const addContext = (name: string, payload: string) => {
+    const prefix = name.slice(-MAX_CONTEXT_PREFIX_LENGTH);
     let payloads = knownContexts.get(prefix);
     if (payloads?.has(payload)) return;
     if (!payloads) knownContexts.set(prefix, payloads = new Set());

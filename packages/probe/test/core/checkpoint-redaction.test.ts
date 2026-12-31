@@ -1294,6 +1294,11 @@ describe('checkpoint redaction', () => {
     expect(await savedDom(`<p>Copy ${values[8]} Public</p>`, values)).toBe('<p>Copy [REDACTED] Public</p>');
   });
 
+  it.each(['token', 'password', 'authorization'])('finds the short value after a %s name of any length', async name => {
+    const long = `${name}_${'a'.repeat(4 * 1024 * 1024)}`;
+    expect(await savedDom(`<!--${long}=test--><p>${long}=test</p>`)).toBe(`<!--${long}=[REDACTED]--><p>${long}=[REDACTED]</p>`);
+  });
+
   it.each(['"', "'", '`', String.raw`\"`])('compares a long URL parameter that ends at the quote %s', async quote => {
     const value = 'test-long-start-' + 'z'.repeat(20_000) + 'test-long-end';
     expect(await filesWithCopy(`<script>fetch(${quote}/next?token=${value}${quote});</script>`, value)).toEqual([]);
