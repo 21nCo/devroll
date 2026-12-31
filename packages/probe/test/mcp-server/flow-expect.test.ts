@@ -91,6 +91,34 @@ it('tests the address pattern once for the known address and once for the read o
   }
 });
 
+it('does not test addresses after the flow was cancelled at the last record', async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'devroll-flow-cancelled-')));
+  const flow = new AbortController();
+  const cancelled = new Error('cancelled');
+  const check = flow.signal.throwIfAborted.bind(flow.signal);
+  let checksSinceFlush: number | undefined;
+  // The first check follows the flush and the second one the only record: cancel before its address is tested.
+  flow.signal.throwIfAborted = () => {
+    check();
+    if (checksSinceFlush !== undefined && ++checksSinceFlush === 2) flow.abort(cancelled);
+  };
+  const run = vi.spyOn(Script.prototype, 'runInContext');
+  try {
+    const sinks = { network: 'network.ndjson' };
+    await expect(evaluateFlowCheck({ command: 'expect.network', urlMatches: '/orders$' }, 0, {
+      repoRoot: root, signal: flow.signal, sinks, flowStart: {}, page: samplePage(),
+      flushEvents: async () => {
+        await writeFile(path.join(root, sinks.network), JSON.stringify({ ...network, status: 201 }) + '\n');
+        checksSinceFlush = 0;
+      },
+    })).rejects.toBe(cancelled);
+    expect(run).not.toHaveBeenCalled();
+  } finally {
+    run.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('matches many addresses without counting the cost of each call', async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'devroll-flow-many-')));
   const run = vi.spyOn(Script.prototype, 'runInContext');

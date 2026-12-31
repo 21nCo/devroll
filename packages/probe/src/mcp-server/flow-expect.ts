@@ -201,6 +201,7 @@ async function checkEvents(step: EventCheck, options: FlowCheckOptions): Promise
   };
   const flushPatternBatch = () => {
     if (!pattern || !pending.length) return;
+    options.signal.throwIfAborted();
     const results = pattern(pending.map(({ url }) => url));
     for (const [index, record] of pending.entries()) if (results[index]) countMatch(record);
     pending.length = 0;
