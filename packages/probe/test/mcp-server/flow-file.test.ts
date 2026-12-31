@@ -47,6 +47,18 @@ it('refuses an unknown action of a later step when it reads the flow', async () 
   });
 });
 
+it.each([
+  ['', 'Invalid step 1 (page.act). Unknown action "". Known actions: click, fill, select, hover, press.'],
+  [undefined, 'Flow step page.act requires action and query or selector.'],
+])('distinguishes action %j from a missing action', async (action, message) => {
+  await writeFile(path.join(repoRoot, 'flows/flow.json'), JSON.stringify({ version: 1, steps: [
+    { command: 'page.act', action, selector: '#absent' },
+  ] }));
+  await expect(new ProbefnRuntime(repoRoot).loadBrowserFlow('flows/flow.json')).rejects.toMatchObject({
+    code: 'E_CONFIG_INVALID', message,
+  });
+});
+
 it.each(['{ toString: null }', '&action [*action]'])('names the type of the action %s', async action => {
   await writeFile(path.join(repoRoot, 'flows/flow.yaml'), `version: 1\nsteps:\n  - command: page.act\n    action: ${action}\n    selector: '#absent'\n`);
   await expect(new ProbefnRuntime(repoRoot).loadBrowserFlow('flows/flow.yaml')).rejects.toMatchObject({
