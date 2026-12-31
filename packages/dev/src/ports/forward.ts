@@ -72,30 +72,34 @@ export interface Listener { command: string; address: string; loopback: boolean 
 
 const isLoopbackAddress = (address: string) => address === "::1" || address === "127.0.0.1" || /^127\.\d+\.\d+\.\d+$/.test(address);
 
-/** Reads `netstat -an -p tcp`: every machine-wide listener on port 443, whoever owns it. Rows look like `tcp4 0 0 *.443 *.* LISTEN`. */
-export function parseNetstat443(output: string): Listener[] {
-  const listeners: Listener[] = [];
-  for (const line of output.split("\n")) {
+/** A listener and what one program needs to find it in the list of another: the family and the address. */
+interface Found { listener: Listener; key: string }
+
+const found = (command: string, address: string, family: string): Found =>
+  ({ listener: { command, address, loopback: isLoopbackAddress(address) }, key: `${family.endsWith("4") ? 4 : 6} ${address}` });
+
+function netstatRows(output: string): Found[] {
+  return output.split("\n").flatMap((line) => {
     const fields = line.trim().split(/\s+/);
-    if (fields.length < 6 || !fields[0].startsWith("tcp") || fields[fields.length - 1] !== "LISTEN") continue;
+    if (fields.length < 6 || !fields[0].startsWith("tcp") || fields[fields.length - 1] !== "LISTEN") return [];
     const local = /^(.*)\.443$/.exec(fields[3]);
-    if (!local) continue;
-    listeners.push({ command: "unknown", address: local[1], loopback: isLoopbackAddress(local[1]) });
-  }
-  return listeners;
+    // `tcp46` is a socket of the later family that takes both.
+    return local ? [found("unknown", local[1], fields[0] === "tcp46" ? "6" : fields[0])] : [];
+  });
 }
 
-/** Reads `lsof -nP -iTCP:443 -sTCP:LISTEN`, which names processes but shows only the caller's own without root. */
-export function parseListeners443(output: string): Listener[] {
-  const listeners: Listener[] = [];
-  for (const line of output.split("\n").slice(1)) {
-    const match = /^(\S+)\s.*\sTCP\s+(\S+):443\s+\(LISTEN\)\s*$/.exec(line.trim());
-    if (!match) continue;
-    const address = match[2].replace(/^\[|\]$/g, "");
-    listeners.push({ command: match[1], address, loopback: isLoopbackAddress(address) });
-  }
-  return listeners;
+function lsofRows(output: string): Found[] {
+  return output.split("\n").slice(1).flatMap((line) => {
+    const match = /^(\S+)\s.*?\s(IPv[46])\s.*\sTCP\s+(\S+):443\s+\(LISTEN\)\s*$/.exec(line.trim());
+    return match ? [found(match[1], match[3].replace(/^\[|\]$/g, ""), match[2])] : [];
+  });
 }
+
+/** Reads `netstat -an -p tcp`: every machine-wide listener on port 443, whoever owns it. Rows look like `tcp4 0 0 *.443 *.* LISTEN`. */
+export const parseNetstat443 = (output: string): Listener[] => netstatRows(output).map(({ listener }) => listener);
+
+/** Reads `lsof -nP -iTCP:443 -sTCP:LISTEN`, which names processes but shows only the caller's own without root. */
+export const parseListeners443 = (output: string): Listener[] => lsofRows(output).map(({ listener }) => listener);
 
 interface ListenerScan { listeners: Listener[]; error?: string }
 
@@ -106,26 +110,26 @@ interface ListenerScan { listeners: Listener[]; error?: string }
  */
 export async function listeners443(run: (program: "netstat" | "lsof", args: string[]) => Promise<{ stdout: string; stderr: string }> = async (program, args) =>
   await execFileAsync(systemProgram(program), args, { timeout: 10_000, maxBuffer: 16 * 1024 * 1024 })): Promise<ListenerScan> {
-  let listeners: Listener[] | undefined;
+  let listeners: Found[] | undefined;
   let error = "";
   try {
     const { stdout, stderr } = await run("netstat", ["-an", "-p", "tcp"]);
-    if (stderr.trim() === "" && /^Proto\s/m.test(stdout)) listeners = parseNetstat443(stdout);
+    if (stderr.trim() === "" && /^Proto\s/m.test(stdout)) listeners = netstatRows(stdout);
     else error = `netstat ${stdout.trim() === "" ? "listed nothing" : "gave an incomplete list"}${stderr.trim() ? `: ${stderr.trim().split("\n")[0]}` : ""}`;
   } catch (failure) { error = `netstat failed: ${(failure as Error).message.split("\n")[0]}`; }
   // lsof exits 1 when it sees nothing.
-  const named = await run("lsof", ["-nP", "-iTCP:443", "-sTCP:LISTEN"]).then(({ stdout }) => parseListeners443(stdout), () => []);
-  if (!listeners) return { listeners: named, error };
-  // Two programs can listen on one address, one for each family, so each row of the inventory takes the next name.
+  const named = await run("lsof", ["-nP", "-iTCP:443", "-sTCP:LISTEN"]).then(({ stdout }) => lsofRows(stdout), () => []);
+  if (!listeners) return { listeners: named.map(({ listener }) => listener), error };
+  // Two programs can listen on one address, so each row of the inventory takes the next name of its address and family.
   const names = new Map<string, Listener[]>();
-  for (const item of named) {
-    const known = names.get(item.address) ?? [];
-    if (!known.some(({ command }) => command === item.command)) names.set(item.address, [...known, item]);
+  for (const { listener, key } of named) {
+    const known = names.get(key) ?? [];
+    if (!known.some(({ command }) => command === listener.command)) names.set(key, [...known, listener]);
   }
   const last = new Map<string, string>();
-  const rows = listeners.map((listener) => {
-    const command = names.get(listener.address)?.shift()?.command ?? last.get(listener.address) ?? listener.command;
-    last.set(listener.address, command);
+  const rows = listeners.map(({ listener, key }) => {
+    const command = names.get(key)?.shift()?.command ?? last.get(key) ?? listener.command;
+    last.set(key, command);
     return { ...listener, command };
   });
   return { listeners: [...rows, ...[...names.values()].flat()] };

@@ -1801,6 +1801,10 @@ describe('checkpoint redaction', () => {
     ['<p>x</p><p>token=a&amp;key="</p>', '<p>x</p><p>token=[REDACTED]</p>'],
     ['<style>input[type="password"]:focus{top:0}</style><b>focus</b>', '<style>input[type="password"]:focus{top:0}</style><b>focus</b>'],
     ['<script>const h = {"Authorization":"syntheticsecret","Accept":"text/html"};</script>', '<script>const h = {"Authorization":"[REDACTED]","Accept":"text/html"};</script>'],
+    ['<script>const h = {"Authorization":"syntheticsecret","Accept.Type":"text/html"};</script>', '<script>const h = {"Authorization":"[REDACTED]","Accept.Type":"text/html"};</script>'],
+    ['<script>const token = getToken();\nfunction getToken(){}</script>', '<script>const token = getToken();\nfunction getToken(){}</script>'],
+    ['<p>password = required</p><b>required</b>', '<p>password = required</p><b>required</b>'],
+    ['<p>Password: test-value-99</p><p>Copy test-value-99cookie: id=test-cookie-12</p>', '<p>Password: [REDACTED]</p><p>Copy [REDACTED]cookie: [REDACTED]</p>'],
     ['<p>Password: test-value-99</p><p>Copy test-value-99Bearer test-token-12</p>', '<p>Password: [REDACTED]</p><p>Copy [REDACTED]Bearer [REDACTED]</p>'],
   ])('masks only the values of %j, also when it is read again', (page, expected) => {
     const read = (html: string) => {
@@ -1811,12 +1815,24 @@ describe('checkpoint redaction', () => {
     expect(read(expected)).toBe(expected);
   });
 
+  it.each([
+    ['<p>pwd="token=" test-value-1</p>', /test-value-1/], [`<p>pwd='secret=' ready test-value-1</p>`, /ready|test-value-1/], ['<p>pwd="api_key="test-value-1 test-value-2</p>', /test-value-/],
+  ])('reads a name inside the value of another name in %j', (page, value) => {
+    expect(redactCheckpointHtml(page, new Set(), undefined, []).value).not.toMatch(value);
+  });
+
+  it('keeps a page whose short values after pwd do not all fit the matcher', () => {
+    const credentials = Array.from({ length: 4_200 }, (_, index) => ({ prefix: `${index}_${'x'.repeat(1_010)}_pwd =`, payload: 't3st', fragments: [] }));
+    expect(createCheckpointValueRedactor(new Set(), credentials, { literalMarkers: true })('t3st').value).toBe('[REDACTED]');
+  });
+
   it('masks a property name that is the credential of a header, and keeps schemes, header names and parameters', () => {
     const credentials: CheckpointTextCredential[] = [];
     redactCheckpointHtml('<p>Authorization: ApiKey test-key-name-1</p><p>Authorization: EG1-HMAC-SHA256 client_token="test-value-22"</p>', new Set(), undefined, credentials);
     const redact = createCheckpointValueRedactor(new Set(), credentials, { literalMarkers: true });
     expect(redact('test-key-name-1', false, true)).toEqual({ value: '[REDACTED]', redactionCount: 1 });
-    for (const name of ['ApiKey', 'EG1-HMAC-SHA256', 'Authorization', 'client_token']) expect(redact(name, false, true).value).toBe(name);
+    expect(redact('%74est-key-name-1', false, true)).toEqual({ value: '[REDACTED]', redactionCount: 1 });
+    for (const name of ['ApiKey', 'EG1-HMAC-SHA256', 'Authorization', 'client_token', '%41piKey']) expect(redact(name, false, true).value).toBe(name);
   });
 
   it('keeps a page whose short values after a colon do not all fit the matcher', () => {

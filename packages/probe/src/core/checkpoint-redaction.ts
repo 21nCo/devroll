@@ -1,6 +1,6 @@
 import { types } from 'node:util';
 import {
-  applyRedactions, isSensitiveDataKey, redactSnapshotText, snapshotTextRedactions, withCredentialsAfter, type RedactionRange,
+  applyRedactions, hasKnownAssignmentName, isLoginValueName, isSensitiveDataKey, redactSnapshotText, snapshotTextRedactions, withCredentialsAfter, type RedactionRange,
 } from '../storage/index.js';
 
 import { mergeRedactions, type CheckpointTextCredential, type RedactedText } from './checkpoint-html.js';
@@ -357,8 +357,9 @@ export function createCheckpointValueRanges(
     if (payloads?.has(payload)) return;
     if (!payloads) knownContexts.set(prefix, payloads = new Set());
     payloads.add(payload);
-    // The copies of values after a colon are looked for as far as there is room. Each value is masked in its place.
-    const add = AFTER_COLON.test(prefix) ? shortContexts.addOptional : shortContexts.add;
+    // The copies of values after a colon, or after a login name that the assignment rules do not know, are looked for as far
+    // as there is room. Each value is masked in its place.
+    const add = AFTER_COLON.test(prefix) || (isLoginValueName(/[\w-]*(?=\W*$)/.exec(prefix)![0]) && !hasKnownAssignmentName(prefix)) ? shortContexts.addOptional : shortContexts.add;
     add(prefix + payload, payload.length);
     if (prefix) add(prefix + ' ' + payload, payload.length);
     maxShortLength = Math.max(maxShortLength, payload.length);
@@ -541,7 +542,7 @@ export function createCheckpointValueRanges(
   };
   // A header can hold words that are also property names, so parts of its forms do not count there.
   return (text, allowShort = true, propertyName = false) => {
-    if (propertyName) return apartNames.has(text) ? [{ start: 0, end: text.length }] : copies(text, allowShort, true);
+    if (propertyName) return apartNames.has(text) || (text.includes('%') && apartNames.has(decodeUrlText(text, false).value)) ? [{ start: 0, end: text.length }] : copies(text, allowShort, true);
     return withCredentialsAfter(text, copies(text, allowShort, false));
   };
 }

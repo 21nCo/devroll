@@ -1,6 +1,6 @@
 import { ErrorCodes, foreignContent, html as htmlNames, Token, Tokenizer, TokenizerMode } from 'parse5';
 import {
-  appendRedaction, applyRedactions, decodeBasicPair, isLoginValueName, isPlainText, isSensitiveAttributeName, authorizationValueStarts, quotedText, snapshotAttributeRedactions, snapshotTextRedactions,
+  appendRedaction, applyRedactions, decodeBasicPair, isLoginValueName, isPlainText, isSensitiveAttributeName, authorizationValueStarts, quotedText, quotedTextReader, hasKnownAssignmentName, snapshotAttributeRedactions, snapshotTextRedactions,
   spanKey, type LoginValueScope, type RedactionRange, type ShownLine, type SnapshotCredentialSpan, KNOWN_SCHEME,
 } from '../storage/index.js';
 
@@ -375,45 +375,6 @@ function rememberCredential(
   textCredentials.push({ prefix, payload, matching, fragments: fragments ?? [] });
 }
 
-const ESCAPED_QUOTE = /\\+["'`]/y;
-
-/** `quotedText` for many positions of one text, which looks for each closing typographic or escaped quote only once. */
-function quotedTextReader(text: string) {
-  // Where each escaped quote stands, by its text with the backslashes.
-  let escaped: Map<string, number[]> | undefined;
-  // The last search for the quote that closes each opening one: nothing closes it from `start` up to `end`.
-  const searched = new Map<string, { start: number; end: number; closed: boolean }>();
-  return (start: number, bound: number): ReturnType<typeof quotedText> => {
-    const quote = text.charAt(start);
-    ESCAPED_QUOTE.lastIndex = start;
-    const opening = quote === '\\' && ESCAPED_QUOTE.exec(text)?.[0];
-    if (opening && start + opening.length <= bound) {
-      if (!escaped) {
-        escaped = new Map();
-        for (const { 0: found, index } of text.matchAll(/(?<!\\)\\+["'`]/g)) escaped.set(found, escaped.get(found) ?? []).get(found)!.push(index);
-      }
-      const inner = start + opening.length;
-      const places = escaped.get(opening) ?? [];
-      let low = 0;
-      for (let high = places.length; low < high;) {
-        const middle = (low + high) >> 1;
-        if (places[middle]! < inner) low = middle + 1;
-        else high = middle;
-      }
-      const end = places[low] ?? bound;
-      return end + opening.length > bound ? { start: inner } : { start: inner, end, close: end + opening.length };
-    }
-    const known = searched.get(quote);
-    if (known && start >= known.start && start < Math.min(bound, known.end)) {
-      if (bound <= known.end) return { start: start + 1 };
-      if (known.closed) return { start: start + 1, end: known.end, close: known.end + 1 };
-    }
-    const quoted = quotedText(text, start, bound);
-    if (quoted && /[“‘]/.test(quote)) searched.set(quote, { start, end: quoted.end ?? bound, closed: quoted.end !== undefined });
-    return quoted;
-  };
-}
-
 /** The text inside the quotes that open a value, without the closing quote and what follows it. */
 function unquote(value: string): string | undefined {
   const quoted = quotedText(value, 0);
@@ -710,6 +671,13 @@ function assignedValueSpans(value: string, collector: CredentialCollector | unde
     return pattern.test(value) ? pattern.lastIndex : position;
   };
   const quotedAt = quotedTextReader(value);
+  /** The first name in a value whose own value can go on behind it, or the end of the value. */
+  const nameInside = (start: number, end: number) => {
+    const inner = new RegExp(VALUE_OPERATOR);
+    inner.lastIndex = start;
+    for (let found = inner.exec(value); found && found.index < end; found = inner.exec(value)) if (hasKnownAssignmentName(found[1]!)) return found.index;
+    return end;
+  };
   for (let operator = operators.exec(value); operator; operator = operators.exec(value)) {
     if (!isSensitiveAttributeName(operator[1]!)) continue;
     const prefixStart = operator.index;
@@ -731,9 +699,15 @@ function assignedValueSpans(value: string, collector: CredentialCollector | unde
       // The shared scan reads complete values in plain quotes that follow the equals sign.
       const shared = quoted.end !== undefined && opening === prefixStart + operator[1]!.length + 1 && /["']/.test(value[opening]!);
       if (!shared && value.slice(quoted.start, end).trim()) spans.push({ prefixStart, start: quoted.start, end });
-      operators.lastIndex = quoted.close ?? end;
-      position = consume(NEXT_OPERAND, operators.lastIndex);
-      if (position === operators.lastIndex) break;
+      const close = quoted.close ?? end;
+      operators.lastIndex = close;
+      const inside = hasKnownAssignmentName(operator[1]!) ? end : nameInside(quoted.start, end);
+      if (inside < end) {
+        operators.lastIndex = inside;
+        break;
+      }
+      position = consume(NEXT_OPERAND, close);
+      if (position === close) break;
     }
     if (position !== first || first === prefixStart + operator[1]!.length + 1) continue;
     const end = Math.min(consume(SPACED_VALUE, first), collector?.limit?.(prefixStart, Math.min(first, value.length - 1)) ?? value.length);

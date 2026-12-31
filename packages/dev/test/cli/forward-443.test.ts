@@ -265,9 +265,19 @@ describe("forward-443 check", () => {
 describe("two programs on one address of port 443", () => {
   const lsof = "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\nfirst 101 me 10u IPv4 0xa 0t0 TCP *:443 (LISTEN)\nsecond 102 me 10u IPv6 0xb 0t0 TCP *:443 (LISTEN)\n";
   const row = (family: string) => `${family}       0      0  *.443          *.*                    LISTEN\n`;
-  it.each([[["tcp4"]], [["tcp4", "tcp6"]]])("names both with the inventory rows %j", async (families) => {
+  const commands = async (families: string[], names = lsof) => {
     const netstat = `Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)\n${families.map(row).join("")}`;
-    const { listeners } = await listeners443(async (program) => ({ stderr: "", stdout: program === "netstat" ? netstat : lsof }));
-    expect(listeners.map(({ command }) => command)).toEqual(["first", "second"]);
+    const { listeners } = await listeners443(async (program) => ({ stderr: "", stdout: program === "netstat" ? netstat : names }));
+    return listeners.map(({ command }) => command);
+  };
+
+  it.each([[["tcp4"]], [["tcp4", "tcp6"]], [["tcp4", "tcp46"]]])("names both with the inventory rows %j", async (families) => {
+    expect(await commands(families)).toEqual(["first", "second"]);
+  });
+
+  it("names both when they have one name, and a name only on the family it listens on", async () => {
+    expect(await commands(["tcp4"], lsof.replace("first", "second"))).toEqual(["second", "second"]);
+    expect(await commands(["tcp6", "tcp4"])).toEqual(["second", "first"]);
+    expect(await commands(["tcp4", "tcp6"], lsof.replace(/first.*\n/, ""))).toEqual(["unknown", "second"]);
   });
 });

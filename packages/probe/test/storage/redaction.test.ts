@@ -365,25 +365,30 @@ describe('values that follow a login name', () => {
   it.each([
     'input[type="password"]:focus{border-color:red}', 'input[type=password]:focus,textarea:focus{border:1px solid red}', 'a.forgot-password:hover{color:#123456}',
     'input#password:focus-visible > b{top:0}', '[data-token]:not(.x){top:0}', 'input[type="password"]:-webkit-autofill{top:0}', '.x{--token:12px;--secret-token: 4px}', 'my-token:hover {top:0}',
+    '[data-token]:after{a:b}', 'input[type="password"]:before,.x-token:after {a:b}', 'input[type=password]:lang(en){a:b}', 'input[type="password"]:-internal-autofill-selected{a:b}',
+    'input[type=password]:focus .hint,\nb{top:0}', '.x{--token: var(--y);--token-color:#a1b2c3;--token-font: serif}', "$('#password:visible')",
   ])('keeps the style rule %j', text => {
     expect(masks(text)).toEqual([text, text, text]);
   });
 
   it.each([
     ['user.password:test-value-1', 'user.password:[REDACTED]'], ['config["token"]:test-value-1', 'config["token"]:[REDACTED]'], ['--token: test-value-1', '--token: [REDACTED]'],
+    ['login db.password:root', 'login db.password:[REDACTED]'], ['app.token:root.a1b2c3d4e5', 'app.token:[REDACTED]'], ['Started {--token: a1b2c3d4}', 'Started {--token: [REDACTED]'],
+    ['config["password"]:focus+test-value-99', 'config["password"]:[REDACTED]'],
   ])('masks the value in %j, which is not a style rule', (text, expected) => {
     expect(masks(text)[0]).toBe(expected);
   });
 
   it.each([
-    ['password = test-value-1', 'password = [REDACTED]'], ['token=a&pwd="test-first test-second"', 'token=[REDACTED] [REDACTED]"'],
+    ['password = test-value-1', 'password = [REDACTED]'], ['<meta name = "csrf-token" content = "test-value-1">', '<meta name = "csrf-token" content = "[REDACTED]">'],
+    ['<meta content = "test-value-1" name = "csrf-token">', '<meta content = "[REDACTED]" name = "csrf-token">'], ['token=a&pwd="test-first test-second"', 'token=[REDACTED] [REDACTED]"'],
   ])('masks the value in the event text %j', (text, expected) => {
     expect(redactSensitiveData({ text }).value).toEqual({ text: expected });
   });
 
   it.each([
     ['a run of tag ends', `password: ${'>'.repeat(200_000)}x`], ['cookie names without a blank', 'cookie:a,'.repeat(40_000)], ['names in open quotes', '"token:-'.repeat(40_000)],
-    ['values in open quotes', '"token:ab'.repeat(40_000)], ['cookie names before tag ends', `${'cookie:a,'.repeat(20_000)}${'>'.repeat(200_000)}`],
+    ['values in open quotes', '"token:ab'.repeat(40_000)], ['quotes with more and more backslashes', Array.from({ length: 1_800 }, (_, index) => `password: ${'\\'.repeat(index + 1)}"x`).join('\n')], ['cookie names before tag ends', `${'cookie:a,'.repeat(20_000)}${'>'.repeat(200_000)}`],
   ])('reads %s in linear time', (_name, text) => {
     const started = process.cpuUsage();
     redactSensitiveData({ text });
