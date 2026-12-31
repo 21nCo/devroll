@@ -107,7 +107,7 @@
   },
   "dependencies": {
     "@runfn/core": "0.0.1",
-    "@runfn/ssh": "0.0.1",
+    "@runfn/ssh": "0.0.2",
     "yaml": "^2.9.1"
   },
   "peerDependencies": {

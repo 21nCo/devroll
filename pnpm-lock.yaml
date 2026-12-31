@@ -85,8 +85,8 @@ importers:
         specifier: 0.0.1
         version: 0.0.1(bare-buffer@3.7.4)
       '@runfn/ssh':
-        specifier: 0.0.1
-        version: 0.0.1(bare-buffer@3.7.4)
+        specifier: 0.0.2
+        version: 0.0.2(bare-buffer@3.7.4)
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
@@ -2013,8 +2013,8 @@ packages:
     resolution: {integrity: sha512-Dtnldk9tPkSKhPh+elmYF8531NoeFN1Psfvy4OwPd2uCT558rRah4+zi05QMssC3MdJw4xIihL1RRgHIk5MHdw==}
     engines: {node: '>=20.19.0'}
 
-  '@runfn/ssh@0.0.1':
-    resolution: {integrity: sha512-F20yHmgZMeX7doH53OsxXWknp3LiMNsg02rUPY5Ni1foc4/oOB5PNmpn2Sf6ndoEUvAYq/20ls6TbVKioCBLXw==}
+  '@runfn/ssh@0.0.2':
+    resolution: {integrity: sha512-Q9mnwcxKoaUIRQ/7DEfil5Dz+zSYtDdUmM53JPkMq7Y+u5VyJ1j58MQc9zSLdt1V5VHvH4L2pcimAXGDUzmj8w==}
     engines: {node: '>=20.19.0'}
 
   '@secretlint/config-creator@10.2.2':
@@ -6198,7 +6198,7 @@ snapshots:
       - bare-buffer
       - react-native-b4a
 
-  '@runfn/ssh@0.0.1(bare-buffer@3.7.4)':
+  '@runfn/ssh@0.0.2(bare-buffer@3.7.4)':
     dependencies:
       '@runfn/core': 0.0.1(bare-buffer@3.7.4)
     transitivePeerDependencies:
