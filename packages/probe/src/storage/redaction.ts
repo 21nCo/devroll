@@ -11,6 +11,8 @@ const AUTHORIZATION_KEY = /AUTHORIZATION/i;
 const SENSITIVE_ASSIGNMENT_KEY = /AUTHORIZATION|KEY|TOKEN|SECRET|PASSWORD|COOKIE|SESSION/i;
 const SECRET_VALUE_PATTERN =
   /\b(?:(sk_(?:live|test)_|ghp_)[A-Za-z0-9]+|(xox[baprs]-)[A-Za-z0-9-]+)\b/g;
+// What a name can go on with: `.value`, `[0]`, `["value"]` or `?.[0]`.
+const NAME_PART = String.raw`(?:\??\.[\w$-]+|(?:\?\.)?\[[^[\]\n:=]{0,64}\])`;
 
 export interface RedactionResult<TValue> {
   value: TValue;
@@ -20,6 +22,19 @@ export interface RedactionResult<TValue> {
 
 export function isSensitiveDataKey(key: string, keepProbefnIds = true): boolean {
   return !(keepProbefnIds && PROBEFN_ID_KEYS.has(key)) && (SENSITIVE_KEY_PATTERN.test(key) || isLoginValueName(key));
+}
+
+// A name with its closing quote or bracket, and the separator after it.
+const LABEL_SEPARATOR = new RegExp(String.raw`(?<![\w-])([\w-]+)(\\*["'\x60”’]?(?:\s*\])?${NAME_PART}{0,8})\s*[:=]+>?\s*`, 'g');
+
+/**
+ * Mask a label that goes into a sentence. A separator after a sensitive name is left out, because the rules would read
+ * the rest of the sentence as its value.
+ */
+export function redactLabel(label: string): string {
+  const { value } = redactSensitiveData(label);
+  return value.replace(LABEL_SEPARATOR, (match, name: string, closing: string) => (
+    `${name}${closing}`.match(/[\w-]+/g)!.some(isSensitiveAttributeName) ? `${name}${closing} ` : match)).trimEnd();
 }
 
 /**
@@ -134,8 +149,6 @@ function* credentialWordRanges(value: string): Iterable<RedactionRange> {
 }
 
 const AUTHORIZATION_NAME = /authorization[\w-]*/gi;
-// What a name can go on with: `.value`, `[0]`, `["value"]` or `?.[0]`.
-const NAME_PART = String.raw`(?:\??\.[\w$-]+|(?:\?\.)?\[[^[\]\n:=]{0,64}\])`;
 const PLAIN_NAME = { names: AUTHORIZATION_NAME, separator: /\\*["'`]?\]?\s*(?:=>|:=|[:=])\s*/y };
 const WHOLE_NAME = {
   names: new RegExp(`${AUTHORIZATION_NAME.source}${NAME_PART}*`, 'gi'),

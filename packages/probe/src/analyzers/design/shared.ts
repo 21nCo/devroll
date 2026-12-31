@@ -1,3 +1,5 @@
+import { redactLabel } from '../../storage/index.js';
+
 export type DesignSeverity = 'low' | 'medium' | 'high';
 
 export type DesignCategory =
@@ -214,6 +216,11 @@ export function dedupeDesignFindings(findings: DesignFinding[]): DesignFinding[]
   });
 }
 
+/** What a sentence calls an element that a style record describes. */
+export function elementLabel({ name, text, id, role }: { name?: string; text?: string; id?: string; role: string }): string {
+  return redactLabel(name || text || id || role);
+}
+
 export function describeElement(element: {
   selectorHints?: { id?: string; testId?: string; name?: string };
   name?: string;
@@ -222,7 +229,7 @@ export function describeElement(element: {
   id?: string;
   testId?: string;
 }): string {
-  return (
+  return redactLabel(
     element.selectorHints?.id ||
     element.id ||
     element.selectorHints?.testId ||

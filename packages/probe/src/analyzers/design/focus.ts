@@ -1,4 +1,4 @@
-import { createFinding, type DesignAuditBundle, type DesignFinding } from './shared.js';
+import { createFinding, elementLabel, type DesignAuditBundle, type DesignFinding } from './shared.js';
 
 export function analyzeFocusStates(
   bundle: DesignAuditBundle,
@@ -19,7 +19,7 @@ export function analyzeFocusStates(
       findingId: 'df_focus',
       severity: 'medium',
       category: 'focus-state',
-      summary: `Focused ${element.name || element.text || element.id || element.role} has no visible outline.`,
+      summary: `Focused ${elementLabel(element)} has no visible outline.`,
       evidenceReferences: [bundle.checkpointPath],
       unstable: bundle.unstable,
     }));
