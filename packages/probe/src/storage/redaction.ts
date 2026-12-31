@@ -134,7 +134,7 @@ function* credentialWordRanges(value: string): Iterable<RedactionRange> {
 }
 
 const AUTHORIZATION_NAME = /authorization[\w-]*/gi;
-const NAME_SEPARATOR = /\\*["'`]?\]?\s*(?:=>|:=|[:=])\s*/y;
+const NAME_SEPARATOR = /\\*["'`]?(?:\s*\])?\s*(?:=>|:=|[:=])\s*/y;
 
 /**
  * Find what follows a name with "authorization" and its `:` or `=`, up to the end of the line. The indented lines after

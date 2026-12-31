@@ -131,6 +131,15 @@ describe('redactSensitiveData', () => {
   ])('masks an authorization value on more than one line in event text: %j', expectMasked);
 
   it.each([
+    [`headers[ 'Authorization' ] = Digest response="synthetic-a"`, `headers[ 'Authorization' ] = [REDACTED]`],
+    ['headers["authorization"\t]: synthetic-a ready', 'headers["authorization"\t]: [REDACTED]'],
+    [String.raw`headers[ \"Authorization\" ] = synthetic-a ready`, String.raw`headers[ \"Authorization\" ] = [REDACTED]`],
+  ])('masks an authorization value after a name in brackets in event text: %s', (line, expected) => {
+    expectMasked(line, expected);
+    expectMasked(`${line}\nhost: test`, `${expected}\nhost: test`);
+  });
+
+  it.each([
     [`Sent Basic ${basicPayload} now`, 'Sent Basic [REDACTED] now'],
     [`Sent Basic ${urlPayload} now`, 'Sent Basic [REDACTED] now'],
     [`Sent Basic ${basicPayload}-synthetic now`, 'Sent Basic [REDACTED] now'],
@@ -170,7 +179,7 @@ describe('redactSensitiveData', () => {
     expect(words(redactSensitiveData(line).value).filter(word => !kept.includes(word))).toEqual([]);
   });
 
-  it.each(['\\', '"', '\\"', '[', '{', '[}', '{[', ']', ' ', '\n ', 'authorization', 'authorization: ', 'authorization: x\n', 'authorization:\n', 'authorization:"', 'authorization\\', 'Bearer x ', 'Basic ', 'token="'])(
+  it.each(['\\', '"', '\\"', '[', '{', '[}', '{[', ']', ' ]', ' ', '\n ', 'authorization "', 'authorization', 'authorization: ', 'authorization: x\n', 'authorization:\n', 'authorization:"', 'authorization\\', 'Bearer x ', 'Basic ', 'token="'])(
     'reads 80,000 repeats in event text in under 500 ms of CPU time: %j', text => {
       for (const start of ['', 'authorization: ', 'authorization: "', 'authorization: [']) {
         const line = `${start}${text.repeat(80_000)}q\n`;
