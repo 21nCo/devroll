@@ -164,11 +164,12 @@ function* authorizationRanges(value: string, others: readonly RedactionRange[]):
   if (range && range.end > range.start) yield range;
 }
 
-function authorizationEnd(value: string, start: number): number {
+function authorizationEnd(value: string, start: number, anyCloses = false): number {
   const marks = /\\+|["'`[\]{}\n]/g;
   marks.lastIndex = start;
   let quote: { mark: string; escapes: number } | undefined;
-  let brackets = 0;
+  // The bracket that closes each open one. Any other closing bracket is part of the value, unless `anyCloses`.
+  const closing: string[] = [];
   let escapes = 0;
   let escapesEnd = -1;
   for (let match = marks.exec(value); match; match = marks.exec(value)) {
@@ -182,10 +183,13 @@ function authorizationEnd(value: string, start: number): number {
       // Each level of quoting doubles the backslashes, so an inner quote has more of them than the one it stands in.
       else if (mark === quote.mark && count % (2 * (quote.escapes + 1)) === quote.escapes) quote = undefined;
     } else if (mark === '\n') {
-      if (!quote && !brackets && !/[ \t]/.test(value.charAt(marks.lastIndex))) {
+      if (!quote && !closing.length && !/[ \t]/.test(value.charAt(marks.lastIndex))) {
         return value[match.index - 1] === '\r' ? match.index - 1 : match.index;
       }
-    } else if (!quote) brackets = /[[{]/.test(mark) ? brackets + 1 : Math.max(0, brackets - 1);
+    } else if (!quote) {
+      if (mark === '[' || mark === '{') closing.push(mark === '[' ? ']' : '}');
+      else if (anyCloses || mark === closing.at(-1)) closing.pop();
+    }
   }
   return value.length;
 }
@@ -304,7 +308,7 @@ function* authorizationValueRanges(
     } else {
       let copied = shown.wraps && !string ? bound : start + COPIED_LENGTH;
       if (!shown.wraps) {
-        const end = string ? string.close ?? bound : start + authorizationEnd(value.slice(start, bound), 0);
+        const end = string ? string.close ?? bound : start + authorizationEnd(value.slice(start, bound), 0, true);
         const lines = value.slice(start, end).trimEnd();
         const line = lines.slice(lines.lastIndexOf('\n') + 1);
         const following = AFTER_STRING.lastIndex = NEXT_HEADER.lastIndex = next(/\S/g, end);

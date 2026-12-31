@@ -120,6 +120,9 @@ describe('redactSensitiveData', () => {
     ['Authorization: synthetic-a, "Proxy-Authorization" :\r\nsynthetic-b,\r\n synthetic-c\r\nhost: test', 'Authorization: [REDACTED]\r\nhost: test'],
     ['authorization=a&x_authorization=\nx-authorization:\nsynthetic-a\nready', 'authorization=[REDACTED]\nready'],
     ['Authorization: synthetic-a, Proxy-Authorization:\n[synthetic-b,\nsynthetic-c]\nready', 'Authorization: [REDACTED]\nready'],
+    ['Authorization: [synthetic-a}\nsynthetic-b\n]\nready', 'Authorization: [REDACTED]\nready'],
+    ['Authorization: {a: [synthetic-a}\nsynthetic-b\n]\nsynthetic-c }\nready', 'Authorization: [REDACTED]\nready'],
+    ['Authorization: ]}[synthetic-a]\nready', 'Authorization: [REDACTED]\nready'],
     // The quote that ends the text around the header counts as one that opens.
     ["-H 'Authorization: Basic synthetic=' https://test.local\nready", "-H 'Authorization: [REDACTED]"],
     [`${JSON.stringify({ line: `Authorization: ${digest}`, ok: true })}\nready`, '{"line":"Authorization: [REDACTED]'],
@@ -167,7 +170,7 @@ describe('redactSensitiveData', () => {
     expect(words(redactSensitiveData(line).value).filter(word => !kept.includes(word))).toEqual([]);
   });
 
-  it.each(['\\', '"', '\\"', '[', '{', ' ', '\n ', 'authorization', 'authorization: ', 'authorization: x\n', 'authorization:\n', 'authorization:"', 'authorization\\', 'Bearer x ', 'Basic ', 'token="'])(
+  it.each(['\\', '"', '\\"', '[', '{', '[}', '{[', ']', ' ', '\n ', 'authorization', 'authorization: ', 'authorization: x\n', 'authorization:\n', 'authorization:"', 'authorization\\', 'Bearer x ', 'Basic ', 'token="'])(
     'reads 80,000 repeats in event text in under 500 ms of CPU time: %j', text => {
       for (const start of ['', 'authorization: ', 'authorization: "', 'authorization: [']) {
         const line = `${start}${text.repeat(80_000)}q\n`;
