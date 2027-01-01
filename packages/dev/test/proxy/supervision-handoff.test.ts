@@ -185,7 +185,7 @@ describe("supervisor handoff and terminal records", () => {
     // Many heartbeat intervals, then the restart's own state write.
     await new Promise((resolve) => setTimeout(resolve, 50));
     finish();
-    await waitFor(async () => (await readFile(path.join(stateDir, "caddy.log"), "utf8")).includes("Caddy restarted"));
+    await waitFor(async () => (await readFile(path.join(stateDir, "proxy.log"), "utf8")).includes("Caddy restarted"));
     abort.abort();
     await running;
     expect(await readSupervisorRecord(stateDir)).toEqual(crashed);
@@ -196,14 +196,14 @@ describe("supervisor handoff and terminal records", () => {
     await writeRoutes(stateDir, [route]);
     const caddy = await recordedCaddy(stateDir);
     await stopChild(caddy);
-    await writeFile(path.join(stateDir, "caddy.log"), "last words of Caddy\n");
+    await writeFile(path.join(stateDir, "proxy.log"), "last words of Caddy\n");
     const { abort, running } = startSupervisor(stateDir, { createController: runningCaddyController, pollMs: 200, abortReason: () => signalReason });
     // The supervisor then waits for an exit status it might still receive, on a later timer than this one.
     afterIdentityCheck = () => { afterIdentityCheck = undefined; setTimeout(() => abort.abort(), 10); };
     await running;
     expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped", reason: signalReason, events: [{ pid: caddy.pid, code: null, signal: null, lastLog: ["last words of Caddy"] }] });
     expect((await readSupervisorRecord(stateDir))!.events).toHaveLength(1);
-    expect(await readFile(path.join(stateDir, "caddy.log"), "utf8")).toMatch(new RegExp(`"msg":"supervision stopped".*"exit":\\{.*"pid":${caddy.pid}`));
+    expect(await readFile(path.join(stateDir, "proxy.log"), "utf8")).toMatch(new RegExp(`"msg":"supervision stopped".*"exit":\\{.*"pid":${caddy.pid}`));
   });
 
   it("records the exit of its own Caddy when a signal follows at once", async () => {
@@ -291,7 +291,7 @@ describe("supervisor handoff and terminal records", () => {
     const stateDir = await stateDirectory();
     await writeRoutes(stateDir, [route]);
     await recordedCaddy(stateDir);
-    const logPath = path.join(stateDir, "caddy.log");
+    const logPath = path.join(stateDir, "proxy.log");
     await writeFile(logPath, `${"a".repeat(CADDY_LOG_MAX_BYTES)}\n`);
     // An exit or signal callback that logs at the first chance after the copy: were the truncation not part of the same step, it would erase this line.
     let written = false;

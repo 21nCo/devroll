@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { symlink } from "node:fs/promises";
+import { chmod, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -27,7 +27,7 @@ const openLog = `
     await closed;
   }
 
-  closeSync(await openCaddyLog(stateDir, false));
+  closeSync(await openCaddyLog(stateDir));
   if (mode === "full") {
     assert.equal(filled, false, "the reader must still be waiting to drain the pipe");
     assert.equal(stderr.listenerCount("error"), listeners + 1);
@@ -41,7 +41,9 @@ const openLog = `
 `;
 
 export async function checkLogWarningPipe(mode, stateDir) {
-  await symlink("caddy.log.1", path.join(stateDir, "caddy.log.1"));
+  // Nothing can be deleted in a directory that is not writable.
+  for (const name of ["proxy.log", "caddy.log"]) await writeFile(path.join(stateDir, name), "");
+  await chmod(stateDir, 0o500);
   const full = mode === "full";
   // Use a shell pipeline for a real OS pipe and keep its reader gated on the parent's stdin.
   const pipeline = full
@@ -68,5 +70,6 @@ export async function checkLogWarningPipe(mode, stateDir) {
   } finally {
     clearTimeout(timer);
     release();
+    await chmod(stateDir, 0o700);
   }
 }

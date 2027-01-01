@@ -29,7 +29,7 @@ describe("supervisor record of its own end", () => {
     await waitFor(async () => controller?.children.length === 1 && (await readSupervisorRecord(stateDir))?.state === "watching");
     const first = controller!.children[0]!;
     await stopChild(first);
-    const logPath = path.join(stateDir, "caddy.log");
+    const logPath = path.join(stateDir, "proxy.log");
     expect(await readFile(logPath, "utf8")).toContain(`"msg":"Caddy process exited","pid":${first.pid},"code":null,"signal":"SIGKILL"`);
     await waitFor(async () => controller!.children.length === 2 && (await readSupervisorRecord(stateDir))?.state === "watching");
     abort.abort();

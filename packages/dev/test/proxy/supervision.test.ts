@@ -39,7 +39,7 @@ describe("Caddy supervision", () => {
     expect(record.events[1]!.detail).toContain("SIGKILL");
     const status = await proxySupervisionStatus(stateDir);
     expect(status).toMatchObject({ caddy: "running", pid: controller!.children[1]!.pid, supervisor: "watching", supervisorPid: process.pid, recentRestarts: 2 });
-    expect(status.logPath).toBe(path.join(stateDir, "caddy.log"));
+    expect(status.logPath).toBe(path.join(stateDir, "proxy.log"));
     expect(await readFile(status.logPath, "utf8")).toContain("Caddy is down; restarting");
   });
 
@@ -126,7 +126,7 @@ describe("Caddy supervision", () => {
     }), pollMs: 5 });
     expect(attempts).toBe(2);
     expect(await readSupervisorRecord(stateDir)).toMatchObject({ state: "stopped" });
-    expect(await readFile(path.join(stateDir, "caddy.log"), "utf8")).toContain("routing lock unavailable");
+    expect(await readFile(path.join(stateDir, "proxy.log"), "utf8")).toContain("routing lock unavailable");
   });
 
   it("returns the record to watching when another command starts Caddy during an outage", async () => {
@@ -165,10 +165,10 @@ describe("Caddy supervision", () => {
 
   it("rotates the Caddy log once it passes the size cap", async () => {
     const stateDir = await stateDirectory();
-    await writeFile(path.join(stateDir, "caddy.log"), Buffer.alloc(CADDY_LOG_MAX_BYTES + 1, 0x61));
+    await writeFile(path.join(stateDir, "proxy.log"), Buffer.alloc(CADDY_LOG_MAX_BYTES + 1, 0x61));
     closeSync(await openCaddyLog(stateDir));
-    expect((await stat(path.join(stateDir, "caddy.log.1"))).size).toBe(CADDY_LOG_MAX_BYTES + 1);
-    expect((await stat(path.join(stateDir, "caddy.log"))).size).toBe(0);
+    expect((await stat(path.join(stateDir, "proxy.log.1"))).size).toBe(CADDY_LOG_MAX_BYTES + 1);
+    expect((await stat(path.join(stateDir, "proxy.log"))).size).toBe(0);
   });
 });
 

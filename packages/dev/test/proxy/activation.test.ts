@@ -8,24 +8,18 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 
 const scan = vi.hoisted(() => ({ unattributable: false }));
-const faults = vi.hoisted(() => ({ ownerWrite: false, logRead: "" }));
-vi.mock("node:fs", async (importOriginal) => {
-  const fs = await importOriginal<typeof import("node:fs")>();
-  return {
-    ...fs,
-    readFileSync(...args: Parameters<typeof fs.readFileSync>) {
-      if (args[0] === faults.logRead) throw Object.assign(new Error("fixture log unavailable"), { code: "EACCES" });
-      return fs.readFileSync(...args);
-    },
-  };
-});
+const faults = vi.hoisted(() => ({ ownerWrite: false, unlink: "" }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const writeFile: typeof actual.writeFile = async (file, ...rest) => {
     if (faults.ownerWrite && path.basename(String(file)).startsWith("proxy-owner.json")) throw Object.assign(new Error("EACCES: owner record"), { code: "EACCES" });
     return await actual.writeFile(file, ...rest);
   };
-  return { ...actual, default: { ...actual, writeFile }, writeFile };
+  const unlink: typeof actual.unlink = async (file) => {
+    if (file === faults.unlink) throw Object.assign(new Error("EACCES: fixture file"), { code: "EACCES" });
+    await actual.unlink(file);
+  };
+  return { ...actual, default: { ...actual, writeFile, unlink }, writeFile, unlink };
 });
 vi.mock("../../src/ports/index.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/ports/index.js")>();
@@ -175,10 +169,10 @@ adminTest("commits a confirmed Caddy start and reports instance routes live only
   expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(false);
   await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: adminListen() } }));
   expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(true);
-  // A configuration that an earlier release rendered has no log options and serves the same routes.
+  // A configuration that an earlier release rendered has no log options and error routes and serves the same routes.
   const config = await readFile(path.join(stateDir, "Caddyfile"), "utf8");
-  const earlier = config.replace(/ {2}log \{\n[^]*?\n {2}\}\n/, "");
-  expect(earlier).not.toBe(config);
+  const earlier = config.replace(/ {2}log \{\n[^]*?\n {2}\}\n/, "").replace(/ {2}handle_errors \{\n[^]*?\n {2}\}\n/g, "");
+  expect(earlier).not.toMatch(/^ {2}(?:log|handle_errors) /m);
   await writeFile(path.join(stateDir, "Caddyfile"), earlier);
   expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(true);
   await writeFile(path.join(stateDir, "Caddyfile"), "{\n}\n");
@@ -226,10 +220,10 @@ for (const kind of ["stopped", "terminal", "legacy terminal", "running", "unveri
   });
 }
 
-adminTest("warns about an unavailable log and still starts Caddy", async () => {
+adminTest("warns about an old log that cannot be deleted and still starts Caddy", async () => {
   const file = path.join(stateDir, "caddy.log");
   await writeFile(file, "fixture\n");
-  faults.logRead = file;
+  faults.unlink = file;
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation((_message, callback) => {
     if (typeof callback === "function") callback();
     return true;
@@ -238,28 +232,29 @@ adminTest("warns about an unavailable log and still starts Caddy", async () => {
     const proxy = new CaddyProxyController(stateDir, undefined, undefined, async () => true, undefined, { supervise: false });
     expect(await proxy.upsert([route("fixture")])).toHaveLength(1);
     expect(stderr.mock.calls.map(([message]) => message))
-      .toEqual([`warning: Older entries in ${JSON.stringify(file)} could not be cleaned. Stop the proxy, delete this file, then start it again.\n`]);
+      .toEqual([`warning: The old proxy log ${JSON.stringify(file)} could not be deleted. The next start of the proxy tries again.\n`]);
   } finally {
-    faults.logRead = "";
+    faults.unlink = "";
     stderr.mockRestore();
   }
 });
 
-adminTest("cleans current and rotated logs after reloading without supervision", async () => {
-  const proxy = new CaddyProxyController(stateDir, undefined, undefined, async () => true, undefined, { supervise: false });
-  const original = route("fixture");
-  await proxy.upsert([original]);
-  const owner = await readFile(path.join(stateDir, "proxy-owner.json"), "utf8");
-  const logs = [path.join(stateDir, "caddy.log"), path.join(stateDir, "caddy.log.1")];
-  const first = '{"uri":"/old?test=value","headers":{"X-Test":["fixture"]}}';
-  const later = '{"msg":"later fixture"}';
-  for (const file of logs) await writeFile(file, `${first}\n${later}\n`);
-
-  const changed = await proxy.upsert([{ ...original, targetPort: 4101 }]);
-  expect(changed[0]?.targetPort).toBe(4101);
-  expect(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")).toBe(owner);
-  for (const file of logs) expect(await readFile(file, "utf8")).toBe(`${'{"uri":"/old"}'.padEnd(first.length)}\n${later}\n`);
-});
+for (const supervise of [true, false]) {
+  adminTest(`deletes the old logs when Caddy starts and not at a route change (supervision ${supervise ? "on" : "off"})`, async () => {
+    const proxy = new CaddyProxyController(stateDir, undefined, undefined, async () => true, undefined,
+      { supervise, supervisorCommand: { command: process.execPath, args: ["-e", ""] } });
+    const logs = [path.join(stateDir, "caddy.log"), path.join(stateDir, "caddy.log.1")];
+    for (const file of logs) await writeFile(file, "fixture\n");
+    const original = route("fixture");
+    await proxy.upsert([original]);
+    for (const file of logs) await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    const owner = await readFile(path.join(stateDir, "proxy-owner.json"), "utf8");
+    for (const file of logs) await writeFile(file, "fixture\n");
+    await proxy.upsert([{ ...original, targetPort: 4101 }]);
+    expect(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")).toBe(owner);
+    for (const file of logs) expect(await readFile(file, "utf8")).toBe("fixture\n");
+  });
+}
 
 adminTest("waits for a sibling's proxy transition before judging an instance's routes live", async () => {
   process.env.DEVFN_TEST_RUN_MODE = "pingback";

@@ -47,6 +47,8 @@ async function stubbedCaddyState(prefix: string): Promise<{ stateDir: string; cl
 const unresolvable = (async () => { throw Object.assign(new Error("not found"), { code: "ENOTFOUND" }); }) as never;
 
 /** The reverse_proxy block a dev-server route renders: a per-upstream connection cap and bounded dial retry. */
+/** What every site with a proxy begins with. */
+const errorRoute = ["  handle_errors {", "    @failed expression {err.status_code} >= 500", '    error @failed "upstream" {err.status_code}', "  }"].join("\n");
 const guardedProxy = (target: string, indent: string): string =>
   [`reverse_proxy ${target} {`, `  lb_try_duration ${UPSTREAM_DIAL_RETRY}`, "  transport http {", `    max_conns_per_host ${UPSTREAM_MAX_CONNECTIONS}`, "  }", "}"]
     .map((line) => `${indent}${line}`).join("\n");
@@ -64,12 +66,12 @@ describe("Caddy route rendering", () => {
       route({ id: "w1:exact", hostname: "local.example.test", targetPort: 4104, tls: "internal", registeredDomain: "local.example.test" }),
       route({ id: "w1:public:web", hostname: "web-w1-0123456789abcdef0123.tunnel.example.test", targetPort: 4105, tls: "internal", exposure: "public", publicDomain: "tunnel.example.test" }),
     ]);
-    expect(output).toContain(`http://web-w1.localhost {\n${guardedProxy("127.0.0.1:4100", "  ")}\n}`);
+    expect(output).toContain(`http://web-w1.localhost {\n${errorRoute}\n${guardedProxy("127.0.0.1:4100", "  ")}\n}`);
     expect(output).toContain(`      uri strip_prefix /api\n${guardedProxy("127.0.0.1:4101", "      ")}\n    }`);
     expect(output).toContain(guardedProxy("[::1]:4102", "  "));
     expect(output).toContain(guardedProxy("127.0.0.1:4103", "  "));
     // A registered domain's exact name is a dev-server route too.
-    expect(output).toContain(`local.example.test {\n${guardedProxy("127.0.0.1:4104", "  ")}\n  tls internal\n}`);
+    expect(output).toContain(`local.example.test {\n${errorRoute}\n${guardedProxy("127.0.0.1:4104", "  ")}\n  tls internal\n}`);
     // A public tunnel origin keeps a plain proxy.
     expect(output).toContain("      reverse_proxy 127.0.0.1:4105\n    }");
     expect(output.match(/max_conns_per_host/g)).toHaveLength(5);
@@ -83,6 +85,7 @@ describe("Caddy route rendering", () => {
       expect(options).toContain([
         "",
         "  log {",
+        "    output stdout",
         "    format filter {",
         "      wrap json",
         "      fields {",
@@ -91,7 +94,7 @@ describe("Caddy route rendering", () => {
         '        uri regexp [?].* ""',
         "        resp_headers delete",
         "        headers delete",
-        `        error regexp "(malformed MIME header[a-z ]*):.*|(client is not allowed to access from origin '[^?]*)[?].*(')$" $1$2$3`,
+        ...["msg", "error"].map((field) => `        ${field} regexp \`(?s)((?:malformed (?:MIME|HTTP)|bad Content-Length|multiple Content-Length|transfer encoding|idle HTTP channel)[a-z ]*?)(?::|;| \\\\*").*|(client is not allowed to access from origin '[^?]*)[?].*(')$\` $1$2$3`),
         "      }",
         "    }",
         "  }",
@@ -101,7 +104,7 @@ describe("Caddy route rendering", () => {
 
   it("renders explicit routes without a catch-all", () => {
     const output = renderCaddyfile([{ id: "a", instanceId: "i", hostname: "app-i.localhost", targetHost: "127.0.0.1", targetPort: 4100, tls: "off", updatedAt: "now" }]);
-    expect(output).toContain(`http://app-i.localhost {\n${guardedProxy("127.0.0.1:4100", "  ")}\n}`);
+    expect(output).toContain(`http://app-i.localhost {\n${errorRoute}\n${guardedProxy("127.0.0.1:4100", "  ")}\n}`);
     expect(output).toContain("default_bind 127.0.0.1\n");
     expect(renderCaddyfile([], true)).toContain("default_bind 127.0.0.1 [::1]");
     expect(output).toContain("skip_install_trust");
@@ -582,7 +585,7 @@ process.stdin.once("data", () => process.exit(0));`], { detached: true, stdio: [
     const stateDir = await mkdtemp(path.join(tmpdir(), "devfn-proxy-"));
     const pendingPath = path.join(stateDir, "proxy-routes.pending.json");
     const toolsDir = await mkdtemp(path.join(tmpdir(), "devfn-proxy-tools-"));
-    const caddyLog = path.join(stateDir, "caddy.log");
+    const caddyLog = path.join(stateDir, "proxy.log");
     const route = { id: "a", instanceId: "i", hostname: "app-i.localhost", targetHost: "127.0.0.1", targetPort: 4100, tls: "off", updatedAt: "now" } as const;
     const birthSignature = await processBirthSignature(process.pid);
     if (!birthSignature) throw new Error("Test process has no birth signature.");
@@ -611,7 +614,7 @@ process.stdin.once("data", () => process.exit(0));`], { detached: true, stdio: [
     const pendingPath = path.join(stateDir, "proxy-routes.pending.json");
     const statePath = path.join(stateDir, "proxy-routes.json");
     const toolsDir = await mkdtemp(path.join(tmpdir(), "devfn-proxy-tools-"));
-    const caddyLog = path.join(stateDir, "caddy.log");
+    const caddyLog = path.join(stateDir, "proxy.log");
     const previousRoute = { id: "old", instanceId: "i", hostname: "old-i.localhost", targetHost: "127.0.0.1", targetPort: 4099, tls: "off", updatedAt: "before" } as const;
     const route = { id: "a", instanceId: "i", hostname: "app-i.localhost", targetHost: "127.0.0.1", targetPort: 4100, tls: "off", updatedAt: "now" } as const;
     const birthSignature = await processBirthSignature(process.pid);

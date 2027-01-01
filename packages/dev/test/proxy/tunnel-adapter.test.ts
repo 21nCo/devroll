@@ -21,7 +21,7 @@ describe("public origin rendering", () => {
   it("serves public routes only on the public origin listener behind strict SNI and a deny fallback", () => {
     const config = renderCaddyfile([route({}), publicRoute()], true);
     expect(config).toContain(`  servers 127.0.0.1:${PUBLIC_ORIGIN_PORT} {\n    strict_sni_host on\n  }`);
-    expect(config).toContain(`https://${PUBLIC_HOST}:${PUBLIC_ORIGIN_PORT} {\n  tls internal\n  route {`);
+    expect(config).toContain(`https://${PUBLIC_HOST}:${PUBLIC_ORIGIN_PORT} {\n  handle_errors {\n    @failed expression {err.status_code} >= 500\n    error @failed "upstream" {err.status_code}\n  }\n  tls internal\n  route {`);
     expect(config).toContain(`https://:${PUBLIC_ORIGIN_PORT} {\n  tls internal\n  header Devfn-Public-Origin deny\n  respond 403\n}`);
     // DevFn's own fallback on an allowlisted host is distinguishable from any application response.
     expect(config).toContain("    handle {\n      header Devfn-Public-Origin fallback\n      respond 404\n    }");
