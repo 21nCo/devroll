@@ -6,6 +6,8 @@ import { isReportItem } from "../reports/model";
 import { actionLabel } from "../review/model";
 import type { InlineScreenshots } from "./screenshots/model";
 
+export const MAX_EXPORT_WIDTH = 1100;
+
 // What an HTML export holds, and the names of its two files. Plain functions, so the page component only renders.
 
 export interface ExportInput {

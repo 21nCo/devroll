@@ -1,13 +1,16 @@
 import { JSDOM } from "jsdom";
 import { reviewDecisionsSchema, validateReviewRequest, type ReportBlock, type ReviewDecisions, type ReviewReportItem, type ReviewRequest } from "diffpanel";
 import { describe, expect, it } from "vitest";
+import chartKinds from "../../../examples/reports/chart-kinds.json";
 import monday from "../../../examples/reports/monday-bundle.json";
 import mondayDecisions from "../../../examples/reports/monday-decisions.json";
 import vite from "../../../examples/reports/vite-week.json";
+import { hasData } from "../reports/blocks/chart/model";
+import { isDrawnChart, type DrawnChart } from "../reports/blocks/chart/spec";
 import { matchesFilter, sortRows, type TableBlock } from "../reports/blocks/table/model";
 import { isReportItem } from "../reports/model";
 import { dark, light, type TokenMap } from "../theme/tokens";
-import { followSystemScheme } from "./assets";
+import { followSystemScheme, SCRIPT } from "./assets";
 import { exportFiles, exportScope, linkedElsewhere, type ExportInput } from "./model";
 import { renderExport } from "./render";
 
@@ -24,12 +27,15 @@ function requestOf(json: unknown): ReviewRequest {
 const MONDAY = requestOf(monday);
 const MONDAY_DECISIONS = reviewDecisionsSchema.parse(mondayDecisions);
 const VITE = requestOf(vite);
-const VITE_DECISIONS: ReviewDecisions = { schema: "diffpanel.decisions/1", reviewId: VITE.reviewId, revision: 1, snapshot: OPEN_SNAPSHOT, state: "open", submittedAt: null, decisions: [], open: [], stale: [], summary: "No decisions." };
+const undecided = (reviewId: string): ReviewDecisions => ({ schema: "diffpanel.decisions/1", reviewId, revision: 1, snapshot: OPEN_SNAPSHOT, state: "open", submittedAt: null, decisions: [], open: [], stale: [], summary: "No decisions." });
+const VITE_DECISIONS = undecided(VITE.reviewId);
+const CHART_KINDS = requestOf(chartKinds);
 
 const EXAMPLES: [string, Omit<ExportInput, "exportedAt">][] = [
   ["the Monday bundle", { request: MONDAY, decisions: MONDAY_DECISIONS }],
   ["one Monday report", { request: MONDAY, decisions: MONDAY_DECISIONS, reportId: "build-health" }],
   ["the Vite week report", { request: VITE, decisions: VITE_DECISIONS }],
+  ["the report with every chart kind", { request: CHART_KINDS, decisions: undecided(CHART_KINDS.reviewId) }],
 ];
 
 const SIZE_BUDGET = 300 * 1024;
@@ -54,6 +60,19 @@ function outgoingUrls(request: ReviewRequest): Set<string> {
   return urls;
 }
 
+/** The charts of a report that ChartFn draws. One without data only says so. */
+function drawnCharts(request: ReviewRequest, reportId?: string): DrawnChart[] {
+  const found: DrawnChart[] = [];
+  const walk = (blocks: readonly ReportBlock[]) => {
+    for (const block of blocks) {
+      if (block.type === "chart" && isDrawnChart(block) && hasData(block)) found.push(block);
+      if (block.type === "section" || block.type === "columns") walk(block.blocks);
+    }
+  };
+  for (const item of request.items) if (isReportItem(item) && (reportId === undefined || item.id === reportId)) walk(item.report.blocks);
+  return found;
+}
+
 function table(request: ReviewRequest, reportId: string, id: string): TableBlock {
   const found: TableBlock[] = [];
   const walk = (blocks: readonly ReportBlock[]) => {
@@ -74,7 +93,8 @@ describe.each(EXAMPLES)("the export of %s", (_name, input) => {
   const { document } = open(result.html).window;
 
   it("stays under the size budget", () => {
-    expect(Buffer.byteLength(result.html)).toBeLessThan(SIZE_BUDGET);
+    // Styles carry source maps only while testing; a built export has none.
+    expect(Buffer.byteLength(result.html.replace(/\/\*# sourceMappingURL=[^*]*\*\//g, ""))).toBeLessThan(SIZE_BUDGET);
   });
 
   it("references no external resource", () => {
@@ -86,7 +106,7 @@ describe.each(EXAMPLES)("the export of %s", (_name, input) => {
         const value = element.getAttribute(name);
         if (value === null || value.startsWith("#") || value.startsWith("data:")) continue;
         // Only the report's own outgoing links, which the page makes no request for until they are followed.
-        expect(element.tagName === "A" && name === "href" && allowed.has(value), `${element.tagName} ${name}=${value}`).toBe(true);
+        expect(element.localName === "a" && name === "href" && allowed.has(value), `${element.tagName} ${name}=${value}`).toBe(true);
         expect(element.getAttribute("rel")).toBe("noopener noreferrer");
         expect(element.getAttribute("target")).toBe("_blank");
         outgoing += 1;
@@ -99,7 +119,25 @@ describe.each(EXAMPLES)("the export of %s", (_name, input) => {
     const scripts = [...document.querySelectorAll("script")];
     expect(scripts.length).toBe(1);
     expect(scripts[0]!.hasAttribute("src")).toBe(false);
+    expect(scripts[0]!.textContent).toBe(SCRIPT);
     expect(scripts[0]!.textContent).not.toMatch(/fetch|XMLHttpRequest|WebSocket|sendBeacon|eval\(|Function\(|import\(/);
+  });
+
+  it("holds the finished pictures of every chart, three of a pie and two of the others, and no chart code", () => {
+    const figures = [...document.querySelectorAll("figure[data-chart]")].filter((figure) => figure.querySelector(".picture"));
+    expect(figures.map((figure) => figure.getAttribute("data-chart")).sort()).toEqual(drawnCharts(input.request, input.reportId).map((chart) => chart.kind).sort());
+    for (const figure of figures) {
+      const sizes = ["pie", "donut"].includes(figure.getAttribute("data-chart")!) ? ["middle", "narrow", "wide"] : ["narrow", "wide"];
+      expect([...figure.querySelectorAll(".picture")].map((picture) => ["middle", "narrow", "wide"].filter((name) => picture.classList.contains(name)).join(" ")).sort()).toEqual(sizes);
+      expect(figure.querySelectorAll(".picture > svg")).toHaveLength(sizes.length);
+      expect(figure.querySelectorAll(".picture > svg :is(style, script, image, foreignObject)")).toHaveLength(0);
+    }
+    expect(result.html).not.toMatch(/echarts|zrender|chartfn/i);
+  });
+
+  it("has the same bytes when it is made again", () => {
+    renderExport({ request: CHART_KINDS, decisions: undecided(CHART_KINDS.reviewId), exportedAt: EXPORTED_AT });
+    expect(renderExport({ ...input, exportedAt: EXPORTED_AT }).html === result.html).toBe(true);
   });
 
   it("gives every in-page anchor a target", () => {

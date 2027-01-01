@@ -1,10 +1,11 @@
 <script lang="ts">
   import type { ReportLink, ReviewDecisions } from "diffpanel";
-  import { tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import { isConflict, type DecisionChange, type DecisionClient, type ReportChange, type ReportClient, type SeriesClient, type StaleClient, type StoredReview } from "../lib/api";
   import type { ItemDestination } from "../lib/route";
   import type { ReviewBasisCheck } from "../stale/model";
   import ReportDetail from "../reports/ReportDetail.svelte";
+  import { barFittingHeight, CHART_PATIENCE, loadBarLayout, needsBarLayout } from "../reports/blocks/chart/bar-layout";
   import ReportStrip from "../reports/strip/ReportStrip.svelte";
   import { isReportItem, revealAnchor } from "../reports/model";
   import BackChip from "../reports/nav/BackChip.svelte";
@@ -69,6 +70,44 @@
   });
   const item = $derived(items.find((entry) => entry.id === selected));
   const report = $derived(item ? undefined : reports.find((entry) => entry.id === selected));
+  const usesBarLayout = $derived(report !== undefined && needsBarLayout(report.report.blocks));
+  let barLayout = $state<"waiting" | "late" | "ready">(barFittingHeight ? "ready" : "waiting");
+  let beforeReport: Promise<void> | undefined;
+  let layoutTimer: ReturnType<typeof setTimeout>;
+  /** The report on the page. A new revision of it does not take it away while the layout loads. */
+  let opened = $state<string>();
+  /** The report whose layout failed to load. It shows its values and does not ask again; the next report does. */
+  let layoutFailed = $state<{ id: string | undefined; revision: number }>();
+  const holdingReport = $derived(usesBarLayout && barLayout === "waiting" && report?.id !== opened);
+
+  function prepareReport() {
+    return beforeReport ??= new Promise<void>((show) => {
+      layoutTimer = setTimeout(() => {
+        barLayout = "late";
+        show();
+      }, CHART_PATIENCE);
+      void loadBarLayout().then(() => {
+        clearTimeout(layoutTimer);
+        barLayout = "ready";
+        show();
+      }, () => {
+        clearTimeout(layoutTimer);
+        barLayout = "waiting";
+        beforeReport = undefined;
+        opened = report?.id;
+        layoutFailed = { id: opened, revision: review.request.revision };
+        show();
+      });
+    });
+  }
+
+  $effect.pre(() => {
+    if (holdingReport) void prepareReport();
+    else opened = report?.id;
+    if (report?.id !== layoutFailed?.id) layoutFailed = undefined;
+  });
+  onDestroy(() => clearTimeout(layoutTimer));
+
   $effect.pre(() => {
     shownReport = report?.id;
   });
@@ -101,7 +140,7 @@
     const itemId = report?.id;
     const revision = review.request.revision;
     if (attemptedRead?.itemId !== itemId || attemptedRead?.revision !== revision) attemptedRead = undefined;
-    if (!itemId || !reportClient || receipts.get(itemId)?.readAt || attemptedRead) return;
+    if (!itemId || !reportClient || receipts.get(itemId)?.readAt || attemptedRead || holdingReport) return;
     attemptedRead = { itemId, revision };
     untrack(() => void changeReport({ type: "read-report", itemId }));
   });
@@ -185,6 +224,10 @@
     }
     picked = itemId;
     await tick();
+    if (request === scrollRequest && holdingReport) {
+      await prepareReport();
+      await tick();
+    }
     if (request !== scrollRequest || !pane) return;
     if (itemId !== null && selected === itemId && anchor !== undefined && revealAnchor(pane, itemId, anchor)) return;
     if (focus) pane.querySelector<HTMLElement>("h2[tabindex='-1']")?.focus({ preventScroll: true });
@@ -340,6 +383,8 @@
           onpick={(itemId) => pick(itemId, true)}
         />
       {/key}
+    {:else if holdingReport}
+      <p class="muted sm" role="status">Loading report…</p>
     {:else if report}
       {#key report.id}
         <ReportDetail
@@ -347,6 +392,7 @@
           items={review.request.items}
           reviewId={navigation ? review.request.reviewId : undefined}
           bundle={review.request.bundle}
+          barLayoutMissing={layoutFailed?.revision === review.request.revision ? "failed" : barLayout === "late" ? "late" : undefined}
           {standalone}
           {back}
           navigate={(link, from) => void follow(link, from)}

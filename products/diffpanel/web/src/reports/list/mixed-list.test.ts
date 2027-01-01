@@ -178,6 +178,9 @@ it("marks both reports read when the first receipt is still in flight", async ()
   });
   try {
     await fireEvent.click(within(cards()).getByRole("button", { name: /^Build health/ }));
+    // The receipt is sent once the report is on the page.
+    await waitFor(() => expect(api.posts.at(-1)).toMatchObject({ action: "read-report", body: { itemId: "build-health" } }));
+    expect(screen.queryByText("Loading report…")).toBeNull();
     await fireEvent.click(within(cards()).getByRole("button", { name: /^Flaky tests/ }));
     await screen.findByText("2 of 5 reports read");
     expect(api.decisions().reports?.filter(({ readAt }) => readAt).map(({ itemId }) => itemId)).toEqual(["weekly-pulse", "flaky-tests"]);
