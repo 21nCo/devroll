@@ -2,13 +2,14 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { startDesignplaneDaemon } from "@designplane/cli/daemon";
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { writingAgent } from "./support/agent.js";
 import { copyExample, type ProjectCopy, type RunningServer } from "./support/project.js";
 
 const FILE = "src/design/landing/block.frame.svelte";
 const PAGE = `<p style="margin: 0; height: 400px">A page</p>\n`;
 const AGENT = "writing-agent";
+const TOP_BAR_AGENT = "top-bar-agent";
 
 let project: ProjectCopy;
 let server: RunningServer;
@@ -17,6 +18,7 @@ let daemon: Awaited<ReturnType<typeof startDesignplaneDaemon>> | undefined;
 let tenth: () => void;
 /** Ends the agent's turn. */
 let finish: () => void;
+let finishTopBarTurn: () => void;
 
 test.beforeAll(async () => {
   test.setTimeout(120_000);
@@ -24,11 +26,15 @@ test.beforeAll(async () => {
   await writeFile(join(project.root, FILE), PAGE);
   const own = join(project.root, ".designplane");
   const ready = new Promise<void>((resolve) => { finish = resolve; });
+  const topBarReady = new Promise<void>((resolve) => { finishTopBarTurn = resolve; });
   const last = new Promise<void>((resolve) => { tenth = resolve; });
   const more = [...Array.from({ length: 8 }, () => Promise.resolve()), last];
   const options = {
     projectRoot: project.root,
-    adapters: { [AGENT]: writingAgent({ kind: AGENT, file: FILE, contents: PAGE, ready, more }) },
+    adapters: {
+      [AGENT]: writingAgent({ kind: AGENT, file: FILE, contents: PAGE, ready, more }),
+      [TOP_BAR_AGENT]: writingAgent({ kind: TOP_BAR_AGENT, file: FILE, contents: PAGE, ready: topBarReady }),
+    },
     projectsFile: join(own, "projects-test.json"),
     // Not in the public types: without it the daemon would use the list of agent homes of whoever runs the test.
     iteration: { homesFile: join(own, "homes-test.json") },
@@ -40,6 +46,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   tenth?.();
   finish?.();
+  finishTopBarTurn?.();
   await daemon?.close();
   await project?.remove();
 });
@@ -87,7 +94,7 @@ test("the tools at the bottom stand still while the zoom goes from 10% to 200%",
   for (const each of widths.values()) expect(Math.max(...each) - Math.min(...each)).toBeLessThan(0.5);
 });
 
-test("the arrow beside the number of tools stands still from 9 to 10", async ({ page }) => {
+async function startWorkingChat(page: Page, agent: string) {
   await page.goto(server.openUrl);
   await page.evaluate(async (agent) => {
     const answer = await fetch("/iteration/defaults", {
@@ -95,12 +102,36 @@ test("the arrow beside the number of tools stands still from 9 to 10", async ({ 
       body: JSON.stringify({ agent: { agent, homeId: null, model: null, permission: "edit" }, recipient: "built-in" }),
     });
     if (!answer.ok) throw new Error(`${answer.status} ${await answer.text()}`);
-  }, AGENT);
+  }, agent);
   await page.getByRole("button", { name: "New chat" }).first().click();
   const chat = page.locator("devroll-chat");
   await chat.getByRole("textbox").fill("Change the page");
   await chat.getByRole("textbox").press("Enter");
+  return chat;
+}
 
+test("one working agent leaves room for the panel button on narrow windows", async ({ page }) => {
+  try {
+    await startWorkingChat(page, TOP_BAR_AGENT);
+    const header = page.getByRole("banner");
+    const chip = header.getByRole("button", { name: "Threads an agent is working on" });
+    await expect(chip.locator(".tabular-nums")).toHaveText("1");
+    await header.getByRole("button", { name: "Hide the panel" }).click();
+    const panel = header.getByRole("button", { name: "Show the panel" });
+
+    for (const width of [380, 390]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect(header.getByRole("group", { name: "Widths on the canvas" })).toBeInViewport();
+      await expect(panel, `at ${width}px`).toBeInViewport({ ratio: 1 });
+    }
+  } finally {
+    finishTopBarTurn();
+    await expect(page.getByRole("button", { name: "Threads an agent is working on" })).toHaveCount(0);
+  }
+});
+
+test("the arrow beside the number of tools stands still from 9 to 10", async ({ page }) => {
+  const chat = await startWorkingChat(page, AGENT);
   const line = chat.locator('[data-role="tools-used"] > summary');
   const number = line.locator(".count");
   // The pill grows by its digit; where it starts and the arrow after it do not move.
