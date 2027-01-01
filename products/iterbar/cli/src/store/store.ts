@@ -19,6 +19,7 @@ import {
   InvalidMessageError,
   isSafeId,
   iterbarLayout,
+  handledInBar,
   markDeliveredRequestSchema,
   MAX_ATTACHMENT_BYTES,
   parseMessage,
@@ -147,6 +148,11 @@ export interface FeedbackStore {
     expected?: FeedbackStatus,
     options?: { readonly keepDelivery?: boolean | undefined },
   ): Promise<Feedback>;
+  /**
+   * Hands an item to the bar's own agent (`barAgent`, with the time), or takes it back; one already as asked is
+   * returned unchanged.
+   */
+  setBarAgent(feedbackId: string, on: boolean): Promise<Feedback>;
   /**
    * Records that batch `batchId` holds `size` comments: on each of its stored comments that carries a size, in the write
    * queue. Resolves with every comment of the batch that carries a size, now `size`: one already at that size (a retry
@@ -913,6 +919,19 @@ class FileFeedbackStore implements FeedbackStore {
         changes.delivery = initialDelivery(current.json.delivery, feedbackDelivery(current.feedback));
       }
       return this.#update(current, changes);
+    });
+  }
+
+  async setBarAgent(feedbackId: string, on: boolean): Promise<Feedback> {
+    this.#assertOpen();
+    assertSafeId(feedbackId, "feedback id");
+    return this.#exclusive(async () => {
+      const current = await this.#require(feedbackId);
+      if (handledInBar(current.feedback) === on) return current.feedback;
+      const at = formatTimestamp(this.#clock.tick());
+      if (on) return this.#update(current, { barAgent: { since: at }, updatedAt: at });
+      const json = Object.fromEntries(Object.entries(current.json).filter(([key]) => key !== "barAgent"));
+      return this.#update({ feedback: current.feedback, json }, { updatedAt: at });
     });
   }
 

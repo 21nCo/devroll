@@ -102,7 +102,7 @@ export async function loadDevFnConfig(options: ManifestPathOptions = {}): Promis
   const resolved = await resolveDevFnManifestPath(options);
   const root = resolved.root;
   const { loadConfig, ConfigLoaderError } = await import("@clifn/core").catch((cause) => {
-    throw new Error("Dev configuration loading requires @clifn/core@0.13.2. Install it or use @devroll/cli.", { cause });
+    throw new Error("Dev configuration loading requires @clifn/core 0.13.2 or 0.15.0. Install it or use @devroll/cli.", { cause });
   });
   try {
     const loaded = await loadConfig<DevFnConfig>({

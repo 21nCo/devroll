@@ -1,0 +1,55 @@
+{
+  "name": "@designplane/vite",
+  "version": "0.0.1",
+  "description": "Vite plugin that serves a project's Designplane frames in vite dev and connects the dev server to the project's Designplane daemon.",
+  "type": "module",
+  "license": "MIT",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "import": "./dist/client.js",
+      "default": "./dist/client.js"
+    }
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/devroll.git",
+    "directory": "products/designplane/vite"
+  },
+  "scripts": {
+    "build": "tsup src/index.ts src/client.ts src/runtime.ts --format esm --dts --sourcemap --clean --external vite",
+    "clean": "rm -rf dist coverage",
+    "lint": "eslint src vitest.config.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "vite": "^7.3.8"
+  },
+  "dependencies": {
+    "@designplane/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@devroll/capture": "workspace:*",
+    "@types/node": "^22.15.30",
+    "tsup": "^8.5.0",
+    "typescript": "^5.8.3",
+    "vite": "^7.3.7",
+    "vitest": "^4.1.11"
+  }
+}

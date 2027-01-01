@@ -1,6 +1,9 @@
+import { randomUUID } from "node:crypto";
 import process from "node:process";
-import { createMcpFnServer, McpFnRegistry, type McpFnRequestExtra, type McpFnToolDefinition } from "@mcpfn/core";
+import { createMcpFnServer, errorResult, McpFnError, McpFnRegistry, type McpFnRequestExtra, type McpFnToolDefinition } from "@mcpfn/core";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+
+type CallToolResult = Awaited<ReturnType<McpFnToolDefinition["handler"]>>;
 
 export interface ToolSet<TContext> {
   readonly name: string;
@@ -20,6 +23,8 @@ export interface ToolHostOptions<TContext> {
 
 export interface ToolHost<TContext> {
   readonly registry: McpFnRegistry<TContext>;
+  /** Calls a tool in process and returns the same result shape as MCP. */
+  call(name: string, args: unknown, signal?: AbortSignal): Promise<CallToolResult>;
   /** Closes owned resources after active calls finish and before the protocol closes. */
   serveStdio(closeResources?: () => Promise<void>): Promise<{
     close(): Promise<void>;
@@ -87,8 +92,25 @@ export function createToolHost<TContext>(options: ToolHostOptions<TContext>): To
     onError: ({ error }) => onError(error),
   });
 
+  const call: ToolHost<TContext>["call"] = async (name, args, signal) => {
+    try {
+      const unavailable = (method: string) => new McpFnError(
+        "MCPFN_NO_MCP_CONNECTION", `extra.${method} is not available outside an MCP connection`,
+      );
+      return await registry.callTool(name, args, await options.context(), {
+        signal: signal ?? new AbortController().signal,
+        requestId: `local-${randomUUID()}`,
+        async sendNotification() { throw unavailable("sendNotification"); },
+        async sendRequest() { throw unavailable("sendRequest"); },
+      });
+    } catch (error) {
+      return errorResult(error);
+    }
+  };
+
   return {
     registry,
+    call,
     async serveStdio(closeResources) {
       const input = process.stdin;
       const transport = new StdioServerTransport(input, process.stdout);

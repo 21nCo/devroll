@@ -360,6 +360,29 @@ describe("records", () => {
     expect(await store.get(item.id)).toMatchObject({ status: "archived" });
   });
 
+  it("hands an item to the bar's agent and takes it back, each as one stamped write that a restart keeps", async () => {
+    const store = await open();
+    const item = await store.create(chooseVariantDraft);
+    const handed = await store.setBarAgent(item.id, true);
+    expect(handed.barAgent).toEqual({ since: handed.updatedAt });
+    expect(Date.parse(handed.updatedAt)).toBeGreaterThan(Date.parse(item.updatedAt));
+    // Asked again, nothing is written; a status change and a reply keep it.
+    expect(await store.setBarAgent(item.id, true)).toEqual(handed);
+    await store.setStatus(item.id, "archived");
+    expect((await store.reply(item.id, { author: { kind: "user", name: null }, text: "Still this one" })).barAgent).toEqual(handed.barAgent);
+    await store.close();
+    stores.length = 0;
+    const reopened = await open();
+    expect((await reopened.get(item.id)).barAgent).toEqual(handed.barAgent);
+
+    const back = await reopened.setBarAgent(item.id, false);
+    expect(back.barAgent).toBeUndefined();
+    expect(Date.parse(back.updatedAt)).toBeGreaterThan(Date.parse(handed.updatedAt));
+    expect(await reopened.setBarAgent(item.id, false)).toEqual(back);
+    expect((await reopened.get(item.id)).barAgent).toBeUndefined();
+    await expect(reopened.setBarAgent("fb_missing00000", true)).rejects.toMatchObject({ code: "not_found" });
+  });
+
   it("does not rewrite an item when its status is set to the current one", async () => {
     const clock = manualClock("2026-11-04T10:00:00.000Z");
     const store = await open({ now: clock.now });

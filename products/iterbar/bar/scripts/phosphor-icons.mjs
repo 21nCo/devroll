@@ -25,6 +25,7 @@ const ICONS = {
   help: "question-light",
   settings: "gear-six-light",
   dev: "sliders-horizontal-light",
+  agent: "sparkle-light",
 };
 
 const lines = Object.entries(ICONS).map(([name, id]) => {

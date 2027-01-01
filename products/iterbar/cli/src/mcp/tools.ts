@@ -424,7 +424,10 @@ export function registerTools(context: ToolContext): void {
       "status you last read. Set no status over an item that read showed archived, resolved or done, unless a user " +
       "reply in it reopens it (\"working\"). " +
       "The change is then made only while the item still has it; otherwise the tool fails with status_changed and " +
-      "changes nothing (the user archived it meanwhile, or another agent claimed it): read it again before acting.",
+      "changes nothing (the user archived it meanwhile, or another agent claimed it): read it again before acting. " +
+      "\"working\" also fails with status_changed on an item that carries barAgent: the user handed it to the agent " +
+      "in the bar, so leave it alone. If you are that built-in agent, your linked item is already working. " +
+      "Use expectedStatus working to set done or needs-info on it.",
     inputSchema: {
       feedbackId,
       status: z.enum(AGENT_STATUSES).describe("working, needs-info or done (resolved is an older name for done)."),

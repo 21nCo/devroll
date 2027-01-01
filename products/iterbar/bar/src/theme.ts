@@ -1,3 +1,5 @@
+import { PICKER_CSS } from "@devroll/capture";
+
 /**
  * The bar's only stylesheet, adopted by its shadow root. Nothing here reaches the page, and the page reaches in only
  * through inherited properties and rules on the host element, so:
@@ -718,6 +720,8 @@ label.thread-gutter { width: var(--ib-hit); min-height: var(--ib-hit); margin: -
 }
 .badge[data-status="working"] { background: var(--ib-warn); color: var(--ib-warn-fg); }
 .badge[data-status="needs-info"] { background: var(--ib-danger); color: var(--ib-on-status); }
+/* The built-in agent finished a turn: the thread waits on the user, and nothing is wrong. */
+.badge[data-status="needs-info"][data-agent-replied] { background: var(--ib-accent); color: var(--ib-accent-fg); }
 .badge[data-status="done"], .badge[data-status="resolved"] { background: var(--ib-success); color: var(--ib-on-status); }
 .badge[data-status="archived"] { background: var(--ib-hover); color: var(--ib-muted); }
 
@@ -959,35 +963,59 @@ button.danger { color: var(--ib-danger-text); border-color: color-mix(in srgb, v
 .composer-error { margin: 0; color: var(--ib-danger-text); overflow-wrap: anywhere; }
 .composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 
-/* Comment mode's outlines: a full-viewport top-layer layer that never takes pointer events. */
-.pick-layer {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  max-width: none;
-  max-height: none;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  overflow: hidden;
-  background: transparent;
-  color: inherit;
-  pointer-events: none;
+/* The built-in agent's elements (from @devroll/iteration) take the bar's colours, type and radii. */
+devroll-chat, devroll-thread-list, devroll-agent-homes {
+  --devroll-bg: var(--ib-bg);
+  --devroll-surface: var(--ib-surface);
+  --devroll-raised: var(--ib-bg);
+  --devroll-border: var(--ib-border);
+  --devroll-text: var(--ib-fg);
+  --devroll-text-muted: var(--ib-muted);
+  --devroll-accent: var(--ib-accent);
+  --devroll-accent-text: var(--ib-accent-fg);
+  --devroll-accent-fg: var(--ib-link);
+  --devroll-accent-soft: var(--ib-accent-soft);
+  --devroll-danger: var(--ib-danger-text);
+  --devroll-success: var(--ib-success-text);
+  --devroll-shadow: var(--ib-shadow);
+  --devroll-radius: 6px;
+  --devroll-radius-lg: 8px;
+  --devroll-font: inherit;
 }
-.pick-layer:not([data-active]):not([data-marking]) { display: none; }
-.pick-box {
-  position: absolute;
-  top: 0;
-  left: 0;
-  border: 2px dashed hsl(239 55% 58%);
-  border-radius: 2px;
-  background: hsl(239 55% 58% / 0.08);
-  pointer-events: none;
+/* "Ask agent" ends the row of a thread's actions, under the same rule. With it the row holds four actions, which do
+   not fit the sheet with all their names: Delete keeps its icon (its name stays for assistive technology and in its
+   tip), so the row stays on one line. A sheet too narrow even for that wraps the actions under one another. */
+.thread-body:has(> .thread-ask:not([hidden])) { grid-template-columns: minmax(0, 1fr) auto; column-gap: 0; }
+.thread-body > * { grid-column: 1 / -1; }
+.thread-body:has(> .thread-ask:not([hidden])) > .thread-actions { grid-column: 1; margin-right: 0; }
+.thread-body:has(> .thread-ask:not([hidden])) > .thread-actions .danger > span {
+  position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
 }
-.pick-box.picked { border-style: solid; background: hsl(239 55% 58% / 0.14); }
-.pick-box.marked { border: 2px solid rgb(176 112 30); background: rgb(176 112 30 / 0.12); }
-`;
+.thread-body:has(> .thread-ask:not([hidden])) > .thread-actions .danger { position: relative; padding-inline: 6px; }
+.icon.action.ask-agent { white-space: nowrap; }
+.icon.action.ask-agent:disabled { opacity: 0.55; cursor: not-allowed; }
+.thread-body > .thread-ask { grid-column: 2; display: flex; align-items: flex-start; margin: 2px -4px 0 0; padding: 6px 0 0 4px; border-top: 1px solid var(--ib-border); }
+.icon.action.ask-agent:not([aria-pressed="true"]) { color: var(--ib-link); }
+.icon.action.ask-agent[aria-pressed="true"] { background: var(--ib-accent); color: var(--ib-accent-fg); filter: none; }
+.agent-note { margin: 0; font-size: var(--ib-text-xs); overflow-wrap: anywhere; }
+/* A thread's chat grows with its messages up to a cap, then scrolls inside. */
+.thread-agent { border: 1px solid var(--ib-border); border-radius: 8px; background: var(--ib-bg); }
+/* Not clipped: the agent picker opens over the row. */
+.thread-agent .thread-chat { height: auto; max-height: min(460px, 60vh); border-radius: 8px; }
+/* The Chat sheet: its head stays put and the chat fills the rest, with its own scrolling. */
+.panel[data-panel="chat"] .panel-body { display: flex; flex-direction: column; overflow: hidden; padding: 0; scrollbar-gutter: auto; }
+.agent-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.agent-head { display: flex; align-items: center; gap: 4px; padding: 8px 10px; border-bottom: 1px solid var(--ib-border); }
+.agent-back { display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent; padding: 2px 6px; font-size: var(--ib-text-xs); color: var(--ib-fg2); }
+.agent-back .glyph { width: var(--ib-icon-sm); height: var(--ib-icon-sm); transform: rotate(90deg); }
+.agent-notice { margin: 0; padding: 14px; overflow-wrap: anywhere; }
+.agent-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.agent-body > * { flex: 1; min-height: 0; }
+.agent-body > :is(devroll-thread-list, devroll-agent-homes) { overflow: auto; padding: 10px 12px; }
+.agent-body > devroll-thread-list::part(head) { display: none; }
+
+`
+  + PICKER_CSS;
 
 let shared: CSSStyleSheet | null = null;
 

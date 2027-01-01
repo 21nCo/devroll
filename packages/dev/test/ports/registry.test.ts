@@ -24,7 +24,7 @@ import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 // Removed after each test, whether it passes, fails or times out.
 const tempDir = temporaryDirectories(afterEach);
 
-const { adminPort } = requestedProxySettings();
+const { adminPort, httpPort, httpsPort } = requestedProxySettings();
 const withCaddyAdminPort = async <T>(action: () => Promise<T>): Promise<T> =>
   await withFileLock(caddyAdminLockPath(), action, { timeoutMs: 120_000 });
 
@@ -170,11 +170,11 @@ describe("FilePortRegistry", () => {
   it("reclaims an abandoned starting proxy claim after its lease becomes stale", async () => await withCaddyAdminPort(async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "devfn-abandoned-proxy-"));
     const file = path.join(dir, "registry.json");
-    const port = 18445;
-    const registry = new FilePortRegistry(file, async () => port + 1, async () => true);
+    const port = httpsPort;
+    const registry = new FilePortRegistry(file, async () => httpPort, async () => true);
     try {
       await registry.reserve({ projectId: "app", instanceId: "abandoned", invocationId: "old", profile: "default",
-        requests: [{ name: "api", spec: { preferred: port + 1 } }], proxyListenerPorts: [port] });
+        requests: [{ name: "api", spec: { preferred: httpPort } }], proxyListenerPorts: [port] });
       await registry.updateInvocation("old", { state: "starting" });
       const state = JSON.parse(await readFile(file, "utf8"));
       state.invocations[0].updatedAt = "2020-01-01T00:00:00.000Z";
@@ -347,8 +347,8 @@ describe("FilePortRegistry", () => {
   }), 150_000);
   it("claims proxy listeners atomically across TCP and UDP and releases failed claims", async () => await withCaddyAdminPort(async () => {
     const dir = tempDir("devfn-registry-proxy-");
-    const port = 18443;
-    const registry = new FilePortRegistry(path.join(dir, "registry.json"), async () => port + 1, async () => true);
+    const port = httpsPort;
+    const registry = new FilePortRegistry(path.join(dir, "registry.json"), async () => httpPort, async () => true);
     const request = (instanceId: string, invocationId: string, protocol: "tcp" | "udp", exact = true) =>
       registry.reserve({ projectId: "app", instanceId, invocationId, profile: "default", requests: [{ name: "api", spec: { preferred: port, exact, protocol } }] });
     expect((await request("legacy", "legacy-exact", "tcp"))[0]).toMatchObject({ port, source: "exact" });
@@ -365,7 +365,7 @@ describe("FilePortRegistry", () => {
     await expect(request("sibling", "blocked-tcp", "tcp")).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT" });
     await expect(request("sibling", "blocked-udp", "udp")).rejects.toMatchObject({ code: "DEVFN_PORT_CONFLICT" });
     expect((await registry.reserve({ projectId: "app", instanceId: "sibling", invocationId: "reallocated", profile: "default",
-      requests: [{ name: "api", spec: { preferred: port, protocol: "udp", range: [port, port + 1] } }] }))[0].port).toBe(port + 1);
+      requests: [{ name: "api", spec: { preferred: port, protocol: "udp", range: [httpPort, httpPort] } }] }))[0].port).toBe(httpPort);
     await registry.release({ invocationId: "reallocated" });
     await registry.recoverInterrupted("proxy");
     expect((await request("legacy", "recovered", "tcp"))[0].port).toBe(port);

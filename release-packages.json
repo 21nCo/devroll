@@ -20,5 +20,9 @@
   { "slug": "iterbar-vite", "path": "products/iterbar/vite", "name": "@iterbar/vite" },
   { "slug": "iterbar-react", "path": "products/iterbar/react", "name": "@iterbar/react" },
   { "slug": "iterbar-svelte", "path": "products/iterbar/svelte", "name": "@iterbar/svelte" },
-  { "slug": "iterbar", "path": "products/iterbar/bare", "name": "iterbar" }
+  { "slug": "iterbar", "path": "products/iterbar/bare", "name": "iterbar" },
+  { "slug": "designplane-core", "path": "products/designplane/core", "name": "@designplane/core" },
+  { "slug": "designplane-vite", "path": "products/designplane/vite", "name": "@designplane/vite" },
+  { "slug": "designplane-cli", "path": "products/designplane/cli", "name": "@designplane/cli" },
+  { "slug": "designplane", "path": "products/designplane/bare", "name": "designplane" }
 ]

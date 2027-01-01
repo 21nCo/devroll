@@ -1,0 +1,27 @@
+@import "tailwindcss";
+@import "@21n/fonts/styles.css";
+
+/* Relay's tokens. Frames and app pages use them through Tailwind utilities such as bg-ink and text-muted. */
+@theme {
+  --font-sans: "Twenty One Native", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+  --color-ink: #10110f;
+  --color-surface: #191b17;
+  --color-line: #2b2e27;
+  --color-fg: #f1f3ec;
+  --color-muted: #a9ad9f;
+  --color-subtle: #74786c;
+  --color-accent: #b7d76a;
+
+  --radius-control: 0.5rem;
+  --radius-card: 1rem;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-ink);
+    color: var(--color-fg);
+  }
+}

@@ -350,6 +350,57 @@ test("frames a transformed element at the image origin, keeping the transforms i
   expect((await pngPixels(page, inner, [[195, 95]])).opaque).toBe(1);
 });
 
+test("a capture's helper frame changes nothing the page's rules and observers see", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await openFixture();
+  await mountBar(page, { daemonUrl: daemon.url, token: daemon.token });
+  await page.evaluate(() => {
+    const added: string[] = ((window as unknown as Record<string, unknown>).added = []);
+    // It has its size and colour only as the last child of the body.
+    document.body.insertAdjacentHTML("beforeend", `<style>[data-testid=last]:last-child { width: 200px; height: 100px; background: rgb(0, 128, 0) }</style><div data-testid="last"></div>`);
+    new MutationObserver((records) => {
+      for (const { addedNodes } of records) for (const node of addedNodes) added.push(node.nodeName);
+    }).observe(document.body, { childList: true });
+  });
+
+  const { draft, screenshot } = await comment(page, daemon, page.getByTestId("last"), "The last one");
+  expect(draft.screenshotUnavailableReason).toBeNull();
+  expect(pngSize(screenshot!)).toEqual({ width: 200, height: 100 });
+  expect(await pngPixels(page, screenshot!, [[100, 50]])).toEqual({ at: [[0, 128, 0, 255]], opaque: 1 });
+  expect(await page.evaluate(() => (window as unknown as { added: string[] }).added)).toEqual([]);
+});
+
+test("captures an element of a page without a body", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await openFixture();
+  await page.evaluate(() => {
+    document.body.remove();
+    document.documentElement.insertAdjacentHTML("beforeend", '<div data-testid="alone" style="width: 200px; height: 100px; background: rgb(0, 128, 0)"></div>');
+  });
+  await mountBar(page, { daemonUrl: daemon.url, token: daemon.token });
+
+  const { draft, screenshot } = await comment(page, daemon, page.getByTestId("alone"), "No body");
+  expect(draft.screenshotUnavailableReason).toBeNull();
+  expect(await pngPixels(page, screenshot!, [[100, 50]])).toEqual({ at: [[0, 128, 0, 255]], opaque: 1 });
+});
+
+test("captures an element of a page that stops every load event", async ({ page, openFixture, fixtureServer }) => {
+  const daemon = await fakeDaemon(page, fixtureServer.origin);
+  await openCases(page, openFixture, daemon);
+  await page.evaluate(() => {
+    const stop = (event: Event): void => event.stopImmediatePropagation();
+    document.addEventListener("load", stop, true);
+    // A load event inside the bar does not pass the page; this stands for a frame there that never loads.
+    document.querySelector("iterbar-bar")!.shadowRoot!.addEventListener("load", stop, true);
+  });
+  const started = Date.now();
+  const { draft, screenshot } = await comment(page, daemon, page.locator('[data-case="testid"]'), "No load events");
+  expect(draft.screenshotUnavailableReason).toBeNull();
+  expect(screenshot).not.toBeNull();
+  expect(Date.now() - started).toBeLessThan(8_000);
+  expect(await inBar(page, "iframe").count()).toBe(0);
+});
+
 test("the screenshot shows the element as it was when picked", async ({ page, openFixture, fixtureServer }) => {
   const daemon = await fakeDaemon(page, fixtureServer.origin);
   await openFixture();

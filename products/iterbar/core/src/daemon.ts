@@ -35,6 +35,13 @@ export const DAEMON_HOST = "127.0.0.1";
  */
 export const DAEMON_FEATURES = Object.freeze(["expectedStatus", "controls", "announcement", "delivery", "keepDelivery", "reopenPending"] as const);
 
+/**
+ * Listed in a daemon's features, next to {@link DAEMON_FEATURES}, only while it runs the bar's own agent: its routes
+ * under `/iteration` and `POST /feedback/:feedbackId/bar-agent`. A daemon without it has neither, so a bar reads this
+ * from `GET /info` instead of asking for routes that are not there.
+ */
+export const AGENT_FEATURE = "agent";
+
 export type DaemonFeature = (typeof DAEMON_FEATURES)[number];
 
 const daemonFeaturesSchema = z.array(z.string().max(64)).max(64).optional();
@@ -70,6 +77,8 @@ export const daemonEndpoints = Object.freeze({
   getAttachment: { method: "GET", path: "/feedback/:feedbackId/attachments/:attachmentId" },
   reply: { method: "POST", path: "/feedback/:feedbackId/replies" },
   setStatus: { method: "POST", path: "/feedback/:feedbackId/status" },
+  /** Hands an item to the bar's own agent, or takes it back (the bar's "Ask agent"); agents do not. */
+  setBarAgent: { method: "POST", path: "/feedback/:feedbackId/bar-agent" },
   /**
    * Records a batch's size on its stored comments: the bar sends it when a Send all ends a batch with fewer comments
    * than they say, without posting another one.
@@ -182,6 +191,16 @@ export const statusRequestSchema = z.object({
    * also when it lists `delivery`.
    */
   keepDelivery: z.boolean().optional(),
+});
+
+/**
+ * `POST /feedback/:feedbackId/bar-agent`: `on` hands the item to the bar's own agent, which the daemon refuses with
+ * `409 status_changed` while another agent works on it (`working`, not handed over); `on: false` takes it back.
+ * Answered with the item.
+ */
+export const barAgentRequestSchema = z.object({
+  schemaVersion: schemaVersionSchema,
+  on: z.boolean(),
 });
 
 /** Bar -> daemon: how many comments a batch holds, now that it is all sent. Answered with the comments it changed. */
@@ -406,6 +425,7 @@ export type FeedbackListQuery = z.infer<typeof feedbackListQuerySchema>;
 export type FeedbackListResponse = z.infer<typeof feedbackListResponseSchema>;
 export type ReplyRequest = z.infer<typeof replyRequestSchema>;
 export type StatusRequest = z.infer<typeof statusRequestSchema>;
+export type BarAgentRequest = z.infer<typeof barAgentRequestSchema>;
 export type BatchSizeRequest = z.infer<typeof batchSizeRequestSchema>;
 export type EventRef = z.infer<typeof eventRefSchema>;
 export type AcknowledgeEvent = z.infer<typeof acknowledgeEventSchema>;

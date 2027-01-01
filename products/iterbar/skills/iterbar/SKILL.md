@@ -142,6 +142,20 @@ step 1 and step 7 say.
    `done` too. (`resolved` is an older name for `done`; the bar shows both as Done.) Threads the user archived in the
    bar (`archived`) need nothing from you unless a user reply in them is unanswered.
 
+### Threads the bar's own agent answers
+
+The user can also hand a thread to an agent that runs inside the bar, with "Ask agent". Such an item carries
+`barAgent` (with the time it was handed over), and that agent's replies have an author name that ends in "in the bar"
+(for example "Claude Code in the bar"). While an item is handed over, `wait_for_feedback` and `list_feedback` give you
+no events for it, and `set_status` `working` on it fails with `status_changed`. Leave it alone: change no code for it,
+set no status and add no reply. It is `working` while that agent runs and `needs-info` with its answer once it stops.
+What the user types to that agent is not a reply in the thread. Take the thread up again only when a new user reply in
+it arrives as an event, which happens once the user has turned "Ask agent" off, and then read the whole thread first:
+the code may already have changed.
+
+It works the other way too: while an item you set `working` is yours, the bar tells the user that an agent is already
+working on it and does not start its own agent on it until you set another status.
+
 ### Page reloads
 
 Do not warn the user before an edit that makes the dev page reload, and do not wait for them to finish commenting. With
