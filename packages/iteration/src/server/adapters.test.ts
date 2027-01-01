@@ -73,6 +73,29 @@ describe("loading adapters from the user's adapters file", () => {
     expect(loaded.results[2]).toMatchObject({ status: "skipped", reason: expect.stringContaining("the package is not installed in") });
   });
 
+  it("keeps import-only entries inside their packages, including when the package itself is linked", async () => {
+    const nested = join(config, "nested");
+    await mkdir(nested);
+    file = join(nested, "adapters.json");
+    const nodeModules = join(config, "node_modules");
+    const root = join(nodeModules, "outside-entry");
+    const linkedRoot = join(modules, "linked-package");
+    await mkdir(root, { recursive: true });
+    await mkdir(linkedRoot);
+    const manifest = JSON.stringify({ exports: { import: "./index.mjs" } });
+    await writeFile(join(root, "package.json"), manifest);
+    await writeFile(join(linkedRoot, "package.json"), manifest);
+    await writeFile(join(linkedRoot, "index.mjs"), moduleSource('adapter("linked-agent")'));
+    await symlink(await writeModule("outside.mjs", 'adapter("outside-agent")'), join(root, "index.mjs"));
+    await symlink(linkedRoot, join(nodeModules, "linked-package"));
+
+    const loaded = await load(["outside-entry", "linked-package"]);
+    expect(outcome(loaded)).toEqual([
+      ["skipped", null, "the package's entry file is outside the package"],
+      ["loaded", "linked-agent", null],
+    ]);
+  });
+
   it.each([
     [0o777, "skipped"],
     [0o700, "loaded"],

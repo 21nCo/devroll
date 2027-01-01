@@ -101,7 +101,8 @@ async function locate(module: string, file: string): Promise<string> {
   const entry = packageEntry(record(JSON.parse(text)) ?? {});
   if (typeof entry !== "string") throw new Error("the package names no entry file to import");
   const located = resolve(root, entry);
-  if (!located.startsWith(`${root}/`)) throw new Error("the package's entry file is outside the package");
+  const inside = located.startsWith(`${root}/`) && (await realpath(located)).startsWith(`${await realpath(root)}/`);
+  if (!inside) throw new Error("the package's entry file is outside the package");
   return located;
 }
 

@@ -1,11 +1,12 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, realpath } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IterationEvent, PermissionPreset, Thread, TurnState } from "@devroll/iteration";
 import {
   createIterationService, daemonAdapters, factsOf, homeMcpRegistration,
   type InterruptedTurn, type IterationService, type IterationServiceOptions,
 } from "@devroll/iteration/server";
+import { readCheckedFile } from "@devroll/local-daemon";
 import { createEventHub, type EventHub as SharedEventHub } from "@devroll/local-daemon/events";
 import {
   feedbackStatusSchema, handledInBar, isSafeId, SCHEMA_VERSION, WEBSOCKET_SUBPROTOCOL, WEBSOCKET_TOKEN_PROTOCOL_PREFIX,
@@ -149,7 +150,8 @@ export function createTurnRecords(file: string, tmpDirectory: string): TurnRecor
     const turns = new Map<string, TrackedTurn>();
     let stored: unknown;
     try {
-      stored = JSON.parse(await readFile(file, "utf8"));
+      if (!(await lstat(file)).isFile()) return turns;
+      stored = JSON.parse((await readCheckedFile(join(await realpath(dirname(file)), basename(file))))?.toString("utf8") ?? "null");
     } catch {
       return turns;
     }

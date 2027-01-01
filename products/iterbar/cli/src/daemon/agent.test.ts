@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { iterationEventSchema, type IterationEvent, type Thread, type TurnState } from "@devroll/iteration";
@@ -10,13 +10,13 @@ import { createFakeAgentCli, type FakeAgentCli, type FakeAgentStep } from "@devr
 import { feedbackEvents, feedbackSchema, webSocketProtocols, type DaemonEvent, type Feedback, type FeedbackStatus } from "@iterbar/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import { IterbarStoreError } from "../store/index.js";
+import { IterbarStoreError, openFeedbackStore } from "../store/index.js";
 import { commentDraft, temporaryProject } from "../store/test-support/helpers.js";
 import {
   AGENT_EVENTS_PATH, AGENT_PREFIX, AGENT_TURNS_FILE, agentSystemPrompt, builtInAgentName, createFeedbackBridge, createTurnRecords,
   linkedFeedbackId, MCP_SERVER_NAME, mcpServerCommand, ownToolAllowed, type TrackedTurn, type TurnRecords,
 } from "./agent.js";
-import { startDaemonWithAgent, type RunningDaemon } from "./daemon.js";
+import { startDaemon, startDaemonWithAgent, type RunningDaemon } from "./daemon.js";
 import { KeyedSerializer } from "./routes.js";
 import { bearer, connectEvents, json, multipart, send, type EventClient } from "./test-support/client.js";
 
@@ -666,5 +666,30 @@ describe("the daemon with its built-in agent", () => {
     expect((await (await call(daemon, "/info?features=1")).json() as { features?: string[] }).features).toEqual(daemon.info.features);
     expect((await call(daemon, "/feedback")).status).toBe(200);
     expect((await connectEvents(daemon.info, {}, AGENT_EVENTS_PATH)).accepted).toBe(false);
+  });
+
+  it.each(["regular file", "symbolic link"])("starts with chat off and turn records stored as a %s", async (kind) => {
+    const store = await openFeedbackStore(root);
+    let feedbackId: string;
+    try {
+      const item = await store.create({ ...commentDraft, evidenceWindow: null });
+      feedbackId = item.id;
+      await store.setBarAgent(feedbackId, true);
+      await store.setStatus(feedbackId, "working");
+    } finally {
+      await store.close();
+    }
+    const turnsFile = join(store.paths.directory, AGENT_TURNS_FILE);
+    const linked = kind === "symbolic link";
+    const source = linked ? join(root, "other-turns.json") : turnsFile;
+    const records = JSON.stringify({ schemaVersion: 1, turns: { "test-turn": { feedbackId, before: "needs-info" } } });
+    await writeFile(source, records);
+    if (linked) await symlink(source, turnsFile);
+
+    const daemon = await startDaemon({ projectRoot: root, onError: (error) => unexpected.push(error) });
+    running.push(daemon);
+    const released = await feedback(daemon, feedbackId);
+    expect(released.status).toBe(linked ? "open" : "needs-info");
+    expect(released.barAgent).toBeUndefined();
   });
 });
