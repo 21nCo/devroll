@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { constants, createReadStream, createWriteStream, linkSync, lstatSync, renameSync } from "node:fs";
+import { constants, createReadStream, createWriteStream, fstatSync, linkSync, lstatSync, renameSync } from "node:fs";
 import { chmod, copyFile, link, lstat, mkdir, mkdtemp, open, readlink, realpath, rename, rm, rmdir, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -554,7 +554,9 @@ export function createCheckpoints(options: CheckpointOptions): Checkpoints {
   /** The id of a regular file's bytes as they are on disk, in the hash of the id `like`. */
   async function rawId(file: string, like: string): Promise<string> {
     const hash = blobHash((await lstat(file)).size, like);
-    for await (const chunk of createReadStream(file, { flags: (constants.O_RDONLY | constants.O_NONBLOCK) as never })) hash.update(chunk as Buffer);
+    const stream = createReadStream(file, { flags: (constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW) as never });
+    stream.once("open", (fd) => { if (!fstatSync(fd).isFile()) stream.destroy(new Error("Not a regular file")); });
+    for await (const chunk of stream) hash.update(chunk as Buffer);
     return hash.digest("hex");
   }
 

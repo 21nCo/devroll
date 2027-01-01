@@ -77,6 +77,43 @@ const state = () => ({
 });
 
 describe("undo of a turn", () => {
+  it.each(["last link", "linked folder with a pipe"])("takes and finishes a checkpoint past a %s", async (kind) => {
+    const outside = await temporaryDirectory("outside");
+    const excluded = join(repository, "excluded");
+    const tracked = "excluded/nested/file.txt";
+    await write(tracked, "tracked\n");
+    git(repository, "add", tracked);
+    git(repository, "commit", "--quiet", "-m", "Track an excluded file");
+    const target = join(outside, "file.txt");
+    if (kind === "last link") {
+      await writeFile(target, "outside\n");
+      await rm(join(repository, tracked));
+      await symlink(target, join(repository, tracked));
+    } else {
+      execFileSync("mkfifo", [target], { timeout: 2_000 });
+      await rm(join(excluded, "nested"), { recursive: true });
+      await symlink(outside, join(excluded, "nested"));
+    }
+    const own = createCheckpoints({ projectRoot: repository, exclude: [excluded] });
+    const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const errors: string[] = [];
+    vi.mocked(createReadStream).mockImplementation((path, options) => {
+      const stream = actual.createReadStream(path, options);
+      if (path === join(repository, tracked)) stream.on("error", (error) => errors.push(error.message));
+      return stream;
+    });
+    try {
+      expect(await own.take(TURN)).toBe(true);
+      await write("src/changed.txt", "after\n");
+      expect(await own.finish(TURN)).toBe(true);
+      expect(await own.restore(TURN)).toEqual(undid("src/changed.txt"));
+    } finally {
+      vi.mocked(createReadStream).mockImplementation(actual.createReadStream);
+    }
+    expect(await read("src/changed.txt")).toBe("before\n");
+    expect(errors).toEqual([expect.stringContaining(kind === "last link" ? "ELOOP" : "Not a regular file")]);
+  }, 15_000);
+
   it("keeps the path readable throughout a replacement", async () => {
     await checkpoints.take(TURN);
     await write("src/changed.txt", "after\n");

@@ -1,4 +1,5 @@
 import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { daemonAdapters, describeLoadedAdapters, loadAgentAdapters, type LoadedAdapters } from "./adapters.js";
@@ -70,6 +71,29 @@ describe("loading adapters from the user's adapters file", () => {
     const loaded = await load(["plain-adapter", "@scope/import-only", "not-installed"]);
     expect(outcome(loaded).slice(0, 2)).toEqual([["loaded", "plain-agent", null], ["loaded", "scoped-agent", null]]);
     expect(loaded.results[2]).toMatchObject({ status: "skipped", reason: expect.stringContaining("the package is not installed in") });
+  });
+
+  it.each([
+    [0o777, "skipped"],
+    [0o700, "loaded"],
+  ])("checks the folder holding an installed package link (mode %i)", async (mode, status) => {
+    const nodeModules = join(config, "node_modules");
+    await mkdir(nodeModules);
+    await chmod(nodeModules, mode);
+    await writeFile(join(modules, "package.json"), JSON.stringify({ main: "index.mjs" }));
+    await writeModule("index.mjs", 'adapter("linked-agent")');
+    await symlink(modules, join(nodeModules, "linked-adapter"));
+
+    const loaded = await load(["linked-adapter"]);
+    expect(loaded.results[0]).toMatchObject({ status, reason: status === "loaded" ? null : expect.stringContaining(`is writable by other users (${nodeModules})`) });
+  });
+
+  it("refuses a package that Node finds by self-reference outside the lookup folders", async () => {
+    const name = "test-self-referenced-adapter";
+    await writeFile(join(config, "package.json"), JSON.stringify({ name, exports: "./index.mjs" }));
+    await writeFile(join(config, "index.mjs"), moduleSource('adapter("self-referenced-agent")'));
+    expect(createRequire(file).resolve(name)).toBe(join(config, "index.mjs"));
+    expect((await load([name])).results[0]).toMatchObject({ status: "skipped" });
   });
 
   it("skips a bad entry with its reason and still loads the others", async () => {

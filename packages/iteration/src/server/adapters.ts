@@ -85,19 +85,24 @@ async function locate(module: string, file: string): Promise<string> {
   if (isAbsolute(module)) return resolve(module);
   if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(module)) throw new Error("it must be an absolute file path or a package name");
   const directory = dirname(file);
+  const roots = (createRequire(file).resolve.paths(module) ?? []).map((folder) => join(folder, module));
+  const root = (await Promise.all(roots.map(async (path) => await lstat(path).catch(() => null) ? path : null))).find(Boolean);
+  if (!root) throw new Error(`the package is not installed in ${directory} (run: npm install --prefix '${directory}' ${module})`);
+  const unsafe = await pathProblem(root, "the package", "the module's folder");
+  if (unsafe) throw new Error(unsafe);
   try {
-    return createRequire(file).resolve(module);
+    const entry = createRequire(file).resolve(module);
+    if (entry.startsWith(`${await realpath(root)}/`)) return entry;
   } catch {
-    // A package that can only be imported has no entry `require` may see: read the entry from its package.json.
-    const root = join(directory, "node_modules", module);
-    const text = await readFile(join(root, "package.json"), "utf8").catch(() => null);
-    if (text === null) throw new Error(`the package is not installed in ${directory} (run: npm install --prefix '${directory}' ${module})`);
-    const entry = packageEntry(record(JSON.parse(text)) ?? {});
-    if (typeof entry !== "string") throw new Error("the package names no entry file to import");
-    const located = resolve(root, entry);
-    if (!located.startsWith(`${root}/`)) throw new Error("the package's entry file is outside the package");
-    return located;
+    // A package that can only be imported has no entry `require` may see.
   }
+  const text = await readFile(join(root, "package.json"), "utf8").catch(() => null);
+  if (text === null) throw new Error(`the package is not installed in ${directory} (run: npm install --prefix '${directory}' ${module})`);
+  const entry = packageEntry(record(JSON.parse(text)) ?? {});
+  if (typeof entry !== "string") throw new Error("the package names no entry file to import");
+  const located = resolve(root, entry);
+  if (!located.startsWith(`${root}/`)) throw new Error("the package's entry file is outside the package");
+  return located;
 }
 
 /** What is wrong with a value offered as an adapter, or null. */
