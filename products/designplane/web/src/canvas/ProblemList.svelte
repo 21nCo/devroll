@@ -1,13 +1,15 @@
 <script lang="ts">
-  import type { CheckResult } from "@designplane/core";
+  import type { CheckResult, PlacesInfo } from "@designplane/core";
   import { Button } from "@uifn/components-svelte/button";
   import type { Workspace } from "../state/workspace.svelte";
   import IconButton from "../ui/IconButton.svelte";
   import { isHidden } from "./layout";
 
-  let { ws, result, error, busy, refresh, close }: {
+  let { ws, result, places, error, busy, refresh, close }: {
     ws: Workspace;
     result: CheckResult | null;
+    /** What is wrong with the plugins, and with the brands they show. */
+    places: PlacesInfo["problems"];
     error: string | null;
     busy: boolean;
     refresh: () => Promise<void>;
@@ -15,7 +17,7 @@
   } = $props();
 
   const issues = $derived(result?.problems ?? []);
-  const count = $derived(issues.length);
+  const count = $derived(issues.length + places.length);
   const frames = $derived(new Map(ws.project.frames.map((frame) => [frame.filePath, frame])));
   let selectedFile = $state<string | null>(null);
   let listHeight = $state(0);
@@ -75,7 +77,13 @@
           <div class="flex shrink-0 border border-transparent p-2" data-problem-code={issue.code}>{@render words()}</div>
         {/if}
       {:else}
-        {#if result}<p class="m-0 p-2 text-sm text-muted">Every slot has one variant and every frame imports only what works in a frame.</p>{/if}
+        {#if result && places.length === 0}<p class="m-0 p-2 text-sm text-muted">Every slot has one variant and every frame imports only what works in a frame.</p>{/if}
+      {/each}
+      {#each places as { plugin, message }}
+        <div class="flex shrink-0 flex-col gap-1 border border-transparent p-2 text-sm text-fg">
+          <span class="font-semibold">{plugin === null ? "Brands and pictures" : `Plugin ${plugin}`}</span>
+          <span>{message}</span>
+        </div>
       {/each}
     </div>
   </section>

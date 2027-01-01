@@ -15,7 +15,7 @@ import {
 } from "@designplane/core/node";
 import { createProcessEnvironment } from "@devfn/processes";
 import { DaemonHttpError, defineRoutes, notFound, readOpenAddress, sendJson, type LocalDaemonInfo, type RouteModule } from "@devroll/local-daemon";
-import { DEV_ENV_ALLOWLIST } from "../environment.js";
+import { AGENTS_FILE_ENV, DEV_ENV_ALLOWLIST } from "../environment.js";
 import { readJson } from "./routes.js";
 
 export const START_LOG_FILE = "logs/designplane-dev.log";
@@ -70,7 +70,7 @@ export async function startProjectProcess(root: string, options: StartProjectOpt
   const log = await open(logFile, "a+", 0o600);
   const logStart = (await log.stat()).size;
   const command = [process.execPath, options.cliFile, "dev", "--project", root];
-  const env = createProcessEnvironment({ adapter: "command", command, envAllowlist: [...DEV_ENV_ALLOWLIST] }, { [PROJECTS_FILE_ENV]: options.projectsFile }, options.env);
+  const env = createProcessEnvironment({ adapter: "command", command, envAllowlist: [...DEV_ENV_ALLOWLIST, AGENTS_FILE_ENV] }, { [PROJECTS_FILE_ENV]: options.projectsFile }, options.env);
   const ended: { how?: number | string | null } = {};
   try {
     const child = spawn(process.execPath, command.slice(1), { cwd: root, env, detached: true, stdio: ["ignore", log.fd, log.fd] });

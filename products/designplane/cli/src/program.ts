@@ -11,6 +11,7 @@ import { runDev } from "./commands/dev.js";
 import { runInit } from "./commands/init.js";
 import { runMcp } from "./commands/mcp.js";
 import { runNew } from "./commands/new.js";
+import { runPluginAdd, runPluginList, runPluginOff, runPluginRemove, terminalQuestion, withPlainMessages, type AskPerson } from "./commands/plugin.js";
 import { rememberProject, runProjects } from "./commands/projects.js";
 import { resolveProjectRoot, UsageError, type CommandResult } from "./commands/shared.js";
 import type { DaemonClient } from "./daemon-client.js";
@@ -21,6 +22,8 @@ export interface ProgramIo {
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
   readonly cwd: string;
+  /** Asks the person at the terminal, or null without one. Left out, it is this process's own terminal. */
+  readonly ask?: AskPerson | null;
 }
 
 const processIo = (): ProgramIo => ({
@@ -161,6 +164,27 @@ export async function main(argv: readonly string[], io: ProgramIo = processIo())
   program.command("projects")
     .description("List every Designplane project on this machine, with whether it runs and its canvas address.")
     .action(() => finite(async () => runProjects({ currentRoot: await projectRoot().catch(() => null) })));
+
+  // Beside the tools and not among them: an agent's tools and the daemon have no way to add or switch on a plugin.
+  const plugins = program.command("plugin").description("Add, switch off, remove or list the plugins that show this project's pictures in more places (experimental).");
+  const pluginCommand = (run: () => Promise<CommandResult>) => finite(() => withPlainMessages(run));
+  plugins.command("add")
+    .description("Check a plugin, show what it is and ask. Only a typed yes adds it, for this project only.")
+    .argument("<folder>", "The plugin's folder, with its plugin.json")
+    .action((folder: string) => pluginCommand(async () => runPluginAdd({
+      folder, cwd: io.cwd, projectRoot: await projectRoot(), ask: io.ask === undefined ? terminalQuestion() : io.ask, show: (line) => io.stderr(`${line}\n`),
+    })));
+  plugins.command("off")
+    .description("Switch a plugin off for this project. Pictures and comments stay.")
+    .argument("<name>", "The plugin's name")
+    .action((name: string) => pluginCommand(async () => runPluginOff(name, { projectRoot: await projectRoot() })));
+  plugins.command("remove")
+    .description("Delete a plugin's copy, for every project. Pictures and comments stay.")
+    .argument("<name>", "The plugin's name")
+    .action((name: string) => pluginCommand(() => runPluginRemove(name)));
+  plugins.command("list")
+    .description("List the plugins, those that are on for this project first.")
+    .action(() => pluginCommand(async () => runPluginList({ projectRoot: await projectRoot() })));
 
   program.command("agents")
     .description("List the agents the chat can run, with the adapters loaded from ~/.config/devroll/adapters.json.")

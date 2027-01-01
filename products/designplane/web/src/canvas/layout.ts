@@ -4,8 +4,9 @@
  */
 import {
   DEFAULT_WIDTHS, DESIGNPLANE_SCHEMA_VERSION, normaliseScreenPath, SCREEN_PATH_MAX_LENGTH, screenPathSchema, screenTileId, screenUrlPath,
-  type Frame, type LayoutFile, type RouteTile, type SlotState,
+  type Frame, type LayoutFile, type PluginIcon, type PluginMark, type RouteTile, type SlotState,
 } from "@designplane/core";
+import { linesOf, longestWord } from "../lib/text.svelte";
 import type { Rect } from "./view";
 
 export const MAX_TILES_PER_FRAME = 12;
@@ -21,13 +22,20 @@ export const ROUTES_GROUP = "__routes";
  */
 const MIN_GROUP_GAP_PX = 192;
 const GROUP_LINE_POSITION = 0.55;
+const NOTE_LINE = 18;
+/** In screen pixels: a line of a phone's name, the sign before a name and before a finding with its gap, the buttons beside a name. */
+const NAME_LINE = 13.2;
+const NAME_SIGN = 22;
+const FINDING_SIGN = 18;
+const NAME_BUTTONS = 92;
+const LABEL_GAP = 8;
 export const METRICS = { groupGap: 800, groupTitle: 44, frameHeader: 32, frameGap: 72, tileHeader: 28, tileGap: 40, rowGap: 24 } as const;
 
 export interface TileSpec {
   /** Stable across reloads: `<frame, route or screen id>@<width>`, plus `~<variant>` on a variant row. */
   id: string;
-  kind: "frame" | "route" | "screen";
-  /** The frame id, the route id, or `screen:<name>` for a screen's whole page. */
+  kind: "frame" | "route" | "screen" | "place" | "asset";
+  /** The frame id, the route id, `screen:<name>` for a screen's whole page, or `place:<plugin>/<place>/<brand>`. */
   sourceId: string;
   frameId: string | null;
   filePath: string | null;
@@ -41,6 +49,30 @@ export interface TileSpec {
   variantLabel: string | null;
   /** Identifies the design tile paired with a live tile at the same width. */
   paired?: boolean;
+  /** Set on a tile of a plugin's place. */
+  place?: PlaceTile;
+  asset?: { title: string; height: number; theme: "light" | "dark"; plugin: string; brand: string; type: string; revision: string; /** Set while the marks are shown. */ marks?: readonly PluginMark[] };
+  /** Minimum distance in screen pixels between this label and the next. */
+  labelWidth?: number;
+}
+
+export interface PlaceTile {
+  /** The plugin's title. */
+  plugin: string;
+  pluginName: string;
+  brand: string;
+  /** The asset type it is about. */
+  about: string;
+  title: string;
+  icon?: PluginIcon;
+  /** The height `plugin.json` names; a longer page is cut off there. */
+  height: number;
+  /** Corner radius of the place's window. */
+  corners: number;
+  /** What goes wrong here with the brand's files. */
+  finding?: string;
+  /** Changes when the page has to be loaded again: with the plugin's copy, the brand or one of its pictures. */
+  revision: string;
 }
 
 export interface VariantSlot { slot: string; variants: string[]; defaultVariant: string }
@@ -51,6 +83,10 @@ export interface FramePlan {
   route: RouteTile | null;
   /** Set on the block that shows a screen whole: every frame of the screen on one page, in the layout's order. */
   screen: { name: string; title: string; frameCount: number } | null;
+  /** Set on the block of a plugin's place. */
+  place?: { title: string };
+  scene?: { icon: PluginIcon };
+  board?: true;
   /** Whether the frame can change places with the frame shown above or below it in its screen. */
   move: { up: boolean; down: boolean } | null;
   /** The first slot with more than one variant, if any. */
@@ -60,7 +96,8 @@ export interface FramePlan {
   moreCount: number;
 }
 
-export interface GroupPlan { id: string; title: string; frames: FramePlan[] }
+interface BrandGroup { id: string; color: string; notices: string[] }
+export interface GroupPlan { id: string; title: string; frames: FramePlan[]; brand?: BrandGroup }
 
 export interface TileBox extends Rect {
   spec: TileSpec;
@@ -70,7 +107,7 @@ export interface TileBox extends Rect {
   pageHeight: number;
 }
 export interface FrameBox extends Rect { plan: FramePlan; /** Height of the header row, in canvas units. */ headerHeight: number }
-export interface GroupBox extends Rect { id: string; title: string; /** Height of the title row, in canvas units. */ titleHeight: number; lineY: number | null }
+export interface GroupBox extends Rect { id: string; title: string; /** Height of the title row, in canvas units. */ titleHeight: number; lineY: number | null; brand?: BrandGroup }
 export interface CanvasLayout { groups: GroupBox[]; frames: FrameBox[]; tiles: TileBox[]; bounds: Rect }
 
 export interface PlanInput {
@@ -277,15 +314,66 @@ export function clampTileHeight(height: number | undefined): number {
   return Math.min(MAX_TILE_HEIGHT, Math.max(MIN_TILE_HEIGHT, Math.ceil(height)));
 }
 
+/** An asset that may be narrower than the note about its marks. */
+export const isSmallAsset = (width: number): boolean => width < 600;
+/** No less, in screen pixels, than a note about a mark is wide on the screen, with its sign and its edge. */
+export const noteWidth = ({ label }: PluginMark): number => label.length * 8 + 40;
+
+/** The window of a phone: its name may take more lines than one. */
+export const isPhone = ({ place, width }: TileSpec): boolean => place !== undefined && width < 400;
+
+/** What a place's label needs beside the next: the longest word of a phone's name and of a finding, for no word is broken. */
+export function placeLabelWidth(title: string, width: number, finding: string | null): number {
+  return Math.ceil(Math.max(width < 400 ? longestWord(title) : 0, finding === null ? 0 : FINDING_SIGN + longestWord(finding))) + LABEL_GAP;
+}
+
+/** The height of the labels above a row, in screen pixels. A phone's name that needs a third line gets the room for it. */
+function labelHeight(row: readonly TileSpec[], perPixel: number): number {
+  return Math.max(METRICS.tileHeader, ...row.filter(isPhone).map(({ place, width }) => {
+    const shown = width / perPixel;
+    // As in Tile.svelte: a narrow window has no sign, and the buttons lie over the name.
+    const beside = (place!.icon && shown > 96 ? NAME_SIGN : 0) + (shown > 260 ? NAME_BUTTONS : 0);
+    return Math.ceil(linesOf(place!.title, shown - beside) * NAME_LINE);
+  }));
+}
+
+function tileAdvance(spec: TileSpec, perPixel: number): number {
+  const notes = isSmallAsset(spec.width) ? (spec.asset?.marks ?? []).map(noteWidth) : [];
+  return Math.max(spec.width + METRICS.tileGap, Math.max(spec.labelWidth ?? 0, ...notes) * perPixel);
+}
+
+/** The room under a tile for its finding, no less than three lines, or for the notes about its marks. */
+function roomUnder({ place, asset, width }: TileSpec, perPixel: number): number {
+  const labels = new Map(asset?.marks?.map((mark) => [mark.label, noteWidth(mark)]));
+  const lines = place?.finding ? Math.max(3, linesOf(place.finding, width / perPixel - FINDING_SIGN)) : [...labels.values()].reduce((sum, wide) => sum + (isSmallAsset(width) ? 1 : Math.ceil((wide * perPixel) / width)), 0);
+  return lines === 0 ? 0 : (lines * NOTE_LINE + 20) * perPixel;
+}
+
+/** Keep the board within the scene width even when the unscaled labels need extra room. */
+export function boardRows(tiles: readonly TileSpec[], width: number, perPixel = 0): TileSpec[][] {
+  const rows: TileSpec[][] = [];
+  let nextX = 0;
+  for (const tile of tiles) {
+    const row = rows.at(-1);
+    if (row && nextX + tile.width <= width) {
+      row.push(tile);
+      nextX += tileAdvance(tile, perPixel);
+    } else {
+      rows.push([tile]);
+      nextX = tileAdvance(tile, perPixel);
+    }
+  }
+  return rows;
+}
+
 /**
  * Places the plan top to bottom. `heights` holds each tile's reported document height. `zoom` is the zoom the canvas
  * is drawn at: the title and header rows are sized so that they are their `METRICS` in screen pixels at that zoom.
  */
-export function placeCanvas(groups: readonly GroupPlan[], heights: Readonly<Record<string, number | undefined>>, zoom = 1): CanvasLayout {
+export function placeCanvas(groups: readonly GroupPlan[], heights: Readonly<Record<string, number | undefined>>, zoom = 1, compact = false): CanvasLayout {
   const perPixel = 1 / (Number.isFinite(zoom) && zoom > 0 ? zoom : 1);
   const groupTitle = METRICS.groupTitle * perPixel;
   const frameHeader = METRICS.frameHeader * perPixel;
-  const tileHeader = METRICS.tileHeader * perPixel;
   const groupGap = Math.max(METRICS.groupGap, MIN_GROUP_GAP_PX * perPixel);
   const layout: CanvasLayout = { groups: [], frames: [], tiles: [], bounds: { x: 0, y: 0, width: 0, height: 0 } };
   let y = 0;
@@ -293,30 +381,36 @@ export function placeCanvas(groups: readonly GroupPlan[], heights: Readonly<Reco
   for (const group of groups) {
     const groupTop = y;
     let groupRight = 0;
-    y += groupTitle;
+    const notices = group.brand?.notices.length ?? 0;
+    const titleHeight = groupTitle + notices * (compact ? 40 : 20) * perPixel;
+    y += titleHeight;
     group.frames.forEach((plan, index) => {
       if (index > 0) y += METRICS.frameGap;
       const frameTop = y;
       let frameRight = 0;
       y += frameHeader;
-      plan.rows.forEach((row, rowIndex) => {
+      const board = plan.board ? plan.rows.flat() : null;
+      const rows = board ? boardRows(board, Math.max(groupRight, ...board.map(({ width }) => width)), perPixel) : plan.rows;
+      rows.forEach((row, rowIndex) => {
         if (rowIndex > 0) y += METRICS.rowGap;
         let x = 0;
         let rowHeight = 0;
+        const tileHeader = labelHeight(row, perPixel) * perPixel;
         for (const spec of row) {
-          const pageHeight = clampTileHeight(heights[spec.id]);
+          const pageHeight = spec.place?.height ?? spec.asset?.height ?? clampTileHeight(heights[spec.id]);
           layout.tiles.push({ spec, x, y, width: spec.width, height: tileHeader + pageHeight, headerHeight: tileHeader, pageHeight });
-          rowHeight = Math.max(rowHeight, tileHeader + pageHeight);
-          x += spec.width + METRICS.tileGap;
+          rowHeight = Math.max(rowHeight, tileHeader + pageHeight + roomUnder(spec, perPixel));
+          frameRight = Math.max(frameRight, x + spec.width);
+          x += tileAdvance(spec, perPixel);
         }
-        frameRight = Math.max(frameRight, x - METRICS.tileGap);
         y += rowHeight;
       });
       layout.frames.push({ plan, x: 0, y: frameTop, width: Math.max(frameRight, 0), height: y - frameTop, headerHeight: frameHeader });
       groupRight = Math.max(groupRight, frameRight);
     });
-    layout.groups.push({ id: group.id, title: group.title, x: 0, y: groupTop, width: groupRight, height: y - groupTop, titleHeight: groupTitle,
+    layout.groups.push({ id: group.id, title: group.title, x: 0, y: groupTop, width: groupRight, height: y - groupTop, titleHeight,
       lineY: groupTop === 0 ? null : groupTop - groupGap * (1 - GROUP_LINE_POSITION),
+      ...(group.brand ? { brand: group.brand } : {}),
     });
     maxRight = Math.max(maxRight, groupRight);
     y += groupGap;

@@ -32,7 +32,7 @@
     "directory": "products/designplane/vite"
   },
   "scripts": {
-    "build": "tsup src/index.ts src/client.ts src/runtime.ts --format esm --dts --sourcemap --clean --external vite",
+    "build": "tsup src/index.ts src/client.ts src/runtime.ts src/place-page.ts --format esm --dts --sourcemap --clean --external vite",
     "clean": "rm -rf dist coverage",
     "lint": "eslint src vitest.config.ts",
     "test": "vitest run",

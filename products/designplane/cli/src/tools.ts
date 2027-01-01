@@ -13,6 +13,7 @@ import {
   type Frame,
   type LayoutFile,
   type LayoutWrite,
+  type PlacesInfo,
   type ProjectInfo,
   type Selection,
 } from "@designplane/core";
@@ -22,6 +23,7 @@ import { structuredResult } from "@mcpfn/core";
 import { z } from "zod";
 import { createDaemonClient, type DaemonClient, type DaemonRequestOptions } from "./daemon-client.js";
 import { packageVersion } from "./paths.js";
+import { listPlaces } from "./places.js";
 import { threadTools } from "./thread-tools.js";
 
 /** What every MCP client receives at initialize, with or without the skill. */
@@ -66,11 +68,15 @@ export function designplaneTools<TContext = undefined>({ client, currentRoot, pr
     tools: [
       defineTool({
         name: "list_frames",
-        description: "List every frame of the project with its file path and url, plus the canvas layout (widths, screens in order, route tiles). Each screen has a whole-page url that shows its frames top to bottom in the layout's order. A screen's path, when it has one, is the app path it stands for: links to it in a preview lead to that screen. Call it once at the start to learn the frames directory and what exists. Variants slots are not listed here: read the frame to see them.",
+        description: "List every frame of the project with its file path and url, plus the canvas layout (widths, screens in order, route tiles). Each screen has a whole-page url that shows its frames top to bottom in the layout's order. A screen's path, when it has one, is the app path it stands for: links to it in a preview lead to that screen. Call it once at the start to learn the frames directory and what exists. Variants slots are not listed here: read the frame to see them. When the user has places on, it also gives the asset types with their exact sizes, the places, and in assets each picture of the project's brands with its versions, every place it can be seen in (shows) and those the viewer lists for it (viewer); placeProblems says what is wrong with them. Show one with screenshot_frame. The brands and their pictures are in assetsFile, which you edit as a file.",
         input: z.object({}),
         annotations: { readOnlyHint: true },
         async handler() {
-          const [info, { frames }, layout] = await Promise.all([project(), call<{ frames: Frame[] }>("listFrames"), call<LayoutFile>("getLayout")]);
+          const [info, { frames }, layout, { places }] = await Promise.all([
+            project(), call<{ frames: Frame[] }>("listFrames"), call<LayoutFile>("getLayout"),
+            // An assets.json that cannot be read hides no frame.
+            call<{ places: PlacesInfo }>("getPlaces").catch((error: unknown) => ({ places: { plugins: [], brands: [], problems: [{ plugin: null, message: (error as Error).message }] } })),
+          ]);
           return structuredResult({
             framesDirectory: info.framesDirectory,
             devServerOrigin: info.devServerOrigin,
@@ -80,6 +86,7 @@ export function designplaneTools<TContext = undefined>({ client, currentRoot, pr
               screens: layout.screens.map((screen) => ({ ...screen, path: screen.path ?? null, id: screenTileId(screen.name), url: frameUrl(info, { urlPath: screenUrlPath(screen.name) }) })),
               routes: layout.routes,
             },
+            ...listPlaces(places, info.framesDirectory),
           });
         },
       }),
@@ -138,12 +145,16 @@ export function designplaneTools<TContext = undefined>({ client, currentRoot, pr
       }),
       defineTool({
         name: "screenshot_frame",
-        description: "Render a frame (or a whole screen as screen:<name>, a route tile id, or an app path starting with \"/\") in headless Chromium and return one image per width. Use it to check 390 and 768 after write_frame showed 1440, or to see a variant. screen:<name> shows every frame of the screen as one page, top to bottom in the layout's frame order (reorder with set_layout): check the whole page with it in one call. When no browser is installed it returns unavailableReason with the install command.",
+        description: "Render a frame (or a whole screen as screen:<name>, a route tile id, or an app path starting with \"/\") in headless Chromium and return one image per width. A place or an asset of list_frames gives one image at its own size instead: a place as the window with the brand's pictures in it, an asset at exactly the size of its type. Use it to check 390 and 768 after write_frame showed 1440, or to see a variant. screen:<name> shows every frame of the screen as one page, top to bottom in the layout's frame order (reorder with set_layout): check the whole page with it in one call. When no browser is installed it returns unavailableReason with the install command.",
         input: z.object({
-          id: z.string().min(1).max(1024).describe("Frame id, screen:<name> for a whole screen (for example screen:landing), route tile id, or an app path such as /pricing."),
+          id: z.string().min(1).max(1024).describe("Frame id, screen:<name> for a whole screen (for example screen:landing), route tile id, an app path such as /pricing, or the id of a place (place:<plugin>/<place>/<brand>) or of an asset (asset:<plugin>/<type>/<brand>) from list_frames."),
           widths: widths.optional().describe("CSS pixel widths. Default: the layout's widths (390, 768, 1440)."),
           variants: z.record(z.string(), z.string()).optional().describe("Variant to show per slot, for example { \"hero\": \"bold\" }."),
           fullPage: z.boolean().optional().describe("false captures only the first 900 px. Default true."),
+          theme: z.enum(["light", "dark"]).optional().describe("Place or asset: its colours. Default light."),
+          size: z.enum(["whole", "close"]).optional().describe("Place: the whole window (default) or its close-up."),
+          asset: z.string().optional().describe("Place: the asset type that is looked at, one that lists this place in shows. Default: the first the brand has."),
+          versions: z.record(z.string(), z.string()).optional().describe("Place or asset: the version to show per asset type, for example { \"<type>\": \"<version name>\" }. Default: the first."),
         }),
         annotations: { readOnlyHint: true },
         async handler(args) {
@@ -202,7 +213,7 @@ export function designplaneTools<TContext = undefined>({ client, currentRoot, pr
       }),
       defineTool({
         name: "check",
-        description: "Check that the project is ready to hand off: no Variants slot with more than one variant, no app file importing from the frames directory, no frame importing what cannot work in a frame, valid frame names and layout. Returns { ok, problems }. Run it before you say the work is done.",
+        description: "Check that the project is ready to hand off: no Variants slot with more than one variant, no app file importing from the frames directory, no frame importing what cannot work in a frame, valid frame names and layout, and, while places are enabled, a valid assets.json and every asset with an existing picture, a known type and the size of that type. Returns { ok, problems }. Run it before you say the work is done.",
         input: z.object({}),
         annotations: { readOnlyHint: true },
         async handler() {

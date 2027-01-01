@@ -1,0 +1,39 @@
+{
+  "brands": [
+    {
+      "id": "tern",
+      "name": "Tern",
+      "handle": "tern",
+      "domain": "tern.example",
+      "title": "Tern: maps for long walks",
+      "description": "Draw a walk, share it, and keep it when there is no signal.",
+      "about": "Maps for long walks",
+      "language": "TypeScript",
+      "owner": "tern-maps",
+      "repository": "tern",
+      "color": "#1f5f78",
+      "assets": {
+        "card": {
+          "light": "brand/card-light.svg",
+          "dark": "brand/card-dark.svg"
+        },
+        "code-card": "brand/code-card.svg",
+        "badge": {
+          "light": "brand/badge-light.svg",
+          "dark": "brand/badge-dark.svg"
+        },
+        "sign": "brand/sign.svg"
+      }
+    },
+    {
+      "id": "wren",
+      "name": "Wren",
+      "domain": "wren.example",
+      "about": "Short notes",
+      "color": "#a43",
+      "assets": {
+        "card": "brand/card-light.svg"
+      }
+    }
+  ]
+}

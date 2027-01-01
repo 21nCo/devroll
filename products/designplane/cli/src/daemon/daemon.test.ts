@@ -3,21 +3,41 @@ import { request } from "node:http";
 import { join } from "node:path";
 import { designplaneEventSchema, projectInfoSchema, WS_PROTOCOL, WS_TOKEN_PROTOCOL_PREFIX, type DesignplaneEvent, type LayoutFile } from "@designplane/core";
 import { openFilePath, readDaemonInfo } from "@designplane/core/node";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { CANVAS_HTML, cleanUp, startTestDaemon, temporaryDirectory, temporaryProject, type TestDaemon } from "../test-support.js";
 import { designplaneDaemonClient } from "../tools.js";
 import { canvasCsp } from "./daemon.js";
 import { ProjectState, type ProjectStateOptions } from "./routes.js";
 
-afterEach(cleanUp);
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await cleanUp();
+});
 
 const HERO = "<section><h1>Hero</h1></section>\n";
 const PROJECT = {
+  "designplane.config.json": JSON.stringify({ agentChat: true }),
   "package.json": JSON.stringify({ name: "sample-shop" }),
   "src/design/landing/hero.frame.svelte": HERO,
   "src/design/pricing/table.frame.tsx": "export default function Table() {\n  return <table />;\n}\n",
 };
+
+it("keeps MCP comments available with chat off and rejects built-in commands", async () => {
+  const test = await startTestDaemon({});
+  expect((await test.call("GET", "/info")).body.agentChat).toBe(false);
+  expect((await test.call("GET", "/iteration/agent-homes")).body.homes).toEqual([]);
+  expect((await test.call("POST", "/iteration/threads", { kind: "chat" })).status).toBe(400);
+  const made = await test.call("POST", "/iteration/threads", { kind: "comment" });
+  expect(made.body.thread).toMatchObject({ kind: "comment", recipient: "outside", agent: null });
+  const { id } = made.body.thread as { id: string };
+  const client = designplaneDaemonClient(test.projectRoot);
+  const author = { kind: "user", name: null } as const;
+  await expect(client.postMessage(id, { text: "Run locally", runAgent: true, author, clientMessageId: "test-run" })).rejects.toMatchObject({ code: "invalid_request" });
+  await client.postMessage(id, { text: "Move this label", runAgent: false, author, clientMessageId: "test-comment" });
+  const waiting = await client.waitForMessages({ agent: "test-agent", timeoutMs: 0 });
+  expect(waiting?.deliveries).toMatchObject([{ thread: { id, messages: [{ text: "Move this label" }] } }]);
+});
 
 it("refuses writes from the MCP client of a copy with no daemon of its own", async () => {
   const { projectRoot } = await startTestDaemon(PROJECT);
@@ -329,6 +349,23 @@ describe("the Designplane daemon", () => {
     expect(((await plain.call("GET", "/iteration/agent-homes")).body.homes as unknown[])).toHaveLength(2);
   });
 
+  it("reads the agent logins from the file the environment names, and from the user's own without it", async () => {
+    const home = await temporaryProject({
+      ".config/devroll/agents.json": JSON.stringify({ homes: [{ id: "own-login", agent: "my-agent", label: "Own", directory: null }] }),
+      "preview.json": JSON.stringify({ homes: [{ id: "preview-login", agent: "my-agent", label: "Preview", directory: null }] }),
+    });
+    // The first two are the default logins, which are in neither file.
+    const logins = async () => {
+      const test = await startTestDaemon(PROJECT, { iteration: {} });
+      return ((await test.call("GET", "/iteration/agent-homes")).body.homes as Array<{ id: string }>).map(({ id }) => id).slice(2);
+    };
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("DESIGNPLANE_AGENTS_FILE", undefined);
+    expect(await logins()).toEqual(["own-login"]);
+    vi.stubEnv("DESIGNPLANE_AGENTS_FILE", join(home, "preview.json"));
+    expect(await logins()).toEqual(["preview-login"]);
+  });
+
   it("refuses an event stream without the token", async () => {
     const { daemon } = await startTestDaemon(PROJECT);
     for (const protocols of [[WS_PROTOCOL], [WS_PROTOCOL, `${WS_TOKEN_PROTOCOL_PREFIX}not-the-token`]]) {
@@ -370,6 +407,12 @@ describe("the Designplane daemon", () => {
     expect((await browserGet(`${daemon.url}/frames`, { ...page, authorization: `Bearer ${daemon.info.token}` })).status).toBe(200);
   });
 
+  it("names the command it was started with in the page, as text", async () => {
+    const { daemon } = await startTestDaemon(PROJECT, { webDirectory: await temporaryProject({ "index.html": "<head></head>" }), startCommand: '/a "b" & <c>/start.sh $&' });
+    expect((await browserGet(`${daemon.url}/`, NAVIGATION)).body)
+      .toBe('<head><meta name="designplane-start-command" content="/a &#34;b&#34; &#38; &#60;c&#62;/start.sh $&#38;" /></head>');
+  });
+
   it("opens through a file only the user can read, and refuses the key of an earlier start", async () => {
     const test = await startTestDaemon(PROJECT);
     const { projectRoot, daemon } = test;
@@ -388,8 +431,8 @@ describe("the Designplane daemon", () => {
     const file = join(test.projectRoot, ".designplane", "view.json");
     expect(await test.call("GET", "/view")).toEqual({ status: 200, body: { view: {} } });
     // Two tabs: a change of one value leaves the others as they are.
-    await Promise.all([test.call("POST", "/view", { appearance: "dark" }), test.call("POST", "/view", { panelWidth: 520 }), test.call("POST", "/view", { pageViews: { landing: "live" } })]);
-    const kept = { appearance: "dark", panelWidth: 520, pageViews: { landing: "live" } };
+    await Promise.all([test.call("POST", "/view", { appearance: "dark" }), test.call("POST", "/view", { panelWidth: 520 }), test.call("POST", "/view", { pageViews: { landing: "live" } }), test.call("POST", "/view", { placeTheme: "both" })]);
+    const kept = { appearance: "dark", panelWidth: 520, pageViews: { landing: "live" }, placeTheme: "both" };
     expect((await test.call("GET", "/view")).body.view).toEqual(kept);
     expect((await stat(file)).mode & 0o777).toBe(0o600);
     expect((await readdir(join(test.projectRoot, ".designplane"))).filter((name) => name.endsWith(".tmp"))).toEqual([]);

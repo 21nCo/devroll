@@ -11,10 +11,16 @@
     { title: "Comments and chat", actions: ["comment", "new-chat", "toggle-panel"] },
     { title: "General", actions: ["escape", "help"] },
   ];
-  const groups = GROUPS.map(({ title, actions }) => ({ title, shortcuts: SHORTCUTS.filter(({ action }) => actions.includes(action)) }));
-  // A shortcut added to the table without a group still shows.
-  const rest = SHORTCUTS.filter(({ action }) => !GROUPS.some(({ actions }) => actions.includes(action)));
-  if (rest.length > 0) groups.push({ title: "Other", shortcuts: rest });
+  const groups = $derived.by(() => {
+    const shortcuts = SHORTCUTS.filter(({ action }) => ws.agentChat || (action !== "select" && action !== "new-chat"));
+    const grouped = GROUPS.map(({ title, actions }) => ({
+      title: !ws.agentChat && actions.includes("new-chat") ? "Comments" : title,
+      shortcuts: shortcuts.filter(({ action }) => actions.includes(action)),
+    }));
+    const rest = shortcuts.filter(({ action }) => !GROUPS.some(({ actions }) => actions.includes(action)));
+    if (rest.length > 0) grouped.push({ title: "Other", shortcuts: rest });
+    return grouped;
+  });
 </script>
 
 <Dialog title="Keyboard shortcuts" bind:open={ws.shortcutsOpen}>

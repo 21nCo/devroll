@@ -1,5 +1,6 @@
 import { isUnread, threadHolder, type Holder, type OutsideAgent, type Recipient, type Thread, type TurnState } from "@devroll/iteration";
 import type { IterationClient, IterationState } from "@devroll/iteration/client";
+import { agentForNewMessage, agentName } from "@devroll/iteration/ui";
 import { anchorFrameId } from "../canvas/comment";
 
 const ACTIVE_TURN = new Set<TurnState["status"]>(["running", "awaiting-approval"]);
@@ -14,6 +15,8 @@ export class ThreadsState {
   /** Who gets the owner's messages in this project. */
   recipient = $state<Recipient>("built-in");
   builtInName = $state("Built-in agent");
+  /** The built-in agent that gets the next new message, by the name the chat shows. */
+  newMessageName = $state("Built-in agent");
   /** The agents from outside that listen now. Empty: a message is kept until one does. */
   listening = $state.raw<readonly OutsideAgent[]>([]);
 
@@ -42,6 +45,8 @@ export class ThreadsState {
       this.connection = state.connection;
       this.recipient = state.defaults?.recipient ?? "built-in";
       this.builtInName = state.agents?.find(({ kind }) => kind === state.defaults?.agent?.agent)?.displayName ?? "Built-in agent";
+      const next = agentForNewMessage(state);
+      this.newMessageName = next ? agentName(next.agent, state.agents) : "Built-in agent";
       this.listening = state.outsideAgents ?? [];
     };
     sync(this.client.getState());

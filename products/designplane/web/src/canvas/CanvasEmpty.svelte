@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Button } from "@uifn/components-svelte/button";
   import type { Workspace } from "../state/workspace.svelte";
+  import { startCommand } from "../lib/start-command";
   import Icon from "../ui/Icon.svelte";
   import Logo from "../ui/Logo.svelte";
   import { frameSample } from "./samples";
@@ -18,21 +19,21 @@
   {:else if kind === "error"}
     <h2>The Designplane daemon did not answer</h2>
     <p>{ws.project.error ?? "The project could not be read."}</p>
-    <p>Start it again from the project folder, then reload this page.</p>
-    <pre class="dp-code"><code>npx designplane dev</code></pre>
+    <p>Start it again {startCommand() ? "in a terminal" : "from the project folder"}, then reload this page.</p>
+    <pre class="dp-code whitespace-pre-wrap break-all select-all"><code>{startCommand() ?? "npx designplane dev"}</code></pre>
     <div><Button.Root size="sm" variant="secondary" onclick={() => void ws.reload()}><Button.Label>Try again</Button.Label></Button.Root></div>
   {:else if kind === "waiting"}
     <h2>Waiting for the dev server</h2>
-    <p>Tiles are pages of your project's own dev server, so they appear as soon as it is running. From the project folder, run</p>
-    <pre class="dp-code"><code>npx designplane dev</code></pre>
+    <p>Tiles are pages of your project's own dev server, so they appear as soon as it is running. {startCommand() ? "In a terminal, run" : "From the project folder, run"}</p>
+    <pre class="dp-code whitespace-pre-wrap break-all select-all"><code>{startCommand() ?? "npx designplane dev"}</code></pre>
     <p class="quiet">
       If you start the dev server yourself, <code>@designplane/vite</code> must be in the Vite config; it tells this page where the server is.
     </p>
   {:else}
     <h2>No frames yet</h2>
-    <p>A frame is a component file under <code>{info?.framesDirectory ?? "src/design"}</code>. Each one becomes a row of tiles here. There are two ways to make the first one.</p>
+    <p>A frame is a component file under <code>{info?.framesDirectory ?? "src/design"}</code>. Each one becomes a row of tiles here. You can add the first one here.</p>
     <ol>
-      <li>
+      {#if ws.agentChat}<li>
         <strong>Ask in chat.</strong> Describe the screen and a local agent writes the frame.
         <div class="action">
           <Button.Root size="sm" variant="primary" onclick={() => ws.startThread("chat")}>
@@ -40,7 +41,7 @@
             <Button.Label>New chat</Button.Label>
           </Button.Root>
         </div>
-      </li>
+      </li>{/if}
       <li>
         <strong>Add a file.</strong> Save this as <code>{sample.path}</code>; no registration is needed.
         <pre class="dp-code"><code>{sample.source}</code></pre>

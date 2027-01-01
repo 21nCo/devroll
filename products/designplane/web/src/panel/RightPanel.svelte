@@ -11,13 +11,18 @@
 
   let { ws, mode }: { ws: Workspace; mode: ThemeMode } = $props();
 
-  const tabs: ComposedTab[] = [{ value: "threads", label: "Threads" }, { value: "chat", label: "Chat" }];
+  const showConversation = $derived(ws.agentChat || ws.threadId !== null || ws.commentDraft !== null);
+  const tabs = $derived<ComposedTab[]>([
+    { value: "threads", label: ws.agentChat ? "Threads" : "Comments" },
+    ...(showConversation ? [{ value: "chat", label: ws.agentChat ? "Chat" : "Comment" }] : []),
+  ]);
+  const selectedTab = $derived(showConversation ? ws.panelTab : "threads");
   // Only the open tab's content is mounted, so a chat that is not shown does not keep rendering a stream.
-  const noThreads = $derived(ws.threads.connection === "ready" && ws.threads.threads.length === 0);
+  const noThreads = $derived(ws.threads.connection === "ready" && !ws.threads.threads.some(({ kind }) => ws.agentChat || kind === "comment"));
 </script>
 
 {#if ws.panelOpen}
-  <aside class="panel dp-iteration z-chrome relative flex shrink-0 flex-col border-s border-line bg-surface" style:width="{ws.panelWidth}px" aria-label="Threads and chat" data-theme={mode}>
+  <aside class="panel dp-iteration z-chrome relative flex shrink-0 flex-col border-s border-line bg-surface" style:width="{ws.panelWidth}px" aria-label={ws.agentChat ? "Threads and chat" : "Comments"} data-theme={mode}>
     <div
       class="handle"
       role="separator"
@@ -30,10 +35,10 @@
     ></div>
 
     <div class="actions">
-      <Button.Root size="sm" variant="secondary" title="Start a new chat (N)" onclick={() => ws.startThread("chat")}>
+      {#if ws.agentChat}<Button.Root size="sm" variant="secondary" title="Start a new chat (N)" onclick={() => ws.startThread("chat")}>
         <Button.Icon><Icon name="plus" /></Button.Icon>
         <Button.Label>New chat</Button.Label>
-      </Button.Root>
+      </Button.Root>{/if}
       <IconButton label="Hide the panel" icon="x" onclick={() => ws.togglePanel()} />
     </div>
 
@@ -41,20 +46,20 @@
       {tabs}
       size="sm"
       aria-label="Panel"
-      bind:value={() => ws.panelTab, (value) => { ws.panelTab = value === "chat" ? "chat" : "threads"; }}
+      bind:value={() => selectedTab, (value) => { ws.panelTab = value === "chat" ? "chat" : "threads"; }}
     >
       {#snippet panel(tab: ComposedTab)}
-        {#if tab.value === ws.panelTab}
+        {#if tab.value === selectedTab}
           {#if tab.value === "chat"}
             {#key ws.chatPlace}<ChatHost {ws} {mode} />{/key}
           {:else if noThreads}
             <div class="flex h-full flex-col items-start gap-3 p-4">
-              <h2 class="m-0 text-sm font-semibold text-fg">No threads yet</h2>
-              <p class="m-0 text-sm text-muted">
+              <h2 class="m-0 text-sm font-semibold text-fg">{ws.agentChat ? "No threads yet" : "No comments yet"}</h2>
+              {#if ws.agentChat}<p class="m-0 text-sm text-muted">
                 A thread is a conversation with a local agent. Start a general chat, or comment on an element in a tile so the agent knows exactly what you mean.
-              </p>
+              </p>{/if}
               <div class="flex flex-wrap gap-2">
-                <Button.Root size="sm" variant="primary" onclick={() => ws.startThread("chat")}><Button.Label>New chat</Button.Label></Button.Root>
+                {#if ws.agentChat}<Button.Root size="sm" variant="primary" onclick={() => ws.startThread("chat")}><Button.Label>New chat</Button.Label></Button.Root>{/if}
                 <Button.Root size="sm" variant="secondary" onclick={() => ws.setCommentMode(true)}>
                   <Button.Icon><Icon name="comment" /></Button.Icon>
                   <Button.Label>Comment on an element</Button.Label>

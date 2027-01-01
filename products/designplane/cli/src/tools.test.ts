@@ -175,7 +175,7 @@ describe("the Designplane tools", () => {
       expect(posted.status).toBe(201);
       return clientMessageId;
     }
-    const thread = async (test: Test) => ((await test.call("POST", "/iteration/threads", { kind: "chat" })).body.thread as { id: string }).id;
+    const thread = async (test: Test) => ((await test.call("POST", "/iteration/threads", { kind: "comment" })).body.thread as { id: string }).id;
     const wait = async (host: ReturnType<typeof createDesignplaneToolHost>, agent: string, timeoutSeconds = 0) => data(await host.call("wait_for_thread", { agent, timeoutSeconds })) as Waited;
     const heard = (waited: Waited) => waited.threads.flatMap(({ newMessages }) => newMessages.map(({ id }) => id));
 

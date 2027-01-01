@@ -22,6 +22,8 @@ The [product README](../bare/README.md) describes frames, the chat, every comman
 
 ## Commands
 
+Agent chat is off by default. Set `agentChat: true` in the project’s `designplane.config.*` and restart its daemon to enable it. A project that enables chat lets scripts in the canvas use the local agent and answer its approval questions. Comments with their pins and pictures are available in either mode, and with chat off they go to the external agents listening through MCP.
+
 ```text
 designplane dev [--no-server] [--port <port>] [--open]
 designplane new <name> [--dir <directory>] [--react]
@@ -29,6 +31,7 @@ designplane init [--dry-run]
 designplane mcp
 designplane check
 designplane projects
+designplane plugin add <folder> | off <name> | remove <name> | list
 designplane agents [--file <path>]
 designplane frames
 designplane screenshot <id> [--widths <list>] [--variant <slot:variant>] [--out <directory>] [--no-full-page]
@@ -44,7 +47,8 @@ the two never differ.
 
 Each project has its own daemon, on its own port, with its own canvas. `dev`, `new`, `init` and the Vite plugin add
 the project to a per-user list, `~/.config/devroll/designplane-projects.json` (mode 0600; the environment variable
-`DESIGNPLANE_PROJECTS_FILE` names another file). `designplane projects` prints the list with whether each project
+`DESIGNPLANE_PROJECTS_FILE` names another file, and `DESIGNPLANE_AGENTS_FILE` another file than
+`~/.config/devroll/agents.json` for the agent logins). `designplane projects` prints the list with whether each project
 runs; a project whose folder is gone drops off it. Every canvas shows the same list: the project name in the top bar
 switches to another running project, and "All projects" starts a stopped one (`designplane dev` for its folder, as
 its own process, with its log in `.designplane/logs/designplane-dev.log`) or takes one off the list without touching
@@ -53,6 +57,21 @@ canvas asks the project's own daemon to shut down and, if that fails, signals th
 started any other way has no "Stop": stop it in its terminal. A project counts as running when its `.designplane/daemon.json` names a live process whose port accepts a
 connection. The list holds folders, names, times and ports; tokens are never written to it. To open another
 project, a canvas reads the address in that project's `.designplane/open.html`, which works once.
+
+## Plugins
+
+The plugin interface is **experimental** and may change without notice. A plugin is files only: a `plugin.json` and
+HTML pages, in which a project's pictures are shown.
+
+`designplane plugin add <folder>` checks the plugin, shows its name, version, places and what it says about the
+companies it names, and asks. Only `yes`, typed in a terminal, adds it; no option answers the question, and the agent's
+tools and the daemon have no way to add or switch on a plugin. Its files are then copied to
+`~/.config/devroll/designplane-plugins/`, and it is on for this project only, as
+`~/.config/devroll/designplane-plugins.json` says. A later change to the folder does nothing until you add it again.
+`off` switches a plugin off for this project, `remove` deletes its copy for every project, and `list` shows what is on.
+
+This is no guard against a hostile project or program: code that already runs with your rights could write that list
+or imitate a terminal.
 
 ## Other agents
 

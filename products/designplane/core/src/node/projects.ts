@@ -1,19 +1,17 @@
-import { chmod, mkdir, readFile, realpath, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { connect } from "node:net";
 import { homedir } from "node:os";
-import { dirname, join, sep } from "node:path";
-import { lockFile } from "@devroll/local-daemon/file-lock";
+import { join, sep } from "node:path";
 import { z } from "zod";
 import type { KnownProject } from "../projects.js";
 import { readDaemonInfo } from "./daemon-info.js";
 import { discoverFrames } from "./frames.js";
-import { writeFileAtomic } from "./paths.js";
+import { changeRegistry, writeRegistry } from "./registry.js";
 
 /** Names another registry file; tests set it so the owner's own file is never touched. */
 export const PROJECTS_FILE_ENV = "DESIGNPLANE_PROJECTS_FILE";
 
 const REGISTRY_VERSION = 1;
-const LOCK_WAIT_MS = 5000;
 const CONNECT_TIMEOUT_MS = 500;
 
 /** `~/.config/devroll/designplane-projects.json`: per user, beside the agent homes, never inside a repository. */
@@ -56,53 +54,13 @@ async function readEntries(file: string): Promise<RegisteredProject[]> {
   return projects;
 }
 
-async function writeEntries(file: string, projects: readonly RegisteredProject[]): Promise<void> {
-  await writeFileAtomic(file, `${JSON.stringify({ schemaVersion: REGISTRY_VERSION, projects }, null, 2)}\n`, { mode: 0o600 });
-  await chmod(file, 0o600);
-}
-
-async function prepareDirectory(file: string): Promise<void> {
-  const directory = dirname(file);
-  const made = await mkdir(directory, { recursive: true, mode: 0o700 });
-  // Only a folder made here is narrowed: one that was there already is the owner's to arrange.
-  if (made !== undefined) await chmod(directory, 0o700);
-}
-
-/**
- * Runs `change` while this process holds `<file>.lock`, so daemons that start at the same moment do not lose each
- * other's entries. The lock is the one the agent homes file has: a lock whose process is gone is taken over, one
- * whose process runs is waited for and never removed for its age, and only this process's own lock is released.
- */
-async function locked<T>(file: string, change: () => Promise<T>): Promise<T> {
-  await prepareDirectory(file);
-  const release = await lockFile(file, {
-    waitMs: LOCK_WAIT_MS,
-    busy: (lock) => new Error(`The Designplane projects list is locked by another process (${lock}).`),
-  });
-  try {
-    return await change();
-  } finally {
-    // A lock that could not be removed is this process's still, and its next change takes it over.
-    await release().catch(() => undefined);
-  }
-}
-
-const tails = new Map<string, Promise<unknown>>();
-
-/** One change at a time per file in this process, and one at a time across processes through the lock. */
-function changeRegistry<T>(file: string, change: (projects: RegisteredProject[]) => { projects: RegisteredProject[]; result: T }): Promise<T> {
-  const run = () => locked(file, async () => {
+/** Changes the list, one change at a time in this process and across processes. */
+function changeProjects<T>(file: string, change: (projects: RegisteredProject[]) => { projects: RegisteredProject[]; result: T }): Promise<T> {
+  return changeRegistry(file, "Designplane projects list", async () => {
     const next = change(await readEntries(file));
-    await writeEntries(file, next.projects);
+    await writeRegistry(file, { schemaVersion: REGISTRY_VERSION, projects: next.projects });
     return next.result;
   });
-  const result = (tails.get(file) ?? Promise.resolve()).then(run, run);
-  const tail = result.catch(() => undefined);
-  tails.set(file, tail);
-  void tail.then(() => {
-    if (tails.get(file) === tail) tails.delete(file);
-  });
-  return result;
 }
 
 const newestFirst = (a: RegisteredProject, b: RegisteredProject) => b.lastOpenedAt.localeCompare(a.lastOpenedAt) || a.name.localeCompare(b.name);
@@ -125,7 +83,7 @@ export interface RegisterProjectInput {
 /** Adds the project, or updates its name, last-opened time and what a daemon knows about it. */
 export async function registerProject(input: RegisterProjectInput, file: string = projectsRegistryFile()): Promise<RegisteredProject> {
   const root = await realpath(input.root);
-  return changeRegistry(file, (projects) => {
+  return changeProjects(file, (projects) => {
     const known = projects.find((project) => project.root === root);
     const project: RegisteredProject = {
       root,
@@ -140,7 +98,7 @@ export async function registerProject(input: RegisterProjectInput, file: string 
 
 /** Removes the project from the registry. Nothing in the folder is touched. False when it was not listed. */
 export async function forgetProject(root: string, file: string = projectsRegistryFile()): Promise<boolean> {
-  return changeRegistry(file, (projects) => {
+  return changeProjects(file, (projects) => {
     const kept = projects.filter((project) => project.root !== root);
     return { projects: kept, result: kept.length !== projects.length };
   });

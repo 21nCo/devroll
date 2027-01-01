@@ -352,3 +352,51 @@ describe("the height of a page that is as tall as its frame", () => {
     expect(asked.at(-1)).toBe(2500);
   });
 });
+
+describe("a page that shows another one in a frame", () => {
+  function framed() {
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const page = frame.contentDocument!;
+    page.body.innerHTML = '<img data-testid="face">';
+    vi.spyOn(frame, "getBoundingClientRect").mockReturnValue({ left: 100, top: 20 } as DOMRect);
+    const at = vi.fn<(x: number, y: number) => Element>(() => page.querySelector("img")!);
+    page.elementFromPoint = at;
+    return { frame, page, at };
+  }
+  const click = () => new MouseEvent("click", { clientX: 130, clientY: 25 });
+
+  it("finds the element at the same spot in it, its whole page beside its content, and says what the page knows of it", () => {
+    const { frame, page, at } = framed();
+    const one = started({ pickFrame: () => frame, aboutOf: (element) => (element.localName === "img" ? "badge" : null) });
+    one.receive({ type: "pick-start" });
+    const { elementOf, onPick } = one.pickerOptions();
+    const face = elementOf!(click())!;
+    expect(at).toHaveBeenCalledWith(30, 5);
+    onPick(face);
+    expect(one.sent("picked")[0]).toMatchObject({ target: { selector: '[data-testid="face"]' }, about: "badge" });
+    at.mockReturnValue(page.documentElement);
+    expect(elementOf!(click())).toBe(page.body);
+    onPick(page.body);
+    expect(one.sent("picked")[1]).not.toHaveProperty("about");
+    expect(elementOf!(new KeyboardEvent("keydown", { key: "Enter" }))).toBeNull();
+  });
+
+  it("picks and draws nothing once the frame is given up, and never an element of the page itself", async () => {
+    const { frame, page } = framed();
+    let shown: HTMLIFrameElement | null = frame;
+    const capture = vi.fn(() => Promise.resolve<ScreenshotResult>({ ok: false, reason: "not drawn" }));
+    const one = started({ pickFrame: () => shown, capture });
+    one.receive({ type: "pick-start" });
+    one.pickerOptions().onPick(page.querySelector("img")!);
+    one.receive({ type: "capture", requestId: "first", selector: null });
+    one.receive({ type: "capture", requestId: "outer", selector: '[data-testid="save"]' });
+    await vi.waitFor(() => expect(one.sent("captured")).toHaveLength(2));
+    expect(capture).toHaveBeenCalledOnce();
+    shown = null;
+    expect(one.pickerOptions().elementOf!(click())).toBeNull();
+    one.receive({ type: "capture", requestId: "left", selector: null });
+    await vi.waitFor(() => expect(one.sent("captured")).toHaveLength(3));
+    expect(capture).toHaveBeenCalledOnce();
+  });
+});

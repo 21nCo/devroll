@@ -1,15 +1,15 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { defineAgentAdapter, HarnessError, type AgentAdapter } from "@devroll/harness";
+import { defineAgentAdapter, HarnessError, type AgentAdapter, type AgentUserMessage } from "@devroll/harness";
 import { SessionCore } from "@devroll/harness/kit";
 
 const CAPABILITIES = { approvals: false, streamingText: true, sessionMcpServers: true, presetChangeable: true };
 
 /**
  * An agent that starts no program: every message makes it write `contents` to `file`, reported as an edit tool does,
- * once `ready` resolves.
+ * once `ready` resolves. `heard` gets each message as the agent does.
  */
-export function writingAgent({ kind, file, contents, ready }: { kind: string; file: string; contents: string; ready: Promise<void> }): AgentAdapter {
+export function writingAgent({ kind, file, contents, ready, heard }: { kind: string; file: string; contents: string; ready: Promise<void>; heard?: (message: AgentUserMessage) => void }): AgentAdapter {
   return defineAgentAdapter({
     kind,
     capabilities: CAPABILITIES,
@@ -30,7 +30,8 @@ export function writingAgent({ kind, file, contents, ready }: { kind: string; fi
         capabilities: CAPABILITIES,
         events: core.events,
         closed: core.closed,
-        send: async () => {
+        send: async (message) => {
+          heard?.(message);
           const turnId = core.beginTurn();
           void run(turnId).catch((error: unknown) => core.endTurn("failed", null, String(error)));
           return turnId;

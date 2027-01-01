@@ -3,10 +3,11 @@
   import Canvas from "./canvas/Canvas.svelte";
   import CompareStage from "./canvas/CompareStage.svelte";
   import FocusBar from "./canvas/FocusBar.svelte";
-  import { isTypingTarget, pressedElement, shortcutFor } from "./lib/keyboard";
+  import { type ShortcutAction, isTypingTarget, pressedElement, shortcutFor, viewerTurn } from "./lib/keyboard";
   import { reloadWhenFramingIsBlocked } from "./lib/policy";
   import type { ApiOptions } from "./lib/api";
   import { createProjectsApi } from "./lib/projects";
+  import Viewer from "./places/Viewer.svelte";
   import Outline from "./outline/Outline.svelte";
   import RightPanel from "./panel/RightPanel.svelte";
   import AddRouteDialog from "./shell/AddRouteDialog.svelte";
@@ -34,8 +35,16 @@
 
   const dialogOpen = $derived(ws.agentsOpen || ws.shortcutsOpen || ws.addRouteOpen || ws.pendingChoice !== null || projects.open);
 
+  const VIEWER_ACTIONS: ReadonlySet<ShortcutAction> = new Set(["full-width", "full-view", "help", "toggle-panel", "new-chat", "marks", "comment", "select"]);
+
   function keydown(event: KeyboardEvent) {
     if (event.defaultPrevented || dialogOpen) return;
+    const turn = ws.viewer === null ? null : viewerTurn(event);
+    if (turn !== null) {
+      event.preventDefault();
+      ws.turnViewer(turn);
+      return;
+    }
     const action = shortcutFor(event);
     if (action === null) return;
     const target = pressedElement(event);
@@ -52,8 +61,13 @@
       return;
     }
     if (isTypingTarget(event) || ws.comparedFrame !== null) return;
+    if (!ws.agentChat && (action === "select" || action === "new-chat")) return;
+    // The viewer has no camera.
+    if (ws.viewer !== null && !VIEWER_ACTIONS.has(action)) return;
+    if (action === "marks" && ws.project.places.plugins.length === 0) return;
     event.preventDefault();
     switch (action) {
+      case "marks": ws.setPlaceMarks(!ws.placeMarks); break;
       case "full-width": ws.openFullWidth(); break;
       case "full-view": ws.setFullView(!ws.fullView); break;
       case "comment": ws.setPicking(ws.picking === "comment" ? null : "comment"); break;
@@ -96,11 +110,15 @@
 <div class="flex h-full flex-col bg-canvas text-fg">
   {#if !ws.fullView}<TopBar {ws} {appearance} {projects} />{/if}
   <div class="relative flex min-h-0 flex-1" inert={ws.comparedFrame !== null}>
-    {#if !ws.fullView}<Outline {ws} />{/if}
-    <div class="flex min-w-0 flex-1 flex-col">
-      {#if ws.fullVisit !== null}<FocusBar {ws} />{/if}
-      <Canvas {ws} bind:surface />
-    </div>
+    {#if ws.viewer !== null}
+      <Viewer {ws} at={ws.viewer} bind:surface />
+    {:else}
+      {#if !ws.fullView}<Outline {ws} />{/if}
+      <div class="flex min-w-0 flex-1 flex-col">
+        {#if ws.fullVisit !== null}<FocusBar {ws} />{/if}
+        <Canvas {ws} bind:surface />
+      </div>
+    {/if}
     {#if !ws.fullView || ws.fullPanelOpen}
       <div class:sheet={ws.fullView} class:panel-slot={!ws.fullView}>
         <RightPanel {ws} mode={appearance.mode} />

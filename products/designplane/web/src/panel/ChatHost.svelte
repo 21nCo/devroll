@@ -5,6 +5,8 @@
   import IconButton from "../ui/IconButton.svelte";
   import type { Workspace } from "../state/workspace.svelte";
   import type { ThemeMode } from "../theme/appearance";
+  import { ASSET_STARTERS, assetOfSource } from "../places/ask";
+  import { GONE } from "../places/comments";
   import EarlierComments from "./EarlierComments.svelte";
   import EarlierThreads from "./EarlierThreads.svelte";
   import { listen, setProperties } from "./elements";
@@ -15,15 +17,19 @@
 
   const thread = $derived(ws.threadId === null ? undefined : ws.threads.byId(ws.threadId));
   const route = $derived(ws.project.layout?.routes?.find(({ id }) => id === ws.chatPlace));
+  const asset = $derived(assetOfSource(ws.project.places, ws.chatPlace));
   /** Without the picked element, what is written here is a message about the frame. */
   const kind = $derived(ws.threadId === null && ws.threadKind === "comment" && ws.pendingContext === null ? "chat" : ws.threadKind);
   const title = $derived(thread ? threadTitle(thread) : kind === "comment" ? "New comment"
+    : asset ? `${asset.brand.name} ${asset.type.title}`
     : ws.chatPage?.title ?? ws.chatFrame?.name ?? (route?.title || route?.urlPath) ?? ws.chatPlace ?? "Whole project");
+  const gone = $derived(thread && ws.gonePlaces.find(({ threads }) => threads.some(({ id }) => id === thread.id)));
   const earlier = $derived(ws.threadId === null && ws.pendingContext === null ? ws.earlierThreads : []);
 
   $effect(() => {
     setProperties(element, {
       agentRouting: true,
+      outsideOnly: !ws.agentChat,
       client: ws.client,
       drafts: ws.chatDrafts(),
       threadId: ws.threadId,
@@ -32,6 +38,11 @@
       pendingContext: ws.pendingContext,
       pendingScreenshot: ws.pendingScreenshot,
     });
+  });
+
+  // A picture is changed in other ways than a page, for which the chat has its own first messages. The chat is made anew for each place.
+  $effect(() => {
+    if (asset && ws.agentChat) setProperties(element, { starters: earlier.length > 0 ? [] : ASSET_STARTERS });
   });
 
   // The chat can mount before Tabs has made its panel visible.
@@ -66,6 +77,7 @@
     <h2 class="m-0 min-w-0 truncate text-sm font-medium text-fg" title={title}>{title}</h2>
     {#if !thread && ws.chatPage}<span class="text-xs text-muted">whole screen</span>{/if}
   </div>
+  {#if gone}<p class="m-0 shrink-0 px-3 py-2 text-xs text-muted">{gone.name}. {GONE}</p>{/if}
   <devroll-chat bind:this={element} class="min-h-0 flex-1" data-theme={mode}>
     {#if earlier.length}<div slot="earlier"><EarlierThreads {ws} threads={earlier} /></div>{/if}
   </devroll-chat>

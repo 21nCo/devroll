@@ -44,6 +44,8 @@
     {:else if plan.route}
       <h3 class="title" class:mono={!plan.route.title || plan.route.title === plan.route.urlPath}>{plan.route.title || plan.route.urlPath}</h3>
       {#if plan.route.title && plan.route.title !== plan.route.urlPath}<span class="path">{plan.route.urlPath}</span>{/if}
+    {:else if plan.place}
+      <h3 class="title">{plan.place.title}</h3>
     {/if}
 
     {#if working}
@@ -63,7 +65,7 @@
 
     {#if plan.variantSlot}<SwitchHeader {ws} {plan} />{/if}
 
-    {#if widest}
+    {#if widest && !plan.place}
       <IconButton label="Full width · {widest.name}" icon="expand" onclick={() => ws.openFullWidth(widest)} />
     {/if}
     {#if plan.moreCount > 0}
@@ -71,9 +73,11 @@
         <Button.Label>+{plan.moreCount} more</Button.Label>
       </Button.Root>
     {/if}
-    <Menu items={actions} size="sm" variant="ghost" aria-label="More for {plan.frame?.name ?? (plan.screen ? 'the whole screen' : 'this live page')}" onSelect={act}>
-      {#snippet trigger()}<Icon name="more" />{/snippet}
-    </Menu>
+    {#if !plan.place}
+      <Menu items={actions} size="sm" variant="ghost" aria-label="More for {plan.frame?.name ?? (plan.screen ? 'the whole screen' : 'this live page')}" onSelect={act}>
+        {#snippet trigger()}<Icon name="more" />{/snippet}
+      </Menu>
+    {/if}
     {#if plan.frame && !compact}<span class="path">{plan.frame.filePath}</span>{/if}
   </div>
 </div>

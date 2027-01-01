@@ -1,4 +1,5 @@
 import type { AgentChoice, AgentDescription, AgentHomeStatus, PermissionPreset, SessionInfo, UsageFigures } from "../protocol.js";
+import type { IterationState } from "../client/index.js";
 import { agentDescription, agentIcon, agentKinds, agentName, attachPopover, h, icon, IterationElement, smallIcon } from "./dom.js";
 import { AGENT_PICKER_CSS } from "./styles.js";
 
@@ -58,6 +59,14 @@ function offeredPermission(agents: readonly AgentDescription[] | undefined, kind
 export function firstUsableChoice(homes: readonly AgentHomeStatus[], agents?: readonly AgentDescription[]): AgentChoice | null {
   const home = homes.find((candidate) => homeProblem(candidate) === null);
   return home ? { agent: home.agent, homeId: homeIdOf(home), model: null, permission: offeredPermission(agents, home.agent, "edit") } : null;
+}
+
+/**
+ * The agent that gets a new message, one for a thread that names none: the default the user saved, else the first home
+ * that can run a turn. Null when there is none. Until the client's `connection` leaves "loading" the answer may change.
+ */
+export function agentForNewMessage(state: Pick<IterationState, "defaults" | "homes" | "agents"> | null | undefined): AgentChoice | null {
+  return state?.defaults?.agent ?? firstUsableChoice(state?.homes ?? [], state?.agents);
 }
 
 function homeIdOf(home: AgentHomeStatus): string | null {

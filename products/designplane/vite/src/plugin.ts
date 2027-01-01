@@ -1,15 +1,16 @@
 import { existsSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  FRAME_FILE_PATTERN, FRAME_ROUTE_PREFIX, FRAMES_INDEX_ROUTE, LAYOUT_FILE_NAME, PLUGIN_CONFIG_ROUTE, SCREEN_ROUTE_PREFIX, SCREENS_INDEX_ROUTE,
+  ASSET_ROUTE_PREFIX, FRAME_FILE_PATTERN, FRAME_ROUTE_PREFIX, FRAMES_INDEX_ROUTE, LAYOUT_FILE_NAME, PLACE_ROUTE_PREFIX, PLUGIN_CONFIG_ROUTE, SCREEN_ROUTE_PREFIX, SCREENS_INDEX_ROUTE,
   type Frame, type LayoutFile, type ProjectConfig,
 } from "@designplane/core";
 import {
   CONFIG_FILE_NAMES, dataDirectoryPath, discoverFrames, isInside, loadProjectConfig, normaliseFramesDirectory, normaliseLayout, readLayout,
   resolveFramesDirectory, screenFrames,
 } from "@designplane/core/node";
-import { normalizePath, type HtmlTagDescriptor, type Plugin, type ResolvedConfig, type ViteDevServer } from "vite";
+import { isFileLoadingAllowed, normalizePath, type HtmlTagDescriptor, type Plugin, type ResolvedConfig, type ViteDevServer } from "vite";
 import { CliMissingError, DaemonLink, type DaemonAccess } from "./daemon.js";
 import { sameOriginRefusal, sendHtml, sendJson, type PluginConfigResponse } from "./endpoint.js";
 import {
@@ -19,6 +20,7 @@ import {
 } from "./frames.js";
 import { DATA_DENY_PATTERN, dataGuard, isDataFile, VITE_DEFAULT_FS_DENY } from "./guard.js";
 import { checkOrigins, devServerOrigins } from "./origins.js";
+import { PLACE_MODULE_ID, servePlace, type FillPlace } from "./places.js";
 
 export interface DesignplanePluginOptions {
   /**
@@ -34,10 +36,13 @@ export interface DesignplanePluginOptions {
 
 const RESOLVED_CLIENT_ID = "\0designplane:client";
 /** Where Vite serves the resolved client module, which is also what an import of it is rewritten to. */
+const RESOLVED_PLACE_ID = `\0${PLACE_MODULE_ID}`;
 const CLIENT_URL = `@id/${RESOLVED_CLIENT_ID.replace("\0", "__x00__")}`;
-/** The browser runtime: beside this file once built, as a TypeScript source in a checkout. */
-const RUNTIME_FILE = ["./runtime.js", "./runtime.ts"]
-  .map((name) => fileURLToPath(new URL(name, import.meta.url))).find((file) => existsSync(file)) ?? "";
+/** A browser script of this package: beside this file once built, as a TypeScript source in a checkout. */
+const browserFile = (name: string) => [`./${name}.js`, `./${name}.ts`]
+  .map((file) => fileURLToPath(new URL(file, import.meta.url))).find((file) => existsSync(file)) ?? "";
+const RUNTIME_FILE = browserFile("runtime");
+const PLACE_PAGE_FILE = browserFile("place-page");
 /** The part of {@link DaemonLink} a dev server uses. */
 export type DevServerLink = Pick<DaemonLink, "connect" | "close">;
 
@@ -45,6 +50,8 @@ export type DevServerLink = Pick<DaemonLink, "connect" | "close">;
 export interface PluginInternals {
   /** Makes a dev server's link to the daemon. */
   readonly createLink?: (projectRoot: string) => DevServerLink;
+  /** Fills a plugin's page. A test of the locks serves a page as it is written, past the check. */
+  readonly fillPlace?: FillPlace;
 }
 
 const CLI_HINT = "Run `npx designplane dev` to start the Designplane canvas.";
@@ -76,7 +83,7 @@ function pageBelowBase(method: string | undefined, url: string, base: string): s
   // A base that is a path of this server: a redirect then never leaves it.
   if (!base.startsWith("/") || base.startsWith("//")) return null;
   const path = url.split(/[?#]/, 1)[0] ?? "";
-  if (pathBelowBase(url, base) !== null || (matchFrameRoute(path) === null && matchScreenRoute(path) === null)) return null;
+  if (pathBelowBase(url, base) !== null || (matchFrameRoute(path) === null && matchScreenRoute(path) === null && !path.startsWith(PLACE_ROUTE_PREFIX) && !path.startsWith(ASSET_ROUTE_PREFIX))) return null;
   return withBase(base, url);
 }
 
@@ -95,6 +102,14 @@ if (typeof document !== "undefined") {
   void startDesignplaneClient(${JSON.stringify(options)});
   if (import.meta.hot) import.meta.hot.on(${JSON.stringify(SCREENS_EVENT)}, () => refreshScreenLinks());
 }
+`;
+}
+
+/** The module of the page around a plugin's page. It has no hot updates: Vite's client would come with them. */
+export function placeModuleCode(placePageFile: string, base: string): string {
+  return `import { startPlacePage } from ${JSON.stringify(fileImport(placePageFile))};
+
+void startPlacePage(${JSON.stringify({ configUrl: withBase(base, PLUGIN_CONFIG_ROUTE) })});
 `;
 }
 
@@ -235,6 +250,7 @@ export function createDesignplanePlugin(options: DesignplanePluginOptions = {}, 
         // A server render gets the package's empty module: the runtime lives in the browser only.
         return resolveOptions?.ssr ? null : RESOLVED_CLIENT_ID;
       }
+      if (source === PLACE_MODULE_ID || source === RESOLVED_PLACE_ID) return RESOLVED_PLACE_ID;
       if (frameIdOfModule(source) !== null || screenOfModule(source) !== null) return source.startsWith("\0") ? source : `\0${source}`;
       if (frameIdOfWrappedModule(source) !== null) return source;
       return null;
@@ -248,6 +264,10 @@ export function createDesignplanePlugin(options: DesignplanePluginOptions = {}, 
         if (id === RESOLVED_CLIENT_ID) {
           if (RUNTIME_FILE === "") throw new Error("Designplane: the client runtime is missing from @designplane/vite; reinstall the package");
           return clientModuleCode(RUNTIME_FILE, config.base);
+        }
+        if (id === RESOLVED_PLACE_ID) {
+          if (PLACE_PAGE_FILE === "") throw new Error("Designplane: the script for places is missing from @designplane/vite; reinstall the package");
+          return placeModuleCode(PLACE_PAGE_FILE, config.base);
         }
         const frameId = frameIdOfModule(id) ?? frameIdOfWrappedModule(id);
         if (frameId !== null) {
@@ -305,6 +325,10 @@ export function createDesignplanePlugin(options: DesignplanePluginOptions = {}, 
       // Frame files are served like the project's other sources, also where a framework narrowed the allow list.
       const allow = key.server.fs.allow;
       if (!allow.some((directory) => isInside(directory, framesRoot))) allow.push(framesRoot);
+      // Picture reads are already confined to the project, including its public directory.
+      const pictureConfig = {
+        ...key, server: { ...key.server, fs: { ...key.server.fs, allow: [...allow, normalizePath(await realpath(projectRoot))] } },
+      };
 
       const forgetFrames = (): void => {
         state.frames = null;
@@ -371,6 +395,15 @@ export function createDesignplanePlugin(options: DesignplanePluginOptions = {}, 
 
         if (path === SCREENS_INDEX_ROUTE) {
           screensOf(state).then((screens) => sendJson(response, 200, { screens: screens.map(({ name, path: appPath }) => ({ name, path: appPath ?? null })) }), next);
+          return;
+        }
+
+        if (path.startsWith(PLACE_ROUTE_PREFIX) || path.startsWith(ASSET_ROUTE_PREFIX)) {
+          const placeUrl = `${path}${url.slice(url.split(/[?#]/, 1)[0]!.length)}`;
+          state.project.then(({ framesDirectory }) => servePlace(request, response, {
+            project: { projectRoot, framesDirectory, canReadPicture: (real) => isFileLoadingAllowed(pictureConfig, normalizePath(real)) },
+            url: placeUrl, withBase: (place) => withBase(key.base, place), fill: internals.fillPlace,
+          })).catch(next);
           return;
         }
 

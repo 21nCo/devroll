@@ -1,6 +1,6 @@
 ---
 name: designplane
-description: Design screens with the user on Designplane, a canvas of live frames rendered by the project's own dev server. Use when a user asks to design, draft or explore a screen, section or component as frames, to show alternatives side by side, to answer threads left on the canvas, or to move a finished frame into the app.
+description: Design screens with the user on Designplane, a canvas of live frames rendered by the project's own dev server. Use when a user asks to design, draft or explore a screen, section or component as frames, to show alternatives side by side, to answer threads left on the canvas, to move a finished frame into the app, or to add a brand's pictures (assets) and see them in the places of a plugin.
 ---
 
 # Designplane
@@ -84,6 +84,46 @@ is right; more is noise. See one with `screenshot_frame` and `variants: { "hero"
 
 When the user picks one, keep only that variant and remove the `Variants` wrapper and the others. `check` fails
 while a slot still has more than one variant.
+
+## Brands, assets and places
+
+A plugin adds places: pages in which a brand's pictures (its assets) are shown as other apps show them. Only a person
+can add a plugin or switch one on. If `list_frames` returns no `plugins` and the user wants places, ask them to run
+`npx designplane plugin add <folder>` in a terminal, and do not try it yourself.
+
+1. Call `list_frames`. `plugins` gives the asset types with their exact sizes, and the places. Take sizes from there,
+   never from memory. `assets` gives every asset the project has: its `versions`, the places it can be seen in (`shows`)
+   and those the viewer lists for it (`viewer`). `placeProblems` says what is wrong; fix that first.
+2. Edit the file that `assetsFile` names (`assets.json` in the frames directory) with your file tools. Create it if it
+   is not there. Keep every entry you were not asked to change:
+
+```json
+{
+  "brands": [
+    { "id": "cove", "name": "Cove", "color": "#1f5f78", "assets": { "<type>": "brand/cove.svg" } }
+  ]
+}
+```
+
+- **A brand** needs `id` (small letters, digits, hyphens), `name`, `color` (`#rrggbb`) and `assets`, which may be `{}`.
+  It may have `handle`, `domain`, `title`, `description`, `about`, `language`, `owner` and `repository`. Places show
+  these texts, so add only what the project really says about itself. No other field is allowed.
+- **An asset** is one entry in `assets`, under the id of its type. Make the picture (SVG, PNG, JPEG, WebP, GIF or ICO) at
+  exactly the size of the type, inside the project, and give its path from the project's root. For a file each
+  for light and dark write `{ "light": "<path>", "dark": "<path>" }`.
+- **Versions** to choose from: `{ "versions": { "Calm": "<path>", "Bold": "<path>" } }`, each a path or a light and dark
+  pair, under a name that says how it differs. The first is shown until the user chooses another.
+- **To keep a winner**, put its value in place of the whole `{ "versions": … }`, then delete the files of the others if
+  nothing else uses them.
+
+3. Look at it with `screenshot_frame`. An asset at its exact size: `id: "asset:<plugin>/<type>/<brand>"`. The same asset
+   in a place: `id: "place:<plugin>/<place>/<brand>"` with `asset: "<type>"`. Both take `theme` (`light` or `dark`) and
+   `versions: { "<type>": "<name>" }`; a place takes `size: "close"` for its close-up. Leave `widths` out: both have a size
+   of their own. Look at light and dark, and at the places in `viewer` first.
+4. Call `check` before you hand off. It names an asset whose file is missing, whose type no plugin has, or whose size is
+   not that of its type.
+
+Links, hover effects and text selection do not work inside a place.
 
 ## Threads
 

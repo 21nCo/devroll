@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, rm } from "node:fs/promises";
 import { dirname, extname, join, relative, resolve } from "node:path";
-import { DATA_DIRECTORY, frameIdSchema, type Frame, type PromoteRequest, type WriteFrameRequest } from "../contract.js";
+import { frameIdSchema, type Frame, type PromoteRequest, type WriteFrameRequest } from "../contract.js";
 import { DesignplaneFileError, errnoCode } from "./errors.js";
 import { defaultExtension, describeFrame, framePathFromId, parseFramePath, type FrameExtension, type FrameFramework } from "./frames.js";
 import { scanImports } from "./imports.js";
-import { isInside, normaliseFramesDirectory, realPathOfNearest, refuseSymlink, resolveInside, toPosix, writeFileAtomic } from "./paths.js";
+import { isInside, normaliseFramesDirectory, protectedProjectFolder, realPathOfNearest, refuseSymlink, resolveInside, toPosix, writeFileAtomic } from "./paths.js";
 
 const EXTENSIONS: readonly FrameExtension[] = ["svelte", "tsx", "jsx"];
 
@@ -170,7 +170,6 @@ export async function deleteFrame(projectRoot: string, framesDirectory: string |
   });
 }
 
-const PROTECTED_TOP_LEVEL = new Set([DATA_DIRECTORY, "node_modules", ".git"]);
 const FRAMEWORK_EXTENSIONS: Record<FrameFramework, readonly string[]> = { svelte: [".svelte"], react: [".tsx", ".jsx"] };
 
 /**
@@ -231,7 +230,7 @@ async function promoteFrameNow(projectRoot: string, directory: string, id: strin
   }
   const target = await resolveInside(projectRoot, to, "target path");
   const targetRelative = toPosix(relative(projectRoot, target));
-  if (PROTECTED_TOP_LEVEL.has(targetRelative.split("/")[0] as string)) {
+  if (protectedProjectFolder(targetRelative.split("/")[0]!)) {
     throw new DesignplaneFileError("invalid_path", `A frame cannot be promoted into ${targetRelative.split("/")[0]}.`);
   }
   if (targetRelative === directory || targetRelative.startsWith(`${directory}/`)) {

@@ -1,7 +1,7 @@
 /** Typed calls to the Designplane daemon. Requests go same-origin and carry the page's key. */
 import {
-  checkResultSchema, designplaneEndpoints, frameSchema, layoutFileSchema, layoutWriteOf, projectInfoSchema, selectionSchema,
-  type CheckResult, type Frame, type LayoutFile, type ProjectInfo, type ScreenshotRequest, type Selection,
+  checkResultSchema, designplaneEndpoints, frameSchema, layoutFileSchema, layoutWriteOf, placesInfoSchema, projectInfoSchema, selectionSchema,
+  type CheckResult, type Frame, type LayoutFile, type PlacesInfo, type ProjectInfo, type ScreenshotRequest, type Selection,
 } from "@designplane/core";
 import { z } from "zod";
 
@@ -31,6 +31,8 @@ export interface DesignplaneApi {
   frames(): Promise<Frame[]>;
   layout(): Promise<LayoutFile>;
   setLayout(layout: LayoutFile): Promise<LayoutFile>;
+  /** The places of the plugins that are on, the brands, and what is wrong with either. */
+  places(): Promise<PlacesInfo>;
   check(): Promise<CheckResult>;
   screenshot(request: ScreenshotRequest): Promise<ScreenshotResult>;
   selection(): Promise<Selection | null>;
@@ -106,6 +108,10 @@ export function createApi(options: ApiOptions): DesignplaneApi {
     async setLayout(layout) {
       const { status, body } = await call(designplaneEndpoints.setLayout, layoutWriteOf(layoutFileSchema.parse(layout)));
       return read(layoutFileSchema, body, "layout", status);
+    },
+    async places() {
+      const { status, body } = await call(designplaneEndpoints.getPlaces);
+      return read(placesInfoSchema, body, "places", status);
     },
     async check() {
       const { status, body } = await call(designplaneEndpoints.check);

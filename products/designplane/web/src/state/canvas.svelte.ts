@@ -7,10 +7,12 @@ export class CanvasState {
   view = $state.raw<View>({ x: 0, y: 0, zoom: 1 });
   viewport = $state.raw<Size>({ width: 0, height: 0 });
   moving = $state(false);
+  movedByOwner = $state(false);
 
   #settle: ReturnType<typeof setTimeout> | null = null;
 
   #moved(): void {
+    this.movedByOwner = true;
     this.moving = true;
     if (this.#settle !== null) clearTimeout(this.#settle);
     this.#settle = setTimeout(() => {

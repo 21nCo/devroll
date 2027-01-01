@@ -18,7 +18,8 @@ export type CaptureChildMessage =
   | { type: "resized"; documentHeight: number }
   | { type: "slots"; slots: SlotState[] }
   | { type: "hover"; target: TargetDescription | null }
-  | { type: "picked"; target: TargetDescription; pageUrl: string }
+  /** `about` is what the page itself says of the element, such as the kind of picture it shows. */
+  | { type: "picked"; target: TargetDescription; pageUrl: string; about?: string | undefined }
   | { type: "pick-cancelled" }
   /** Escape was pressed in the page and the page did not use it. */
   | { type: "escape" }
@@ -85,7 +86,8 @@ export function parseChildMessage(data: unknown, nonce: string): CaptureChildMes
     case "hover":
       return fields.target === null || isTarget(fields.target) ? { type: "hover", target: fields.target } : null;
     case "picked":
-      return isTarget(fields.target) && isText(fields.pageUrl) ? { type: "picked", target: fields.target, pageUrl: fields.pageUrl } : null;
+      return isTarget(fields.target) && isText(fields.pageUrl) && (fields.about === undefined || isText(fields.about))
+        ? { type: "picked", target: fields.target, pageUrl: fields.pageUrl, ...(fields.about === undefined ? {} : { about: fields.about }) } : null;
     case "pick-cancelled":
       return { type: "pick-cancelled" };
     case "escape":

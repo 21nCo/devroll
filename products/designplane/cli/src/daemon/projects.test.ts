@@ -36,7 +36,7 @@ if (command !== "dev" || flag !== "--project" || existsSync(join(root, "FAIL")))
   console.error("the fake command line refuses");
   process.exit(3);
 }
-writeFileSync(join(root, "environment.json"), JSON.stringify({ projects: process.env.DESIGNPLANE_PROJECTS_FILE ?? null, leaked: process.env.DESIGNPLANE_TEST_SECRET ?? null, cwd: process.cwd() }));
+writeFileSync(join(root, "environment.json"), JSON.stringify({ projects: process.env.DESIGNPLANE_PROJECTS_FILE ?? null, agents: process.env.DESIGNPLANE_AGENTS_FILE ?? null, leaked: process.env.DESIGNPLANE_TEST_SECRET ?? null, cwd: process.cwd() }));
 const server = createServer((request, response) => {
   const asked = request.method === "POST" && request.url === "/shutdown" && request.headers.authorization === "Bearer fake-daemon-token";
   response.writeHead(asked ? 202 : 401).end();
@@ -134,10 +134,11 @@ describe("the projects home routes", () => {
     await registerProject({ root: other, name: "other" }, projectsFile);
 
     process.env.DESIGNPLANE_TEST_SECRET = "must-not-pass";
+    process.env.DESIGNPLANE_AGENTS_FILE = "/preview/agents.json";
     const [first, second] = await Promise.all([
       test.call("POST", "/projects/start", { root: other }),
       test.call("POST", "/projects/start", { root: other }),
-    ]).finally(() => delete process.env.DESIGNPLANE_TEST_SECRET);
+    ]).finally(() => { delete process.env.DESIGNPLANE_TEST_SECRET; delete process.env.DESIGNPLANE_AGENTS_FILE; });
     await remember(other);
     expect(first.status).toBe(200);
     expect(second.status).toBe(200);
@@ -146,8 +147,8 @@ describe("the projects home routes", () => {
     expect(project).toMatchObject({ root: other, running: true, canvasUrl: `http://127.0.0.1:${info?.port}/` });
     expect(second.body.project).toEqual(first.body.project);
     expect(JSON.stringify(first.body)).not.toContain("fake-daemon-token");
-    // One process answered both requests, with the registry it must write to and nothing else of this process.
-    expect(JSON.parse(await readFile(join(other, "environment.json"), "utf8"))).toEqual({ projects: projectsFile, leaked: null, cwd: other });
+    // One process answered both requests, with the registry it must write to, the logins it must offer and nothing else of this process.
+    expect(JSON.parse(await readFile(join(other, "environment.json"), "utf8"))).toEqual({ projects: projectsFile, agents: "/preview/agents.json", leaked: null, cwd: other });
 
     // Starting what already runs changes nothing.
     expect((await test.call("POST", "/projects/start", { root: other })).body.project).toEqual(first.body.project);

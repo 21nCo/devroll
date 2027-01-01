@@ -2,7 +2,7 @@ import type { IterationClient } from "../client/index.js";
 import type { AgentChoice, Message, MessageContext, Recipient, Thread, ThreadKind, ThreadMarker, TurnState } from "../protocol.js";
 import { authorSide, threadHolder, threadSide } from "../side.js";
 import { unreadMessages } from "../unread.js";
-import { firstUsableChoice, homeOfChoice } from "./agent-picker.js";
+import { agentForNewMessage, homeOfChoice } from "./agent-picker.js";
 import { agentBadge, agentIcon, agentKinds, agentName, attachPopover, contextLabel, errorMessage, h, icon, iconButton, isTurnActive, IterationElement, smallIcon } from "./dom.js";
 import { renderAgentText } from "./render-text.js";
 import { CHAT_CSS } from "./styles.js";
@@ -121,6 +121,7 @@ export class DevrollChat extends IterationElement {
   #choosingAgent = 0;
   #answeredApproval: { readonly id: string; readonly at: number } | null = null;
   #agentRouting = false;
+  #outsideOnly = false;
   #alwaysRuns = false;
   #outsideTimer: ReturnType<typeof setTimeout> | undefined;
   #routeSignature = "";
@@ -339,6 +340,12 @@ export class DevrollChat extends IterationElement {
     this.update();
   }
 
+  /** A comment thread whose messages are delivered to external agents. */
+  set outsideOnly(enabled: boolean) {
+    this.#outsideOnly = enabled;
+    this.update();
+  }
+
   /** Show the per-thread recipient and route sends to that side. */
   get agentRouting(): boolean {
     return this.#agentRouting;
@@ -485,11 +492,11 @@ export class DevrollChat extends IterationElement {
 
   /** The agent that would answer a send now. */
   #agent(thread: Thread | undefined): AgentChoice | null {
-    return thread?.agent ?? this.state?.defaults?.agent ?? firstUsableChoice(this.state?.homes ?? [], this.state?.agents);
+    return this.#outsideOnly ? null : thread?.agent ?? agentForNewMessage(this.state);
   }
 
   #recipient(thread: Thread | undefined): Recipient {
-    return (thread && threadSide(thread)) ?? this.state?.defaults?.recipient ?? "built-in";
+    return this.#outsideOnly ? "outside" : (thread && threadSide(thread)) ?? this.state?.defaults?.recipient ?? "built-in";
   }
 
   #builtInLabel(agent: AgentChoice | null): string {
@@ -518,7 +525,7 @@ export class DevrollChat extends IterationElement {
   }
 
   #renderRecipients(thread: Thread | undefined, agent: AgentChoice | null, outside: boolean): void {
-    this.#recipients.hidden = !this.#agentRouting;
+    this.#recipients.hidden = !this.#agentRouting || this.#outsideOnly;
     if (!this.#agentRouting) return;
     const locked = this.#threadId !== null;
     const listening = (this.state?.outsideAgents?.length ?? 0) > 0;
@@ -584,7 +591,7 @@ export class DevrollChat extends IterationElement {
       this.#routeStatus.replaceChildren(text, ...(badge ? [agentBadge(badge.side, badge.name, badge.busy), after] : []));
     }
     this.#routeRow.hidden = !text && !badge;
-    this.#runInstead.hidden = !offer;
+    this.#runInstead.hidden = !offer || this.#outsideOnly;
     this.#runInstead.disabled = this.#busy || !this.client;
   }
 
@@ -689,6 +696,7 @@ export class DevrollChat extends IterationElement {
 
   async #post(runAgent: boolean): Promise<void> {
     const client = this.client;
+    if (this.#outsideOnly) runAgent = false;
     let text = this.#text.value.trim();
     /** What was written after the text that was sent; other text stays whole. */
     const unsent = (value: string): string => {
@@ -994,7 +1002,7 @@ export class DevrollChat extends IterationElement {
       listed();
     }
     const thread = this.#thread();
-    const turn = this.#threadId === null ? undefined : state?.turns.get(this.#threadId);
+    const turn = this.#outsideOnly || this.#threadId === null ? undefined : state?.turns.get(this.#threadId);
     const active = isTurnActive(turn);
     // A finished turn's text stays until the thread carries the message it became.
     const showDraft = turn !== undefined && (active || (turn.draftText !== "" && !this.#undone.has(turn.turnId)
@@ -1017,7 +1025,7 @@ export class DevrollChat extends IterationElement {
     this.#notice.toggleAttribute("data-failed", turn?.status === "failed");
 
     // "Undo" sits under the reply of the turn it undoes.
-    const undoable = Boolean(thread?.lastTurnId) && thread?.lastTurnChanged !== false && !active;
+    const undoable = !this.#outsideOnly && Boolean(thread?.lastTurnId) && thread?.lastTurnChanged !== false && !active;
     // A question, and what an undo left, are about one turn: they go when that is no longer the thread's last.
     if ((thread?.lastTurnId ?? null) !== this.#undoTurnId) {
       this.#undoStep = null;

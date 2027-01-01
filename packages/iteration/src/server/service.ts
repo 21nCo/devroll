@@ -7,7 +7,7 @@ import { z } from "zod";
 import {
   addAgentHomeRequestSchema, agentChoiceSchema, approvalResponseSchema, claimRequestSchema, confirmReadRequestSchema, createThreadRequestSchema,
   ITERATION_SCHEMA_VERSION, iterationEndpoints, setDefaultsRequestSchema, setStatusRequestSchema, undoTurnRequestSchema, waitForMessagesRequestSchema,
-  type AgentChoice, type AgentHome, type AgentHomeStatus, type IterationEvent, type Message, type PermissionPreset, type Recipient, type Thread,
+  type AgentChoice, type AgentHome, type AgentHomeStatus, type IterationDefaults, type IterationEvent, type Message, type PermissionPreset, type Recipient, type Thread,
   type ThreadKind, type TurnState,
 } from "../protocol.js";
 import type {
@@ -45,6 +45,8 @@ export interface IterationServiceOptions {
    * about each (names, commands, models, what a session keeps) is read from the adapter itself.
    */
   readonly adapters: Readonly<Record<string, AgentAdapter>>;
+  /** False keeps comment delivery available while turning off embedded agent chat. Defaults to true. */
+  readonly agentChat?: boolean;
   /** MCP servers given to each session of an agent that takes them per session (Claude Code). */
   readonly mcpServers?: (thread: Thread) => Record<string, McpServerSpec>;
   /** Registers the product's MCP server in a home of an agent that reads its servers from there (Codex). */
@@ -108,7 +110,7 @@ export interface InterruptedTurn {
 
 export interface IterationService {
   /** For `composeRoutes`; its endpoints are `iterationEndpoints`. */
-  readonly routes: RouteModule<LocalDaemonInfo, keyof typeof iterationEndpoints>;
+  readonly routes: RouteModule<LocalDaemonInfo>;
   /** Threads as stored. `resumeToken` is in them: do not send one out of the daemon. */
   readonly store: ThreadStore;
   /** The turns running now. */
@@ -206,7 +208,17 @@ const WHOLE_FOLDER_QUESTION = "Nothing was undone. This turn was recorded by an 
 const INTERRUPTED_NOTE = "The daemon stopped while the agent was working, so this turn was cut short. "
   + "What the agent had changed by then is still in the project folder, and this turn cannot be undone.";
 
+const commentEndpoints = new Set<string>([
+  "listThreads", "createThread", "getThread", "deleteThread", "postMessage", "setStatus", "claim", "release",
+  "getAttachment", "listTurns", "listAgentHomes", "getDefaults", "waitForMessages", "confirmRead", "listOutsideAgents",
+] satisfies (keyof typeof iterationEndpoints)[]);
+
 export function createIterationService(options: IterationServiceOptions): IterationService {
+  const agentChat = options.agentChat !== false;
+  const outsideDefaults: IterationDefaults = { agent: null, recipient: "outside" };
+  const requireChat = () => {
+    if (!agentChat) throw iterationError("invalid_request", "Agent chat is turned off for this project");
+  };
   const now = options.now ?? (() => new Date());
   const idGenerator = options.idGenerator ?? randomUUID;
   const onError = options.onError ?? (() => undefined);
@@ -313,6 +325,7 @@ export function createIterationService(options: IterationServiceOptions): Iterat
   const deliveries = createDeliveries({
     store,
     mayLeave: async () => {
+      if (!agentChat) return (thread) => thread.kind === "comment";
       const { recipient } = await defaults.read();
       // A message stored for the agents outside in a thread nobody has answered is theirs, whatever is chosen since.
       return (thread) => !(sideOf(thread, recipient) === "built-in" && threadSide(thread) === "built-in");
@@ -496,9 +509,10 @@ export function createIterationService(options: IterationServiceOptions): Iterat
 
     async createThread({ request, response, headers }) {
       const draft = await readJson(request, createThreadRequestSchema, "thread");
+      if (draft.kind !== "comment" || draft.agent || draft.recipient === "built-in") requireChat();
       if (draft.agent) await checkChoice(draft.agent);
       const at = stamp();
-      const recipient = draft.recipient ?? (await defaults.read()).recipient;
+      const recipient = agentChat ? draft.recipient ?? (await defaults.read()).recipient : "outside";
       const thread = await store.create({
         schemaVersion: ITERATION_SCHEMA_VERSION,
         id: idGenerator(),
@@ -532,9 +546,10 @@ export function createIterationService(options: IterationServiceOptions): Iterat
     },
 
     async postMessage({ request, response, headers }, { threadId }) {
-      const { id } = await existing(threadId);
+      const { id, kind } = await existing(threadId);
       const form = await readMessageForm(request);
       const draft = form.message;
+      if (draft.runAgent || kind !== "comment") requireChat();
       if (draft.runAgent && draft.author.kind !== "user") throw iterationError("invalid_request", "Only a user's message can start an agent turn");
       if (draft.moveTo && !draft.runAgent) throw iterationError("invalid_request", "A thread moves to the built-in agent with a message that starts it");
       const message: Message = {
@@ -796,6 +811,10 @@ export function createIterationService(options: IterationServiceOptions): Iterat
     },
 
     async listAgentHomes({ response, headers, url }) {
+      if (!agentChat) {
+        sendJson(response, 200, body<Omit<AgentHomeListResponse, "schemaVersion">>({ homes: [], agents: [] }), headers);
+        return;
+      }
       if (url.searchParams.has("refresh")) homes.forget();
       sendJson(response, 200, body<Omit<AgentHomeListResponse, "schemaVersion">>({ homes: (await homes.statuses()).map(withSessionKeeps), agents: describedAgents() }), headers);
     },
@@ -847,7 +866,7 @@ export function createIterationService(options: IterationServiceOptions): Iterat
     },
 
     async getDefaults({ response, headers }) {
-      sendJson(response, 200, body<Omit<DefaultsResponse, "schemaVersion">>({ defaults: await defaults.read() }), headers);
+      sendJson(response, 200, body<Omit<DefaultsResponse, "schemaVersion">>({ defaults: agentChat ? await defaults.read() : outsideDefaults }), headers);
     },
 
     async setDefaults({ request, response, headers }) {
@@ -901,8 +920,10 @@ export function createIterationService(options: IterationServiceOptions): Iterat
     return [];
   });
 
+  const endpoints = agentChat ? iterationEndpoints
+    : Object.fromEntries(Object.entries(iterationEndpoints).filter(([name]) => commentEndpoints.has(name)));
   return {
-    routes: defineRoutes({ prefix: options.prefix ?? DEFAULT_ITERATION_PREFIX, endpoints: iterationEndpoints, handlers }),
+    routes: defineRoutes({ prefix: options.prefix ?? DEFAULT_ITERATION_PREFIX, endpoints, handlers }),
     store,
     turns: () => turns.turns(),
     interrupted: () => interrupted,

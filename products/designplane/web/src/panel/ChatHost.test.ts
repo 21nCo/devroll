@@ -9,7 +9,7 @@ function open(over: Partial<Workspace>) {
   const anchor = { surface: { frameId: "landing/hero" } };
   const ws = {
     threadId: null, threadKind: "chat", pendingContext: null, pendingScreenshot: null, commentDraft: null, chatPlace: "landing/hero",
-    chatAnchor: anchor, earlierThreads: [], threads: { byId: () => null }, project: { layout: null }, client: {},
+    chatAnchor: anchor, earlierThreads: [], threads: { byId: () => null }, project: { layout: null, places: { plugins: [], brands: [], problems: [] } }, client: {},
     chatDrafts: () => new Map(), clearPending: vi.fn(), threadCreated: vi.fn(), ...over,
   } as unknown as Workspace;
   render(ChatHost, { ws, mode: "light" });

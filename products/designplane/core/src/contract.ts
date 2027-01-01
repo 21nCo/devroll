@@ -3,6 +3,7 @@
  * Browser-safe (zod only). Frozen: change only together with plugin, daemon, tools and web app.
  */
 import { z } from "zod";
+import { brandSchema, pluginFileSchema } from "./plugins/schema.js";
 
 export const DESIGNPLANE_SCHEMA_VERSION = 1;
 export const DATA_DIRECTORY = ".designplane";
@@ -23,6 +24,8 @@ export const PLUGIN_CONFIG_ROUTE = "/__designplane/config";
 export const DEFAULT_WIDTHS = [390, 768, 1440] as const;
 /** WebSocket subprotocols: [PROTOCOL, TOKEN_PROTOCOL_PREFIX + token]. */
 export const WS_PROTOCOL = "designplane.v1";
+/** The name of the `<meta>` in the canvas page that holds the command that started Designplane, when one was given. */
+export const START_COMMAND_META = "designplane-start-command";
 export const WS_TOKEN_PROTOCOL_PREFIX = "designplane.token.";
 
 /** `<screen>/<name>`, e.g. `landing/hero`. Derived from the path under the frames directory; a top-level frame has screen `_`. */
@@ -88,6 +91,8 @@ export const projectConfigSchema = z.object({
   /** Command that starts the dev server for `designplane dev`, e.g. `["pnpm","dev"]`. */
   devCommand: z.array(z.string()).optional(),
   widths: z.array(width).min(1).max(6).optional(),
+  /** Let the canvas run a local agent and answer its approval questions. Off by default. */
+  agentChat: z.boolean().optional(),
 });
 
 export const slotStateSchema = z.object({ slot: z.string(), variants: z.array(z.string()), defaultVariant: z.string(), activeVariant: z.string(), descriptions: z.record(z.string(), z.string()).optional() });
@@ -102,6 +107,7 @@ export const projectInfoSchema = z.object({
   /** Origin of the project dev server, or null while none has registered. */
   devServerOrigin: z.string().nullable(),
   frameworks: z.array(z.enum(["svelte", "react"])),
+  agentChat: z.boolean().optional(),
   version: z.string(),
 });
 
@@ -119,11 +125,13 @@ export const designplaneEndpoints = Object.freeze({
   /** Body writeFrameRequest → `{ frame, created, diagnostics }` */
   writeFrame: { method: "POST", path: "/frame" },
   deleteFrame: { method: "DELETE", path: "/frame" },
+  /** The plugins that are on for the project, its brands and what is wrong with them → `{ places }` */
+  getPlaces: { method: "GET", path: "/places" },
   getLayout: { method: "GET", path: "/layout" },
   setLayout: { method: "POST", path: "/layout" },
   promoteFrame: { method: "POST", path: "/promote" },
   check: { method: "GET", path: "/check" },
-  /** Body screenshotRequest (`id`: frame id, route id, `screen:<name>` or a path) → `{ shots: [{ width, pngBase64 }], unavailableReason }` */
+  /** Body screenshotRequest (`id`: frame id, route id, `screen:<name>`, a path, `place:<plugin>/<place>/<brand>` or `asset:<plugin>/<type>/<brand>`) → `{ shots: [{ width, pngBase64 }], unavailableReason }` */
   screenshot: { method: "POST", path: "/screenshot" },
   /** Latest pick made in any open canvas, or null. */
   getSelection: { method: "GET", path: "/selection" },
@@ -142,15 +150,27 @@ export const writeFrameRequestSchema = z.object({
   /** Fail if the file's current sha256 differs (omit to overwrite; "absent" to require a new file). */
   expectedSha256: z.string().optional(),
 });
-export const screenshotRequestSchema = z.object({ id: z.string(), widths: z.array(width).min(1).max(6).optional(), variants: z.record(z.string(), z.string()).optional(), fullPage: z.boolean().optional() });
+export const screenshotRequestSchema = z.object({
+  id: z.string(), widths: z.array(width).min(1).max(6).optional(), variants: z.record(z.string(), z.string()).optional(), fullPage: z.boolean().optional(),
+  /** Only for a place or an asset, which have a size of their own instead of widths. Light unless it says dark. */
+  theme: z.enum(["light", "dark"]).optional(),
+  /** By asset type, the name of the version to show. Without it the first. */
+  versions: z.record(z.string(), z.string()).optional(),
+  /** Only for a place: the whole window or its close-up, and the asset type that is looked at. */
+  size: z.enum(["whole", "close"]).optional(), asset: z.string().optional(),
+  /** Only for a place: puts the plugin's note under the picture, for one that is handed on. */
+  note: z.boolean().optional(),
+});
 export const promoteRequestSchema = z.object({ id: frameIdSchema, to: z.string().min(1).max(1024), overwrite: z.boolean().optional() });
-export const checkResultSchema = z.object({ ok: z.boolean(), problems: z.array(z.object({ code: z.enum(["open_variants", "frame_only_import", "frame_imported_by_app", "invalid_frame_name", "layout_invalid"]), message: z.string(), filePath: z.string().nullable() })) });
+export const checkResultSchema = z.object({ ok: z.boolean(), problems: z.array(z.object({ code: z.enum(["open_variants", "frame_only_import", "frame_imported_by_app", "invalid_frame_name", "layout_invalid", "plugin_invalid", "assets_invalid", "asset_type", "asset_size"]), message: z.string(), filePath: z.string().nullable() })) });
 
 /** What the owner chose for the canvas of this project: the theme, the panel's width, and what each screen shows. */
 export const viewSettingsSchema = z.strictObject({
   appearance: z.enum(["system", "light", "dark"]),
   panelWidth: z.number().int().min(320).max(640),
   pageViews: z.record(z.string().max(255), z.enum(["design", "live", "both"])),
+  placeTheme: z.enum(["light", "dark", "both"]),
+  placeMarks: z.boolean(),
 }).partial();
 export type ViewSettings = z.infer<typeof viewSettingsSchema>;
 
@@ -165,9 +185,21 @@ export const selectionSchema = z.object({
   at: z.string().datetime(),
 });
 
+/**
+ * What the places on the canvas are made from. Experimental, as the plugin interface is. A `revision` is another one
+ * after every change that shows: a plugin that was added again, a changed entry of `assets.json`, a changed picture.
+ */
+export const placesInfoSchema = z.object({
+  plugins: z.array(z.object({ plugin: pluginFileSchema, revision: z.string() })),
+  brands: z.array(z.object({ brand: brandSchema, revision: z.string() })),
+  /** `plugin` is null for a problem of `assets.json` or its pictures. */
+  problems: z.array(z.object({ plugin: z.string().nullable(), message: z.string() })),
+});
+
 export const designplaneEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("frames.changed"), frames: z.array(frameSchema) }),
   z.object({ type: z.literal("layout.changed"), layout: layoutFileSchema }),
+  z.object({ type: z.literal("places.changed"), places: placesInfoSchema }),
   z.object({ type: z.literal("project.changed"), project: projectInfoSchema }),
   z.object({ type: z.literal("selection.changed"), selection: selectionSchema.nullable() }),
 ]);
@@ -181,7 +213,7 @@ export const captureChildMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("resized"), documentHeight: z.number() }),
   z.object({ type: z.literal("slots"), slots: z.array(slotStateSchema) }),
   z.object({ type: z.literal("hover"), target: selectionSchema.shape.target }),
-  z.object({ type: z.literal("picked"), target: selectionSchema.shape.target.unwrap(), pageUrl: z.string() }),
+  z.object({ type: z.literal("picked"), target: selectionSchema.shape.target.unwrap(), pageUrl: z.string(), /** On the page of a place: the type of the asset the element shows. */ about: z.string().optional() }),
   z.object({ type: z.literal("pick-cancelled") }),
   /** Escape was pressed in the page and the page did not use it: the canvas takes the keyboard back. */
   z.object({ type: z.literal("escape") }),
@@ -195,9 +227,24 @@ export const captureChildMessageSchema = z.discriminatedUnion("type", [
  */
 export const screenLinkMessageSchema = z.object({ type: z.literal("navigate"), screen: screenNameSchema, path: z.string().max(2048) });
 /** Limits of the input a page passes on. A message outside them is dropped, so the page keeps within them itself. */
-export const PAGE_INPUT_LIMITS = Object.freeze({ x: 16_384, y: 1_000_000, delta: 10_000, path: 2048 });
+export const PAGE_INPUT_LIMITS = Object.freeze({ x: 16_384, y: 1_000_000, delta: 10_000, path: 2048, parts: 100 });
 const appPath = z.string().max(PAGE_INPUT_LIMITS.path).regex(/^\/(?![/\\])[^\s\p{Cc}]*$/u);
 const wheelDelta = z.number().min(-PAGE_INPUT_LIMITS.delta).max(PAGE_INPUT_LIMITS.delta);
+const position = z.number().min(-PAGE_INPUT_LIMITS.x).max(PAGE_INPUT_LIMITS.x);
+const length = z.number().positive().max(PAGE_INPUT_LIMITS.x);
+const radius = z.number().min(0).max(PAGE_INPUT_LIMITS.x);
+const share = z.number().min(0).max(1);
+/** A picture of the brand on the page of a place, or an element that lies over one, in pixels of the page. */
+const pagePartSchema = z.object({
+  x: position, y: position, width: length, height: length,
+  /** From the upper left corner round to the lower left one. */
+  corners: z.tuple([radius, radius, radius, radius]),
+  covers: z.boolean(),
+  /** The asset type of the picture, the size it is shown at, and the share of its file that is cut off at the top, right, bottom and left. */
+  asset: z.object({ type: z.string().max(64), width: length, height: length, cut: z.tuple([share, share, share, share]) }).nullable(),
+  /** Where the size of the picture stands. Below it, at the left, when left out. */
+  tag: z.enum(["end", "beside", "above", "none"]).optional(),
+});
 /**
  * What a tile's page leaves to the canvas around it, posted beside the child messages in the same
  * `{ dp: 1, nonce, ...body }` envelope. The page is the project's own code, not the canvas's: read a message only with
@@ -223,6 +270,10 @@ export const pageInputMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("location"), path: appPath }),
   z.object({ type: z.literal("scroll"), x: z.number().min(-PAGE_INPUT_LIMITS.x).max(PAGE_INPUT_LIMITS.x), y: z.number().min(0).max(PAGE_INPUT_LIMITS.y) }),
   z.object({ type: z.literal("shortcut"), action: z.enum(["full-width", "full-view", "comment", "select"]) }),
+  /** Where the pictures lie on the page of a place, after it was loaded and at each new width. None after it was left. */
+  z.object({ type: z.literal("marks"), parts: z.array(pagePartSchema).max(PAGE_INPUT_LIMITS.parts) }),
+  /** The answer of a place's page to `PinsWanted`, and again at each new width: where the elements it has are. */
+  z.object({ type: z.literal("pins"), pins: z.array(z.object({ selector: z.string().max(2048), x: position, y: position })).max(PAGE_INPUT_LIMITS.parts) }),
 ]);
 const pageEnvelopeSchema = z.object({ dp: z.literal(1), nonce: z.string().min(1) });
 
@@ -273,6 +324,7 @@ export type ProjectInfo = z.infer<typeof projectInfoSchema>;
 export type WriteFrameRequest = z.infer<typeof writeFrameRequestSchema>;
 export type ScreenshotRequest = z.infer<typeof screenshotRequestSchema>;
 export type PromoteRequest = z.infer<typeof promoteRequestSchema>;
+export type PlacesInfo = z.infer<typeof placesInfoSchema>;
 export type CheckResult = z.infer<typeof checkResultSchema>;
 export type Selection = z.infer<typeof selectionSchema>;
 export type DesignplaneEvent = z.infer<typeof designplaneEventSchema>;
@@ -285,5 +337,11 @@ export interface FullPageViewport {
   y: number;
   anchor: string | null;
 }
+/** The canvas asks the page of a place where the elements of its comments are: at another width they lie elsewhere. */
+export interface PinsWanted {
+  type: "pins-wanted";
+  selectors: string[];
+}
+export type PagePart = z.infer<typeof pagePartSchema>;
 export type PageInputMessage = z.infer<typeof pageInputMessageSchema>;
 export type ScreenLinkMessage = z.infer<typeof screenLinkMessageSchema>;

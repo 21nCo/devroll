@@ -20,6 +20,7 @@ import {
   type Frame,
   type LayoutFile,
   type LayoutWrite,
+  type PlacesInfo,
   type ProjectConfig,
   type ProjectInfo,
   type Selection,
@@ -36,6 +37,7 @@ import {
   promoteFrame,
   readFrame,
   readLayoutFile,
+  readPlaces,
   readView,
   writeFrame,
   writeLayout,
@@ -53,6 +55,7 @@ import {
   type RouteModule,
 } from "@devroll/local-daemon";
 import { z } from "zod";
+import { isPlaceId, placePicture } from "../places.js";
 import { frameDiagnostics } from "./diagnostics.js";
 import { screenshotInput, type ScreenshotProvider } from "./screenshots.js";
 
@@ -121,6 +124,10 @@ export interface ProjectStateOptions {
   readonly version: string;
   readonly publish: (event: DesignplaneEvent) => void;
   readonly screenshots: ScreenshotProvider;
+  /** The user's list of plugins. Defaults to the user's own. */
+  readonly pluginsFile?: string;
+  /** Hears the folders that decide what the places show, each time they were read. */
+  readonly watchFolders?: (folders: readonly string[]) => void;
   readonly fetch?: typeof fetch;
   /** How long a written frame waits for the dev server's verdict. */
   readonly diagnosticsWaitMs?: number;
@@ -135,6 +142,8 @@ export class ProjectState {
   readonly #registered = new Set<string>();
   #framesJson = "";
   #layoutJson = "";
+  #placesJson: string | null | undefined;
+  #placing: Promise<PlacesInfo> = Promise.resolve({ plugins: [], brands: [], problems: [] });
   #name: string | undefined;
   #refreshing: Promise<Frame[]> = Promise.resolve([]);
   #viewing: Promise<ViewSettings> = Promise.resolve({});
@@ -171,7 +180,7 @@ export class ProjectState {
     const frameworks = [...new Set((frames ?? await this.frames()).map((frame) => frame.framework))].sort();
     return projectInfoSchema.parse({
       schemaVersion: DESIGNPLANE_SCHEMA_VERSION, name: await this.name(), root: projectRoot, framesDirectory,
-      devServerOrigin: this.devServerOrigin, frameworks, version,
+      devServerOrigin: this.devServerOrigin, frameworks, version, agentChat: this.options.config.agentChat === true,
     });
   }
 
@@ -207,6 +216,23 @@ export class ProjectState {
     // One refresh at a time: the watcher and a request may both ask.
     this.#refreshing = this.#refreshing.then(run, run);
     return this.#refreshing;
+  }
+
+  /** Reads the places again and announces them when they changed since the last look. One look at a time. */
+  refreshPlaces(): Promise<PlacesInfo> {
+    const run = async (): Promise<PlacesInfo> => {
+      const first = this.#placesJson === undefined;
+      this.#placesJson ??= null;
+      const { places, folders } = await readPlaces(this.options.projectRoot, this.options.framesDirectory, this.options.pluginsFile);
+      this.options.watchFolders?.(folders);
+      const placesJson = JSON.stringify(places);
+      if (placesJson !== this.#placesJson) {
+        this.#placesJson = placesJson;
+        if (!first) this.options.publish({ type: "places.changed", places });
+      }
+      return places;
+    };
+    return (this.#placing = this.#placing.then(run, run));
   }
 
   /** Remembers what clients were last told, so that the first refresh announces only real changes. */
@@ -260,7 +286,7 @@ function frameIdOf(url: URL): string {
 
 /** The Designplane routes: every endpoint of `designplaneEndpoints` except the event stream, which is an upgrade. */
 export function designplaneRoutes<Info extends LocalDaemonInfo>(state: ProjectState): RouteModule<Info> {
-  const { projectRoot, framesDirectory } = state.options;
+  const { projectRoot, framesDirectory, pluginsFile } = state.options;
 
   return defineRoutes<typeof designplaneEndpoints, Info>({
     endpoints: designplaneEndpoints,
@@ -310,6 +336,10 @@ export function designplaneRoutes<Info extends LocalDaemonInfo>(state: ProjectSt
         sendJson(response, 200, { frame }, headers);
       },
 
+      async getPlaces({ response, headers }) {
+        sendJson(response, 200, { places: await state.refreshPlaces() }, headers);
+      },
+
       async getLayout({ response, headers }) {
         const layout = await state.layout();
         sendJson(response, 200, { ...layout, layout }, headers);
@@ -327,7 +357,7 @@ export function designplaneRoutes<Info extends LocalDaemonInfo>(state: ProjectSt
       },
 
       async check({ response, headers }) {
-        const result = await checkProject(projectRoot, framesDirectory);
+        const result = await checkProject(projectRoot, framesDirectory, pluginsFile);
         sendJson(response, 200, { ...result, result }, headers);
       },
 
@@ -337,7 +367,9 @@ export function designplaneRoutes<Info extends LocalDaemonInfo>(state: ProjectSt
         const layout = await state.layout(frames);
         // `screen:<name>` is the whole page of a screen that has frames; its path works too, as any path does.
         const screen = screenOfTileId(body.id);
-        const urlPath = frames.find((frame) => frame.id === body.id)?.urlPath
+        const picture = isPlaceId(body.id) ? placePicture(await state.refreshPlaces(), body) : null;
+        if (!picture && [body.theme, body.versions, body.size, body.asset, body.note].some((given) => given !== undefined)) throw invalidRequest("theme, versions, size, asset and note belong to a place or an asset of list_frames");
+        const urlPath = picture?.urlPath ?? frames.find((frame) => frame.id === body.id)?.urlPath
           ?? layout.routes.find((route) => route.id === body.id)?.urlPath
           ?? (screen !== null && layout.screens.some(({ name }) => name === screen) ? screenUrlPath(screen) : undefined)
           ?? (body.id.startsWith("/") && !body.id.startsWith("//") ? body.id : undefined);
@@ -347,7 +379,10 @@ export function designplaneRoutes<Info extends LocalDaemonInfo>(state: ProjectSt
           sendJson(response, 200, { ...result, result }, headers);
           return;
         }
-        const result = await state.options.screenshots.capture(screenshotInput(body, state.devServerOrigin, urlPath, layout.widths));
+        const result = await state.options.screenshots.capture({
+          ...screenshotInput(body, state.devServerOrigin, urlPath, picture ? [picture.exact.width] : layout.widths),
+          ...(picture ? { exact: picture.exact, fullPage: true } : {}),
+        });
         sendJson(response, 200, { ...result, result }, headers);
       },
 

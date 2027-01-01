@@ -1,5 +1,5 @@
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { FRAME_ROUTE_PREFIX, frameIdSchema, SCREEN_ROUTE_PREFIX, screenNameSchema, screenUrlPath, type Frame, type LayoutFile, type ProjectConfig } from "@designplane/core";
+import { escapeHtml, FRAME_ROUTE_PREFIX, frameIdSchema, SCREEN_ROUTE_PREFIX, screenNameSchema, screenUrlPath, type Frame, type LayoutFile, type ProjectConfig } from "@designplane/core";
 import { isInside, toPosix } from "@designplane/core/node";
 import { FRAME_MOUNT_ID } from "./mount-id.js";
 
@@ -214,12 +214,6 @@ export function wrappedFrameCode(sources: FrameSources & { readonly wrapper: str
     "<Wrapper><Frame /></Wrapper>",
     "",
   ].join("\n");
-}
-
-const HTML_ESCAPES: Readonly<Record<string, string>> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (character) => HTML_ESCAPES[character]!);
 }
 
 function page(title: string, body: string): string {

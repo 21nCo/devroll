@@ -28,7 +28,7 @@ function isCheckedFile(checked: BigIntStats, opened: BigIntStats): boolean {
 }
 
 /** Reads a regular file at a previously validated canonical path. Callers handle filesystem errors. */
-export async function readCheckedFile(file: string): Promise<Buffer | null> {
+export async function readCheckedFile(file: string, maxBytes?: number): Promise<Buffer | null> {
   // Only a regular file is opened: a folder or a socket cannot be read, and a pipe would wait.
   const checked = await stat(file, { bigint: true });
   if (!checked.isFile()) return null;
@@ -36,7 +36,16 @@ export async function readCheckedFile(file: string): Promise<Buffer | null> {
   if (!handle) return null;
   try {
     const opened = await handle.stat({ bigint: true });
-    return opened.isFile() && isCheckedFile(checked, opened) ? await handle.readFile() : null;
+    if (!opened.isFile() || !isCheckedFile(checked, opened)) return null;
+    if (maxBytes === undefined) return await handle.readFile();
+    const tooLarge = () => new RangeError(`The file is larger than ${maxBytes / 1024 / 1024} MB.`);
+    if (opened.size > BigInt(maxBytes)) throw tooLarge();
+    const chunks: Buffer[] = [];
+    // The end offset is inclusive, so a file growing past the limit gives one extra byte.
+    for await (const chunk of handle.createReadStream({ start: 0, end: maxBytes, autoClose: false })) chunks.push(chunk);
+    const data = Buffer.concat(chunks);
+    if (data.length > maxBytes) throw tooLarge();
+    return data;
   } finally {
     await handle.close();
   }

@@ -1,5 +1,8 @@
 export * from "./errors.js";
 export * from "./paths.js";
+export * from "./plugin-files.js";
+export * from "./pictures.js";
+export * from "./plugins.js";
 export * from "./imports.js";
 export * from "./frames.js";
 export * from "./layout.js";
@@ -9,3 +12,4 @@ export * from "./files.js";
 export * from "./check.js";
 export * from "./projects.js";
 export * from "./view.js";
+export * from "./places.js";

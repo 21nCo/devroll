@@ -1,7 +1,6 @@
 <script lang="ts">
   import { Button } from "@uifn/components-svelte/button";
   import { Dialog } from "@uifn/components-svelte/composed";
-  import { choiceMessage } from "../canvas/comment";
   import type { Workspace } from "../state/workspace.svelte";
 
   let { ws }: { ws: Workspace } = $props();
@@ -11,13 +10,13 @@
 
 <Dialog
   title="Choose the winner"
-  description={choice ? `This starts a thread on ${choice.frameName} and asks the agent to keep one variant.` : undefined}
+  description={choice ? `This starts a thread on ${choice.frameName} and asks the agent to keep one ${choice.asset ? "version" : "variant"}.` : undefined}
   open={choice !== null}
   onOpenChange={(open: boolean) => { if (!open) ws.pendingChoice = null; }}
 >
   {#if choice}
     <p class="m-0 text-xs text-muted">The agent gets this message</p>
-    <p class="m-0 rounded-md border border-line bg-raised px-3 py-2 text-sm text-fg">{choiceMessage(choice.slot, choice.variant)}</p>
+    <p class="m-0 rounded-md border border-line bg-raised px-3 py-2 text-sm text-fg">{choice.message}</p>
   {/if}
   {#snippet footer()}
     <div class="flex justify-end gap-2">

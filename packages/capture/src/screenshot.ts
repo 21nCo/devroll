@@ -63,6 +63,9 @@ const YIELD_EVERY_MS = 10;
  */
 const SVG_EXTERNAL_RESOURCE = /\bx?link:?href\s*=\s*["'](?!data:)[^"']+["']/i;
 
+/** The window an element's page has. An element of a page in a frame is made of that window's classes, not of this one's. */
+const windowOf = (page: Document): Window & typeof globalThis => page.defaultView ?? window;
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const XLINK = "http://www.w3.org/1999/xlink";
@@ -323,7 +326,9 @@ async function shownRefusal(
   scratch: Node, eachNode: () => Promise<void>,
 ): Promise<string | null> {
   if (shown.size === 0) return null;
+  const { CSSNamespaceRule, CSSImportRule, CSSStyleRule } = windowOf(lookup.ownerDocument ?? (lookup as Document));
   const variables = new Set<string>();
+  const declared = new Set<string>();
   const noteVariables = (text: string): void => {
     for (const [, name = ""] of decodedCss(text.replaceAll(/\/\*[\s\S]*?\*\//gu, "")).matchAll(VARIABLE)) variables.add(name);
   };
@@ -352,6 +357,7 @@ async function shownRefusal(
   for (let next = stack.pop(); next; next = stack.pop()) {
     for (const rule of next.rules) {
       await eachNode();
+      if (rule.constructor.name === "CSSPropertyRule") declared.add((rule as CSSPropertyRule).name);
       // A sheet's @namespace rules come before its style rules.
       if (rule instanceof CSSNamespaceRule) next.namespaced ||= rule.prefix === "";
       if (rule instanceof CSSImportRule) {
@@ -364,7 +370,7 @@ async function shownRefusal(
       if (rule instanceof CSSStyleRule || ("style" in rule && (parent !== null || rule.constructor.name === "CSSNestedDeclarations"))) {
         const exact = !next.nested && rule instanceof CSSStyleRule;
         // In @scope (but not in a style rule in it), `&` is the scope's root, and declarations apply to it.
-        const root = scopeRoot(rule, parent, next.namespaced);
+        const root = scopeRoot(rule, parent, next.namespaced, CSSStyleRule);
         const selector = rule instanceof CSSStyleRule ? rule.selectorText : root ?? parent ?? "*";
         // What it matches at least (see widen), which its nested rules' `&` stands for in turn.
         const matching = rule instanceof CSSStyleRule ? widen(selector, root ?? parent, next.namespaced) : selector;
@@ -405,7 +411,7 @@ async function shownRefusal(
   for (const name of variables) {
     await eachNode();
     if (name === "") return "what a <use> in the drawing shows uses a var() a screenshot cannot read yet";
-    if (registered(name, scratch)) return `what a <use> in the drawing shows uses ${name}, which the page registers, and a screenshot cannot reproduce yet`;
+    if (declared.has(name) || registered(name, scratch)) return `what a <use> in the drawing shows uses ${name}, which the page registers, and a screenshot cannot reproduce yet`;
   }
   return null;
 }
@@ -415,9 +421,9 @@ async function shownRefusal(
  * a style rule (where `&` is that rule): its start selector, widened with `parent` (the selector of the style rule the
  * @scope is in) for `&`. Undefined when `rule` is not in an @scope that way.
  */
-function scopeRoot(rule: CSSRule, parent: string | null, namespaced: boolean): string | undefined {
+function scopeRoot(rule: CSSRule, parent: string | null, namespaced: boolean, StyleRule: typeof CSSStyleRule): string | undefined {
   for (let outer = rule.parentRule; outer; outer = outer.parentRule) {
-    if (outer instanceof CSSStyleRule) return undefined;
+    if (outer instanceof StyleRule) return undefined;
     if ("start" in outer) {
       const start = (outer as { start?: string | null }).start;
       return (start && widen(start, parent, namespaced)) || "*";
@@ -518,6 +524,7 @@ function widen(selector: string, parent: string | null, namespaced = false): str
  * frame is removed however it ends.
  */
 async function copyDrawing(svg: SVGSVGElement, frame: Frame, scratch: Node, eachNode: () => Promise<void>): Promise<SVGSVGElement | string> {
+  const { CSSNamespaceRule, Element, SVGElement, Text } = windowOf(svg.ownerDocument);
   const box = getComputedStyle(svg);
   if (sumPx(box, ["padding-top", "padding-right", "padding-bottom", "padding-left", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width"]) > 0) {
     return "the drawing has padding or a border, which its copy cannot frame yet";
@@ -579,7 +586,7 @@ async function copyDrawing(svg: SVGSVGElement, frame: Frame, scratch: Node, each
   const root = shallow(svg);
   if (typeof root === "string") return root;
   const snapshot = snapshots();
-  const isolated = svg.ownerDocument.createElement("iframe");
+  const isolated = document.createElement("iframe");
   isolated.setAttribute("sandbox", "allow-same-origin");
   isolated.setAttribute("aria-hidden", "true");
   isolated.tabIndex = -1;
@@ -716,7 +723,8 @@ async function copyDrawing(svg: SVGSVGElement, frame: Frame, scratch: Node, each
       for (const [name, value] of snapshot(live)) if (!computes(have, name, value)) return cannotReproduce(live, name);
     }
     isolatedDocument.removeChild(copy);
-    svg.ownerDocument.adoptNode(copy);
+    // It is drawn by this page, also when the drawing is in a page in a frame.
+    document.adoptNode(copy);
     // Every value in the copy (copied, given to match or framing it) reaches the image only as this markup.
     if (markupDrops(new XMLSerializer().serializeToString(copy))) return "the drawing's copy has a character its image would drop, which a screenshot cannot keep yet";
     // modern-screenshot would copy a drawing whose markup matches its test for links as an HTML element instead.
@@ -769,6 +777,7 @@ function gutter(element: HTMLElement, style: CSSStyleDeclaration, axis: "x" | "y
  * images and fonts have loaded.
  */
 function frameOf(element: Element): Frame | string {
+  const { HTMLElement } = windowOf(element.ownerDocument);
   const style = getComputedStyle(element);
   const zoom = element.currentCSSZoom || 1;
   let width: number | null;
@@ -916,6 +925,7 @@ async function defaultStylesFrame(scratch: Node, signal: AbortSignal): Promise<H
  */
 async function render(element: Element, exclude: Node, deviceScale: number, slot: RenderSlot, signal: AbortSignal): Promise<{ png: Blob; scale: number }> {
   checkWithdrawn(signal);
+  const { SVGSVGElement } = windowOf(element.ownerDocument);
   const check = (): void => checkWithdrawn(signal);
   // Where the helper frame is and a drawing's copy is checked: inside the bar's shadow root, out of the page's reach.
   const scratch = (exclude instanceof Element && exclude.shadowRoot) || exclude;
@@ -937,8 +947,11 @@ async function render(element: Element, exclude: Node, deviceScale: number, slot
     onCloneEachNode: eachNode,
     onCloneNode: check,
     onEmbedNode: check,
-    onCreateForeignObjectSvg: () => {
+    onCreateForeignObjectSvg: (svg) => {
       check();
+      // The finished copy is drawn by this page: in a page in a frame that runs no script, a browser may never say that
+      // a picture has loaded.
+      document.adoptNode(svg);
       performance.mark("iterbar:screenshot-drawing");
       drawing = true;
     },
@@ -1006,6 +1019,7 @@ export async function captureScreenshot(
   element: Element, exclude: Node, slot: RenderSlot, limits: ScreenshotLimits, signal?: AbortSignal,
 ): Promise<ScreenshotResult> {
   const { maxBytes } = limits;
+  const { HTMLElement, SVGSVGElement } = windowOf(element.ownerDocument);
   if (!element.isConnected) return { ok: false, reason: unavailableReason("the element is no longer on the page") };
   if (!(element instanceof HTMLElement || element instanceof SVGSVGElement)) {
     return { ok: false, reason: unavailableReason(`only HTML elements and whole SVG drawings can be captured, not <${element.localName}>`) };

@@ -2,12 +2,15 @@
   import { Button } from "@uifn/components-svelte/button";
   import { Input } from "@uifn/components-svelte/input";
   import { screenTileId } from "@designplane/core";
+  import { threadTitle } from "@devroll/iteration/ui";
   import { anchorFrameId, anchorTileId } from "../canvas/comment";
+  import { GONE } from "../places/comments";
   import { screenPathOf } from "../canvas/layout";
   import { pageBlock } from "../canvas/pages";
   import type { Workspace } from "../state/workspace.svelte";
   import Icon from "../ui/Icon.svelte";
   import IconButton from "../ui/IconButton.svelte";
+  import { PLACE_ICONS } from "../ui/icons";
 
   let { ws }: { ws: Workspace } = $props();
   let filter = $state("");
@@ -16,8 +19,12 @@
     const live = group.frames[0]?.route;
     const path = live?.urlPath ?? screenPathOf(ws.project.layout, group.id);
     const matchesPage = !query || group.title.toLowerCase().includes(query) || path?.toLowerCase().includes(query);
-    const frames = group.frames.filter(({ frame }) => frame !== null && (matchesPage || frame.name.toLowerCase().includes(query)));
-    return matchesPage || frames.length ? [{ id: group.id, title: group.title, live, path, whole: pageBlock(group)?.sourceId, frames }] : [];
+    const frames = group.frames.filter(({ frame, place, rows }) => {
+      if (frame) return matchesPage || frame.name.toLowerCase().includes(query);
+      return group.brand && place && (matchesPage || place.title.toLowerCase().includes(query)
+        || rows[0]?.some((tile) => tile.place?.title.toLowerCase().includes(query)));
+    });
+    return matchesPage || frames.length ? [{ id: group.id, title: group.title, brand: group.brand, live, path, whole: pageBlock(group)?.sourceId, frames }] : [];
   }));
 
   const status = $derived.by(() => {
@@ -25,8 +32,10 @@
     const working = new Set(ws.threads.working.map(({ id }) => id));
     for (const thread of ws.threads.threads) {
       if (thread.status === "done" || thread.status === "archived") continue;
-      const source = anchorFrameId(thread) ?? anchorTileId(thread)?.split("@")[0];
-      if (!source) continue;
+      const tile = anchorFrameId(thread) ?? anchorTileId(thread)?.split("@")[0];
+      if (!tile) continue;
+      // A place counts in its scene, an asset on its brand's board.
+      const source = ws.placeBlocks.get(tile) ?? tile;
       const state = bySource.get(source) ?? { count: 0, working: false, answer: false };
       state.count += 1;
       state.answer ||= thread.status === "needs-info" || ws.threads.turns.get(thread.id)?.status === "awaiting-approval"
@@ -93,13 +102,13 @@
             <span class="ms-auto shrink-0 text-xs font-normal text-muted">Live only</span>
           {:else}
             <span class={page.path ? "truncate font-normal text-muted" : "truncate font-semibold"}>{page.title}</span>
-            {#if !page.path}<span class="ms-auto shrink-0 text-xs font-normal text-muted">No path</span>{/if}
+            {#if !page.path && !page.brand}<span class="ms-auto shrink-0 text-xs font-normal text-muted">No path</span>{/if}
           {/if}
           {@render threadCount(page.whole)}
         </Button.Root>
         {#each page.frames as frame, index (frame.sourceId)}
           {@const movable = query === "" && !!(frame.move?.up || frame.move?.down)}
-          {@const name = frame.frame?.name ?? frame.sourceId}
+          {@const name = frame.frame?.name ?? frame.place?.title ?? frame.sourceId}
           {@const variants = frame.variantSlot?.variants.length ?? 0}
           <div class="frame-row" role="group" aria-label={name} draggable={movable}
             data-dragged={dragged?.id === frame.sourceId || undefined}
@@ -111,7 +120,8 @@
             }}
             ondragover={(event) => over(event, page, index)} ondrop={(event) => drop(event, page.id)} ondragend={clearDrag}>
             <Button.Root size="sm" variant="ghost" class="outline-row outline-frame" data-here={(ws.outlinePlace ?? here) === frame.sourceId || undefined} onclick={() => ws.reveal(frame.sourceId)}>
-              <span class="truncate">{name}</span>
+              {#if frame.scene}<Icon name={PLACE_ICONS[frame.scene.icon]} size={14} />{/if}
+              <span class:truncate={!frame.place} class:whitespace-normal={!!frame.place} class:text-start={!!frame.place}>{name}</span>
               <span class="ms-auto inline-flex items-center gap-2 text-muted">
                 {#if variants > 1}<span class="text-xs max-lg:hidden">{variants} variants</span>{/if}
                 {@render threadCount(frame.sourceId)}
@@ -128,6 +138,17 @@
       </section>
     {:else}
       <p class="m-0 px-2 py-3 text-sm text-muted">{query ? "No matching pages or frames." : "No pages yet."}</p>
+    {/each}
+    {#each ws.gonePlaces as gone (gone.source)}
+      <section class="mt-4 px-2" aria-label={gone.name}>
+        <h2 class="m-0 py-1 text-xs font-semibold text-muted">{gone.name}</h2>
+        <p class="m-0 text-xs text-muted">{GONE}</p>
+        {#each gone.threads as thread (thread.id)}
+          <Button.Root size="sm" variant="ghost" class="outline-row" onclick={() => ws.openThread(thread.id)}>
+            <Icon name="comment" size={14} /><span class="truncate font-normal">{threadTitle(thread)}</span>
+          </Button.Root>
+        {/each}
+      </section>
     {/each}
     {#if ws.hidden.length > 0}
       <section class="mt-4">

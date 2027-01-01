@@ -4,8 +4,9 @@ import { DevrollChat } from "./chat.js";
 import { DevrollThreadList } from "./thread-list.js";
 
 export { DevrollAgentHomes } from "./agent-homes.js";
-export { DevrollAgentPicker, firstUsableChoice, homeOfChoice, homeProblem, MODEL_SUGGESTIONS } from "./agent-picker.js";
+export { agentForNewMessage, DevrollAgentPicker, firstUsableChoice, homeOfChoice, homeProblem, MODEL_SUGGESTIONS } from "./agent-picker.js";
 export { activityText, DevrollChat, type StarterPrompt } from "./chat.js";
+export { agentName } from "./dom.js";
 export { renderAgentText } from "./render-text.js";
 export { DevrollThreadList, threadTitle, type ThreadFilter } from "./thread-list.js";
 

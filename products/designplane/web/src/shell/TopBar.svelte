@@ -7,6 +7,7 @@
   import type { ProjectsState } from "../state/projects.svelte";
   import type { Workspace } from "../state/workspace.svelte";
   import { parseAppearance } from "../theme/appearance";
+  import { startCommand } from "../lib/start-command";
   import Icon from "../ui/Icon.svelte";
   import IconButton from "../ui/IconButton.svelte";
   import type { IconName } from "../ui/icons";
@@ -24,6 +25,7 @@
     { value: "dark", label: "Dark", glyph: "moon" },
   ];
   const themeIcon: IconName = $derived(appearance.choice === "system" ? "monitor" : appearance.choice === "dark" ? "moon" : "sun");
+  const fixedSizes = $derived(ws.pages.some(({ brand }) => brand) && !ws.pages.some(({ brand, frames }) => !brand && frames.length > 0));
 </script>
 
 <header class="z-chrome flex h-11 shrink-0 items-center gap-3 border-b border-line bg-surface px-3">
@@ -34,7 +36,7 @@
     {#if ws.socket === "reconnecting"}
       <Badge.Root variant="outline" role="status">Daemon not answering, retrying</Badge.Root>
     {:else if ws.socket === "refused"}
-      <Badge.Root variant="outline" role="status">Stopped: open it again with designplane dev</Badge.Root>
+      <Badge.Root variant="outline" role="status">This window is old</Badge.Root>
     {:else if ws.project.info && !ws.project.info.devServerOrigin}
       <Badge.Root variant="outline" role="status">Waiting for the dev server</Badge.Root>
     {/if}
@@ -42,11 +44,11 @@
   <div class="ms-auto flex flex-none items-center gap-1">
     {#if ws.updateReady}<Button.Root size="sm" variant="secondary" title="This tab runs an older version of the canvas" onclick={() => ws.reloadForUpdate()}><Button.Label>Update ready, reload</Button.Label></Button.Root>{/if}
     <WorkingChip {ws} />
-    {#if ws.focusId === null && ws.fullVisit === null && ws.comparedFrame === null}
+    {#if !fixedSizes && ws.viewer === null && ws.focusId === null && ws.fullVisit === null && ws.comparedFrame === null}
       <Widths {ws} />
       <span class="mx-1 h-4 w-px bg-line" aria-hidden="true"></span>
     {/if}
-    <Button.Root size="sm" variant="ghost" aria-label="Agents" onclick={() => { ws.agentsOpen = true; }}><Button.Icon><Icon name="robot" /></Button.Icon><Button.Label class="max-lg:hidden">Agents</Button.Label></Button.Root>
+    {#if ws.agentChat}<Button.Root size="sm" variant="ghost" aria-label="Agents" onclick={() => { ws.agentsOpen = true; }}><Button.Icon><Icon name="robot" /></Button.Icon><Button.Label class="max-lg:hidden">Agents</Button.Label></Button.Root>{/if}
     <Menu items={themeItems} size="sm" variant="ghost" aria-label="Colour scheme" onSelect={(value: string) => appearance.choose(parseAppearance(value))}>
       {#snippet trigger()}<Icon name={themeIcon} /><Icon name="caret" size={12} />{/snippet}
       {#snippet item(entry: ThemeItem)}
@@ -60,3 +62,8 @@
     {/if}
   </div>
 </header>
+{#if ws.socket === "refused"}
+  <p class="z-chrome m-0 shrink-0 border-b border-line bg-surface px-3 py-2 text-sm text-fg" role="status">
+    Designplane was stopped, and this window cannot connect again. Open a new one with <code class="select-all break-all font-mono">{startCommand() ?? "npx designplane dev --open"}</code>
+  </p>
+{/if}
