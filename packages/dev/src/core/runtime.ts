@@ -2,8 +2,9 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chmod, link, lstat, mkdir, open, readdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { resolveContainedPath, type DevFnConfig, type EnvironmentOutput } from "../config/index.js";
-import { DEFAULT_RUNTIME, isNamedRuntime, resolveInstanceIdentity } from "./identity.js";
+import { resolveContainedPath, resolveDevFnManifestPath, DevFnConfigError, type DevFnConfig, type EnvironmentOutput } from "../config/index.js";
+import { resolveExplicitConfigFolder } from "../config/load.js";
+import { DEFAULT_RUNTIME, isNamedRuntime, resolveInstanceIdentity, selectRuntime } from "./identity.js";
 import { DevFnError, type LifecycleReceipt } from "./types.js";
 
 /**
@@ -60,6 +61,52 @@ export async function readReceipt(config: DevFnConfig, root: string, instanceId:
     return value;
   }
   return null;
+}
+
+/** Find a remote lifecycle from a subdirectory without importing its provider. */
+export async function findRemoteRuntime(cwd: string, runtime?: string, discoverAncestors = true, manifest?: string): Promise<LifecycleReceipt | null> {
+  const selected = selectRuntime(runtime);
+  let root = manifest ? await resolveExplicitConfigFolder(path.join(cwd, manifest)) : await realpath(cwd);
+  for (;;) {
+    const parent = path.dirname(root);
+    if (parent === root) return null;
+    const receipt = await readStableRemoteReceipt(root, selected, manifest && path.join(root, manifest));
+    if (receipt) return receipt;
+    if (!discoverAncestors) return null;
+    try {
+      await resolveDevFnManifestPath({ cwd: root, discoverAncestors: false, stderr: () => {} });
+      return null;
+    } catch (error) {
+      if (!(error instanceof DevFnConfigError) || error.code !== "DEVFN_CONFIG_NOT_FOUND") throw error;
+    }
+    root = parent;
+  }
+}
+
+export async function matchesRemoteManifest(recorded: string, requested: string): Promise<boolean> {
+  if (recorded === requested) return true;
+  try {
+    return (await lstat(recorded)).isFile() && await realpath(recorded) === await realpath(requested);
+  } catch { return false; }
+}
+
+/** A remote lifecycle is reachable even if its manifest has been removed. */
+export async function readStableRemoteReceipt(root: string, runtime: string, manifest?: string): Promise<LifecycleReceipt | null> {
+  const directory = await resolveContainedPath(root, path.join(".devfn", "receipts"), "receipt");
+  const names = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [] as string[];
+    throw error;
+  });
+  const found = [];
+  for (const name of names.filter((file) => /^[0-9a-f]{12}\.json$/.test(file))) {
+    const value = await parseReceipt(path.join(directory, name), root, name.slice(0, -5));
+    if (!value?.remote || value.state === "stopped" || (value.runtime ?? DEFAULT_RUNTIME) !== runtime) continue;
+    if (manifest && !await matchesRemoteManifest(value.remote.manifest, manifest)) continue;
+    const identity = await resolveInstanceIdentity(value.projectId, root, runtime);
+    if (identity.instanceId === value.instanceId) found.push(value);
+  }
+  if (found.length > 1) throw new DevFnError("DEVFN_RUNTIME_INVALID", "Several remote receipts claim this runtime.");
+  return found[0] ?? null;
 }
 
 /**

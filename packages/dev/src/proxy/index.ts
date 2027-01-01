@@ -9,7 +9,9 @@ import { promisify } from "node:util";
 
 import { bindProbe, caddyEnvironment, caddyRootCertificatePath, clientHttpsPort, connectionRefused, defaultProxySettings, describeProxyAdmin, effectiveProxySettings, forwardTargetPortFor, installedForwardTarget, isPortAvailable, parsePersistedProxyRoutes, parseProxyOwner, proxyAdminAddress, proxyAdminSocket, proxyOwnerStatus, proxySettingsConflict, ProxySettingsError, readProxyConfig, requestedProxySettings, requestProxyAdmin, sameProxySettings, scanListenerState, socketFileFree, withFileLock, withRoutingLock, ADMIN_PORT_ENV, HTTP_PORT_ENV, HTTPS_PORT_ENV, type ListenerInfo, type ProxyOwner, type ProxySettings } from "../ports/index.js";
 import { matchesProcessIdentity, processGroupStatus, startedProcessBirthSignature, stopProcessGroup } from "../processes/index.js";
+import { isRemotePreviewSocket, type PersistedProxyRoute } from "../ports/proxy-state.js";
 import { domainContains, DomainError, ipv6LoopbackAvailable, readRegisteredDomains, verifyCertificate, verifyLocalDns } from "./domains.js";
+import { PREVIEW_STOPPED_HEADER } from "../remote/freshness.js";
 import { currentProxyBuild, describeProtocolMismatch, unsupportedProxy, type ProxyBuild } from "./bundled/compat.js";
 import { findCaddy } from "./bundled/provision.js";
 import { prepareSocketFolder, PROXY_RESTART_COMMAND, restrictSocketFile, restrictStateDirectory, usesOtherAuthority } from "./settings-access.js";
@@ -78,24 +80,8 @@ async function caddyCommand(env: NodeJS.ProcessEnv): Promise<string> {
 /** A plain-HTTP Caddy site address; an empty host matches every host. */
 const plainHttpSite = (host: string): string => `http://${host}`;
 
-export interface ProxyRoute {
-  id: string; instanceId: string; hostname: string; targetHost: string; targetPort: number;
-  tls: "off" | "internal" | "certificate"; updatedAt: string;
-  path?: string; match?: "exact" | "prefix"; stripPrefix?: boolean;
-  registeredDomain?: string; projectId?: string; repositoryIdentity?: string;
-  certificateFile?: string; keyFile?: string;
-  /** Private, immutable copy of the certificate used by an activated route. */
-  certificateDigest?: string;
-  /** A route to a process group leader DevFn started outside a lifecycle; the next transition that changes routes drops it once that whole group is verified gone. */
-  serviceProcess?: { pid: number; birthSignature: string };
-  /** A public tunnel origin route: served only on PUBLIC_ORIGIN_PORT with internal TLS. */
-  exposure?: "public";
-  /** The tunnel binding's public domain; the hostname is one of its subdomains. */
-  publicDomain?: string;
-  /** Manifest root of the lifecycle serving an exact local name, named when another start asks for that name. */
-  holder?: string;
-  /** Named runtime of that lifecycle; absent for the default runtime. */
-  holderRuntime?: string;
+export interface ProxyRoute extends Omit<PersistedProxyRoute, "targetHost"> {
+  targetHost: string;
 }
 interface ProxyState { version: 1; routes: ProxyRoute[] }
 
@@ -198,6 +184,9 @@ export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = fa
     }
     if (route.targetHost !== "127.0.0.1" && route.targetHost !== "::1") throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", `Proxy target ${route.targetHost} must be a literal loopback address.`);
     if (!Number.isInteger(route.targetPort) || route.targetPort < 1 || route.targetPort > 65535) throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", `Proxy target port ${route.targetPort} must be an integer between 1 and 65535.`);
+    if (route.remoteSocket !== undefined && (route.remotePreview !== true || !isRemotePreviewSocket(route.remoteSocket))) {
+      throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", "Invalid remote preview socket.");
+    }
     const routePath = route.path ?? "/";
     const match = route.match ?? "prefix";
     if (!/^\/[A-Za-z0-9._~!$&'()+,;=:@/-]*$/.test(routePath) || routePath.includes("//") || routePath.split("/").some((part) => part === "." || part === "..") ||
@@ -241,7 +230,7 @@ export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = fa
     // The forward target listener serves the same TLS sites, so the port 443 forward never needs the HTTPS port itself.
     const site = tls.tls === "off" ? plainHttpSite(hostname) : forwardPort === undefined ? hostname : `${hostname}, https://${hostname}:${forwardPort}`;
     if (hostRoutes.length === 1 && (tls.path ?? "/") === "/" && (tls.match ?? "prefix") === "prefix") {
-      lines.push(`${site} {`, ...reverseProxy(tls, "  "), ...tlsLine, "}", "");
+      lines.push(`${site} {`, ...reverseProxy(tls, "  "), ...tlsLine, ...stoppedPreview(tls), "}", "");
       if (tls.tls !== "off") lines.push(...redirect(hostname));
       continue;
     }
@@ -284,10 +273,29 @@ function upstreamProtected(route: ProxyRoute): boolean {
 }
 
 function reverseProxy(route: ProxyRoute, indent: string): string[] {
-  const target = `${route.targetHost === "::1" ? "[::1]" : route.targetHost}:${route.targetPort}`;
+  // A legacy TCP route cannot establish that its recorded port still belongs to the helper.
+  if (route.remotePreview && !route.remoteSocket) return stoppedPreviewResponse(indent);
+  const target = route.remoteSocket ? `unix/${route.remoteSocket}`
+    : `${route.targetHost === "::1" ? "[::1]" : route.targetHost}:${route.targetPort}`;
   if (!upstreamProtected(route)) return [`${indent}reverse_proxy ${target}`];
-  return [`${indent}reverse_proxy ${target} {`, `${indent}  lb_try_duration ${UPSTREAM_DIAL_RETRY}`, `${indent}  transport http {`,
+  // Keep HMR through unrelated route reloads. The freshness gate still closes
+  // its own streams immediately on disconnect, expiry or stop.
+  const streamSettings = route.remotePreview ? [`${indent}  stream_close_delay 30m`] : [];
+  // The gate listens before its route exists, so a refused dial means that it ended.
+  const dialRetry = route.remotePreview ? "1s" : UPSTREAM_DIAL_RETRY;
+  return [`${indent}reverse_proxy ${target} {`, `${indent}  lb_try_duration ${dialRetry}`, ...streamSettings, `${indent}  transport http {`,
     `${indent}    max_conns_per_host ${UPSTREAM_MAX_CONNECTIONS}`, `${indent}  }`, `${indent}}`];
+}
+
+/** The answer for a remote preview whose local helper ended without removing its route. */
+function stoppedPreview(route: ProxyRoute): string[] {
+  return route.remoteSocket ? ["  handle_errors 502 {", ...stoppedPreviewResponse("    "), "  }"] : [];
+}
+
+function stoppedPreviewResponse(indent: string): string[] {
+  return [`${indent}header Cache-Control no-store`, `${indent}header Content-Type "text/html; charset=utf-8"`,
+    `${indent}header ${PREVIEW_STOPPED_HEADER} 1`,
+    indent + 'respond `<!doctype html><meta http-equiv="refresh" content="5"><title>Preview stopped</title><p>This preview has stopped on this computer. Run <code>devroll ps</code> in its folder to see how to start it again.</p>` 503'];
 }
 
 /** Path routes of one host, exact before prefix and longer before shorter, with a 404 fallback. */
@@ -361,6 +369,11 @@ const describeAdminHolder = (listeners: readonly ListenerInfo[], settings: Proxy
 const adminRemedy = (settings: ProxySettings): string => settings.adminSocket === undefined
   ? `Set ${ADMIN_PORT_ENV} to a free port to give DevFn's Caddy its own admin endpoint.` : "Stop the process that holds it and retry.";
 const adminDetails = (settings: ProxySettings): Record<string, unknown> => settings.adminSocket === undefined ? { port: settings.adminPort, setting: ADMIN_PORT_ENV } : { socket: settings.adminSocket };
+
+type CaddySite = {
+  match?: { host?: string[] }[];
+  handle?: { routes?: { handle?: { handler: string; upstreams?: { dial: string }[] }[] }[] }[];
+};
 
 function canonicalJson(value: unknown): string {
   return JSON.stringify(value, (_key, item: unknown) => item && typeof item === "object" && !Array.isArray(item)
@@ -1159,10 +1172,35 @@ export class CaddyProxyController implements SupervisorController {
     }
   }
 
-  /** Run an action under the routing and proxy locks every route change takes. */
-  public async whileRoutingLocked<T>(action: () => Promise<T>): Promise<T> {
+  /** Run an action under the routing and proxy locks every route change takes. `signal` ends the wait for either lock. */
+  public async whileRoutingLocked<T>(action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
-    return await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, action, { timeoutMs: PROXY_LOCK_TIMEOUT_MS }));
+    return await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, action, { timeoutMs: PROXY_LOCK_TIMEOUT_MS, signal }), { signal });
+  }
+
+  public async remoteRouteUsesSocket(route: ProxyRoute): Promise<boolean | undefined> {
+    const owner = await readFile(this.ownerPath, "utf8").then(parseProxyOwner).catch(() => undefined);
+    if (!owner || await proxyOwnerStatus(owner) !== "active") return;
+    const live = (await readProxyConfig(owner.ports ?? defaultProxySettings()))?.config as
+      { apps?: { http?: { servers?: Record<string, { routes?: CaddySite[] }> } } } | null | undefined;
+    if (!live) return;
+    return Object.values(live.apps?.http?.servers ?? {}).flatMap((server) => server.routes ?? []).some((site) =>
+      site.match?.some((match) => match.host?.includes(route.hostname.toLowerCase())) &&
+      site.handle?.some((subroute) => subroute.routes?.some((entry) => entry.handle?.some((handler) =>
+        handler.handler === "reverse_proxy" && handler.upstreams?.length === 1 && handler.upstreams[0]?.dial === `unix/${route.remoteSocket}`))));
+  }
+
+  public async repairRemoteRoute(expected: ProxyRoute | undefined, signal?: AbortSignal): Promise<void> {
+    if (!expected?.remoteSocket) return;
+    await withRoutingLock(this.stateDir, () => withFileLock(this.lockPath, async () => {
+      const state = await this.readState(this.statePath);
+      const saved = state?.routes.find((route) => route.id === expected.id && route.remoteSocket === expected.remoteSocket);
+      // Leave removed routes and interrupted transactions to their owners.
+      if (!state || !saved || await this.readState(this.pendingPath) || await this.remoteRouteUsesSocket(saved) !== false) return;
+      await this.assertProxyShareable();
+      signal?.throwIfAborted();
+      await this.apply({ version: 1, routes: await withoutExitedServices(state.routes) }, false, state.routes);
+    }, { timeoutMs: PROXY_LOCK_TIMEOUT_MS, signal }), { signal });
   }
 
   /**
@@ -1227,15 +1265,16 @@ export class CaddyProxyController implements SupervisorController {
    * without routes of services verified gone, when no live DevFn Caddy is
    * recorded. It starts on the ports the stopped Caddy recorded, else
    * `ports` (the last ones the supervisor saw running). `proceed` is asked
-   * under the locks before anything can start Caddy.
+   * under the locks before anything can start Caddy. `signal` ends the wait
+   * for the locks.
    */
-  public async restartIfStopped({ ports, proceed, onNoRoutes }: { ports?: ProxySettings; proceed?: () => Promise<boolean>; onNoRoutes?: () => Promise<void> } = {}): Promise<ProxyRestartOutcome> {
+  public async restartIfStopped({ ports, proceed, onNoRoutes, signal }: { ports?: ProxySettings; proceed?: () => Promise<boolean>; onNoRoutes?: () => Promise<void>; signal?: AbortSignal } = {}): Promise<ProxyRestartOutcome> {
     return await this.whileRoutingLocked(async () => {
       const running = await this.ownerPid();
       if (running !== undefined) return { outcome: "running", pid: running };
       await this.assertProxyShareable();
       return await this.startStopped(ports, { proceed, onNoRoutes });
-    });
+    }, signal);
   }
 
   private get newOwnerPath(): string { return `${this.ownerPath}.new`; }

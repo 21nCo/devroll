@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { hasRecordedProcessOwner, resolveAllocationUrls, selectOwnershipListeners, verifyOwnedLoopbackListeners } from "../../src/core/index.js";
 import type { ListenerInfo, PortAllocation } from "../../src/ports/index.js";
+import { REMOTE_LEGACY_TARGET_PORT } from "../../src/ports/proxy-state.js";
 import type { ProxyRoute } from "../../src/proxy/index.js";
 import { proxyListenerPorts } from "../../src/proxy/index.js";
 
@@ -36,6 +37,16 @@ describe("orchestrator listener ownership", () => {
     const allocation = { service: "web", protocol: "tcp", port: 4100 } as PortAllocation;
     const route = { hostname: "web.localhost", targetPort: 4100, tls: "off" } as ProxyRoute;
     expect(resolveAllocationUrls([allocation], [route], new Set(), {}, { httpPort: 80, httpsPort: 443 })).toEqual({ web: "http://web.localhost" });
+  });
+
+  it("joins remote routes to the gate allocation by instance with two identical fallback ports", () => {
+    const allocation = { service: "web", protocol: "tcp", port: 49152, instanceId: "first" } as PortAllocation;
+    const routes = ["second", "first"].map((instanceId) => ({ instanceId, hostname: `${instanceId}.localhost`,
+      targetPort: REMOTE_LEGACY_TARGET_PORT, remotePreview: true, tls: "internal" }) as ProxyRoute);
+    const ports = { httpPort: 80, httpsPort: 443 };
+    expect(resolveAllocationUrls([allocation], routes, new Set(["web"]), {}, ports)).toEqual({ web: "https://first.localhost" });
+    expect(resolveAllocationUrls([{ ...allocation, instanceId: "second", port: 49153 }], routes, new Set(["web"]), {}, ports))
+      .toEqual({ web: "https://second.localhost" });
   });
 
   it("publishes one canonical root URL regardless of route persistence order", () => {

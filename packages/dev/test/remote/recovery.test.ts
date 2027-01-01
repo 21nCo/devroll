@@ -1,0 +1,452 @@
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { runCli } from "../../src/cli/index.js";
+import { validateDevFnConfig } from "../../src/config/index.js";
+import { withProjectFolders } from "../../src/config/host-programs.js";
+import { resolveInstanceIdentity } from "../../src/core/identity.js";
+import { readStableRemoteReceipt, writeReceipt } from "../../src/core/runtime.js";
+import { withInstanceLifecycleLock } from "../../src/core/outputs.js";
+import type { LifecycleReceipt } from "../../src/core/types.js";
+import { FilePortRegistry, withFileLock, writeLocalNameClaims } from "../../src/ports/index.js";
+import { processBirthSignature } from "../../src/processes/index.js";
+import { remoteProfile } from "../../src/remote/profile.js";
+import { recoverRemote, remoteProvider, startRemote, stopRemote } from "../../src/remote/command.js";
+import type { RegisteredMachine } from "../../src/remote/machines.js";
+import { machineInUse, readRecoveryClaim, recordMachineClaim, withMachineClaimLock } from "../../src/remote/receipt.js";
+
+const mocks = vi.hoisted(() => ({
+  stopByOperation: vi.fn(), removeInstance: vi.fn(), stopGroup: vi.fn(), registration: vi.fn(), close: vi.fn(),
+  readSource: vi.fn(), releaseClaim: vi.fn(), ssh: vi.fn(),
+  proxyHasSocket: vi.fn(), repairRoute: vi.fn(), restartProxy: vi.fn(), spawnRemote: vi.fn(),
+}));
+vi.mock("node:child_process", async (original) => {
+  const childProcess = await original<typeof import("node:child_process")>();
+  return { ...childProcess, spawn: (...args: Parameters<typeof childProcess.spawn>) => {
+    const command = args[1];
+    if (Array.isArray(command) && command[0]?.endsWith("/remote/runner.js")) mocks.spawnRemote(command);
+    return childProcess.spawn(...args);
+  } };
+});
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, async unlink(file: string) {
+    if (path.basename(path.dirname(file)) === "remote-active") mocks.releaseClaim(file);
+    return fs.unlink(file);
+  } };
+});
+vi.mock("../../src/remote/source.js", () => ({ readRemoteSource: mocks.readSource }));
+vi.mock("@runfn/ssh", () => ({ ssh: (settings: unknown) => {
+  mocks.ssh(settings);
+  return { close: mocks.close, stopByOperation: mocks.stopByOperation };
+} }));
+vi.mock("@runfn/core", () => ({ runfn: () => ({
+  capabilities: () => ({ persistent: true, privateForward: true, supervisedService: true, workspaceApply: true, exec: true }),
+}) }));
+vi.mock("../../src/proxy/index.js", async (original) => ({
+  ...await original<typeof import("../../src/proxy/index.js")>(),
+  CaddyProxyController: class {
+    removeInstance = mocks.removeInstance;
+    remoteRouteUsesSocket = mocks.proxyHasSocket;
+    repairRemoteRoute = mocks.repairRoute;
+    restartIfStopped = mocks.restartProxy;
+    async assertRouteOwnershipAvailable() {}
+  },
+}));
+vi.mock("../../src/remote/machines.js", async (original) => ({
+  ...await original<typeof import("../../src/remote/machines.js")>(),
+  readRegisteredMachine: mocks.registration,
+}));
+vi.mock("../../src/processes/index.js", async (original) => ({
+  ...await original<typeof import("../../src/processes/index.js")>(),
+  stopProcessGroup: mocks.stopGroup,
+}));
+
+let directory: string;
+let receipt: LifecycleReceipt;
+let stateDir: string;
+const instanceId = "000000000001";
+const machine = "test-host";
+const reservation = "test-create";
+const registration = "test-registration";
+const date = "2026-12-29T00:00:00.000Z";
+const announce = vi.fn();
+
+beforeEach(async () => {
+  vi.resetAllMocks();
+  mocks.registration.mockResolvedValue({ name: machine, revision: registration });
+  mocks.removeInstance.mockResolvedValue(undefined);
+  mocks.close.mockResolvedValue(undefined);
+  directory = await realpath(await mkdtemp(path.join(tmpdir(), "devroll-remote-recover-")));
+  stateDir = path.join(directory, "state");
+  const root = path.join(directory, "checkout");
+  receipt = {
+    version: 1, projectId: "test-project", instanceId, profile: "default", root, stateDir,
+    runtimeDir: path.join(root, ".devfn", "instances", instanceId),
+    startedAt: date, updatedAt: date, state: "starting", invocationId: "test-invocation",
+    allocations: [], processes: [], services: [], routes: [], urls: {}, environmentOutputs: [],
+    remote: { machine, registration, manifest: path.join(root, "devroll.config.json"),
+      operationId: reservation, generation: 0, createRequested: true },
+  };
+});
+afterEach(() => rm(directory, { recursive: true, force: true }));
+
+it.skipIf(process.platform === "win32")("passes only installed OpenSSH paths that the provider accepts", async () => {
+  const checkoutBin = path.join(receipt.root, "bin");
+  const unsupportedBin = path.join(directory, "bin$tools");
+  const installedBin = path.join(directory, "bin");
+  for (const bin of [checkoutBin, unsupportedBin, installedBin]) {
+    await mkdir(bin, { recursive: true });
+    for (const tool of ["ssh", "ssh-keyscan"]) await writeFile(path.join(bin, tool), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  }
+  const search = [checkoutBin, unsupportedBin, installedBin].join(path.delimiter);
+  vi.stubEnv("PATH", search);
+  try {
+    const provider = await withProjectFolders([receipt.root], () => remoteProvider({ name: machine } as RegisteredMachine));
+    await provider.close();
+    expect(mocks.ssh).toHaveBeenCalledWith(expect.objectContaining({
+      sshPath: path.join(installedBin, "ssh"),
+      sshKeyscanPath: path.join(installedBin, "ssh-keyscan"),
+      searchPath: installedBin,
+    }));
+    expect(process.env.PATH).toBe(search);
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it("stops an ambiguous create without consulting the active machine list", async () => {
+  await mkdir(receipt.root);
+  receipt.instanceId = (await resolveInstanceIdentity(receipt.projectId, receipt.root)).instanceId;
+  receipt.runtimeDir = path.join(receipt.root, ".devfn", "instances", receipt.instanceId);
+  await mkdir(receipt.runtimeDir, { recursive: true });
+  await writeReceipt(receipt);
+  await recordMachineClaim(stateDir, receipt);
+
+  await expect(stopRemote(receipt, stateDir)).resolves.toMatchObject({ ok: true, state: "stopped" });
+  expect(mocks.stopByOperation).toHaveBeenCalledWith(reservation, undefined);
+  expect(await machineInUse(stateDir, machine)).toBe(false);
+});
+
+async function previewConfig() {
+  const { root } = receipt;
+  const config = validateDevFnConfig({
+    version: 1,
+    project: { id: receipt.projectId },
+    ports: { app: {} },
+    processes: { web: { adapter: "command", command: ["node", "preview.mjs"], ports: ["app"] } },
+    hostnames: { web: { target: "app", tls: "internal" } },
+    profiles: { default: { processes: ["web"], proxy: true, remote: {
+      process: "web", port: "app", install: "frozen-lockfile",
+    } } },
+  });
+  const manifest = path.join(root, "devroll.config.json");
+  await mkdir(root);
+  await Promise.all([
+    writeFile(manifest, JSON.stringify(config)),
+    writeFile(path.join(root, "package.json"), '{}'),
+    writeFile(path.join(root, "package-lock.json"), '{}'),
+  ]);
+  return { config, manifest };
+}
+
+it.each([false, true])("refuses a held remote address before reading source (after stop: %s)", async (stopped) => {
+  const { root } = receipt;
+  const { config, manifest } = await previewConfig();
+  if (stopped) {
+    receipt.instanceId = (await resolveInstanceIdentity(receipt.projectId, root)).instanceId;
+    receipt.runtimeDir = path.join(root, ".devfn", "instances", receipt.instanceId);
+    await mkdir(receipt.runtimeDir, { recursive: true });
+    await writeReceipt({ ...receipt, state: "stopped", localNames: { web: "shop" } });
+  }
+  const holder = path.join(directory, "another-checkout");
+  const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
+  await registry.reserve({
+    projectId: "other-project", instanceId: "test-holder", invocationId: "test-owner", profile: "default",
+    requests: [], initialState: "ready", owners: [{ node: "web", process: {
+      pid: process.pid, birthSignature: (await processBirthSignature(process.pid))!, recordedAt: new Date().toISOString(),
+    } }],
+  });
+  await writeLocalNameClaims(stateDir, [{ hostname: "shop-remote.localhost", instanceId: "test-holder", invocationId: "test-owner", holder }]);
+  mocks.readSource.mockRejectedValue(new Error("Startup reached the source scan without checking ownership."));
+  await expect(startRemote({ cwd: root, stateDir, config, manifest, machine, localNames: stopped ? {} : { "": "shop" },
+    signal: AbortSignal.timeout(4_000) }))
+    .rejects.toThrow(`shop-remote.localhost is held by the DevFn lifecycle in ${holder}`);
+  expect(mocks.readSource).not.toHaveBeenCalled();
+});
+
+async function prepareFailedPreview() {
+  const inputs = await previewConfig();
+  receipt.instanceId = (await resolveInstanceIdentity(receipt.projectId, receipt.root)).instanceId;
+  receipt.runtimeDir = path.join(receipt.root, ".devfn", "instances", receipt.instanceId);
+  receipt.state = "failed";
+  receipt.remote!.reason = "The remote app failed to start.";
+  return { ...inputs, cwd: receipt.root, stateDir, machine, localNames: {} };
+}
+
+it("reports the original app failure after a second up instead of waiting for its timeout", async () => {
+  const inputs = await prepareFailedPreview();
+  receipt.remote!.controller = {
+    pid: process.pid, birthSignature: (await processBirthSignature(process.pid))!, startedAt: new Date().toISOString(),
+  };
+  await writeReceipt(receipt);
+  const refresh = path.join(receipt.runtimeDir, "remote-refresh.json");
+  const start = startRemote({ ...inputs, signal: AbortSignal.timeout(2_000) });
+  const acknowledge = async () => {
+    await expect.poll(() => readFile(refresh, "utf8").catch(() => undefined), { timeout: 1_500 }).toBeTypeOf("string");
+    receipt.remote!.lastRefreshId = JSON.parse(await readFile(refresh, "utf8")).operationId;
+    await writeReceipt(receipt);
+  };
+  await Promise.all([
+    expect(start).resolves.toMatchObject({ ok: false, state: "failed", remote: { reason: receipt.remote!.reason } }),
+    acknowledge(),
+  ]);
+});
+
+/** A live helper whose private route is recorded, and the start that waits for it. */
+async function startWithPrivateRoute(signal: AbortSignal) {
+  const inputs = await prepareFailedPreview();
+  const identity = await resolveInstanceIdentity(receipt.projectId, receipt.root);
+  const preview = await remoteProfile(inputs.config, receipt.root, inputs.manifest, undefined, {}, identity);
+  receipt.localNames = preview.names;
+  receipt.routes = [{ id: receipt.instanceId + ":web", instanceId: receipt.instanceId, tls: "internal", updatedAt: date,
+    hostname: preview.hostname, targetHost: "127.0.0.1", targetPort: 1, remotePreview: true,
+    remoteSocket: "/tmp/devroll-gates-0/gate-abcdef/http.sock" }];
+  receipt.remote!.controller = {
+    pid: process.pid, birthSignature: (await processBirthSignature(process.pid))!, startedAt: new Date().toISOString(),
+  };
+  await writeReceipt(receipt);
+  const refresh = path.join(receipt.runtimeDir, "remote-refresh.json");
+  const start = startRemote({ ...inputs, localNames: receipt.localNames, signal });
+  const acknowledge = async () => {
+    await expect.poll(() => readFile(refresh, "utf8").catch(() => undefined), { timeout: 2_000 }).toBeTypeOf("string");
+    receipt.state = "ready";
+    receipt.remote!.lastRefreshId = JSON.parse(await readFile(refresh, "utf8")).operationId;
+    await writeReceipt(receipt);
+  };
+  return { start, acknowledge };
+}
+
+it.each(["stopped", "legacy"])("checks the private route before reporting ready with a %s local proxy", async (proxyState) => {
+  mocks.proxyHasSocket.mockResolvedValueOnce(proxyState === "legacy" ? false : undefined).mockResolvedValue(true);
+  const { start, acknowledge } = await startWithPrivateRoute(AbortSignal.timeout(3_000));
+  await Promise.all([expect(start).resolves.toMatchObject({ ok: true, state: "ready" }), acknowledge()]);
+  expect(proxyState === "legacy" ? mocks.repairRoute : mocks.restartProxy).toHaveBeenCalledOnce();
+  expect(mocks.proxyHasSocket).toHaveBeenCalledTimes(2);
+});
+
+it.each(["routing.lock", "proxy.lock"])("ends the wait for a held %s when startup is stopped while Caddy is down", async (lock) => {
+  const { CaddyProxyController } = await vi.importActual<typeof import("../../src/proxy/index.js")>("../../src/proxy/index.js");
+  mocks.proxyHasSocket.mockResolvedValue(undefined);
+  mocks.restartProxy.mockImplementation((options) => new CaddyProxyController(stateDir).restartIfStopped(options));
+  const abort = new AbortController();
+  const { start, acknowledge } = await startWithPrivateRoute(abort.signal);
+  const ended = start.catch((error: unknown) => error);
+  // The start takes the routing lock itself before it waits for the helper.
+  await expect.poll(() => readFile(path.join(receipt.runtimeDir, "remote-refresh.json"), "utf8").catch(() => undefined),
+    { timeout: 2_000 }).toBeTypeOf("string");
+  await withFileLock(path.join(stateDir, lock), async () => {
+    await acknowledge();
+    await expect.poll(() => mocks.restartProxy.mock.calls.length, { timeout: 2_000 }).toBe(1);
+    await sleep(100);
+    abort.abort();
+    await expect(Promise.race([ended, sleep(750, "still waiting for lock", { ref: false })]))
+      .resolves.toMatchObject({ name: "AbortError" });
+  });
+  await ended;
+});
+
+it("starts a replacement helper with the recorded manifest when the requested path is an alias", async () => {
+  const inputs = await prepareFailedPreview();
+  await writeReceipt(receipt);
+  const alias = path.join(receipt.root, "ignored-preview-config.json");
+  await symlink(inputs.manifest, alias);
+  mocks.spawnRemote.mockImplementationOnce(() => { throw new Error("Reached helper launch"); });
+  await expect(startRemote({ ...inputs, manifest: alias })).rejects.toThrow("Reached helper launch");
+  expect(mocks.spawnRemote.mock.calls[0]?.[0][2]).toBe(inputs.manifest);
+});
+
+it.each([false, true])("uses a corrected registration only before any create attempt (attempted: %s)", async (attempted) => {
+  const inputs = await prepareFailedPreview();
+  receipt.remote!.createRequested = attempted;
+  await writeReceipt(receipt);
+  mocks.registration.mockResolvedValue({ name: machine, revision: "test-corrected-registration" });
+  mocks.readSource.mockRejectedValue(new Error("Reached source preflight"));
+  await expect(startRemote(inputs)).rejects.toThrow(attempted ? "machine registration changed" : "Reached source preflight");
+  expect(mocks.stopByOperation).not.toHaveBeenCalled();
+});
+
+it("keeps the controller and claim when its exited leader still has an unverified group", async () => {
+  await prepareFailedPreview();
+  const controller = { pid: 2_147_483_646, birthSignature: "linux:1", startedAt: date };
+  receipt.remote!.controller = controller;
+  await writeReceipt(receipt);
+  await recordMachineClaim(stateDir, receipt);
+  mocks.stopGroup.mockRejectedValueOnce(new Error("Processes remain in the remote controller's group"));
+  await expect(stopRemote(receipt, stateDir)).resolves.toMatchObject({ ok: false, remote: {
+    controller, cleanupPending: true, routeRemoved: true, machineStopped: true,
+  } });
+  expect(mocks.stopGroup).toHaveBeenCalledWith(controller, "remote preview controller", 5_000);
+  expect(await readStableRemoteReceipt(receipt.root, "default")).toMatchObject({ remote: { controller } });
+  expect(await machineInUse(stateDir, machine)).toBe(true);
+  expect(mocks.stopByOperation).toHaveBeenCalledTimes(1);
+  await expect(stopRemote((await readStableRemoteReceipt(receipt.root, "default"))!, stateDir))
+    .resolves.toMatchObject({ ok: true, state: "stopped" });
+  expect(mocks.stopByOperation).toHaveBeenCalledTimes(1);
+});
+
+it("retires a live legacy TCP helper before attempting to start its replacement", async () => {
+  const inputs = await prepareFailedPreview();
+  const controller = { pid: process.pid, birthSignature: (await processBirthSignature(process.pid))!, startedAt: date };
+  receipt.remote!.controller = controller;
+  const identity = await resolveInstanceIdentity(receipt.projectId, receipt.root);
+  const preview = await remoteProfile(inputs.config, receipt.root, inputs.manifest, undefined, {}, identity);
+  receipt.localNames = preview.names;
+  receipt.routes = [{ id: receipt.instanceId + ":web", instanceId: receipt.instanceId, tls: "internal", updatedAt: date,
+    hostname: preview.hostname, targetHost: "127.0.0.1", targetPort: 3100, remotePreview: true }];
+  await writeReceipt(receipt);
+  mocks.stopGroup.mockRejectedValueOnce(new Error("Reached local replacement"));
+  await expect(startRemote({ ...inputs, localNames: receipt.localNames, signal: AbortSignal.timeout(1_200) }))
+    .rejects.toThrow("Reached local replacement");
+  expect(mocks.stopByOperation).not.toHaveBeenCalled();
+});
+
+it("retries a failed claim release through down without repeating confirmed cleanup", async () => {
+  await prepareFailedPreview();
+  await writeReceipt(receipt);
+  await recordMachineClaim(stateDir, receipt);
+  mocks.releaseClaim.mockImplementationOnce(() => { throw new Error("Cannot unlink the claim"); });
+  const down = () => runCli(["down", "--state-dir", stateDir, "--json"],
+    { cwd: receipt.root, stdout: vi.fn(), stderr: vi.fn() });
+  expect(await down()).toBe(2);
+  expect(await machineInUse(stateDir, machine)).toBe(true);
+  expect(await down()).toBe(0);
+  expect(await machineInUse(stateDir, machine)).toBe(false);
+  expect(mocks.removeInstance).toHaveBeenCalledTimes(1);
+  expect(mocks.stopByOperation).toHaveBeenCalledTimes(1);
+});
+
+/** Active leases of the recorded invocation and of another one of the same instance. */
+async function reserveTwoInvocations() {
+  const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
+  for (const invocationId of [receipt.invocationId, "test-other-invocation"]) {
+    await registry.reserve({
+      projectId: receipt.projectId, instanceId: receipt.instanceId, invocationId, profile: receipt.profile,
+      requests: [{ name: "app", spec: { ephemeral: true } }],
+    });
+    await registry.markActive(invocationId);
+  }
+  return async () => Object.fromEntries((await registry.read()).allocations.map(({ invocationId, state }) => [invocationId, state]));
+}
+
+it("releases the recorded gate lease without releasing a different invocation", async () => {
+  await prepareFailedPreview();
+  await writeReceipt(receipt);
+  const leases = await reserveTwoInvocations();
+  await expect(stopRemote(receipt, stateDir)).resolves.toMatchObject({ ok: true });
+  expect(await leases()).toEqual({ [receipt.invocationId]: "released", "test-other-invocation": "active" });
+});
+
+it.each(["released", "active"])("recovery leaves a newer local run's lease alone (helper lease afterwards: %s)", async (helperLease) => {
+  receipt.remote!.controller = { pid: 123, birthSignature: "test-helper", startedAt: date };
+  await recordMachineClaim(stateDir, receipt);
+  if (helperLease === "active") { // A claim from before the invocation was recorded cannot name the helper's lease.
+    const file = path.join(stateDir, "remote-active", instanceId + ".json");
+    const claim = JSON.parse(await readFile(file, "utf8"));
+    delete claim.ownership.invocationId;
+    await writeFile(file, JSON.stringify(claim));
+  }
+  const leases = await reserveTwoInvocations();
+  await expect(recoverRemote(stateDir, instanceId, announce)).resolves.toMatchObject({ ok: true });
+  expect(await leases()).toEqual({ [receipt.invocationId]: helperLease, "test-other-invocation": "active" });
+});
+
+it("keeps naming the last helper's invocation until its replacement is recorded", async () => {
+  const controller = { pid: 123, birthSignature: "test-helper", startedAt: date };
+  const claimed = async (invocationId: string, next?: typeof controller) => {
+    await recordMachineClaim(stateDir, { ...receipt, invocationId, remote: { ...receipt.remote!, controller: next } });
+    return (await readRecoveryClaim(stateDir, instanceId)).ownership;
+  };
+  expect(await claimed("first", controller)).toMatchObject({ controller, invocationId: "first" });
+  expect(await claimed("second")).toMatchObject({ controller, invocationId: "first" });
+  expect(await claimed("second", { ...controller, pid: 124 })).toMatchObject({ controller: { pid: 124 }, invocationId: "second" });
+});
+
+it.each(["runtime", "instance", "machine claim"])("ends the %s lock wait when startup expires", async (lock) => {
+  const inputs = await prepareFailedPreview();
+  const { root, instanceId } = receipt;
+  let start: Promise<unknown> | undefined;
+  const action = async () => {
+    start = startRemote({ ...inputs, signal: AbortSignal.timeout(100) }).catch((error: unknown) => error);
+    await expect(Promise.race([start, sleep(750, "still waiting for lock", { ref: false })]))
+      .resolves.toMatchObject({ name: "TimeoutError" });
+    expect(mocks.registration).not.toHaveBeenCalled();
+  };
+  try {
+    if (lock === "machine claim") await withMachineClaimLock(stateDir, instanceId, action);
+    else await withInstanceLifecycleLock(root, lock === "runtime" ? "remote-default" : instanceId, action);
+  } finally { await start; }
+});
+
+it("announces checkout-loss recovery before it stops anything and keeps the claim until retry succeeds", async () => {
+  await recordMachineClaim(stateDir, receipt, "Test project");
+  const stderr = vi.fn();
+  const cli = () => runCli(["machine", "recover", instanceId, "--state-dir", stateDir, "--json"],
+    { cwd: directory, stdout: vi.fn(), stderr });
+  mocks.stopByOperation.mockRejectedValueOnce(new Error("unconfirmed stop"));
+  expect(await cli()).toBe(1);
+  expect(stderr).toHaveBeenCalledWith(expect.stringContaining(`"Test project" on "${machine}" from ${JSON.stringify(receipt.root)}`));
+  expect(stderr.mock.invocationCallOrder[0]).toBeLessThan(mocks.stopByOperation.mock.invocationCallOrder[0]!);
+  expect(mocks.removeInstance).not.toHaveBeenCalled();
+  expect(await machineInUse(stateDir, machine)).toBe(true);
+
+  const retained = "/home/test-user/.runfn/00000000000000000000000000000001";
+  mocks.stopByOperation.mockResolvedValue(retained);
+  expect(await cli()).toBe(0);
+  expect(mocks.stopByOperation).toHaveBeenCalledWith(reservation, { keepFiles: true });
+  expect(stderr).toHaveBeenCalledWith(expect.stringContaining(`rm -r -- '${retained}'`));
+  expect(mocks.removeInstance).toHaveBeenCalledWith(instanceId);
+  expect(await machineInUse(stateDir, machine)).toBe(false);
+  expect(await cli()).toBe(1);
+  expect(mocks.stopByOperation).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ["a present checkout", "still exists"],
+  ["a missing parent", "parent folder"],
+  ["a changed registration", "registration could not be verified"],
+  ["a stale helper identity", "unverified helper identity"],
+  ["a legacy claim", "lacks recovery details"],
+])("refuses to stop for %s", async (scenario, message) => {
+  if (scenario === "a present checkout") await mkdir(receipt.root);
+  if (scenario === "a missing parent") receipt.root = path.join(receipt.root, "missing");
+  if (scenario === "a changed registration") mocks.registration.mockResolvedValue({ name: machine, revision: "test-new-registration" });
+  if (scenario === "a stale helper identity") {
+    receipt.remote!.controller = { pid: 123, birthSignature: "test-old-helper", startedAt: date };
+    mocks.stopGroup.mockRejectedValue(new Error("unverified helper identity"));
+  }
+  await recordMachineClaim(stateDir, receipt);
+  if (scenario === "a legacy claim") {
+    await writeFile(path.join(stateDir, "remote-active", instanceId + ".json"), JSON.stringify({ machine, reservation }));
+  }
+
+  await expect(recoverRemote(stateDir, instanceId, announce)).rejects.toThrow(message);
+  if (scenario === "a stale helper identity") expect(mocks.stopGroup).toHaveBeenCalledWith(receipt.remote!.controller, expect.any(String), 5000);
+  expect(mocks.stopByOperation).not.toHaveBeenCalled();
+  expect(mocks.removeInstance).not.toHaveBeenCalled();
+  expect(await machineInUse(stateDir, machine)).toBe(true);
+});
+
+it("publishes the complete claim while the helper identity is recorded", async () => {
+  await recordMachineClaim(stateDir, receipt);
+  const controller = { pid: 123, birthSignature: "test-helper", startedAt: date };
+  receipt.remote!.controller = controller;
+  const [, ...reads] = await Promise.all([
+    recordMachineClaim(stateDir, receipt), ...Array.from({ length: 10 }, () => readRecoveryClaim(stateDir, instanceId)),
+  ]);
+  for (const claim of reads) {
+    expect(claim).toMatchObject({ machine, reservation, ownership: { root: receipt.root, registration } });
+    if (claim.ownership.controller) expect(claim.ownership.controller).toEqual(controller);
+  }
+  expect((await readRecoveryClaim(stateDir, instanceId)).ownership.controller).toEqual(controller);
+});
