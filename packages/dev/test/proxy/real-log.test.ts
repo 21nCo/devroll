@@ -44,7 +44,7 @@ describe.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("local proxy: its log with
     process.env.XDG_CONFIG_HOME = path.join(stateDir, "home", "config");
     target = net.createServer((socket) => {
       sockets.add(socket);
-      socket.on("error", () => undefined).on("data", () => { socket.write(answer); if (!answer.includes(" 304 ")) socket.end(); });
+      socket.on("error", () => undefined).on("data", (request) => { socket.write(answers[Number(/\/answer-(\d+)/.exec(String(request))?.[1])]?.[1] ?? answer); if (!answer.includes(" 304 ")) socket.end(); });
     });
     await new Promise<void>((resolve) => target.listen(0, "127.0.0.1", resolve));
   }, 130_000);
@@ -82,20 +82,17 @@ describe.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("local proxy: its log with
   /** Every file in the state directory itself, also those that are not expected. */
   const everything = async () => (await Promise.all((await readdir(stateDir, { withFileTypes: true })).filter((entry) => entry.isFile()).map((entry) => file(entry.name)))).join("\n");
 
-  it.each(answers)("writes '%s' without the part that it quotes", async (message, text) => {
-    answer = text;
+  // Caddy asks again for 10 seconds after an answer that it cannot read, so all requests run at once.
+  it("writes the reason of each unreadable answer without the part that it quotes", async () => {
+    answer = "";
     await controller(false).upsert(routes());
-    for (const [host, address] of [["plain.localhost", "/one"], ["path.localhost", "/api/two"]] as const) {
-      const before = (await file("proxy.log")).length;
+    await Promise.all(answers.flatMap(([message, text], index) => ([["plain.localhost", `/answer-${index}`], ["path.localhost", `/api/answer-${index}`]] as const).map(async ([host, address]) => {
       // The error in the trailer comes after the answer began; Caddy 2.10 closes the connection before it sends a status.
-      expect(text.includes("Trailer") ? [200, undefined] : [502]).toContain(await get(host, `${address}?code=test-query-value`));
-      await waitFor(async () => (await file("proxy.log")).slice(before).includes(message));
-      const added = (await file("proxy.log")).slice(before);
-      expect(added).toContain(address);
-      expect(added).toMatch(new RegExp(`${message}"`));
-    }
+      expect(text.includes("Trailer") ? [200, undefined] : [502], message).toContain(await get(host, `${address}?code=test-query-value`));
+      await waitFor(async () => (await file("proxy.log")).split("\n").some((line) => line.includes(`"${address}"`) && line.includes(`${message}"`)));
+    })));
     expect(await everything()).not.toMatch(/test-(?:answer|query|request)-value/);
-  }, 30_000);
+  }, 40_000);
 
   it.each(["on", "off"])("keeps nothing of 500 answers with unexpected further bytes (supervision %s)", async (supervision) => {
     answer = `HTTP/1.1 304 Not Modified\r\n\r\n${VALUE}`;
