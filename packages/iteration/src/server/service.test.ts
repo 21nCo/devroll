@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { threadSchema, type AgentChoice, type Thread, type TurnState } from "../protocol.js";
@@ -1166,6 +1166,85 @@ describe("undo", () => {
         }
       }, GIT_TEST_TIMEOUT_MS);
     });
+
+    it("asks after the user saves the Git spelling of a file with a same-length clean filter", async () => {
+      const test = await project();
+      const { api, claude, file, read, begin, undo, projectRoot } = test;
+      const path = "src/changed.txt";
+      git(projectRoot, "config", "filter.test-case.clean", "sed 's/^personal:/PERSONAL:/'");
+      git(projectRoot, "config", "filter.test-case.smudge", "sed 's/^PERSONAL:/personal:/'");
+      git(projectRoot, "config", "filter.test-case.required", "true");
+      await writeFile(file(".gitattributes"), `${path} filter=test-case\n`);
+      await writeFile(file(path), "personal: draft\n");
+      git(projectRoot, "add", ".gitattributes", path);
+      git(projectRoot, "commit", "--quiet", "-m", "Add case filter");
+      expect(git(projectRoot, "show", `HEAD:${path}`)).toBe("PERSONAL: draft\n");
+      expect(await read(path)).toBe("personal: draft\n");
+
+      const thread = await createThread(api);
+      await begin(thread);
+      await writeFile(file(path), "PERSONAL: draft\n");
+      await edit(test, claude.session(), file(path), async () => writeFile(file(path), `${await read(path)}agent edit\n`));
+      claude.session().reply("Changed.");
+      await idle(test);
+
+      const asked = await undo(thread);
+      expect.soft(asked.body).toMatchObject({ restored: [], skipped: [], ambiguous: [path], undone: false });
+      expect.soft(threadSchema.parse(asked.body.thread).messages.at(-1)?.text).toContain("undo again and confirm that file");
+      expect(await read(path)).toBe("PERSONAL: draft\nagent edit\n");
+    }, GIT_TEST_TIMEOUT_MS);
+
+    it("keeps a save during an edit when Git missed the same-length starting bytes", async () => {
+      const test = await project();
+      const { api, claude, file, read, begin, undo, projectRoot } = test;
+      const path = "src/changed.txt";
+      const past = 1_700_000_000;
+      git(projectRoot, "config", "core.trustctime", "false");
+      await writeFile(file(path), "alpha\n");
+      await utimes(file(path), past, past);
+      git(projectRoot, "add", path);
+      git(projectRoot, "commit", "--quiet", "-m", "Record the original bytes");
+      await writeFile(file(path), "bravo\n");
+      await utimes(file(path), past, past);
+      expect(git(projectRoot, "status", "--short", "--", path)).toBe("");
+      expect(git(projectRoot, "check-attr", "filter", "working-tree-encoding", "ident", "--", path).trim().split("\n")).toEqual(
+        ["filter", "working-tree-encoding", "ident"].map((attr) => `${path}: ${attr}: unspecified`),
+      );
+
+      const thread = await createThread(api);
+      const { turnId } = await begin(thread);
+      expect(git(projectRoot, "show", `refs/devroll/checkpoints/${turnId}:${path}`)).toBe("alpha\n");
+      await writeFile(file(path), "alpha\n");
+      await edit(test, claude.session(), file(path), async () => {
+        await writeFile(file(path), "charl\n");
+        await writeFile(file(path), `${await read(path)}agent edit\n`);
+      });
+      claude.session().reply("Changed.");
+      await idle(test);
+
+      const result = await undo(thread);
+      expect.soft(result.body).toMatchObject({ restored: [], skipped: [], ambiguous: [path], undone: false });
+      expect(await read(path)).toBe("charl\nagent edit\n");
+    }, GIT_TEST_TIMEOUT_MS);
+
+    it.each(["--assume-unchanged", "--skip-worktree"])("keeps a save in a file marked %s", async (flag) => {
+      const test = await project();
+      const { api, claude, file, read, begin, undo, projectRoot } = test;
+      const path = "src/changed.txt";
+      await writeFile(file(path), "alpha\n");
+      git(projectRoot, "add", path);
+      git(projectRoot, "commit", "--quiet", "-m", "Add hidden file");
+      git(projectRoot, "update-index", flag, path);
+      await writeFile(file(path), "bravo\n");
+      const thread = await createThread(api);
+      await begin(thread);
+      await writeFile(file(path), "charl\n");
+      await edit(test, claude.session(), file(path), async () => writeFile(file(path), `${await read(path)}agent edit\n`));
+      claude.session().reply("Changed.");
+      await idle(test);
+      await undo(thread);
+      expect(await read(path)).toBe("charl\nagent edit\n");
+    }, GIT_TEST_TIMEOUT_MS);
 
     it("asks when it came while the agent's request waited for an answer", async () => {
       const test = await project();

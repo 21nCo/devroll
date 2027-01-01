@@ -4,7 +4,7 @@ import { constants, createReadStream, createWriteStream, fstatSync, linkSync, ls
 import { chmod, copyFile, link, lstat, mkdir, mkdtemp, open, readlink, realpath, rename, rm, rmdir, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { pipeline } from "node:stream/promises";
+import { finished, pipeline } from "node:stream/promises";
 import { z } from "zod";
 import { isId } from "./store.js";
 
@@ -556,17 +556,17 @@ export function createCheckpoints(options: CheckpointOptions): Checkpoints {
     const hash = blobHash((await lstat(file)).size, like);
     const stream = createReadStream(file, { flags: (constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW) as never });
     stream.once("open", (fd) => { if (!fstatSync(fd).isFile()) stream.destroy(new Error("Not a regular file")); });
-    for await (const chunk of stream) hash.update(chunk as Buffer);
+    await finished(stream.on("data", (chunk: Buffer) => hash.update(chunk)), { cleanup: true });
     return hash.digest("hex");
   }
 
   /** `Entry.raw` of the files a turn left, for those whose bytes are not what Git stores. */
-  async function rawIds(top: string, changes: readonly Pick<Change, "path" | "now">[]): Promise<Array<[string, string]>> {
+  async function rawIds(top: string, changes: readonly Pick<Change, "path" | "now">[], batchSize = 1): Promise<Array<[string, string]>> {
     const found: Array<[string, string]> = [];
-    for (const { path, now } of changes) {
-      if (!now.mode.startsWith("100")) continue;
-      const id = await rawId(resolve(top, path), now.object).catch(() => now.object);
-      if (id !== now.object) found.push([path, id]);
+    for (let offset = 0; offset < changes.length; offset += batchSize) {
+      const batch = changes.slice(offset, offset + batchSize).filter(({ now }) => now.mode.startsWith("100"));
+      const ids = await Promise.all(batch.map(({ path, now }) => rawId(resolve(top, path), now.object).catch(() => now.object)));
+      for (const [index, { path, now }] of batch.entries()) if (ids[index] !== now.object) found.push([path, ids[index]!]);
     }
     return found;
   }
@@ -863,7 +863,7 @@ export function createCheckpoints(options: CheckpointOptions): Checkpoints {
             const paths = (await git(found.top, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", before])).split("\0");
             const modes = listable(await modesOf(found, paths.filter(Boolean)));
             const empty = (await git(found.top, ["hash-object", "-t", "tree", "--stdin"], undefined, "")).trim();
-            const raw = new Map(await rawIds(found.top, await changesBetween(found, empty, before)));
+            const raw = new Map(await rawIds(found.top, await changesBetween(found, empty, before), 64));
             await commit(found.top, ref, before, commitMessage(`Checkpoint before turn ${turnId}`, { project: found.key, ignored, modes, takenAt: Date.now() }));
             return raw;
           }));

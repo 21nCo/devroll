@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createReadStream, existsSync, readdirSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { chmod, link, lstat, mkdir, readdir, readFile, readlink, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -77,6 +77,46 @@ const state = () => ({
 });
 
 describe("undo of a turn", () => {
+  it("keeps the hashes in tree order past two failed reads among more than 64 files", async () => {
+    const paths = Array.from({ length: 70 }, (_, index) => `files/${String(index).padStart(2, "0")}.txt`);
+    const unreadable = paths[5]!;
+    const vanished = paths[65]!;
+    await write(".gitattributes", "files/*.txt text eol=crlf\n");
+    for (const path of paths) await write(path, "before\r\n");
+    git(repository, "add", "--all");
+    git(repository, "commit", "--quiet", "-m", "Add files with CRLF");
+    const first = (await checkpoints.look(paths[0]!))!.object;
+    const oldBlob = git(repository, "rev-parse", `HEAD:${unreadable}`).trim();
+    const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const failed: string[] = [];
+    vi.mocked(createReadStream).mockImplementation((path, options) => {
+      if (path === join(repository, vanished)) unlinkSync(path);
+      const stream = actual.createReadStream(path, options);
+      if (path === join(repository, unreadable)) stream.destroy(Object.assign(new Error("Access denied"), { code: "EACCES" }));
+      if (path === join(repository, unreadable) || path === join(repository, vanished)) {
+        stream.once("error", (error: NodeJS.ErrnoException) => failed.push(error.code!));
+      }
+      return stream;
+    });
+    try {
+      expect(await checkpoints.take(TURN)).toBe(true);
+    } finally {
+      vi.mocked(createReadStream).mockImplementation(actual.createReadStream);
+    }
+    expect(failed.sort()).toEqual(["EACCES", "ENOENT"]);
+    expect(await exists(vanished)).toBe(false);
+    for (const path of paths) await write(path, "after the edit\r\n");
+    const last = (await checkpoints.look(paths[0]!))!.object;
+    const reported = paths.map((path) => ({
+      path, first: path === unreadable || path === vanished ? `${oldBlob}:${oldBlob}` : first, last, written: true, steady: true,
+    }));
+    expect(await checkpoints.finish(TURN, [], undefined, reported)).toBe(true);
+    const [, , body = ""] = git(repository, "log", "-1", "--format=%B", AFTER).split("\n");
+    const meta: unknown = JSON.parse(body);
+    expect(meta).toMatchObject({ raw: paths.map((path) => [path, last!.split(":")[1]]) });
+    expect(meta).not.toHaveProperty("ambiguous");
+  });
+
   it.each(["last link", "linked folder with a pipe"])("takes and finishes a checkpoint past a %s", async (kind) => {
     const outside = await temporaryDirectory("outside");
     const excluded = join(repository, "excluded");
