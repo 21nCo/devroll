@@ -120,7 +120,13 @@ Sensitive values are redacted before persistence/export where required by the co
 - a `<meta>` tag or other element whose `name`, `property`, `itemprop` or `http-equiv` is such a name has its `content`
   or `value` replaced
 - after a name with `authorization` and its `:` or `=`, event text hides the rest of the line and the indented lines
-  after it. A checkpoint masks the whole value, with any scheme, and its copies on the page with and without the scheme
+  after it. A checkpoint masks the whole value after names such as `Authorization`, `Proxy-Authorization`,
+  `authorizationToken` or `authorization_code`, with any scheme, and its copies on the page with and without the scheme
+- in a checkpoint, a name with `authorization` that ends with a word such as `endpoint`, `url`, `status`, `type` or
+  `scope`, for example `authorization_endpoint: value`, is an ordinary field after a colon: its value stays readable
+  unless it holds a secret that Probe recognizes in another way. Directly after `=` the value is masked
+- names that code uses around an authorization value, such as `getItem('access_token')` or `toString('base64')`, stay
+  readable where the text of the page repeats them
 - in the findings of an audit and in visual comparisons, the name of an element is masked on its own, so the
   measurement after it stays readable
 - auth-profile storage-state paths are omitted from exported structures by default
