@@ -549,7 +549,6 @@ const SHORT_CODE = /^(?=.*[a-z])(?=.*\d)[\w-]{6,}$/i;
 /** Whether a text is a mask or a part of one. */
 const isMask = (text: string) => !/[\p{L}\p{N}]/u.test(text.replace(/\[?REDACTED\]?/g, ''));
 
-const STRINGS = /"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|`(?:[^`\\]|\\[^])*`/g;
 const NEXT_PROPERTY = /^,\s*["'`]?[\w$-]+["'`]?\s*:/;
 const NEXT_STATEMENT = /^;?\s*(?:[\w$.]+\(|(?:const|let|var|if|for|return|function)\b)|^;[^\S\n]*\n\s*(?![\w-]+\*?=\S)/;
 // A header that a script holds as text, such as `Authorization: Digest a="x", b="y"`.
@@ -557,6 +556,22 @@ const HEADER_TEXT = /^\s*[\w-]+\s+[\w-]+\*?\s*=/;
 const JOINED_BRACKET = /^\)\s*(?:[+&~]|\.(?!\w)|\|\||<<)/;
 const VALUE_NAME = /[\w-]{0,256}$/;
 const QUOTE_ENTITY = /&(?:(quot|#34|#x22)|(apos|#39|#x27)|#96|#x60);/gi;
+
+/** Where the first word outside the strings stands. A quote that does not close is read as any other sign. */
+function wordOutsideStrings(source: string): number {
+  // Behind a quote that does not close, no other one of its kind closes.
+  const open = new Set<string>();
+  for (let position = 0; position < source.length; position++) {
+    const sign = source[position]!;
+    if (/\w/.test(sign)) return position;
+    if (!/["'`]/.test(sign) || open.has(sign)) continue;
+    let end = position + 1;
+    while (end < source.length && source[end] !== sign) end += source[end] === '\\' ? 2 : 1;
+    if (end < source.length) position = end;
+    else open.add(sign);
+  }
+  return -1;
+}
 
 /**
  * Where the expression of an authorization value ends. The mask can go on over later statements, whose strings do not
@@ -577,7 +592,7 @@ function headerExpressionEnd(match: string, quote: string, inCode: boolean): num
   }
   const code = inCode && !HEADER_TEXT.test(source);
   // Where the first word stands outside the strings.
-  const word = string && !code ? source.replace(STRINGS, text => ' '.repeat(text.length)).search(/\w/) : -1;
+  const word = string && !code ? wordOutsideStrings(source) : -1;
   const firstEnd = script.expressionEnd(0);
   const inNext = code && source[firstEnd] === ',' && !looksLikeValue(source.slice(0, firstEnd)) && looksLikeValue(source.slice(firstEnd, script.expressionEnd(firstEnd + 1)));
   for (let end = firstEnd; end < source.length; end = script.expressionEnd(end + 1)) {

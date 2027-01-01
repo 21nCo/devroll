@@ -1035,6 +1035,7 @@ describe('checkpoint redaction', () => {
         const lengths = Math.round(Math.sqrt(count * 20));
         return `${Array.from({ length: lengths }, (_, index) => `<p>Authorization: ${'z'.repeat(index + 8)}y</p>`).join('')}<p>${'z'.repeat(count * 10)}</p>`;
       }],
+      ['open quotes behind a closed string in an attribute', (count: number) => `<p data-authorization='Authorization: "first" + ${'\\"x,'.repeat(count * 2)}'>a</p>`],
       ['equal characters', (count: number) => `<p>Authorization: ${'z'.repeat(count * 20)}</p><p>${'z'.repeat(count * 20)}</p>`],
     ])('takes time in line with the length of the page: %s', (_, markup) => {
       const time = (count: number) => {
