@@ -120,6 +120,8 @@ describe.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("local proxy: its log with
         }).on("error", reject);
       });
       const page = { status: 503, stopped: true, body: expect.stringContaining("This preview has stopped on this computer.") };
+      // Caddy takes a moment to issue a certificate; until then a TLS handshake with that host fails.
+      for (const host of ["remote.localhost", "legacy.localhost"]) await waitFor(async () => await visit(host, "/test-path-value").then(() => true, () => false));
       expect(await visit("remote.localhost", "/test-path-value")).toEqual({ status: 200, stopped: false, body: "ok" });
       expect(await visit("legacy.localhost", "/test-path-value?code=test-query-value")).toEqual(page);
       // An answer that Caddy cannot read, from a preview and from an app beside it.
