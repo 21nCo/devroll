@@ -106,6 +106,8 @@ async function startWorkingChat(page: Page, agent: string) {
     });
     if (!answer.ok) throw new Error(`${answer.status} ${await answer.text()}`);
   }, agent);
+  // Read the saved defaults with a fresh client before starting the chat.
+  await page.reload();
   await newChat.click();
   const chat = page.locator("devroll-chat");
   await chat.getByRole("textbox").fill("Change the page");
