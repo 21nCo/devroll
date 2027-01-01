@@ -821,9 +821,10 @@ describe("undo", () => {
     const test = await project();
     const { api, claude, file, read, begin, undo, projectRoot } = test;
     await writeFile(file(".gitattributes"), "*.txt text eol=crlf\n");
-    const folder = Array(4).fill("a".repeat(240)).join("/");
+    // macOS refuses a path over 1,024 characters. The files together must list as over 1,000,000.
+    const folder = Array(3).fill("a".repeat(240)).join("/");
     await mkdir(file(folder), { recursive: true });
-    await Promise.all(Array.from({ length: 1_050 }, (_, i) => writeFile(file(`${folder}/${i}.txt`), "before\r\n")));
+    await Promise.all(Array.from({ length: 1_400 }, (_, i) => writeFile(file(`${folder}/${i}.txt`), "before\r\n")));
     git(projectRoot, "add", ".gitattributes", folder);
     git(projectRoot, "commit", "--quiet", "-m", "Add converted files");
     const path = file("src/changed.txt");

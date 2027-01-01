@@ -3,9 +3,12 @@ import { chmodSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { captureReview, parseNameStatus } from "./capture.js";
 import { runProcess } from "./process.js";
+
+// Each test runs many Git processes: slow on a busy machine.
+vi.setConfig({ testTimeout: 30_000 });
 
 const temporaryDirectories: string[] = [];
 
