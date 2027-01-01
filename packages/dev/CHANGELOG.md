@@ -6,7 +6,7 @@
 
 ### Fixed
 
-- The log file of the local proxy no longer holds headers, paths or queries of requests, and no longer grows without limit. While the watching of the proxy is switched off, the file is shortened only when the proxy starts. A refused request to the proxy's admin endpoint leaves the origin it named, without a query. A proxy that an earlier release started keeps writing to its old log until its next start.
+- The log of the local proxy no longer holds headers, paths or queries of requests to your apps, and it no longer grows without limit. While the watching of the proxy is switched off, it is shortened only when the proxy starts. A request that the proxy's own admin endpoint refuses can leave the origin or the path it named. A proxy that an earlier release started keeps its old log, and can go on writing to it the old way, until this release starts the proxy; then that log is deleted. `devroll dev proxy restart` does this at once while an app is in use through the proxy.
 - A failed start of the local proxy says why.
 
 ## @devroll/dev 0.2.0
