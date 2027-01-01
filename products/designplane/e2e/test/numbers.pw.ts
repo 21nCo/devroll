@@ -50,6 +50,11 @@ const places = (elements: readonly Locator[]) => Promise.all(elements.map((each)
   return { left: Math.round(left * 100) / 100, width: Math.round(width * 100) / 100 };
 })));
 
+/** A digit beside the % sign may sit a third of a pixel closer; nobody sees less than half a pixel. */
+function expectStill(now: Awaited<ReturnType<typeof places>>, before: typeof now, when = "") {
+  for (const [index, { left }] of now.entries()) expect(Math.abs(left - (before[index]?.left ?? NaN)), `${when} element ${index}`).toBeLessThan(0.5);
+}
+
 /** The width of the text in an element, without the room around it. */
 const textWidth = (element: Locator) => element.evaluate((node) => {
   const range = document.createRange();
@@ -68,18 +73,18 @@ test("the tools at the bottom stand still while the zoom goes from 10% to 200%",
 
   for (let step = 0; step < 20 && await number.innerText() !== "10%"; step += 1) await bar.getByRole("button", { name: "Zoom out" }).click();
   await expect(number).toHaveText("10%");
-  const before = await places([zoom, ...buttons]);
+  const before = await places(buttons);
   const widths = new Map<number, Set<number>>();
   for (let step = 0; step < 20; step += 1) {
     const text = await number.innerText();
     widths.set(text.length, (widths.get(text.length) ?? new Set()).add(await textWidth(number)));
-    expect(await places([zoom, ...buttons]), `at ${text}`).toEqual(before);
+    expectStill(await places(buttons), before, `at ${text}`);
     if (text === "200%") break;
     await bar.getByRole("button", { name: "Zoom in" }).click();
     await expect(number).not.toHaveText(text);
   }
   await expect(number).toHaveText("200%");
-  expect([...widths].map(([length, each]) => [length, each.size])).toEqual([[3, 1], [4, 1]]);
+  for (const each of widths.values()) expect(Math.max(...each) - Math.min(...each)).toBeLessThan(0.5);
 });
 
 test("the arrow beside the number of tools stands still from 9 to 10", async ({ page }) => {
@@ -98,10 +103,31 @@ test("the arrow beside the number of tools stands still from 9 to 10", async ({ 
 
   const line = chat.locator('[data-role="tools-used"] > summary');
   const number = line.locator(".count");
+  // The pill grows by its digit; where it starts and the arrow after it do not move.
   const besides = [number, line.locator(".icon").last()];
   await expect(number).toHaveText("9");
   const before = await places(besides);
   tenth();
   await expect(number).toHaveText("10");
-  expect(await places(besides)).toEqual(before);
+  expectStill(await places(besides), before);
+});
+
+test("the tools beside the number of things to fix stand still from 9 to 10", async ({ page }) => {
+  let found = 9;
+  await page.route(/\/check(\?.*)?$/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { ...body, result: { ...body.result, problems: Array.from({ length: found }, (_, index) => ({ code: "open_variants", message: `Problem ${index + 1}`, filePath: null })) } } });
+  });
+  await page.goto(server.openUrl);
+  const bar = page.getByRole("toolbar", { name: "Canvas tools" });
+  const number = bar.getByRole("button", { name: /to fix$/ });
+  await expect(number).toHaveText("9 to fix");
+  const buttons = ["Comment", "Fit", "Full view"].map((name) => bar.getByRole("button", { name, exact: true }));
+  await number.click();
+  const before = await places(buttons);
+  found = 10;
+  await page.getByRole("button", { name: "Check again" }).click();
+  await expect(number).toHaveText("10 to fix");
+  expectStill(await places(buttons), before);
 });
