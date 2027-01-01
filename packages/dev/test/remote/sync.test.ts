@@ -41,7 +41,7 @@ function fixture() {
     },
     readSource: vi.fn(async () => desired),
     loadState: vi.fn(async () => structuredClone(state)),
-    saveState: vi.fn(async (next: RemoteSourceSyncState, _ack?: RemoteSourceAcknowledgement) => {
+    saveState: vi.fn<RemoteSourceSyncOptions["saveState"]>(async (next) => {
       state = structuredClone(next);
     }),
     onApplying: vi.fn<NonNullable<RemoteSourceSyncOptions["onApplying"]>>(),
@@ -262,7 +262,11 @@ describe("remote source sync", () => {
     fake.setSource({ "index.html": "after interruption", "lockfile": "test lock" });
     const resumed = createRemoteSourceSync(fake.options);
     const result = await resumed.sync();
-    const [first, replay, newer] = fake.options.workspace.apply.mock.calls.map(([{ signal: _signal, ...input }]) => input);
+    const [first, replay, newer] = fake.options.workspace.apply.mock.calls.map(([call]) => {
+      const input = { ...call };
+      delete input.signal;
+      return input;
+    });
     expect(replay).toEqual(first);
     expect(Buffer.from(replay.updates[0].bytes).toString()).toBe("before interruption");
     expect(newer.operationId).not.toBe(pending?.operationId);

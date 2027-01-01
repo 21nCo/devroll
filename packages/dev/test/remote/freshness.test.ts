@@ -436,7 +436,9 @@ describe("freshness browser client", () => {
     let expiryCallback: (() => void) | undefined;
     const scheduleExpiry = vi.fn((fn: () => void) => { expiryCallback = fn; return 1; });
     let answer = { state: "pending", generation: 1, epoch };
-    const fetch = vi.fn(async (_url: URL, _options: { credentials: string; cache: string; redirect: string }) => ({
+    const fetch = vi.fn<(url: URL, options: { credentials: string; cache: string; redirect: string }) => Promise<{
+      ok: boolean; status: number; json: () => Promise<typeof answer>;
+    }>>(async () => ({
       ok: true, status: 200, json: async () => answer,
     }));
     const interval = vi.fn();
