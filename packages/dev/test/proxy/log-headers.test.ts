@@ -8,6 +8,7 @@ import { matchesProcessIdentity, processBirthSignature } from "../../src/process
 import { CADDY_LOG_MAX_BYTES, ensureProxySupervisor, readSupervisorRecord } from "../../src/proxy/index.js";
 import { openCaddyLog } from "../../src/proxy/supervision.js";
 import { fixtureProcess, signalFixtureProcess } from "../../test-support/child-processes.mjs";
+import { checkLogWarningPipe } from "../../test-support/log-warning-pipe.mjs";
 import { route, stopChild, supervisionFixture, waitFor, writeRoutes } from "./supervision-fixture.js";
 
 const { cleanups, stateDirectory, spawnFixture, startSupervisor, fakeController } = supervisionFixture();
@@ -15,7 +16,6 @@ const { cleanups, stateDirectory, spawnFixture, startSupervisor, fakeController 
 const logIO = vi.hoisted(() => ({
   beforeRead: undefined as ((file: unknown) => void) | undefined,
   beforeTruncate: undefined as ((file: unknown) => void) | undefined,
-  onAppend: undefined as ((file: unknown, data: unknown) => boolean) | undefined,
   afterRead: undefined as ((file: unknown) => void) | undefined,
   afterTruncate: undefined as ((file: unknown) => void) | undefined,
 }));
@@ -23,9 +23,6 @@ vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
   return {
     ...fs,
-    appendFileSync(...args: Parameters<typeof fs.appendFileSync>) {
-      if (!logIO.onAppend?.(args[0], args[1])) fs.appendFileSync(...args);
-    },
     readFileSync(...args: Parameters<typeof fs.readFileSync>) {
       logIO.beforeRead?.(args[0]);
       const data = fs.readFileSync(...args);
@@ -76,27 +73,9 @@ describe("local proxy: request details in its own output", () => {
     expect(await copiedLines(`${failed(VALUE.repeat(60))}\n${broken}\nError: plain words of Caddy\n`)).toEqual([cleared, "Error: plain words of Caddy"]);
   });
 
-  it("opens the log when its cleanup warning cannot be delivered", async () => {
-    const stateDir = await stateDirectory();
-    const file = path.join(stateDir, "caddy.log");
-    await writeFile(file, `${failed()}\n`);
-    const failWarning = vi.fn(() => { throw Object.assign(new Error("fixture output unavailable"), { code: "EPIPE" }); });
-    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(failWarning);
-    logIO.beforeRead = (name) => {
-      if (name === file) throw Object.assign(new Error("fixture log unavailable"), { code: "EACCES" });
-    };
-    logIO.onAppend = (name) => {
-      if (name === 2) failWarning();
-      return false;
-    };
-    try {
-      closeSync(await openCaddyLog(stateDir));
-      expect(failWarning).toHaveBeenCalledOnce();
-    } finally {
-      logIO.beforeRead = logIO.onAppend = undefined;
-      stderr.mockRestore();
-    }
-  });
+  it.skipIf(process.platform === "win32").each(["full", "closed"])("opens the log with a %s stderr pipe and removes the listener", async (mode) => {
+    await checkLogWarningPipe(mode, await stateDirectory());
+  }, 10_000);
 
   it("copies an address without its query", async () => {
     expect(await copiedLines(`${line(`/callback${query}`)}\n`)).toEqual([line("/callback")]);
@@ -145,12 +124,10 @@ describe("local proxy: request details in its own output", () => {
     await writeRoutes(stateDir, [route]);
     await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: caddy.pid, birthSignature: await processBirthSignature(caddy.pid!), startedAt: new Date().toISOString() }));
     await writeFile(file, `${failed()}\n`);
-    const messages: unknown[] = [];
-    logIO.onAppend = (name, data) => {
-      if (name !== 2) return false;
-      messages.push(data);
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation((_message, callback) => {
+      if (typeof callback === "function") callback();
       return true;
-    };
+    });
     let attempts = 0;
     const fail = (name: unknown) => {
       if (name !== file) return;
@@ -163,12 +140,12 @@ describe("local proxy: request details in its own output", () => {
       startSupervisor(stateDir, { createController: fakeController(stateDir), pollMs: 20 });
       await waitFor(async () => attempts >= 2, 1500);
       expect((await log(stateDir)).includes(VALUE)).toBe(true);
-      expect(messages).toEqual([`warning: Older entries in ${JSON.stringify(file)} could not be cleaned. Stop the proxy, delete this file, then start it again.\n`]);
+      expect(stderr.mock.calls.map(([message]) => message)).toEqual([`warning: Older entries in ${JSON.stringify(file)} could not be cleaned. Stop the proxy, delete this file, then start it again.\n`]);
       logIO.beforeRead = logIO.beforeTruncate = undefined;
       await waitFor(async () => !(await log(stateDir)).includes(VALUE));
     } finally {
       logIO.beforeRead = logIO.beforeTruncate = undefined;
-      logIO.onAppend = undefined;
+      stderr.mockRestore();
     }
   });
 

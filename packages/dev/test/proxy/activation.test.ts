@@ -8,18 +8,7 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 
 const scan = vi.hoisted(() => ({ unattributable: false }));
-const faults = vi.hoisted(() => ({ ownerWrite: false, warnings: undefined as string[] | undefined }));
-vi.mock("node:fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  const appendFileSync: typeof actual.appendFileSync = (file, data, options) => {
-    if (file === 2 && faults.warnings) {
-      faults.warnings.push(String(data));
-      return;
-    }
-    actual.appendFileSync(file, data, options);
-  };
-  return { ...actual, appendFileSync };
-});
+const faults = vi.hoisted(() => ({ ownerWrite: false }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const writeFile: typeof actual.writeFile = async (file, ...rest) => {
@@ -230,15 +219,17 @@ for (const kind of ["stopped", "terminal", "legacy terminal", "running", "unveri
 adminTest("warns about an unavailable log and still starts Caddy", async () => {
   const file = path.join(stateDir, "caddy.log");
   await mkdir(file);
-  const warnings: string[] = [];
-  faults.warnings = warnings;
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation((_message, callback) => {
+    if (typeof callback === "function") callback();
+    return true;
+  });
   try {
     const proxy = new CaddyProxyController(stateDir, undefined, undefined, async () => true, undefined, { supervise: false });
     expect(await proxy.upsert([route("fixture")])).toHaveLength(1);
-    expect(warnings)
+    expect(stderr.mock.calls.map(([message]) => message))
       .toEqual([`warning: Older entries in ${JSON.stringify(file)} could not be cleaned. Stop the proxy, delete this file, then start it again.\n`]);
   } finally {
-    faults.warnings = undefined;
+    stderr.mockRestore();
   }
 });
 

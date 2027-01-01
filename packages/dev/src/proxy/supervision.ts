@@ -161,9 +161,8 @@ function clearLoggedHeaders(stateDir: string): boolean {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         recheck = true;
-        if (!logCleanupWarnings.has(file)) {
-          try { appendFileSync(2, `warning: Older entries in ${JSON.stringify(file)} could not be cleaned. Stop the proxy, delete this file, then start it again.\n`); } catch { /* warning output is best effort */ }
-        }
+        const ignore = () => {};
+        if (!logCleanupWarnings.has(file)) process.stderr.on("error", ignore).write(`warning: Older entries in ${JSON.stringify(file)} could not be cleaned. Stop the proxy, delete this file, then start it again.\n`, () => setImmediate(() => process.stderr.off("error", ignore)));
         logCleanupWarnings.add(file);
         continue;
       }
