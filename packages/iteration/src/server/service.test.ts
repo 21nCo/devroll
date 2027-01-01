@@ -1167,6 +1167,35 @@ describe("undo", () => {
       }, GIT_TEST_TIMEOUT_MS);
     });
 
+    it("asks after an unreported formatter and a save during the first reported edit", async () => {
+      const test = await project();
+      const { api, claude, file, read, begin, undo, projectRoot } = test;
+      const path = "src/changed.txt";
+      const before = "before\r\n";
+      await writeFile(file(".gitattributes"), `${path} text eol=crlf\n`);
+      await writeFile(file(path), before);
+      git(projectRoot, "add", ".gitattributes", path);
+      git(projectRoot, "commit", "--quiet", "-m", "Add a file with CRLF");
+      const blob = git(projectRoot, "rev-parse", `HEAD:${path}`);
+      const hash = () => git(projectRoot, "hash-object", `--path=${path}`, path);
+
+      const thread = await createThread(api);
+      await begin(thread);
+      await writeFile(file(path), before.replaceAll("\r\n", "\n"));
+      expect(hash()).toBe(blob);
+      await edit(test, claude.session(), file(path), async () => {
+        await writeFile(file(path), "the owner's save\n");
+        expect(hash()).not.toBe(blob);
+        await writeFile(file(path), `${await read(path)}agent edit\n`);
+      });
+      claude.session().reply("Changed.");
+      await idle(test);
+
+      const result = await undo(thread);
+      expect.soft(result.body).toMatchObject({ restored: [], ambiguous: [path], undone: false });
+      expect(await read(path)).toBe("the owner's save\nagent edit\n");
+    }, GIT_TEST_TIMEOUT_MS);
+
     it("asks after the user saves the Git spelling of a file with a same-length clean filter", async () => {
       const test = await project();
       const { api, claude, file, read, begin, undo, projectRoot } = test;

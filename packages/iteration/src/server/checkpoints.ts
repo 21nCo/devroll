@@ -556,7 +556,7 @@ export function createCheckpoints(options: CheckpointOptions): Checkpoints {
     const hash = blobHash((await lstat(file)).size, like);
     const stream = createReadStream(file, { flags: (constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW) as never });
     stream.once("open", (fd) => { if (!fstatSync(fd).isFile()) stream.destroy(new Error("Not a regular file")); });
-    await finished(stream.on("data", (chunk: Buffer) => hash.update(chunk)), { cleanup: true });
+    await finished(stream.on("data", (chunk) => hash.update(chunk)), { cleanup: true });
     return hash.digest("hex");
   }
 
