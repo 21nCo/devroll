@@ -13,7 +13,7 @@ import { domainContains, DomainError, ipv6LoopbackAvailable, readRegisteredDomai
 import { currentProxyBuild, describeProtocolMismatch, unsupportedProxy, type ProxyBuild } from "./bundled/compat.js";
 import { findCaddy } from "./bundled/provision.js";
 import { prepareSocketFolder, PROXY_RESTART_COMMAND, restrictSocketFile, restrictStateDirectory, usesOtherAuthority } from "./settings-access.js";
-import { ensureProxySupervisor, openCaddyLog, stopProxySupervisor, supervisionEnabled, type ProxyRestartOutcome, type SupervisorController } from "./supervision.js";
+import { ADMIN_ORIGIN_QUERY, clearStoppedSupervisorRecord, ensureProxySupervisor, openCaddyLog, stopProxySupervisor, supervisionEnabled, type ProxyRestartOutcome, type SupervisorController } from "./supervision.js";
 export { CADDY_LOG_FILE, CADDY_LOG_MAX_BYTES, PROXY_SUPERVISOR_ENV, PROXY_SUPERVISOR_FILE, RESTART_LIMIT, caddyLogPath, describeSupervisorLauncher, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor, supervisionEnabled, type ProxyExitEvent, type SupervisorLauncher, type ProxySupervisionStatus, type ProxySupervisorRecord, type ProxyRestartOutcome, type SupervisorController, type SupervisorOptions } from "./supervision.js";
 export { PROXY_RESTART_COMMAND, proxySettingsAccess, trustedProxyRoot, type SettingsAccess } from "./settings-access.js";
 export { DomainError, domainContains, normalizeDomain, readRegisteredDomains, registerDomain, unregisterDomain, verifyCertificate, verifyLocalDns, type RegisteredDomain } from "./domains.js";
@@ -173,6 +173,9 @@ export async function proxyPreflight(stateDir: string, options: { tls?: boolean;
   return diagnostics;
 }
 
+/** Caddy's one log, without header fields, the query of an address and a header line that an error quotes. */
+const LOG_OPTIONS = ["  log {", "    format filter {", "      wrap json", "      fields {", ...["request>headers delete", 'request>uri regexp [?].* ""', 'uri regexp [?].* ""', "resp_headers delete", "headers delete", `error regexp "(malformed MIME header[a-z ]*):.*|${ADMIN_ORIGIN_QUERY.source}" $1$2$3`].map((field) => `        ${field}`), "      }", "    }", "  }"];
+
 export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = false, ports: Pick<ProxySettings, "httpPort" | "httpsPort"> & { adminPort?: number; adminSocket?: string } = defaultProxySettings(), publicPort = PUBLIC_ORIGIN_PORT, forwardPort?: number): string {
   const adminPort = ports.adminPort ?? defaultProxySettings().adminPort;
   if (publicPort === ports.httpPort || publicPort === ports.httpsPort || publicPort === adminPort) throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", "The public origin port must differ from the local proxy listener and admin ports.");
@@ -180,7 +183,7 @@ export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = fa
   const publicRoutes = routes.filter(isPublic);
   // strict_sni_host keyed by the first bound address applies to every bind of
   // that server; a bare :port key silently matches nothing under default_bind.
-  const lines = ["{", `  admin ${ports.adminSocket === undefined ? `127.0.0.1:${adminPort}` : JSON.stringify(proxyAdminAddress({ adminPort, adminSocket: ports.adminSocket }))}`, `  http_port ${ports.httpPort}`, `  https_port ${ports.httpsPort}`, `  default_bind 127.0.0.1${ipv6Loopback ? " [::1]" : ""}`, "  skip_install_trust", "  auto_https disable_redirects",
+  const lines = ["{", `  admin ${ports.adminSocket === undefined ? `127.0.0.1:${adminPort}` : JSON.stringify(proxyAdminAddress({ adminPort, adminSocket: ports.adminSocket }))}`, `  http_port ${ports.httpPort}`, `  https_port ${ports.httpsPort}`, `  default_bind 127.0.0.1${ipv6Loopback ? " [::1]" : ""}`, "  skip_install_trust", "  auto_https disable_redirects", ...LOG_OPTIONS,
     ...(publicRoutes.length ? [`  servers 127.0.0.1:${publicPort} {`, "    strict_sni_host on", "  }"] : []), "}", ""];
   const hosts = new Map<string, ProxyRoute[]>();
   const publicHosts = new Map<string, ProxyRoute[]>();
@@ -710,7 +713,11 @@ export class CaddyProxyController implements SupervisorController {
       const ipv6 = await ipv6LoopbackAvailable();
       const config = await readFile(this.configPath, "utf8");
       const settings = owner.ports ?? defaultProxySettings();
-      if (![committed, pending].some((state) => state && this.renderState(state, ipv6, settings) === config)) return false;
+      // A configuration without the log options serves the same routes.
+      if (![committed, pending].some((state) => {
+        const rendered = state && this.renderState(state, ipv6, settings);
+        return rendered === config || rendered?.replace(`${LOG_OPTIONS.join("\n")}\n`, "") === config;
+      })) return false;
       if (!await (this.liveConfigProbe ?? (() => this.ownerConfigMatches(settings)))()) return false;
       const hosts = ipv6 ? ["127.0.0.1", "::1"] : ["127.0.0.1"];
       for (const port of proxyListenerPortsFor(committed?.routes ?? [], settings)) {
@@ -1157,6 +1164,7 @@ export class CaddyProxyController implements SupervisorController {
     if (next.routes.length && (this.options.supervise ?? supervisionEnabled(this.env))) {
       await ensureProxySupervisor(this.stateDir, this.options.supervisorCommand, this.env).catch(() => undefined);
     }
+    await clearStoppedSupervisorRecord(this.stateDir).catch(() => undefined);
   }
 
   /** Run an action under the routing and proxy locks every route change takes. */

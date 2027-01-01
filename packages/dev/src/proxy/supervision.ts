@@ -9,7 +9,7 @@ import { PS } from "../config/system-programs.js";
 import { PROXY_PROTOCOL } from "./bundled/compat.js";
 import { usesOtherAuthority } from "./settings-access.js";
 import { caddyEnvironment, isProcessId, parseProxyOwner, PortRegistryError, proxyOwnerStatus, type ProxyOwner, type ProxySettings } from "../ports/index.js";
-import { processBirthSignature, processIdentityStatus, stopProcessGroup } from "../processes/index.js";
+import { processBirthSignature, processExists, processIdentityStatus, stopProcessGroup } from "../processes/index.js";
 
 /** Caddy's stdout and stderr, and the supervisor's own lines, appended in the state directory. */
 export const CADDY_LOG_FILE = "caddy.log";
@@ -57,6 +57,8 @@ export interface ProxySupervisorRecord {
   heartbeatAt?: string;
   /** The highest proxy protocol this supervisor can start again; 1 when absent. */
   protocol?: number;
+  /** Set by a supervisor that leaves header fields out of the log and this record. The next activation replaces a running one without it; a record without it is read without its copied lines. */
+  omitsHeaders?: true;
   /** Who started this supervisor and where it sits, so a later unexplained loss can be traced to its launcher. */
   launcher?: SupervisorLauncher;
   /** Newest last, at most 20. */
@@ -101,15 +103,56 @@ export function supervisionEnabled(env: NodeJS.ProcessEnv = process.env): boolea
 }
 
 /** Rotate the log to caddy.log.1 when it is over the cap: renamed when nothing holds it, else copied and truncated in place. */
-async function rotateLog(stateDir: string, inUse: boolean): Promise<void> {
+async function rotateLog(stateDir: string, inUse: boolean): Promise<boolean> {
   const file = caddyLogPath(stateDir);
   const size = await stat(file).then((item) => item.size, () => 0);
-  if (size <= CADDY_LOG_MAX_BYTES) return;
-  if (!inUse) { await rename(file, `${file}.1`); return; }
+  if (size <= CADDY_LOG_MAX_BYTES) return false;
+  if (!inUse) { await rename(file, `${file}.1`); return true; }
   // Keep supervisor exit and signal callbacks outside the copy/truncate window.
   // Caddy's append descriptor continues writing to the active file after truncation.
   copyFileSync(file, `${file}.1`);
   truncateSync(file, 0);
+  return true;
+}
+
+/** JSON fields left out of a line: headers of any kind and, in a supervisor's own line, the copied lines. */
+const HEADER_FIELD = /headers?$|^lastLog$/i;
+/** A JSON field with an address, which stays without its query. */
+const ADDRESS_FIELD = /uri$/i;
+const ADMIN_ORIGIN = "client is not allowed to access from origin '";
+export const ADMIN_ORIGIN_QUERY = new RegExp(`(${ADMIN_ORIGIN}[^?]*)[?].*(')$`, "s");
+/** A header field, or an address with a query, in text; also inside a quoted line. */
+const CLEARED_TEXT = new RegExp(String.raw`headers?\\*":|(?:uri\\*":\\*"|${ADMIN_ORIGIN})(?:[^"?\\]|\\.)*\?`, "i");
+
+/** A message of Caddy about an answer that it cannot read, up to the part of the answer that it quotes. */
+const QUOTED_ANSWER = /((?:malformed (?:MIME|HTTP)|bad Content-Length|multiple Content-Length|transfer encoding|idle HTTP channel)[a-z ]*?)(?::|;| \\*").*/s;
+
+/** A log line without its header fields, the parts of an answer that a message quotes and the query of its address; undefined for a broken piece of a JSON line, where they cannot be told apart. */
+function withoutHeaders(line: string): string | undefined {
+  try { return JSON.stringify(JSON.parse(line, (key, value: unknown) => HEADER_FIELD.test(key) ? undefined
+    : typeof value !== "string" ? value : ADDRESS_FIELD.test(key) ? value.replace(/\?.*/s, "") : value.replace(QUOTED_ANSWER, "$1").replace(ADMIN_ORIGIN_QUERY, "$1$2"))); }
+  catch { return /[{,]"|":|"\]/.test(line) ? undefined : line.replace(QUOTED_ANSWER, "$1"); }
+}
+
+/**
+ * Write the lines of both logs again without header fields and queries. A log without any is
+ * left alone, so each line is cleared once. Written in place, because a running Caddy may hold the log; an interruption loses log lines only.
+ * Returns whether it wrote one.
+ */
+function clearLoggedHeaders(stateDir: string): boolean {
+  let written = false;
+  for (const file of [`${caddyLogPath(stateDir)}.1`, caddyLogPath(stateDir)]) {
+    try {
+      const text = readFileSync(file, "utf8");
+      if (!CLEARED_TEXT.test(text) && !QUOTED_ANSWER.test(text)) continue;
+      const lines = text.split("\n").map(withoutHeaders).filter((line) => line !== undefined).join("\n");
+      if (lines === text) continue;
+      written = true;
+      truncateSync(file, 0);
+      appendFileSync(file, lines);
+    } catch { /* no such log; the log is best effort */ }
+  }
+  return written;
 }
 
 /**
@@ -120,6 +163,7 @@ async function rotateLog(stateDir: string, inUse: boolean): Promise<void> {
  */
 export async function openCaddyLog(stateDir: string, rotate = true): Promise<number> {
   if (rotate) await rotateLog(stateDir, false).catch(() => undefined);
+  clearLoggedHeaders(stateDir);
   return openSync(caddyLogPath(stateDir), fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT, 0o600);
 }
 
@@ -134,7 +178,7 @@ async function logLine(stateDir: string, message: string, fields: Record<string,
   await writeFile(caddyLogPath(stateDir), line, { flag: "a", mode: 0o600 }).catch(() => undefined);
 }
 
-/** Caddy's own non-empty lines in the last 64 KiB of one log file; synchronous, so a stop published from a signal handler can quote them. */
+/** Caddy's own non-empty lines in the last 64 KiB of one log file, without headers and queries whatever its configuration; synchronous, so a stop published from a signal handler can quote them. */
 function caddyLinesOf(file: string): string[] {
   try {
     const descriptor = openSync(file, "r");
@@ -143,7 +187,10 @@ function caddyLinesOf(file: string): string[] {
       const length = Math.min(size, 64 * 1024);
       const buffer = Buffer.alloc(length);
       readSync(descriptor, buffer, 0, length, size - length);
-      return buffer.toString("utf8").split("\n").filter((line) => line.trim() && !line.includes("\"logger\":\"devfn.supervisor\""));
+      const lines = buffer.toString("utf8").split("\n");
+      // The first line of a longer log is cut anywhere, also within a field.
+      if (size > length) lines.shift();
+      return lines.filter((line) => line.trim() && !line.includes("\"logger\":\"devfn.supervisor\"")).map(withoutHeaders).filter((line) => line !== undefined);
     } finally { closeSync(descriptor); }
   } catch { return []; }
 }
@@ -155,9 +202,11 @@ function lastCaddyLines(stateDir: string, count = 5): string[] {
   return lines.slice(-count).map((line) => line.length > 500 ? `${line.slice(0, 500)}…` : line);
 }
 
-function parseSupervisorRecord(text: string): ProxySupervisorRecord | undefined {
+function parseSupervisorRecord(text: string, keepCopiedLines = false): ProxySupervisorRecord | undefined {
   const value = JSON.parse(text) as ProxySupervisorRecord;
   if (!value || typeof value !== "object" || !isProcessId(value.pid) || !Array.isArray(value.events)) return undefined;
+  // Without the mark, the copied lines are left out.
+  if (!keepCopiedLines && !value.omitsHeaders) for (const event of value.events) delete event.lastLog;
   return value;
 }
 
@@ -182,10 +231,10 @@ function routingLockTimedOut(error: unknown): error is PortRegistryError {
 
 // A heartbeat, state transition or fatal handler in this process must finish its
 // read-modify-write before another can run. The rename also keeps external reads atomic.
-function writeSupervisorRecord(stateDir: string, record: ProxySupervisorRecord): void {
+function writeSupervisorRecord(stateDir: string, record: ProxySupervisorRecord, limitEvents = true): void {
   const file = recordPath(stateDir);
   const temp = `${file}.${process.pid}.tmp`;
-  writeFileSync(temp, `${JSON.stringify({ ...record, events: record.events.slice(-MAX_EVENTS) }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  writeFileSync(temp, `${JSON.stringify(limitEvents ? { ...record, events: record.events.slice(-MAX_EVENTS) } : record, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
   renameSync(temp, file);
 }
 
@@ -210,6 +259,16 @@ async function supervisorAlive(record: ProxySupervisorRecord | undefined): Promi
   if (!record?.birthSignature) return false;
   const status = await processIdentityStatus(record.pid, record.birthSignature, record.startedAt);
   return status === "running" || status === "unverified";
+}
+
+/** Clear copied lines in place of a successor. The caller holds the routing and proxy locks. */
+export async function clearStoppedSupervisorRecord(stateDir: string): Promise<void> {
+  const file = recordPath(stateDir);
+  const text = readFileSync(file, "utf8");
+  const record = parseSupervisorRecord(text, true);
+  if (!record || record.omitsHeaders || !record.events.some((event) => Object.hasOwn(event, "lastLog"))) return;
+  if (await supervisorAlive(record) || (!record.birthSignature && processExists(record.pid))) return;
+  if (readFileSync(file, "utf8") === text) writeSupervisorRecord(stateDir, parseSupervisorRecord(text)!, false);
 }
 
 async function readOwner(stateDir: string): Promise<ProxyOwner | undefined> {
@@ -301,10 +360,11 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
   const directory = path.resolve(stateDir);
   let previous = await readSupervisorRecord(directory);
   // An older version's supervisor starts Caddy its own way, and none at all for routes of a newer protocol.
-  const older = previous && !supervisionEnded(previous) && process.platform !== "win32" && (previous.protocol ?? 1) < PROXY_PROTOCOL;
-  // With another data directory than the running Caddy's, a successor would start it with another certificate authority.
+  const older = previous && !supervisionEnded(previous) && process.platform !== "win32" && ((previous.protocol ?? 1) < PROXY_PROTOCOL || !previous.omitsHeaders);
+  // With another data directory than the running Caddy's, a successor would start it with another certificate authority,
+  // unless the owner record names the one to use.
   const owner = await readOwner(directory);
-  const keep = older && owner !== undefined && (owner.protocol ?? 1) <= (previous?.protocol ?? 1) && await usesOtherAuthority(owner, env);
+  const keep = older && owner !== undefined && owner.authority === undefined && (owner.protocol ?? 1) <= (previous?.protocol ?? 1) && await usesOtherAuthority(owner, env);
   if (older && !keep) {
     await stopProxySupervisor(directory);
     previous = await readSupervisorRecord(directory) ?? previous;
@@ -345,7 +405,7 @@ export async function ensureProxySupervisor(stateDir: string, command = defaultS
     }
     return undefined;
   }
-  writeSupervisorRecord(directory, { pid: child.pid, birthSignature, startedAt, state: "watching", updatedAt: startedAt, protocol: PROXY_PROTOCOL, launcher, events: previous?.events ?? [] });
+  writeSupervisorRecord(directory, { pid: child.pid, birthSignature, startedAt, state: "watching", updatedAt: startedAt, protocol: PROXY_PROTOCOL, omitsHeaders: true, launcher, events: previous?.events ?? [] });
   return child.pid;
 }
 
@@ -533,7 +593,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
           if (previous?.pid === process.pid && previous.birthSignature === selfBirth) return true;
           if (previous && !supervisionEnded(previous) && await supervisorAlive(previous)) return false;
           const now = new Date().toISOString();
-          writeSupervisorRecord(stateDir, { pid: process.pid, birthSignature: selfBirth, startedAt: now, state: "watching", updatedAt: now, protocol: PROXY_PROTOCOL, events: previous?.events ?? [] });
+          writeSupervisorRecord(stateDir, { pid: process.pid, birthSignature: selfBirth, startedAt: now, state: "watching", updatedAt: now, protocol: PROXY_PROTOCOL, omitsHeaders: true, events: previous?.events ?? [] });
           return true;
         });
         if (!initialized) return;
@@ -560,6 +620,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
     heartbeat.unref();
     let lastPid = (await readOwner(stateDir))?.pid;
     let lastPorts: ProxySettings | undefined;
+    let checkedSize: number | undefined;
     // The Caddy whose identity was last verified, and the polls since.
     let verified: { pid: number; birthSignature?: string; polls: number } | undefined;
     const ownerAlive = async (owner: ProxyOwner | undefined): Promise<{ alive: boolean; status?: string }> => {
@@ -612,7 +673,11 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
         // A Caddy another command started during an outage ends it in the record too.
         const record = await own();
         if (record && (record.state !== "watching" || record.reason !== undefined)) update({ state: "watching", reason: undefined });
-        await rotateLog(stateDir, true).catch(() => undefined);
+        const rotated = await rotateLog(stateDir, true).catch(() => true);
+        // A request that began under another configuration is logged the way that one says, also after a reload.
+        const size = await stat(caddyLogPath(stateDir)).then((item) => item.size, () => 0);
+        // After a clearing the log is checked once more, whatever its size: a line may have been added meanwhile.
+        if (rotated || size !== checkedSize) checkedSize = clearLoggedHeaders(stateDir) ? undefined : size;
         await sleep(pollMs);
         continue;
       }

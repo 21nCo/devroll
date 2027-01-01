@@ -1,7 +1,7 @@
 import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { execFileSync } from "node:child_process";
 import dgram from "node:dgram";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -30,6 +30,7 @@ vi.mock("../../src/ports/index.js", async (importOriginal) => {
 });
 
 import { isPortAvailable, proxyAdminAddress, proxyAdminSocket, requestedProxySettings, socketFileFree, withFileLock } from "../../src/ports/index.js";
+import { processBirthSignature } from "../../src/processes/index.js";
 import { CaddyProxyController, proxyListenerPorts, registerDomain, type ProxyRoute } from "../../src/proxy/index.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 
@@ -164,6 +165,12 @@ adminTest("commits a confirmed Caddy start and reports instance routes live only
   expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(false);
   await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: adminListen() } }));
   expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(true);
+  // A configuration that an earlier release rendered has no log options and serves the same routes.
+  const config = await readFile(path.join(stateDir, "Caddyfile"), "utf8");
+  const earlier = config.replace(/ {2}log \{\n[^]*?\n {2}\}\n/, "");
+  expect(earlier).not.toBe(config);
+  await writeFile(path.join(stateDir, "Caddyfile"), earlier);
+  expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(true);
   await writeFile(path.join(stateDir, "Caddyfile"), "{\n}\n");
   expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(false);
   await stopOwner();
@@ -179,6 +186,32 @@ adminTest("commits a confirmed Caddy start whose pingback connection stays open"
   expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(true);
   await stopOwner();
 });
+
+for (const kind of ["stopped", "running", "unverified", "clean", "unreadable"] as const) {
+  adminTest(`keeps the expected supervisor record after activation with supervision off (${kind})`, async () => {
+    const file = path.join(stateDir, "proxy-supervisor.json");
+    const running = kind === "running" || kind === "unverified";
+    const event = { at: new Date().toISOString(), code: 1, signal: null, detail: "fixture exit" };
+    const record = {
+      pid: running ? process.pid : 2_147_483_647,
+      birthSignature: kind === "running" ? await processBirthSignature(process.pid) : "fixture:identity",
+      startedAt: event.at, updatedAt: event.at, state: running ? "watching" : "stopped",
+      events: Array.from({ length: 21 }, () => kind === "clean" ? event : { ...event, lastLog: ["fixture line"] }),
+      extra: { source: "fixture" },
+    };
+    const original = kind === "unreadable" ? "{" : JSON.stringify(record);
+    await writeFile(file, original);
+    await utimes(file, 1, 1);
+    await new CaddyProxyController(stateDir, undefined, undefined, async () => true, undefined, { supervise: false })
+      .upsert([route("fixture")]);
+    if (kind === "stopped") {
+      expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ ...record, events: record.events.map(() => event) });
+    } else {
+      expect(await readFile(file, "utf8")).toBe(original);
+      expect((await stat(file)).mtimeMs).toBe(1000);
+    }
+  });
+}
 
 adminTest("waits for a sibling's proxy transition before judging an instance's routes live", async () => {
   process.env.DEVFN_TEST_RUN_MODE = "pingback";

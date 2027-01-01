@@ -77,6 +77,28 @@ describe("Caddy route rendering", () => {
   });
 
 
+  it("keeps request details out of the proxy's own output", () => {
+    for (const routes of [[], [{ id: "a", instanceId: "i", hostname: "app-i.localhost", targetHost: "127.0.0.1", targetPort: 4100, tls: "off" as const, updatedAt: "now" }]]) {
+      const options = renderCaddyfile(routes).split("\n}\n")[0]!;
+      expect(options).toContain([
+        "",
+        "  log {",
+        "    format filter {",
+        "      wrap json",
+        "      fields {",
+        "        request>headers delete",
+        '        request>uri regexp [?].* ""',
+        '        uri regexp [?].* ""',
+        "        resp_headers delete",
+        "        headers delete",
+        `        error regexp "(malformed MIME header[a-z ]*):.*|(client is not allowed to access from origin '[^?]*)[?].*(')$" $1$2$3`,
+        "      }",
+        "    }",
+        "  }",
+      ].join("\n"));
+    }
+  });
+
   it("renders explicit routes without a catch-all", () => {
     const output = renderCaddyfile([{ id: "a", instanceId: "i", hostname: "app-i.localhost", targetHost: "127.0.0.1", targetPort: 4100, tls: "off", updatedAt: "now" }]);
     expect(output).toContain(`http://app-i.localhost {\n${guardedProxy("127.0.0.1:4100", "  ")}\n}`);
