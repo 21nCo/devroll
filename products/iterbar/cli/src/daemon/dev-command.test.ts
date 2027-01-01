@@ -2,11 +2,13 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { daemonInfoSchema, parseMessageJson, type DaemonInfo } from "@iterbar/core";
+import { iterationEndpoints } from "@devroll/iteration";
+import { AGENT_FEATURE, daemonInfoSchema, parseMessageJson, SCHEMA_VERSION, type DaemonInfo } from "@iterbar/core";
 import { iterbarPaths } from "@iterbar/core/node";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { temporaryProject } from "../store/test-support/helpers.js";
-import { bearer, send } from "./test-support/client.js";
+import { AGENT_EVENTS_PATH, AGENT_PREFIX } from "./agent.js";
+import { bearer, connectEvents, json, send } from "./test-support/client.js";
 
 /** The built command line; the package's test script builds it first. */
 const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
@@ -48,8 +50,8 @@ function run(...args: string[]): DevProcess {
 }
 
 /** Starts `iterbar dev` and waits until it reports that it is listening. */
-async function startDev(): Promise<DevProcess & { info: DaemonInfo }> {
-  const dev = run("dev", "--root", root);
+async function startDev(...args: string[]): Promise<DevProcess & { info: DaemonInfo }> {
+  const dev = run("dev", "--root", root, ...args);
   const listening = new Promise<void>((resolve, reject) => {
     createInterface({ input: dev.child.stdout }).on("line", (line) => {
       if (line.startsWith("Iterbar daemon listening on ")) resolve();
@@ -64,6 +66,45 @@ async function startDev(): Promise<DevProcess & { info: DaemonInfo }> {
 
 // Each test spawns the built CLI, which a loaded machine can take seconds to start.
 describe.skipIf(process.platform === "win32")("iterbar dev", { timeout: 30_000 }, () => {
+  it("serves the page without agent routes or an agent event stream by default", async () => {
+    const dev = await startDev();
+    try {
+      const origin = "http://localhost:5173";
+      const token = bearer(dev.info.token);
+      const registered = await send(dev.info, {
+        method: "POST", path: "/origins", headers: { ...token, ...json },
+        body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, origins: [origin] }),
+      });
+      expect(registered.status).toBe(200);
+      const headers = { ...token, origin };
+      expect((await send(dev.info, { path: "/feedback", headers })).status).toBe(200);
+      for (const entry of Object.values(iterationEndpoints)) {
+        const path = AGENT_PREFIX + entry.path.replace(/:[A-Za-z]+/g, "test-id");
+        const answer = await send(dev.info, { ...entry, path, headers });
+        expect.soft(answer.status, `${entry.method} ${path}`).toBe(404);
+        expect.soft(JSON.parse(answer.text), `${entry.method} ${path}`).toMatchObject({ error: { code: "not_found" } });
+      }
+      const stream = await connectEvents(dev.info, { headers: { origin } }, AGENT_EVENTS_PATH);
+      if (stream.accepted) stream.client.close();
+      expect.soft(stream).toMatchObject({ accepted: false, status: 404 });
+      expect.soft(dev.info.features).not.toContain(AGENT_FEATURE);
+    } finally {
+      dev.child.kill("SIGTERM");
+      await dev.exited;
+    }
+  });
+
+  it("serves the agent routes when the project is started with --agent-chat", async () => {
+    const dev = await startDev("--agent-chat");
+    try {
+      expect(dev.info.features).toContain(AGENT_FEATURE);
+      expect((await send(dev.info, { path: `${AGENT_PREFIX}/threads`, headers: bearer(dev.info.token) })).status).toBe(200);
+    } finally {
+      dev.child.kill("SIGTERM");
+      await dev.exited;
+    }
+  });
+
   it("serves the project until SIGTERM, then removes daemon.json and exits 0", async () => {
     const dev = await startDev();
     expect((await send(dev.info, { path: "/feedback", headers: bearer(dev.info.token) })).status).toBe(200);

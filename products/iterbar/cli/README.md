@@ -24,7 +24,7 @@ package are released together at one version.
 
 ```text
 iterbar init [--agent <name>] [--scope user|project] [--root <directory>] [--force] [--dry-run]
-iterbar dev [--root <directory>]
+iterbar dev [--root <directory>] [--agent-chat]
 iterbar mcp [--root <directory>]
 iterbar check [--root <directory>] [--config <file>] [--mode <mode>]
 iterbar agents [--file <path>]
@@ -70,10 +70,12 @@ iterbar agents [--file <path>]
 The library entries `@iterbar/cli/store` (the feedback store) and `@iterbar/cli/daemon` (`startDaemon`) are what
 `iterbar/store` and `iterbar/daemon` re-export.
 
-**Agent chat.** The daemon also serves the bar's agent chat: routes under `/iteration` and an event stream at
-`/iteration/events`, behind the same token, origin and subprotocol checks as its other routes. It starts Claude Code or
-Codex in the project's folder through `@devroll/harness`, with the CLI and sign-in already on the machine, at most
-three sessions at a time. Details:
+**Agent chat** is off by default. Starting the project's daemon with `iterbar dev --agent-chat` lets any script
+in the page use the agent and answer its approval questions. Start that command before the Vite dev server so
+the plugin can connect to it. With chat enabled, the daemon serves routes under `/iteration` and an event stream
+at `/iteration/events`, with the same token, origin and subprotocol checks as its other routes. It starts Claude Code
+or Codex in the project's folder through `@devroll/harness`, using the CLI and sign-in on the machine, with up to
+three sessions at a time.
 
 - Claude Code gets the project's Iterbar MCP server for the session. Codex reads MCP servers from its own home, so the
   bar's Agents view offers "Register tools" per Codex home; it adds one `iterbar` entry and changes nothing else.

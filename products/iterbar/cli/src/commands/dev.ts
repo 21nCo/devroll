@@ -3,13 +3,14 @@ import { resolve } from "node:path";
 import { isIterbarStoreError } from "../store/index.js";
 import { startDaemon, type RunningDaemon } from "../daemon/index.js";
 
-export const DEV_USAGE = `Usage: iterbar dev [--root <directory>]
+export const DEV_USAGE = `Usage: iterbar dev [--root <directory>] [--agent-chat]
 
 Starts the Iterbar daemon for a project and runs it until interrupted. The daemon listens on a
 random port of 127.0.0.1 and writes its address and token to <directory>/.iterbar/daemon.json.
 
 Options:
   --root <directory>  Project root (default: the current directory)
+  --agent-chat        Enable agent chat and let any script in the page use the agent and answer its approval questions.
   -h, --help          Show this help
 `;
 
@@ -21,13 +22,18 @@ export interface DevCommandIo {
   readonly stderr: Pick<NodeJS.WritableStream, "write">;
 }
 
-type ParsedArgs = { readonly help: true } | { readonly help: false; readonly root: string | undefined };
+type ParsedArgs = { readonly help: true } | { readonly help: false; readonly root: string | undefined; readonly agentChat: boolean };
 
 function parseArgs(args: readonly string[]): ParsedArgs {
   let root: string | undefined;
+  let agentChat = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] as string;
     if (arg === "-h" || arg === "--help") return { help: true };
+    if (arg === "--agent-chat") {
+      agentChat = true;
+      continue;
+    }
     let value: string | undefined;
     if (arg === "--root") {
       index += 1;
@@ -41,7 +47,7 @@ function parseArgs(args: readonly string[]): ParsedArgs {
     if (root !== undefined) throw new Error("--root was given more than once");
     root = value;
   }
-  return { help: false, root };
+  return { help: false, root, agentChat };
 }
 
 /** Waits for a stop signal or for the daemon to close on its own. */
@@ -74,7 +80,7 @@ export async function runDev(args: readonly string[], io: DevCommandIo = process
   try {
     // The real path, so the root in daemon.json matches what other tools resolve for the same project.
     const projectRoot = await realpath(resolve(parsed.root ?? process.cwd()));
-    daemon = await startDaemon({ projectRoot });
+    daemon = await startDaemon({ projectRoot, agentChat: parsed.agentChat });
   } catch (error) {
     const reason = isIterbarStoreError(error) || (error as { code?: unknown }).code === "ENOENT"
       ? (error as Error).message

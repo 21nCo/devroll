@@ -24,6 +24,8 @@ import { handleRoute, KeyedSerializer, matchRoute, SlotRegistry } from "./routes
 export interface StartDaemonOptions {
   /** Absolute path of the project whose `.iterbar/` store the daemon serves. It must exist. */
   readonly projectRoot: string;
+  /** Enables agent chat so any script in the page can use the agent and answer its approval questions. Defaults to false. */
+  readonly agentChat?: boolean;
   /**
    * Receives unexpected errors, which clients only see as `internal`. Defaults to writing them to stderr. It may
    * be async; it is never awaited, and its failure is ignored, whether it throws or returns a promise (or
@@ -75,11 +77,11 @@ function reportSafely(onError: ((error: unknown) => void) | undefined): (error: 
  * The lock allows a new start to replace the metadata an earlier daemon left behind.
  */
 export function startDaemon(options: StartDaemonOptions): Promise<RunningDaemon> {
-  return startDaemonWithAgent(options);
+  return startDaemonWithAgent(options, options.agentChat === true ? {} : false);
 }
 
 /** {@link startDaemon}, with the built-in agent's parts replaceable; `false` starts the daemon without one. */
-export async function startDaemonWithAgent(options: StartDaemonOptions, agentOptions: AgentOptions | false = {}): Promise<RunningDaemon> {
+export async function startDaemonWithAgent(options: StartDaemonOptions, agentOptions: AgentOptions | false): Promise<RunningDaemon> {
   const store = await openFeedbackStore(options.projectRoot, options.now ? { now: options.now } : {});
   const slots = new SlotRegistry();
   const statusChanges = new KeyedSerializer();
