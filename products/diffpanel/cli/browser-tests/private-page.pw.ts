@@ -22,6 +22,8 @@ const start = async () => {
   linkPort = daemon.info.linkPort!;
 };
 const title = (page: Page) => page.getByRole("button", { name: /^Export$/ });
+/** The list of reviews. The address is clean before the page has its key; this shows only with the key. */
+const list = (page: Page) => page.getByRole("heading", { name: "Reviews", exact: true });
 /** Opens the private file, as the system's browser does. */
 async function openFile(context: BrowserContext, path = "") {
   const page = await context.newPage();
@@ -87,6 +89,7 @@ test("a posted link opens after one press, and then with one click, until the ne
 test("a key of an earlier start on the same port is replaced", async ({ context }) => {
   const page = await openFile(context);
   await expect(page).toHaveURL(`${daemon.url}/`);
+  await expect(list(page)).toBeVisible();
   await page.evaluate((name) => localStorage.setItem(name, "0".repeat(64)), STORAGE_KEY);
   await page.goto(posted());
   await expect(page.getByRole("button", { name: "Open this review" })).toBeVisible();
@@ -164,6 +167,7 @@ test("pictures and downloads work with the key, and their addresses hold none", 
   expect(published.status, await published.text()).toBe(200);
   const page = await openFile(context);
   await expect(page).toHaveURL(`${daemon.url}/`);
+  await expect(list(page)).toBeVisible();
   await page.goto(`http://127.0.0.1:${linkPort}/r/pictures`);
   const picture = page.getByRole("img", { name: /Desktop/ }).first();
   await expect(picture).toBeVisible();

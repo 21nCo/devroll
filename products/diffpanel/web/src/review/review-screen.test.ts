@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
-import { createReviewDecisions, reduceReviewDecisions, type ReviewDecisionItem, type ReviewDecisions, type ReviewRequest } from "diffpanel";
+import { createReviewDecisions, reduceReviewDecisions, type ReportBlock, type ReviewDecisionItem, type ReviewDecisions, type ReviewRequest } from "diffpanel";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, createReviewClient, type DecisionChange, type DecisionClient, type ReviewClient, type ReviewReply, type StoredReview } from "../lib/api";
 import { reviewProgress } from "../lib/review";
@@ -93,6 +93,20 @@ describe("item list", () => {
     expect(within(groups[0]!).getAllByRole("button").map((button) => button.dataset.item)).toEqual(["one", "two"]);
     expect(within(groups[1]!).getAllByRole("button").map((button) => button.dataset.item)).toEqual(["three", "four"]);
     expect(within(groups[0]!).getByText("0/2")).toBeTruthy();
+  });
+
+  it("keeps an open report on the page when a new revision adds its first bar chart", async () => {
+    const withBlocks = (revision: number, blocks: ReportBlock[]): StoredReview => {
+      const review = stored();
+      review.request = { ...review.request, revision, items: [{ id: "brief", type: "report", title: "Sample briefing", summary: "A synthetic report.", report: { source: "sample-agent", blocks } }] };
+      return review;
+    };
+    const text: ReportBlock = { type: "text", text: "Read this." };
+    const { rerender } = renderScreen(withBlocks(2, [text]));
+    const article = screen.getByRole("article");
+    await rerender({ review: withBlocks(3, [text, { type: "chart", kind: "bar", title: "Merged", series: [{ label: "alpha", value: 3 }] }]) });
+    expect(screen.getByRole("article")).toBe(article);
+    expect(screen.getByRole("figure", { name: "Merged" })).toBeTruthy();
   });
 
   it("leaves read-only report items out of the decision list", () => {

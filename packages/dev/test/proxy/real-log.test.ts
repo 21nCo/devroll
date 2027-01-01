@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { requestedProxySettings, withFileLock } from "../../src/ports/index.js";
 import { CaddyProxyController, readSupervisorRecord, runProxySupervisor, type ProxyRoute } from "../../src/proxy/index.js";
+import { processBirthSignature } from "../../src/processes/index.js";
+import { PREVIEW_STOPPED_HEADER } from "../../src/remote/freshness.js";
 import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 import { waitFor } from "./supervision-fixture.js";
@@ -94,6 +97,42 @@ describe.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("local proxy: its log with
     for (const host of ["plain.localhost", "path.localhost"]) for (const [message] of answers) await waitFor(async () => (await file("proxy.log")).split("\n")
       .filter((line) => line.includes(`"host":"${host}`) && line.includes('"client_ip":"127.0.0.1"') && line.includes(`${message}"`)).length >= answers.filter(([other]) => other === message).length);
     expect(await everything()).not.toMatch(/test-(?:answer|query|request)-value|answer-\d/);
+  }, 40_000);
+
+  it.skipIf(process.platform === "win32")("shows the page of a stopped preview and keeps the request out of the log", async () => {
+    answer = `${OK}Content-Length: 2\r\n\r\nok`;
+    const gateDir = await mkdtemp("/tmp/devroll-gate-");
+    const gate = net.createServer((socket) => target.emit("connection", socket));
+    try {
+      const remoteSocket = path.join(gateDir, "http.sock");
+      await new Promise<void>((resolve) => gate.listen(remoteSocket, resolve));
+      const remote = { instanceId: "remote", targetHost: "127.0.0.1" as const, targetPort: 1, tls: "internal" as const, remotePreview: true as const,
+        serviceProcess: { pid: process.pid, birthSignature: (await processBirthSignature(process.pid))! } };
+      await controller(false).upsert(routes());
+      await controller(false).upsert([{ ...remote, id: "remote", hostname: "remote.localhost", remoteSocket }]);
+      await controller(false).upsert([{ ...remote, id: "legacy", instanceId: "legacy", hostname: "legacy.localhost" }]);
+      const ca = await readFile(path.join(process.env.XDG_DATA_HOME!, "caddy", "pki", "authorities", "local", "root.crt"));
+      const visit = async (host: string, address: string) => await new Promise<{ status?: number; stopped: boolean; body: string }>((resolve, reject) => {
+        https.get({ host: "127.0.0.1", port: requestedProxySettings().httpsPort, servername: host, ca, path: address, agent: false, headers: { host, "x-made-up": "test-request-value" } }, (response) => {
+          let body = "";
+          response.on("data", (chunk) => { body += String(chunk); }).on("error", reject)
+            .on("end", () => resolve({ status: response.statusCode, stopped: response.headers[PREVIEW_STOPPED_HEADER] === "1", body }));
+        }).on("error", reject);
+      });
+      const page = { status: 503, stopped: true, body: expect.stringContaining("This preview has stopped on this computer.") };
+      expect(await visit("remote.localhost", "/test-path-value")).toEqual({ status: 200, stopped: false, body: "ok" });
+      expect(await visit("legacy.localhost", "/test-path-value?code=test-query-value")).toEqual(page);
+      // An answer that Caddy cannot read, from a preview and from an app beside it.
+      expect(await visit("remote.localhost", "/answer-0/test-path-value?code=test-query-value")).toEqual(page);
+      expect(await get("plain.localhost", "/answer-0/test-path-value?code=test-query-value")).toBe(502);
+      await new Promise<void>((resolve) => { gate.close(() => resolve()); for (const socket of sockets) socket.destroy(); });
+      expect(await visit("remote.localhost", "/test-path-value?code=test-query-value")).toEqual(page);
+      await waitFor(async () => (await file("proxy.log")).split("\n").some((line) => line.includes('"host":"plain.localhost') && line.includes(`${answers[0]![0]}"`)));
+      expect(await everything()).not.toMatch(/test-(?:answer|query|request|path)-value|answer-\d/);
+    } finally {
+      if (gate.listening) gate.close();
+      await rm(gateDir, { recursive: true, force: true });
+    }
   }, 40_000);
 
   it.each(["on", "off"])("keeps nothing of 500 answers with unexpected further bytes (supervision %s)", async (supervision) => {

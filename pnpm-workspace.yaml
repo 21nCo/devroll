@@ -2,6 +2,7 @@ packages:
   - packages/*
   - products/*/*
   - products/iterbar/examples/*
+  - products/designplane/examples/*
 
 linkWorkspacePackages: true
 
@@ -58,6 +59,7 @@ minimumReleaseAgeExclude:
   - '@probefn/*'
   - '@recfn/*'
   - '@reviewfn/*'
+  - '@runfn/*'
   - '@searchfn/*'
   - '@secfn/*'
   - '@sendfn/*'

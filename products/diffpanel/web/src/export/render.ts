@@ -1,4 +1,6 @@
 import { render } from "svelte/server";
+import { CHART_PICTURES } from "../reports/blocks/chart/pictures";
+import { pictureDrawer } from "../reports/blocks/chart/picture";
 import { SCRIPT, STYLES } from "./assets";
 import { placeScreenshots, zipBundle } from "./bundle";
 import ExportView from "./ExportView.svelte";
@@ -37,7 +39,7 @@ export function renderExport(input: ExportInput): ExportResult {
   const images: PageImages = { screenshots: addresses, carriers: new Map() };
   const { head, body } = render(ExportView, {
     props: { request: input.request, decisions: input.decisions, scope, exportedAt: input.exportedAt, files, bundled },
-    context: new Map([[PAGE_IMAGES, images]]),
+    context: new Map<unknown, unknown>([[PAGE_IMAGES, images], [CHART_PICTURES, pictureDrawer()]]),
   });
   const viewer = screenshotBlocks(scope).length ? screenshotScripts(addresses) : "";
   const html = `<!doctype html>

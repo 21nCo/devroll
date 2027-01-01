@@ -11,11 +11,19 @@ export interface BusyState {
   readonly posting: boolean;
   /** Send all is running. */
   readonly sendingBatch: boolean;
+  /** A message to the built-in agent is being written, in a thread's chat or the Chat sheet. */
+  readonly agentText?: boolean;
+  /** The built-in agent is in the middle of a turn: its steps and questions show on this page. */
+  readonly agentRunning?: boolean;
 }
 
-/** Whether the bar holds a reload: a comment is being written, waits in the tray or is on its way to the daemon. */
+/**
+ * Whether the bar holds a reload: a comment is being written, waits in the tray or is on its way to the daemon, or
+ * the user is writing to the built-in agent or following a turn of it.
+ */
 export function isBusy(state: BusyState): boolean {
-  return state.composerOpen || state.composerText.length > 0 || state.drafts > 0 || state.posting || state.sendingBatch;
+  return state.composerOpen || state.composerText.length > 0 || state.drafts > 0 || state.posting || state.sendingBatch
+    || state.agentText === true || state.agentRunning === true;
 }
 
 export interface ReloadHoldOptions {

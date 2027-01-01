@@ -23,6 +23,7 @@ import {
   ephemeralOriginDomain, resolveInstanceIdentity, resolveTunnelBinding, startOAuthRelay, stopOAuthRelay, tunnelStatus, unregisterDomain, unregisterTunnelBinding, type TunnelBindingInput,
 } from "../core/index.js";
 import { sameFile } from "../config/file-identity.js";
+import { findRemoteRuntime } from "../core/runtime.js";
 import { FilePortRegistry, renderPortInventory } from "../ports/index.js";
 import { CaddyProxyController, proxySettingsAccess } from "../proxy/index.js";
 import { attach, listAttachedNames, planPlainNames, reclaimDeadAttaches, setUpPlainNames, type AttachedName, type AttachTlsMode } from "../proxy/attach.js";
@@ -60,6 +61,11 @@ interface ParsedArgs {
   localNames: Record<string, string>;
   /** Seconds the whole start may take (up, restart). */
   timeoutSeconds?: number;
+  onMachine?: string;
+  sshHost?: string;
+  sshConfigPath?: string;
+  machineLifeMs?: number;
+  signIn?: string;
 }
 
 export interface CliOptions {
@@ -82,6 +88,7 @@ Usage: devfn <command> [options]
 Commands:
   init                 Inspect a repository and preview or write devfn.config.ts
   up                   Reserve ports and start the selected profile
+  machine              Register and list remote preview machines, or recover a deleted checkout's preview
   down                 Stop only the selected runtime of this worktree
   restart              Restart the selected runtime of this worktree
   status               Show processes, services, ports, and health
@@ -103,6 +110,7 @@ Commands:
                        Manage machine public tunnel bindings and preview public URLs
 
 Options:
+  --on <machine>       up: run the selected remote-enabled profile on a registered machine
   --profile <name>     Select a named profile
   --runtime <name>     Select a named runtime of this checkout (up, down, restart, status,
                        logs, doctor, url, tunnel urls); omitted selects the default runtime
@@ -129,7 +137,11 @@ Options:
   --cert <path>        Certificate PEM for certificate TLS
   --key <path>         Private key PEM for certificate TLS
   --host <label>       OAuth relay host label (default auth) or attach loopback host (127.0.0.1|::1)
-  --provider <name>    Tunnel binding provider: cloudflare (default) or ngrok
+  --provider <name>    Machine provider: ssh; tunnel provider: cloudflare (default) or ngrok
+  --ssh-host <alias>   machine register: literal pinned SSH alias
+  --ssh-config <file>  machine register: read a specific SSH config
+  --sign-in no        machine register: allow only previews without sign-in
+  --max-life-ms <ms>  machine register: expiry after the last explicit up, up to 14 days
   --domain, --account-id, --zone-id, --tunnel-id, --credentials-file, --api-token-env
                        Cloudflare binding fields; the token is read from the named variable, never stored
   --authtoken-env, --api-key-env
@@ -167,7 +179,8 @@ function parse(argv: readonly string[]): ParsedArgs {
   const values: Record<string, string | boolean> = {};
   const rerunTasks: string[] = [];
   const localNames: Record<string, string> = Object.create(null) as Record<string, string>;
-  const takesValue = new Set(["--profile", "--runtime", "--config", "--state-dir", "--output", "--tail", "--port", "--tls", "--cert", "--key", "--host", "--check-host", "--timeout", ...Object.keys(TUNNEL_OPTIONS)]);
+  const takesValue = new Set(["--profile", "--runtime", "--config", "--state-dir", "--output", "--tail", "--port", "--tls", "--cert", "--key", "--host", "--check-host", "--timeout",
+    "--on", "--ssh-host", "--ssh-config", "--max-life-ms", "--sign-in", ...Object.keys(TUNNEL_OPTIONS)]);
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (token === "--") { commandArgs.push(...argv.slice(index + 1)); break; }
@@ -235,6 +248,11 @@ function parse(argv: readonly string[]): ParsedArgs {
     rerunTasks,
     localNames,
     ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+    ...(typeof values["--on"] === "string" ? { onMachine: values["--on"] } : {}),
+    ...(typeof values["--ssh-host"] === "string" ? { sshHost: values["--ssh-host"] } : {}),
+    ...(typeof values["--ssh-config"] === "string" ? { sshConfigPath: values["--ssh-config"] } : {}),
+    ...(typeof values["--max-life-ms"] === "string" ? { machineLifeMs: /^\d+$/.test(values["--max-life-ms"]) ? Number(values["--max-life-ms"]) : NaN } : {}),
+    ...(typeof values["--sign-in"] === "string" ? { signIn: values["--sign-in"] } : {}),
   };
 }
 
@@ -730,9 +748,9 @@ async function portsCommand(args: ParsedArgs, cwd: string, stateDir: string, loa
   return { ok: true, report, ...(reportPath ? { output: reportPath } : {}) };
 }
 
-async function urlCommand(args: ParsedArgs, orchestrator: DevFnOrchestrator, loaded: LoadedConfig | undefined, stateDir: string, env: NodeJS.ProcessEnv): Promise<unknown> {
+async function urlCommand(args: ParsedArgs, orchestrator: DevFnOrchestrator, loaded: LoadedConfig | undefined, stateDir: string, env: NodeJS.ProcessEnv, remoteUrls?: Record<string, string>): Promise<unknown> {
   const attached = await listAttachedNames(stateDir, { reclaim: false, env, ignoreUnreadable: true });
-  const status = loaded
+  const status = remoteUrls ? { urls: remoteUrls } : loaded
     ? await orchestrator.status({ config: loaded.config, root: loaded.root, stateDir, probeRoutes: false, ...(args.runtime ? { runtime: args.runtime } : {}) }) as { urls?: Record<string, string> }
     : undefined;
   const name = args.positionals[0];
@@ -946,6 +964,14 @@ async function doctorAttachDiagnostics(stateDir: string, env: NodeJS.ProcessEnv)
 async function executeCommand(args: ParsedArgs, cwd: string, stateDir: string, loaded: LoadedConfig, env: NodeJS.ProcessEnv, signal?: AbortSignal, onReady?: () => void): Promise<unknown> {
   if (args.command === "domains") return await domainsCommand(args, cwd, stateDir, loaded);
   if (args.command === "tunnel") return await tunnelCommand(args, cwd, stateDir, loaded);
+  if (args.command === "up" && args.onMachine) {
+    if (args.allowPublic || args.rerunTasks.length) {
+      throw new DevFnError("DEVFN_REMOTE_UNSUPPORTED", "Remote preview cannot run public routes or tasks. Run devroll up locally.");
+    }
+    const { startRemote } = await import("../remote/command.js");
+    return startRemote({ config: loaded.config, cwd: loaded.root, manifest: loaded.path, stateDir,
+      profile: args.profile, runtime: args.runtime, localNames: args.localNames, machine: args.onMachine, env, signal, explicitTimeout: args.timeoutSeconds !== undefined });
+  }
   const orchestrator = new DevFnOrchestrator();
   const lifecycle = { config: loaded.config, root: loaded.root, stateDir, ...(args.runtime ? { runtime: args.runtime } : {}) };
   const start = async (replace: boolean) => {
@@ -1067,10 +1093,13 @@ function statusLines(result: Record<string, unknown>): string[] {
   const publicUrls = Object.entries((result.publicUrls ?? {}) as Record<string, string>);
   const attached = (Array.isArray(result.attached) ? result.attached : []) as AttachedSummaryItem[];
   const environmentChanged = (Array.isArray(result.environmentChanged) ? result.environmentChanged : []) as Array<{ name: string; variables: string[] }>;
+  const remote = result.remote as { machine?: string; expiresAt?: number; reason?: string } | undefined;
   const warnings = (Array.isArray(result.warnings) ? result.warnings : []) as string[];
   const oneLine = (value: string) => value.replace(new RegExp(String.raw`[\u0000-\u001f\u007f-\u009f\u2028\u2029]`, "g"), (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
   return [
     `runtime ${runtime}: ${String(result.state)}${typeof result.profile === "string" ? ` (profile ${result.profile})` : ""}`,
+    ...(remote?.machine ? [`machine ${remote.machine}${Number.isFinite(remote.expiresAt) ? ` (expires ${new Date(remote.expiresAt!).toISOString()})` : ""}`] : []),
+    ...(remote?.reason ? [remote.reason] : []),
     ...processes.flatMap(({ name, state, orphan }) => [
       `process ${name}: ${state}${orphan ? ` (process group ${orphan.processGroup})` : ""}`,
       ...(orphan?.members.map(({ pid, program }) => `  PID ${pid}${program ? `: ${program}` : ""}`) ?? []),
@@ -1104,6 +1133,10 @@ function renderResult(args: ParsedArgs, result: unknown, output: ReturnType<type
     return;
   }
   if (args.command === "status") { plainLines(statusLines(safe as Record<string, unknown>), options); return; }
+  if (args.onMachine && args.command === "up") {
+    plainLines(statusLines(safe as Record<string, unknown>), options);
+    return;
+  }
   if (args.command === "ports" && args.positionals[0] === "report" && !options.legacyHelp) {
     plainLines([(safe as { report: string }).report.trimEnd()], options);
     return;
@@ -1176,6 +1209,9 @@ async function runCommand(args: ParsedArgs, { cwd, env, stateDir, output }: { cw
     if (Object.keys(args.localNames).length && args.command !== "up" && args.command !== "restart") throw new DevFnError("DEVFN_RUNTIME_INVALID", "--name applies only to up and restart.");
     if (args.port !== undefined && args.command !== "attach") throw new DevFnError("DEVFN_RUNTIME_INVALID", "--port applies only to attach.");
     if (args.commandArgs.length && args.command !== "attach") throw new DevFnError("DEVFN_RUNTIME_INVALID", "-- <command> applies only to attach.");
+    if (args.onMachine && args.command !== "up") throw new DevFnError("DEVFN_RUNTIME_INVALID", "--on applies only to up.");
+    const machineFlags = args.sshHost !== undefined || args.sshConfigPath !== undefined || args.machineLifeMs !== undefined || args.signIn !== undefined;
+    if (machineFlags && args.command !== "machine") throw new DevFnError("DEVFN_RUNTIME_INVALID", "SSH registration options apply only to machine register.");
     if (args.runtime !== undefined) {
       // Machine-wide commands act on every runtime alike; selecting one there would be ignored.
       if (!RUNTIME_COMMANDS.has(args.command) && !(args.command === "tunnel" && args.positionals[0] === "urls")) {
@@ -1196,6 +1232,28 @@ async function runCommand(args: ParsedArgs, { cwd, env, stateDir, output }: { cw
       else if (options.stdout) options.stdout(help);
       else process.stdout.write(help);
       return 0;
+    }
+    if (args.command === "machine") {
+      const [action, name, unexpected] = args.positionals;
+      const { runMachineCommand } = await import("./machine.js");
+      const { machineInUse } = await import("../remote/receipt.js");
+      const context = { stateDir, output, isInUse: (value: { name: string }) => machineInUse(stateDir, value.name) };
+      if (action === "list" && !name && !machineFlags && !args.tunnel.provider) return runMachineCommand({ action }, context);
+      if (action === "recover" && name && !unexpected && !machineFlags && !args.tunnel.provider) {
+        const { recoverRemote } = await import("../remote/command.js");
+        const result = await recoverRemote(stateDir, name, (message) => {
+          (options.stderr ?? ((text) => { process.stderr.write(text); }))(`${message}\n`);
+        });
+        if (args.json) output.json(result);
+        else output.success(`Stopped remote preview ${name}.`);
+        return 0;
+      }
+      if (action === "register" && name && !unexpected && args.tunnel.provider && args.sshHost) {
+        return runMachineCommand({ action, name, provider: args.tunnel.provider, sshHost: args.sshHost,
+          ...(args.sshConfigPath ? { sshConfigPath: path.resolve(cwd, args.sshConfigPath) } : {}),
+          maxLifeMs: args.machineLifeMs, signIn: args.signIn }, context);
+      }
+      throw new DevFnError("DEVFN_RUNTIME_INVALID", "Use devroll dev machine list, devroll dev machine register <name> --provider ssh --ssh-host <host>, or devroll dev machine recover <instance-id>.");
     }
     if (args.command === "init") {
       const result = await initCommand(args, cwd, options); if (args.json) output.json(result); else { if (!result.written) output.info(String(result.preview)); output.success(result.written ? `Created ${result.manifest}` : String(result.confirmationRequired)); } return 0;
@@ -1230,6 +1288,23 @@ async function runCommand(args: ParsedArgs, { cwd, env, stateDir, output }: { cw
       if (args.command === "oauth-relay") {
         result = await oauthRelayCommand(args, stateDir, load);
       } else {
+        if (!args.onMachine && ["up", "status", "logs", "down", "url", "restart"].includes(args.command)) {
+          const location = args.configPath ? path.dirname(path.resolve(cwd, args.configPath)) : cwd;
+          const receipt = await findRemoteRuntime(location, args.runtime, !args.configPath && options.discoverAncestors !== false,
+            args.configPath ? path.basename(args.configPath) : undefined);
+          if (receipt) {
+            const remote = await import("../remote/command.js");
+            if (args.command === "up" || args.command === "restart") {
+              throw new DevFnError("DEVFN_RUNTIME_INVALID", `This runtime is on ${receipt.remote?.machine}. Run devroll up --on ${receipt.remote?.machine} to reconnect, or devroll down to stop it.`);
+            }
+            result = args.command === "status" ? await remote.remoteStatus(receipt)
+              : args.command === "logs" ? await remote.remoteLogs(receipt, args.tail, args.positionals[0])
+              : args.command === "url" ? await urlCommand(args, new DevFnOrchestrator(), undefined, stateDir, env, receipt.urls)
+              : await remote.stopRemote(receipt, receipt.stateDir ?? stateDir);
+            renderResult(args, result, output, options);
+            return resultExitCode(args.command, result as { ok?: boolean; state?: string });
+          }
+        }
         let loaded: LoadedConfig | undefined;
         try {
           loaded = await load();

@@ -16,8 +16,10 @@ import {
 import {
   acknowledgeRequestSchema,
   announcementRequestSchema,
+  barAgentRequestSchema,
   daemonEndpoints,
   FEEDBACK_MULTIPART_PARTS,
+  handledInBar,
   feedbackDraftSchema,
   feedbackListQuerySchema,
   isSafeId,
@@ -115,7 +117,12 @@ export interface RouteContext extends LocalRouteContext<DaemonInfo> {
   readonly controlRuns: ControlRunLog;
   /** The current update announcement, held in memory only. */
   readonly announcement: UpdateAnnouncement;
+  /** Told the ids of deleted items, so what the built-in agent keeps for them goes too. Absent without that agent. */
+  readonly onDeleted?: (feedbackIds: readonly string[]) => Promise<void>;
 }
+
+/** The answer to an agent that tries to claim an item the bar's own agent has. */
+const HANDLED_IN_BAR = "The user handed this item to the agent in the bar. Leave it alone: change no code for it, set no status and add no reply.";
 
 type RouteHandler = (context: RouteContext) => Promise<void>;
 
@@ -145,9 +152,10 @@ const routes: readonly CompiledRoute[] = Object.entries(daemonEndpoints).map(([n
  * Finds the endpoint for a method and path. Every path parameter must be a safe id: anything else names no
  * resource, so it is `not_found`, never another route.
  */
-export function matchRoute(method: string, pathname: string): RouteMatch<DaemonEndpointName> {
+export function matchRoute(method: string, pathname: string, agent: boolean): RouteMatch<DaemonEndpointName> {
   const allow: string[] = [];
   for (const route of routes) {
+    if (!agent && route.name === "setBarAgent") continue;
     const match = route.pattern.exec(pathname);
     if (!match) continue;
     const values = match.slice(1);
@@ -282,10 +290,36 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
     // timestamp is no revision (two writes can share one), and a reply in between does not change the status.
     const { feedback, changed } = await context.statusChanges.run(feedbackId, async () => {
       const before = await context.store.get(feedbackId);
+      // Only an agent that waits on feedback sets `working` here: the bar's own agent is moved by the daemon itself.
+      if (status === "working" && handledInBar(before)) {
+        throw new DaemonHttpError<DaemonErrorCode>(409, "status_changed", HANDLED_IN_BAR);
+      }
       const after = await context.store.setStatus(feedbackId, status, expectedStatus, { keepDelivery });
       return { feedback: after, changed: after.status !== before.status };
     });
     // Setting the current status changes nothing, so it is not an update.
+    if (changed) context.events.publish({ schemaVersion: SCHEMA_VERSION, type: "feedback.updated", feedback });
+    sendJson(context.response, 200, feedback, context.headers);
+  },
+
+  /**
+   * Hands an item to the bar's own agent or takes it back, in sequence with its status changes, so an agent's claim
+   * and the user's "Ask agent" cannot both win.
+   */
+  async setBarAgent(context) {
+    const { on } = await readJson(context.request, barAgentRequestSchema, "bar agent request");
+    const feedbackId = param(context, "feedbackId");
+    const { feedback, changed } = await context.statusChanges.run(feedbackId, async () => {
+      const before = await context.store.get(feedbackId);
+      if (on && before.status === "working" && !handledInBar(before)) {
+        throw new DaemonHttpError<DaemonErrorCode>(409, "status_changed", "Another agent is working on this item, so it was not handed to the agent in the bar");
+      }
+      if (!on && before.status === "working" && handledInBar(before)) {
+        throw new DaemonHttpError<DaemonErrorCode>(409, "status_changed", "The agent in the bar is working on this item. Stop it first.");
+      }
+      const after = await context.store.setBarAgent(feedbackId, on);
+      return { feedback: after, changed: handledInBar(after) !== handledInBar(before) };
+    });
     if (changed) context.events.publish({ schemaVersion: SCHEMA_VERSION, type: "feedback.updated", feedback });
     sendJson(context.response, 200, feedback, context.headers);
   },
@@ -304,6 +338,7 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
     const feedbackId = param(context, "feedbackId");
     await context.store.delete(feedbackId);
     context.events.publish({ schemaVersion: SCHEMA_VERSION, type: "feedback.deleted", feedbackId });
+    await context.onDeleted?.([feedbackId]);
     sendEmpty(context.response, 204, context.headers);
   },
 
@@ -312,6 +347,7 @@ const handlers: Readonly<Record<DaemonEndpointName, RouteHandler>> = {
     const { deleted, failed, leftover } = await context.store.deleteAll();
     // Every delete that happened is announced, even when another item could not be deleted.
     for (const feedbackId of deleted) context.events.publish({ schemaVersion: SCHEMA_VERSION, type: "feedback.deleted", feedbackId });
+    if (deleted.length > 0) await context.onDeleted?.(deleted);
     const body: DeleteAllFeedbackResponse = {
       schemaVersion: SCHEMA_VERSION, deleted: deleted.length, failed: failed.length, leftover: leftover.length,
     };

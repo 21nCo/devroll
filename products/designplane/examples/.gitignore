@@ -1,0 +1,4 @@
+# Copies of the examples that the browser tests (../e2e) run against, removed when they finish.
+.tmp-e2e-*/
+# Other copies made to try a change by hand, removed afterwards.
+.tmp-*/

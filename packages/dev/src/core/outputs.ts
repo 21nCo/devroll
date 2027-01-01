@@ -1148,13 +1148,14 @@ export async function releaseEnvironmentOutputs(root: string, instanceId: string
  * so one in another state directory waits rather than taking it over.
  * Directories created for the lock go again while empty.
  */
-export async function withInstanceLifecycleLock<T>(root: string, instanceId: string, action: () => Promise<T>): Promise<T> {
+export async function withInstanceLifecycleLock<T>(root: string, instanceId: string, action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
+    signal?.throwIfAborted();
     let [entered, directory, created] = [false, path.join(root, CLAIMS), undefined as string | undefined];
     try {
       directory = await claimDirectory(root);
       created = await makeDirectory(directory);
-      return await withFileLock(path.join(directory, `lifecycle-${instanceId}.lock`), async () => { entered = true; return await action(); }, LIFECYCLE_LOCK);
+      return await withFileLock(path.join(directory, `lifecycle-${instanceId}.lock`), async () => { entered = true; return await action(); }, { ...LIFECYCLE_LOCK, signal });
     } catch (error) { // A sibling removing the empty directories before the lock is held is retried.
       if (entered || !CLAIMS_SETUP_RACES.has((error as NodeJS.ErrnoException).code ?? "") || attempt >= CLAIMS_SETUP_ATTEMPTS) throw error;
     } finally {

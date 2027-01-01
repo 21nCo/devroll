@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pebble Post</title>
+<style>
+* { box-sizing: border-box; margin: 0; }
+html { --ground: #f4f1ea; --ink: #26231d; --soft: #6d675b; }
+html.dark { --ground: #1d1b18; --ink: #f1ece2; --soft: #a59d8e; }
+body { display: grid; place-items: start center; padding: 40px 0; background: var(--ground); color: var(--ink); font: 16px/1.4 sans-serif; }
+.close body { padding: 20px 0; }
+.close .aside { display: none; }
+article { width: 560px; }
+header { display: flex; align-items: center; gap: 10px; }
+.face { position: relative; width: 48px; height: 48px; border-radius: 50%; overflow: hidden; background: {{color}}; color: #fff; }
+.face img { width: 48px; height: 48px; display: block; }
+.face .none { display: none; position: absolute; inset: 0; place-items: center; font-size: 22px; }
+[data-missing~="badge"] .face .none { display: grid; }
+.handle, .aside { color: var(--soft); }
+.picture { position: relative; margin-top: 12px; border-radius: 12px; overflow: hidden; height: 294px; background: #8884; }
+.picture img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.over { position: absolute; left: 12px; bottom: 12px; max-width: 90%; padding: 2px 8px; border-radius: 4px; background: #000b; color: #fff; }
+.aside { margin-top: 40px; }
+</style>
+</head>
+<body>
+<article>
+<header><span class="face"><img src="{{asset:badge}}" alt="{{name}}"><b class="none">{{letter}}</b></span><b class="name">{{name}}</b> <span class="handle">@{{handle}}</span></header>
+<p class="text">{{post}}</p>
+<div class="picture" data-tag="end"><img src="{{asset:card}}" alt="{{title}}"><span class="over" data-covers>{{title}}</span></div>
+<p class="from">{{domain}}</p>
+<p class="aside">Another post of the shore. <a href="#top">Up</a></p>
+</article>
+</body>
+</html>

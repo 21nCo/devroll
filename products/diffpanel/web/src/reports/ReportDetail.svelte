@@ -11,7 +11,7 @@
   import { standaloneLabel } from "./standalone/model";
 
   // The shared report renderer: the app's detail pane uses it in app mode, and the HTML export in export mode.
-  let { item, items, mode = "app", reviewId, bundle, standalone = false, back, navigate, receiptControls, decisionControls, onexport, loadSeries, onopeninstance, revision, includes, decisions, stale }: {
+  let { item, items, mode = "app", reviewId, bundle, standalone = false, barLayoutMissing, back, navigate, receiptControls, decisionControls, onexport, loadSeries, onopeninstance, revision, includes, decisions, stale }: {
     item: ReviewReportItem;
     /** Every item of the request, for link targets and placeholders. */
     items: readonly ReviewRequestItem[];
@@ -20,6 +20,7 @@
     bundle?: ReviewBundle;
     /** The report is the whole review: see `standaloneReport`. */
     standalone?: boolean;
+    barLayoutMissing?: RenderContext["barLayoutMissing"];
     back?: Snippet;
     /** App mode: follows a link to an item or an anchor in place. */
     navigate?: (link: ReportLink, from: string) => void;
@@ -43,6 +44,7 @@
     get mode() { return mode; },
     get items() { return items; },
     get reviewId() { return mode === "app" ? reviewId : undefined; },
+    get barLayoutMissing() { return barLayoutMissing; },
     get navigate() { return navigate; },
     get receiptControls() { return mode === "app" ? receiptControls : undefined; },
     get decisionControls() { return mode === "app" ? decisionControls : undefined; },

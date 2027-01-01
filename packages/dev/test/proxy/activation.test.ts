@@ -36,6 +36,7 @@ vi.mock("../../src/ports/index.js", async (importOriginal) => {
 import { isPortAvailable, proxyAdminAddress, proxyAdminSocket, requestedProxySettings, socketFileFree, withFileLock } from "../../src/ports/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 import { CaddyProxyController, proxyListenerPorts, registerDomain, type ProxyRoute } from "../../src/proxy/index.js";
+import { REMOTE_LEGACY_TARGET_PORT } from "../../src/ports/proxy-state.js";
 import { caddyAdminLockPath } from "../../test-support/shared-locks.mjs";
 
 // Stands in for `caddy run`: its admin endpoint, the one its configuration names, answers immediately, like
@@ -115,7 +116,11 @@ for (const match of readFileSync(process.argv[2], "utf8").matchAll(/tls ("[^"]*"
   await writeFile(path.join(toolsDir, "admin.json"), JSON.stringify({ admin: { listen: adminListen() } }));
   await writeFile(path.join(toolsDir, "caddy"), `#!/bin/sh
 case "$1" in
-  version|reload) exit 0;;
+  version) exit 0;;
+  reload) if [ -n "$DEVFN_TEST_REMOTE_REPAIR" ]; then
+    cp "$DEVFN_TEST_REMOTE_REPAIR" "$DEVFN_TEST_ADMIN_CONFIG"
+    echo reload >> "$DEVFN_TEST_REMOTE_REPAIR.calls"
+  fi; exit 0;;
   validate) [ -z "$DEVFN_TEST_VALIDATE_CERTS" ] || exec "${process.execPath}" "${path.join(toolsDir, "check-certs.mjs")}" "$3"; exit 0;;
   adapt) cat "$DEVFN_TEST_ADAPTED"; exit 0;;
   run) exec "${process.execPath}" "${path.join(toolsDir, "fake-run.mjs")}" "$@";;
@@ -138,13 +143,73 @@ async function tearDown(): Promise<void> {
   expect(released).toBe(true);
 }
 
-function adminTest(name: string, body: () => Promise<void>): void {
-  it(name, async () => await withFileLock(caddyAdminLockPath(), async () => {
+function adminTest(name: string, body: () => Promise<void>, skip = false): void {
+  it.skipIf(skip)(name, async () => await withFileLock(caddyAdminLockPath(), async () => {
     expect.hasAssertions();
     await setUp();
     try { await body(); } finally { await tearDown(); }
   }, { timeoutMs: 120_000 }), 150_000);
 }
+
+function remoteConfig(previews: readonly ProxyRoute[], legacy = false): string {
+  return JSON.stringify({ apps: { http: { servers: { srv0: { routes: previews.map((preview) => ({
+    match: [{ host: [preview.hostname] }],
+    handle: [{ handler: "subroute", routes: [{ handle: [{ handler: "reverse_proxy",
+      upstreams: [{ dial: legacy ? "127.0.0.1:1" : `unix/${preview.remoteSocket}` }],
+    }] }] }],
+  })) } } } } });
+}
+
+adminTest("repairs two remote hostnames in one reload and leaves matching live routes alone", async () => {
+  process.env.DEVFN_TEST_RUN_MODE = "pingback";
+  const proxy = new CaddyProxyController(stateDir, undefined, undefined, async () => true);
+  const serviceProcess = { pid: process.pid, birthSignature: (await processBirthSignature(process.pid))! };
+  const [first, second] = await Promise.all(["first", "second"].map(async (name) => (await proxy.upsert([{
+    ...route(name), tls: "internal", targetPort: REMOTE_LEGACY_TARGET_PORT, remotePreview: true,
+    remoteSocket: `/tmp/devroll-gate-${name.padEnd(6, "0")}/http.sock`, serviceProcess,
+  }]))[0]!));
+  const adminFile = path.join(toolsDir, "admin.json");
+  const routeFile = path.join(stateDir, "proxy-routes.json");
+  const caddyfile = path.join(stateDir, "Caddyfile");
+  await writeFile(adminFile, remoteConfig([first, second], true));
+  await writeFile(caddyfile, "# old renderer\n");
+  const originalRoutes = await readFile(routeFile, "utf8");
+  process.env.DEVFN_TEST_REMOTE_REPAIR = path.join(toolsDir, "remote-repair.json");
+  await writeFile(process.env.DEVFN_TEST_REMOTE_REPAIR, remoteConfig([first, second]));
+  expect(await proxy.remoteRouteUsesSocket(first)).toBe(false);
+  await Promise.all([proxy.repairRemoteRoute(first), proxy.repairRemoteRoute(second)]);
+  expect(await proxy.remoteRouteUsesSocket(first)).toBe(true);
+  expect(await proxy.remoteRouteUsesSocket(second)).toBe(true);
+  expect(await readFile(caddyfile, "utf8")).toContain(`reverse_proxy unix/${first.remoteSocket}`);
+  expect(await readFile(routeFile, "utf8")).toBe(originalRoutes);
+  const writes = (await stat(routeFile, { bigint: true })).mtimeNs;
+  await proxy.repairRemoteRoute(second);
+  expect((await stat(routeFile, { bigint: true })).mtimeNs).toBe(writes);
+  expect(await readFile(`${process.env.DEVFN_TEST_REMOTE_REPAIR}.calls`, "utf8")).toBe("reload\n");
+});
+
+adminTest("checks and repairs a remote route through the running owner's admin socket", async () => {
+  process.env.DEVFN_TEST_RUN_MODE = "pingback";
+  const proxy = new CaddyProxyController(stateDir, undefined, undefined, async () => true);
+  const serviceProcess = { pid: process.pid, birthSignature: (await processBirthSignature(process.pid))! };
+  const [preview] = await proxy.upsert([{
+    ...route("socket"), tls: "internal", targetPort: REMOTE_LEGACY_TARGET_PORT, remotePreview: true,
+    remoteSocket: "/tmp/devroll-gate-socket/http.sock", serviceProcess,
+  }]);
+  const owner = JSON.parse(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8"));
+  expect((await stat(owner.ports.adminSocket)).isSocket()).toBe(true);
+  expect(await isPortAvailable(owner.ports.adminPort)).toBe(true);
+
+  await writeFile(path.join(toolsDir, "admin.json"), "null");
+  expect(await proxy.remoteRouteUsesSocket(preview!)).toBeUndefined();
+  await writeFile(path.join(toolsDir, "admin.json"), remoteConfig([preview!], true));
+  expect(await proxy.remoteRouteUsesSocket(preview!)).toBe(false);
+
+  process.env.DEVFN_TEST_REMOTE_REPAIR = path.join(toolsDir, "remote-repair.json");
+  await writeFile(process.env.DEVFN_TEST_REMOTE_REPAIR, remoteConfig([preview!]));
+  await proxy.repairRemoteRoute(preview);
+  expect(await proxy.remoteRouteUsesSocket(preview!)).toBe(true);
+}, process.platform === "win32");
 
 adminTest("does not commit a spawned Caddy whose admin answers but which exits before confirming its listeners", async () => {
   process.env.DEVFN_TEST_RUN_MODE = "exit-before-pingback";

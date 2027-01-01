@@ -15,7 +15,7 @@ type OpenWindowsFile = (
   mode: "identify" | "read" | "replace" | "create" | "append",
 ) => WindowsFile;
 
-const CLIFN_VERSION = "0.13.2";
+const CLIFN_VERSIONS = ["0.13.2", "0.15.0"];
 let openNative: OpenWindowsFile | undefined;
 
 export async function prepareWindowsFile(): Promise<void> {
@@ -29,16 +29,16 @@ export async function prepareWindowsFile(): Promise<void> {
       name?: string;
       version?: string;
     };
-    // The pinned distribution ships this sibling without a public subpath export.
+    // Both supported distributions ship this sibling without a public subpath export.
     const helper = new URL("./windows-file.mjs", entry);
-    if (manifest.name !== "@clifn/core" || manifest.version !== CLIFN_VERSION || !(await lstat(helper)).isFile()) {
+    if (manifest.name !== "@clifn/core" || !manifest.version || !CLIFN_VERSIONS.includes(manifest.version) || !(await lstat(helper)).isFile()) {
       throw new Error("Unexpected CliFn package layout.");
     }
     const module = await import(helper.href) as { openWindowsFile?: OpenWindowsFile };
     if (typeof module.openWindowsFile !== "function") throw new Error("Missing Windows file opener.");
     openNative = module.openWindowsFile;
   } catch (cause) {
-    throw new Error(`Dev requires the Windows file helper from @clifn/core@${CLIFN_VERSION}. Reinstall @devroll/cli and its dependencies.`, { cause });
+    throw new Error(`Dev requires the Windows file helper from @clifn/core ${CLIFN_VERSIONS.join(" or ")}. Reinstall @devroll/cli and its dependencies.`, { cause });
   }
 }
 

@@ -69,6 +69,19 @@ async function databasePath(database: RegExp): Promise<string> {
   return names.flat().find(name => database.test(name))!;
 }
 
+it('lists existing lock slots once per start and counts each new lock against the limit', async () => {
+  const args = { repoRoot: root, artifactRoot: '.artifacts', sessionId: 'first', runId: 'first' };
+  (await SessionOwnership.acquire({ ...args, maxOwnershipSlots: 5 })).release();
+  const list = vi.fn();
+  hook.beforeList = list;
+  (await SessionOwnership.acquire({ ...args, sessionId: 'second', runId: 'second' })).release();
+  expect(list).toHaveBeenCalledTimes(1);
+  list.mockClear();
+  await expect(SessionOwnership.acquire({ ...args, sessionId: 'third', runId: 'third' }))
+    .rejects.toMatchObject({ code: 'E_STORAGE_CAP_EXCEEDED' });
+  expect(list).toHaveBeenCalledTimes(1);
+});
+
 it.each(databases)('writes when the %s journal is removed during the first look', async (_name, database) => {
   const looks = answerUnlinked(filename => isJournalOf(database, filename), 1);
   await write();
@@ -152,6 +165,22 @@ it('refuses a registry removed during its side-file checks while lock slots rema
   };
   await expect(write('changed')).rejects.toMatchObject({ code: 'E_STORAGE_WRITE_FAILED', message: 'Ownership registry disappeared while lock slots remain.' });
   expect(removed).toBe(true);
+  await expect(lstat(registry)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('refuses a registry that is removed with all its slots during its side-file checks', async () => {
+  await write();
+  const registry = await databasePath(/[\\/]registry\.sqlite$/);
+  let removed = false;
+  hook.look = async (filename, real) => {
+    if (!removed && path.basename(filename) === 'registry.sqlite-journal') {
+      removed = true;
+      for (const name of await readdir(path.dirname(registry))) await unlink(path.join(path.dirname(registry), name));
+    }
+    return real(filename);
+  };
+  await expect(write('changed')).rejects.toMatchObject({ code: 'E_STORAGE_WRITE_FAILED', message: 'Ownership registry disappeared during acquisition.' });
+  hook.look = undefined;
   await expect(lstat(registry)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 

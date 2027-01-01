@@ -583,7 +583,8 @@ export function resolveAllocationUrls(allocations: readonly PortAllocation[], ro
     // A service can have several aliases and paths. Prefer a root URL, then
     // choose by stable route ID instead of the persisted route order.
     // Public tunnel origin routes are reached only through their public URLs.
-    const route = allocation.protocol === "tcp" ? routes.filter((item) => item.targetPort === allocation.port && item.exposure !== "public")
+    const route = allocation.protocol === "tcp" ? routes.filter((item) => item.exposure !== "public" &&
+      (item.remotePreview ? item.instanceId === allocation.instanceId : item.targetPort === allocation.port))
       .sort((a, b) => {
         const rootA = (a.path ?? "/") === "/" ? 0 : 1;
         const rootB = (b.path ?? "/") === "/" ? 0 : 1;
@@ -635,7 +636,7 @@ export function withLocalNames(config: DevFnConfig, profile: string, names: Read
   return { config: { ...config, hostnames }, names: { ...resolved } };
 }
 
-async function selectedProxyRoutes(config: DevFnConfig, plan: LifecyclePlan, identity: RoutingIdentity, root: string, ports: Readonly<Record<string, number>>, suffix: string, stateDir: string, verifyActivation = true): Promise<Array<Omit<ProxyRoute, "updatedAt">>> {
+export async function selectedProxyRoutes(config: DevFnConfig, plan: LifecyclePlan, identity: RoutingIdentity, root: string, ports: Readonly<Record<string, number>>, suffix: string, stateDir: string, verifyActivation = true): Promise<Array<Omit<ProxyRoute, "updatedAt">>> {
   if (!plan.proxy) return [];
   const registrations = Object.values(config.hostnames ?? {}).some((spec) => spec.domain && (!spec.profiles || spec.profiles.includes(plan.profile)))
     ? await readRegisteredDomains(stateDir) : [];
@@ -1089,7 +1090,7 @@ async function stateDirFlag(stateDir: string): Promise<string> {
  * ended or vanished invocations lapse. The returned commit records this
  * start's claims once its reservation exists.
  */
-async function claimLocalNamesLocked(registry: FilePortRegistry, stateDir: string, routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId: string, invocationId: string): Promise<() => Promise<void>> {
+export async function claimLocalNamesLocked(registry: FilePortRegistry, stateDir: string, routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId: string, invocationId: string): Promise<() => Promise<void>> {
   const file = localNamesFile(stateDir);
   const wanted = [...new Map(routes.filter((route) => route.holder !== undefined).map((route) => [route.hostname.toLowerCase(), route])).values()];
   if (!wanted.length) {
@@ -1263,6 +1264,9 @@ export class DevFnOrchestrator {
     return await withInstanceLifecycleLock(options.root, identity.instanceId, async () => {
       checkpoint("DevFn startup was cancelled while waiting for the lifecycle lock; nothing was started.");
       const receipt = await readReceipt(options.config, options.root, identity.instanceId, runtimeOf(identity));
+      if (receipt?.remote && receipt.state !== "stopped") {
+        throw new DevFnError("DEVFN_RUNTIME_INVALID", `This runtime is on ${receipt.remote.machine}. Use devroll up --on ${receipt.remote.machine} or devroll down.`);
+      }
       const stateDir = await realpath(requestedStateDir).catch(() => path.resolve(requestedStateDir));
       if (receipt && receipt.state !== "stopped") assertReceiptStateDir(receipt, stateDir);
       await endAbandonedClaims(stateDir, options.root, identity, receipt, this.tunnelOverrides);
@@ -1872,6 +1876,9 @@ export class DevFnOrchestrator {
     const identity = await resolveInstanceIdentity(options.config.project.id, options.root, options.runtime);
     return await withInstanceLifecycleLock<DownResult>(options.root, identity.instanceId, async () => {
       const prior = await readReceipt(options.config, options.root, identity.instanceId, runtimeOf(identity));
+      if (prior?.remote && prior.state !== "stopped") {
+        throw new DevFnError("DEVFN_RUNTIME_INVALID", "This runtime is remote. Use devroll down to stop it on its machine.");
+      }
       const previousCleanup = prior?.cleanup;
       // A failed release during an already-stopped down can be retried from
       // the same state directory, even if a former invocation used another.

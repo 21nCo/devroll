@@ -23,6 +23,7 @@
     "@testing-library/dom": "^10.4.0",
     "@testing-library/svelte": "^5.4.2",
     "@uifn/components-svelte": "0.0.33",
+    "chartfn": "0.1.0",
     "diffpanel": "workspace:*",
     "fflate": "0.8.4",
     "jsdom": "^29.1.1",

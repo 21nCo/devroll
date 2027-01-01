@@ -170,3 +170,59 @@ describe("the items a file does not hold", () => {
     expect(reportLinks).toHaveBeenLastCalledWith(main.report);
   });
 });
+
+describe("the charts of a file", () => {
+  const bar = (link: object, rows = 1): ReportBlock => ({ type: "chart", kind: "bar", title: "b", series: Array.from({ length: rows }, (_, index) => ({ label: `row ${index}`, value: index + 1, ...link })) });
+  const page = (request: ReviewRequest, reportId?: string) =>
+    new JSDOM(renderExport({ request, decisions: undecided(), exportedAt: EXPORTED_AT, reportId }).html).window.document;
+  const pictureLinks = (document: Document) => [...document.querySelectorAll(".picture a")].map((link) => link.getAttribute("href"));
+
+  it("link to a report in the file, and not to one it leaves out", () => {
+    const request = requestOf([report("main", [bar({ link: { to: "other" } })]), report("other")]);
+    expect(pictureLinks(page(request))).toEqual(Array(2).fill("#r-other"));
+    const alone = page(request, "main");
+    expect(alone.querySelectorAll(".picture > svg")).toHaveLength(2);
+    expect(pictureLinks(alone)).toEqual([]);
+    expect(alone.querySelector('figure a[href*="other"]')).toBeNull();
+  });
+
+  it("keep the outer address of a mark", () => {
+    const request = requestOf([report("main", [bar({ link: { url: "https://example.com/list?a=1&b=2" } })])]);
+    expect(pictureLinks(page(request, "main"))).toEqual(Array(2).fill("https://example.com/list?a=1&b=2"));
+  });
+
+  it("show the values and their links when there are too many rows for a picture", () => {
+    const document = page(requestOf([report("main", [bar({ link: { to: "other" } }, 281)]), report("other")]));
+    const figure = document.querySelector("figure[data-chart=bar]")!;
+    expect(figure.querySelector(".picture")).toBeNull();
+    const visible = [...figure.querySelectorAll('.frame a[href="#r-other"]')];
+    expect(visible).toHaveLength(281);
+    expect(visible[280]!.textContent).toContain("row 280");
+    expect(visible.every((link) => link.closest("details, [hidden]") === null)).toBe(true);
+  });
+
+  it("say that there is no data when there is none", () => {
+    const document = page(requestOf([report("main", [{ type: "chart", kind: "pie", title: "p", series: [{ label: "a", value: 0 }] }])]));
+    expect(document.querySelector("figure .frame")!.textContent).toContain("No data.");
+    expect(document.querySelector(".picture")).toBeNull();
+  });
+
+  it("name every series in a plain legend, without buttons", () => {
+    const series = [{ label: "passed", values: [14, 17] }, { label: "failed", values: [1, 3] }];
+    const document = page(requestOf([report("main", [{ type: "chart", kind: "stacked", title: "s", categories: ["Mon", "Tue"], series }])]));
+    const legend = document.querySelector("figure .legend")!;
+    for (const text of ["passed", "31", "failed", "4"]) expect(legend.textContent).toContain(text);
+    expect(legend.querySelectorAll("svg")).toHaveLength(2);
+    expect(document.querySelectorAll("figure button, figure canvas")).toHaveLength(0);
+  });
+
+  it("draw a timeline and a graph as before, without pictures", () => {
+    const document = page(requestOf([report("main", [
+      { type: "chart", kind: "timeline", title: "t", from: "08:00", to: "09:00", rows: [{ label: "x", time: "08:30", status: "success" }] },
+      { type: "chart", kind: "graph", title: "g", nodes: [{ id: "n", label: "n" }], edges: [] },
+    ])]));
+    expect(document.querySelectorAll("figure[data-chart]")).toHaveLength(2);
+    expect(document.querySelector(".picture")).toBeNull();
+    expect(document.querySelector("figure[data-chart=graph] svg")).not.toBeNull();
+  });
+});

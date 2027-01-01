@@ -244,6 +244,16 @@ describe("diffpanel-report skill", () => {
     expect(reports[0]!.decisionAsked.map((entry) => entry.line)).toEqual(["nightly-upload-timeout", "macos-queue"]);
   }, 15_000);
 
+  it("names every chart kind and the example that shows them", () => {
+    for (const kind of ["bar", "line", "area", "stacked", "combined", "pie", "donut", "scatter", "timeline", "graph"]) {
+      expect(skillText).toMatch(new RegExp(`^ {4}- .*\`${kind}\`.*: `, "m"));
+    }
+    const examplePath = "products/diffpanel/examples/reports/chart-kinds.json";
+    expect(skillText).toContain(`\`${examplePath}\``);
+    const example: unknown = JSON.parse(readFileSync(new URL("../../../examples/reports/chart-kinds.json", import.meta.url), "utf8"));
+    expect(validateReviewRequest(example)).toMatchObject({ valid: true, errors: [] });
+  });
+
   it("names publish_review, the series rule, Monday bundle guidance, attention asks, existing delivery, secrets and diffpanel-review", async () => {
     await startMcp();
     const { tools } = await client!.listTools();
@@ -263,7 +273,7 @@ describe("diffpanel-report skill", () => {
     expect(skillText).toContain("review_not_found");
     expect(skillText).toContain("report.parent");
     expect(skillText).toContain("required `text` and `dir`");
-    expect(skillText).toContain("bar entries, timeline rows and graph nodes");
+    expect(skillText).toContain("bar entries, pie and donut slices, scatter points, timeline rows and graph nodes");
     expect(skillText).toContain("decision_asked");
     expect(skillText).toContain("decision_ask_withdrawn");
     expect(skillText).toContain("reports[].decisionAsked");

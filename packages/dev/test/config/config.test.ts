@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -533,7 +533,7 @@ describe("DevFn configuration", () => {
     await writeFile(path.join(stateDir, "trust.lock", `stale.${phase}`), JSON.stringify({ token: "stale", number: 1, pid: 2_147_483_647, createdAt: new Date(Date.now() - 6_000).toISOString() }));
     await Promise.all([trustProject(root, first, stateDir), trustProject(root, second, stateDir)]);
     const state = JSON.parse(await readFile(path.join(stateDir, "trust.json"), "utf8")) as { records: Array<{ configPath: string }> };
-    expect(state.records.map((record) => record.configPath).sort()).toEqual([first, second].sort());
+    expect(state.records.map((record) => record.configPath).sort()).toEqual([await realpath(first), await realpath(second)].sort());
   });
 
   it("retires a stale corrupt trust-lock ticket", async () => {

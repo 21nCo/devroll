@@ -1,4 +1,4 @@
-import { type Feedback, type FeedbackEvent, feedbackEvents } from "@iterbar/core";
+import { type Feedback, type FeedbackEvent, feedbackEvents, handledInBar } from "@iterbar/core";
 import { z } from "zod";
 import { compareText } from "../compare-text.js";
 import { IterbarToolError } from "./errors.js";
@@ -53,9 +53,12 @@ const encodedCursorSchema = z.object({
 /** The empty history: everything is new. */
 export const ORIGIN_CURSOR: FeedbackCursor = Object.freeze({ watermark: 0, seen: new Set<string>(), committed: 0 });
 
-/** The events of `items` that `cursor` has not seen. */
+/**
+ * The events of `items` that `cursor` has not seen. An item the bar's own agent has gives none: the user took it to
+ * that agent, so no other agent is handed it. Observing the listing still counts its events as seen.
+ */
 export function unseenEvents(cursor: FeedbackCursor, items: readonly Feedback[]): FeedbackEvent[] {
-  return items.flatMap((item) => feedbackEvents(item)).filter((event) => event.at >= cursor.watermark && !cursor.seen.has(event.key));
+  return items.filter((item) => !handledInBar(item)).flatMap((item) => feedbackEvents(item)).filter((event) => event.at >= cursor.watermark && !cursor.seen.has(event.key));
 }
 
 /** The newest committed write a listing observed, or `since` when it observed none newer. */

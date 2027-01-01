@@ -1,9 +1,13 @@
-import { SCHEMA_VERSION, type ActiveVariant, type DevState, type FeedbackDraft, type FeedbackStatus, type FeedbackTarget, type SlotState } from "@iterbar/core";
+import {
+  captureScreenshot, ElementPicker, installCrosshair, labelTarget, RenderSlot, type ScreenshotResult, type TargetLabel,
+} from "@devroll/capture";
+import { AGENT_FEATURE, MAX_ATTACHMENT_BYTES, SCHEMA_VERSION, type ActiveVariant, type DevState, type FeedbackDraft, type FeedbackStatus, type FeedbackTarget, type SlotState } from "@iterbar/core";
 import { batchAnchor, BatchCheckError, planBatch, postedSize, storedCopy, type BatchDraft, type BatchState } from "./batch.js";
 import { chooseVariantDraft } from "./choose.js";
 import { Composer } from "./composer.js";
 import { DaemonConnection, DaemonRequestError, parseDaemonConfig, type ConnectionStatus } from "./connection.js";
 import { h, isRendered } from "./dom.js";
+import { BarAgent, isAgentAnswer } from "./agent.js";
 import { AgentHelp } from "./agent-help.js";
 import { AgentRuns } from "./dev/agent-runs.js";
 import { DevSheet, readControlsApi } from "./dev/dev-sheet.js";
@@ -35,11 +39,8 @@ import {
 } from "./position.js";
 import { reportPageUrl, SlotsPanel } from "./slots.js";
 import { applyBarStyles } from "./theme.js";
-import { installCrosshair } from "./pick/crosshair.js";
-import { ElementPicker } from "./pick/picker.js";
 import { ReloadHold } from "./reload-hold.js";
-import { captureScreenshot, RenderSlot, type ScreenshotResult } from "./pick/screenshot.js";
-import { describeTarget, labelElement, labelTarget, readActiveVariants, type TargetLabel } from "./pick/target.js";
+import { describeTarget, labelElement, readActiveVariants } from "./target.js";
 import { PinLayer } from "./pins.js";
 import { SettingsPanel, type DevServerLink } from "./settings.js";
 import { ThreadsPanel } from "./threads.js";
@@ -118,6 +119,7 @@ const STATUS_DETAIL: Readonly<Record<ConnectionStatus["kind"], string>> = {
 
 const PANEL_TITLES: Readonly<Record<PanelName, string>> = {
   inbox: "Inbox", drafts: "Drafts", variants: "Variants", dev: "Dev controls", settings: "Iterbar settings", agent: "Set up your agent",
+  chat: "Chat with an agent",
 };
 
 /** The Variants popover's smallest width; the toolbar widens to it while the popover is open. */
@@ -362,6 +364,20 @@ export class IterbarBarElement extends ElementBase {
     type: "button", class: "tool tool-icon", "data-role": "settings-toggle", "aria-expanded": "false", "aria-controls": "iterbar-panel",
     "aria-label": "Settings",
   }, icon("settings"));
+  /** The chat with the built-in agent, after Comment in the toolbar's icon group. */
+  readonly #chatButton = h("button", {
+    type: "button", class: "tool tool-icon", "data-role": "chat-toggle", "aria-expanded": "false", "aria-controls": "iterbar-panel",
+    "aria-label": "Chat with an agent", hidden: true,
+  }, icon("agent"));
+  /** The built-in agent: its client, the chat of each feedback thread, and the Chat sheet. */
+  readonly #agent = new BarAgent({
+    onChange: () => {
+      this.#threads?.syncAgent();
+      this.#syncChatButton();
+    },
+    onHideFocusedChat: () => this.#logo.focus(),
+    onManageAgents: () => this.#openPanel("chat", false),
+  });
   /** The help button, last in the toolbar's icon group: the setup sheet, with the connection at its top. */
   readonly #helpButton = h("button", {
     type: "button", class: "tool tool-icon help", "data-role": "help-toggle", "aria-expanded": "false", "aria-controls": "iterbar-panel",
@@ -538,6 +554,8 @@ export class IterbarBarElement extends ElementBase {
       drafts: this.#drafts.length,
       posting: this.#postingPick !== null,
       sendingBatch: this.#sendingBatch,
+      agentText: this.#agent.hasUnsentText,
+      agentRunning: this.#agent.running,
     }),
     onShow: () => {
       this.#logo.parentElement!.append(this.#reloadHold.chip);
@@ -609,6 +627,18 @@ export class IterbarBarElement extends ElementBase {
       onDelete: (ids) => this.#deleteThreads(ids),
       announce: (text) => this.#announce(text),
       onNeedListing: () => this.#connection?.refresh(),
+      agent: {
+        available: () => this.#agent.available,
+        ready: () => this.#agent.ready,
+        chat: (feedback) => this.#agent.chat(feedback),
+        answered: (feedbackId, reply) => isAgentAnswer(reply, this.#agent.thread(feedbackId)),
+        problem: () => this.#agent.problem,
+        hand: (feedbackId, on) => {
+          if (!this.#connection) return Promise.reject(new Error("The bar is not connected to the daemon."));
+          // The answer is not merged, for the reason #setStatuses gives: the daemon announces the change on the stream.
+          return this.#connection.setBarAgent(feedbackId, on);
+        },
+      },
     });
     this.#tray = new BarDraftTray({
       onSendAll: () => void this.#sendAll(),
@@ -673,14 +703,14 @@ export class IterbarBarElement extends ElementBase {
       class: "panel", id: "iterbar-panel", role: "region", "aria-labelledby": "iterbar-panel-title", "data-role": "panel", hidden: true,
     },
     h("div", { class: "panel-header" }, this.#panelTitle, this.#tabs, this.#panelClose),
-    h("div", { class: "panel-body", id: "iterbar-panel-body" }, this.#connectionBox, this.#tray.element, this.#threads.element, this.#slots.element, this.#dev.element, this.#settings.element, this.#agentHelp.element));
+    h("div", { class: "panel-body", id: "iterbar-panel-body" }, this.#connectionBox, this.#tray.element, this.#threads.element, this.#slots.element, this.#dev.element, this.#settings.element, this.#agentHelp.element, this.#agent.element));
     this.#connectionBox.append(this.#detail);
     const toolbar = h("div", { class: "toolbar", id: "iterbar-toolbar", role: "group", "aria-label": "Iterbar toolbar" },
       // The logo comes first and stays where it is when the toolbar expands (see #layout); the rest grows away from it.
       // Two groups: the icon-only tools next to the logo, then the labelled sheets and popover, whose counts and the
       // Dev button (shown only with dev controls) change their width at the toolbar's far end, where only an agent's
       // notice and the chip of a held reload follow, once there is one (see #updateNotice and #reloadHold).
-      this.#logo, this.#comment, this.#settingsButton, this.#helpButton,
+      this.#logo, this.#comment, this.#chatButton, this.#settingsButton, this.#helpButton,
       h("span", { class: "divider", "aria-hidden": "true" }),
       this.#inboxButton, this.#variantsButton, this.#devButton);
     this.#dock = h("div", { class: "dock bar", role: "region", "aria-label": "Iterbar", popover: "manual" }, toolbar, this.#panel, this.#tooltip);
@@ -689,6 +719,7 @@ export class IterbarBarElement extends ElementBase {
     tip(this.#variantsButton, "Variants", null, "Switch between the variants of each slot on this page");
     tip(this.#reloadHold.chip, "Reload the page", null, "The dev server has an update that needs a reload. Iterbar held it so it does not interrupt your comments.");
     tip(this.#settingsButton, "Settings", null, "The daemon, updates, the toolbar and this project's Iterbar data");
+    tip(this.#chatButton, "Chat with an agent", null, "Ask Claude Code or Codex on your machine for a change, without leaving the page");
     this.#toggleKeys = `${mod} .`;
     this.#pins = new PinLayer({
       container: this.#root,
@@ -734,6 +765,10 @@ export class IterbarBarElement extends ElementBase {
     });
     this.#helpButton.addEventListener("click", () => this.#togglePanel("agent"));
     this.#settingsButton.addEventListener("click", () => this.#togglePanel("settings"));
+    this.#chatButton.addEventListener("click", () => {
+      this.#togglePanel("chat");
+      if (this.#shownPanel === "chat") this.#agent.focus();
+    });
     this.#logo.addEventListener("pointerdown", (event) => this.#startDrag(event));
     this.#logo.addEventListener("pointermove", (event) => this.#moveDrag(event));
     this.#logo.addEventListener("pointerup", (event) => this.#endDrag(event, true));
@@ -1057,6 +1092,7 @@ export class IterbarBarElement extends ElementBase {
     this.#connection?.stop();
     this.#connection = null;
     this.#updateNotice.update(null);
+    this.#agent.stop();
     this.#agentRuns.disconnected();
     this.#releaseEvidence?.();
     this.#releaseEvidence = null;
@@ -1196,7 +1232,7 @@ export class IterbarBarElement extends ElementBase {
       activeVariants: readActiveVariants(),
       devState: captureDevState(safeControlsApi(), { ranByAgent: (seq) => this.#agentRuns.ranByAgent(seq) }),
       screenshot: this.#state.screenshots
-        ? captureScreenshot(element, this, this.#renderSlot, withdraw.signal)
+        ? captureScreenshot(element, this, this.#renderSlot, { maxBytes: MAX_ATTACHMENT_BYTES }, withdraw.signal)
         : Promise.resolve({ ok: false, reason: "Screenshots are turned off in Iterbar's settings." }),
       withdraw,
       attemptId: localId("attempt"),
@@ -2258,6 +2294,21 @@ export class IterbarBarElement extends ElementBase {
     if (this.#connection === connection) connection.refresh();
   }
 
+  /** Shows "Chat with an agent" only after the daemon advertises it. */
+  #syncChatButton(): void {
+    const hidden = !this.#agent.available;
+    if (this.#chatButton.hidden === hidden) return;
+    this.#chatButton.hidden = hidden;
+    this.#layout();
+  }
+
+  #returnChatFocus(): void {
+    const focused = this.#root.activeElement;
+    if (focused === this.#chatButton || (this.#shownPanel === "chat" && this.#panel.contains(focused))) {
+      this.#logo.focus();
+    }
+  }
+
   /** Sets `status` on each thread through the daemon, merging what it answers; rejects saying how many failed. */
 
   async #setStatuses(ids: readonly string[], status: FeedbackStatus): Promise<void> {
@@ -2280,6 +2331,10 @@ export class IterbarBarElement extends ElementBase {
     const connection = this.#connection;
     if (!connection) return { failed: ids, message: "The bar is not connected to the Iterbar daemon, so nothing was deleted." };
     const results = await Promise.allSettled(ids.map((id) => connection.deleteFeedback(id)));
+    // The daemon deleted each item's chat with the built-in agent along with it.
+    results.forEach((result, index) => {
+      if (result.status === "fulfilled") this.#agent.forget(ids[index] ?? "");
+    });
     const failed = ids.filter((_id, index) => results[index]!.status === "rejected");
     if (failed.length === 0) return { failed, message: null };
     const reason = ((results.find((result) => result.status === "rejected") as PromiseRejectedResult).reason as Error).message;
@@ -2467,12 +2522,12 @@ export class IterbarBarElement extends ElementBase {
   }
 
   /**
-   * The panel to show: the stored one, except a stored Dev sheet before the page has had any dev controls (it was left
-   * open on another page of the project), which shows once the page's controls register. Once shown it stays while a
-   * hot update unregisters and registers the controls again.
+   * The stored panel shows once its controls are available. The Dev sheet stays while a hot update unregisters and
+   * registers the page's controls again.
    */
   get #shownPanel(): PanelName | null {
     const { panel } = this.#state;
+    if (panel === "chat" && !this.#agent.available) return null;
     return panel === "dev" && !this.#devSeen ? null : panel;
   }
 
@@ -2482,6 +2537,7 @@ export class IterbarBarElement extends ElementBase {
   }
 
   #openPanel(panel: PanelName, focus: boolean): void {
+    if (panel === "chat" && !this.#agent.available) return;
     if (panel === "dev") this.#dev.refresh();
     this.#saveState({ ...this.#state, panel });
     if (focus && !this.#panel.hidden) this.#panelClose.focus();
@@ -2506,6 +2562,7 @@ export class IterbarBarElement extends ElementBase {
       case "dev": return this.#devButton;
       case "settings": return this.#settingsButton;
       case "agent": return this.#helpButton;
+      case "chat": return this.#chatButton;
     }
   }
 
@@ -2602,6 +2659,7 @@ export class IterbarBarElement extends ElementBase {
     this.#agentRuns.disconnected();
     // Threads belong to the daemon that listed them; another daemon (or none) must not show them.
     if (key !== this.#connectionKey) {
+      this.#returnChatFocus();
       this.#threads.clear();
       this.#threads.supportsDelivery = false;
       this.#updateNotice.update(null);
@@ -2609,6 +2667,8 @@ export class IterbarBarElement extends ElementBase {
       this.#slots.resetPages();
     }
     this.#connectionKey = key;
+    this.#agent.connect(parsed.ok ? parsed.config : null);
+    if (this.#state.panel === "chat" && !this.#agent.available) this.#applyState();
     // Drafts waiting to be retried keep their batch: a daemon restarted with another port or token may serve the same
     // store, and the next Send all checks the store's records before continuing the batch there.
     // Whatever the settings showed or were about to do concerned the earlier daemon (also when there is none now).
@@ -2636,8 +2696,16 @@ export class IterbarBarElement extends ElementBase {
         }
       },
       onFeedback: (item): boolean => this.#connection === connection && this.#threads.merge(item),
-      onDeliverySupport: (supported) => {
-        if (this.#connection === connection) this.#threads.supportsDelivery = supported;
+      onFeatures: (features) => {
+        if (this.#connection !== connection) return;
+        this.#threads.supportsDelivery = features.includes("delivery");
+        const chat = features.includes(AGENT_FEATURE);
+        const wasAvailable = this.#agent.available;
+        if (wasAvailable && !chat) this.#returnChatFocus();
+        this.#agent.available = chat;
+        if (this.#state.panel === "chat") {
+          if (wasAvailable !== this.#agent.available) this.#applyState();
+        } else if (this.#state.panel === "inbox") this.#agent.use();
       },
       onDeleted: (feedbackId) => {
         if (this.#connection === connection) this.#threads.remove(feedbackId);
@@ -2714,7 +2782,7 @@ export class IterbarBarElement extends ElementBase {
 
   #setVisiblePanel(panel: PanelName | null): void {
     this.#panel.hidden = panel === null;
-    for (const name of ["inbox", "variants", "dev", "settings", "agent"] as const) {
+    for (const name of ["inbox", "variants", "dev", "settings", "agent", "chat"] as const) {
       const open = name === "inbox" ? panel === "inbox" || panel === "drafts" : panel === name;
       this.#panelButton(name).setAttribute("aria-expanded", String(open));
     }
@@ -2759,6 +2827,12 @@ export class IterbarBarElement extends ElementBase {
     this.#slots.element.hidden = panel !== "variants";
     this.#dev.element.hidden = panel !== "dev";
     this.#agentHelp.element.hidden = panel !== "agent";
+    this.#agent.element.hidden = panel !== "chat";
+    this.#syncChatButton();
+    this.#agent.theme = this.#state.theme;
+    // The agent's threads are asked for once a sheet that shows them opens, never by a bar left closed.
+    if (panel === "chat") this.#agent.show("chat");
+    else if (panel === "inbox") this.#agent.use();
     this.#settings.element.hidden = panel !== "settings";
     if (panel === "settings") this.#renderSettings(this.#settingsWasOpen !== true);
     this.#settingsWasOpen = panel === "settings";

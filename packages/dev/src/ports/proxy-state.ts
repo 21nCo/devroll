@@ -1,5 +1,7 @@
 import path from "node:path";
 
+/** TCP placeholder for older proxy renderers. It is outside ordinary dev-server port selection. */
+export const REMOTE_LEGACY_TARGET_PORT = 1;
 // Kept in ports so both the domain registry and port-claim recovery can
 // validate proxy state without importing the proxy package back into ports.
 export interface PersistedProxyRoute {
@@ -10,6 +12,8 @@ export interface PersistedProxyRoute {
   certificateFile?: string; keyFile?: string; certificateDigest?: string;
   /** A route to a process group leader DevFn started outside a lifecycle; it is dropped once that whole group is verified gone. */
   serviceProcess?: { pid: number; birthSignature: string };
+  remotePreview?: true;
+  remoteSocket?: string;
   /** A public-tunnel origin route, served only on the public origin listener. */
   exposure?: "public";
   /** The tunnel binding's public domain containing the hostname; required for public routes. */
@@ -23,6 +27,8 @@ export interface PersistedProxyRoute {
 const hostnamePattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const routePathPattern = /^\/[A-Za-z0-9._~!$&'()+,;=:@/-]*$/;
 const nonempty = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
+export const isRemotePreviewSocket = (value: unknown): value is string =>
+  typeof value === "string" && /^\/tmp\/devroll-(?:gates-\d{1,10}\/)?gate-[A-Za-z0-9]{6}\/http\.sock$/.test(value);
 // A birth signature in a format DevFn reads must be exactly the text its
 // producer, processBirthSignature, renders: the sweep compares that text, so
 // any other rendering of a live start time reads as a reused PID. One in no
@@ -113,6 +119,11 @@ export function parsePersistedProxyRoutes(value: unknown): PersistedProxyRoute[]
     const service = route.serviceProcess as { pid?: unknown; birthSignature?: unknown } | undefined;
     if (service !== undefined && (!service || typeof service !== "object" || !isProcessId(service.pid) ||
       !nonempty(service.birthSignature) || !canonicalBirthSignature(service.birthSignature))) throw new Error("Invalid route service process.");
+    if (route.remotePreview !== undefined && (route.remotePreview !== true || !service ||
+      route.exposure !== undefined || route.tls !== "internal")) throw new Error("Invalid remote preview route.");
+    if (route.remoteSocket !== undefined && (route.remotePreview !== true || !isRemotePreviewSocket(route.remoteSocket))) {
+      throw new Error("Invalid remote preview socket.");
+    }
     if ((route.holder !== undefined && (!nonempty(route.holder) || !path.isAbsolute(route.holder))) ||
       (route.holderRuntime !== undefined && (!nonempty(route.holderRuntime) || route.holder === undefined))) throw new Error("Invalid route holder.");
     const hostname = route.hostname.toLowerCase();

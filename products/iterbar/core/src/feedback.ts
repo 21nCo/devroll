@@ -117,6 +117,11 @@ export const replySchema = z.object({
   createdAt: timestampSchema,
 });
 
+/** Whether the bar's own agent has the thread (see `barAgent` on a stored item), so other agents leave it alone. */
+export function handledInBar(feedback: Pick<Feedback, "barAgent">): boolean {
+  return feedback.barAgent !== undefined;
+}
+
 /** The key of the event a new feedback item is: `feedback:<id>`. */
 export function feedbackEventKey(feedbackId: string): string {
   return `feedback:${feedbackId}`;
@@ -273,6 +278,13 @@ const recordFields = {
    * Accepts any value here; {@link checkDelivery} validates it, as that takes the item's events.
    */
   delivery: z.custom<Record<string, EventDelivery>>().optional(),
+  /**
+   * Set while the bar's own agent has the thread: the user pressed "Ask agent" on it, or one of that agent's turns
+   * started. Agents that wait on feedback are not given such an item's events and cannot claim it (`working`), so
+   * two agents never work on one item. Cleared when the user turns "Ask agent" off. Absent otherwise, and in stores
+   * that predate it.
+   */
+  barAgent: z.object({ since: timestampSchema }).optional(),
 };
 
 /**

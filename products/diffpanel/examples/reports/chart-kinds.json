@@ -1,0 +1,312 @@
+{
+  "schema": "diffpanel.review/1",
+  "reviewId": "chart-kinds-example",
+  "revision": 1,
+  "title": "Paperboat this week, 5 to 11 January (example)",
+  "ask": "One invented week of a note-taking app, shown with every chart kind. Nothing to decide.",
+  "requestedBy": { "agent": "Example weekly report" },
+  "createdAt": "2026-01-12T08:00:00Z",
+  "context": [
+    { "label": "Method", "url": "https://example.com/paperboat/method", "note": "Window: Mon 5 Jan to Sun 11 Jan, against the 7 days before. Every figure is invented." }
+  ],
+  "bundle": { "title": "Paperboat week", "main": "paperboat-week", "period": "5 to 11 January" },
+  "groups": [],
+  "items": [
+    {
+      "id": "paperboat-week",
+      "type": "report",
+      "title": "Paperboat this week",
+      "summary": "27 PRs merged (22 last week), open bugs down from 19 to 14, and line coverage up to 84 %.",
+      "report": {
+        "source": "Example weekly report",
+        "icon": "pulse",
+        "run": { "at": "2026-01-12T08:00:00Z", "status": "success", "previous": "2026-01-05T08:00:00Z" },
+        "glance": { "label": "PRs merged", "value": "27", "delta": { "text": "was 22", "dir": "up", "good": true }, "link": { "to": "paperboat-week", "at": "merged-by-area" } },
+        "blocks": [
+          {
+            "type": "text",
+            "text": "A good week: more was merged than in any of the five before, and the bug list got shorter. Browser tests still take [almost half of the check time](r:paperboat-checks#browser-tests)."
+          },
+          {
+            "type": "stats",
+            "items": [
+              { "label": "PRs merged", "value": "27", "delta": { "text": "was 22", "dir": "up", "good": true }, "link": { "to": "paperboat-week", "at": "merged-by-area" } },
+              { "label": "Open bugs", "value": "14", "delta": { "text": "was 19", "dir": "down", "good": true }, "tone": "ok" },
+              { "label": "Line coverage", "value": "84 %", "delta": { "text": "+2 points", "dir": "up", "good": true } },
+              { "label": "Waiting for review", "value": "22", "delta": { "text": "was 19", "dir": "up", "good": false }, "tone": "warn" }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "work",
+            "title": "Work",
+            "blocks": [
+              {
+                "type": "chart",
+                "kind": "bar",
+                "id": "merged-by-area",
+                "title": "Merged by area",
+                "unit": "PRs",
+                "note": "Against the week before.",
+                "series": [
+                  { "label": "Editor", "value": 9, "prev": 6, "link": { "url": "https://example.com/paperboat/pulls?area=editor" } },
+                  { "label": "Sync", "value": 7, "prev": 8, "link": { "url": "https://example.com/paperboat/pulls?area=sync" } },
+                  { "label": "Search", "value": 5, "prev": 3 },
+                  { "label": "Docs", "value": 4, "prev": 4, "tone": "neutral" },
+                  { "label": "Import and export of notebooks with attachments, including notebooks saved in the older archive format", "value": 2, "prev": 1 }
+                ]
+              },
+              {
+                "type": "columns",
+                "blocks": [
+                  {
+                    "type": "chart",
+                    "kind": "pie",
+                    "id": "merged-by-type",
+                    "title": "Merged by type of work",
+                    "unit": "PRs",
+                    "series": [
+                      { "label": "Features", "value": 11, "link": { "url": "https://example.com/paperboat/pulls?type=feature" } },
+                      { "label": "Repairs", "value": 9, "tone": "ok", "link": { "to": "paperboat-week", "at": "open-issues" } },
+                      { "label": "Docs", "value": 4, "tone": "neutral" },
+                      { "label": "Upkeep", "value": 3 }
+                    ]
+                  },
+                  {
+                    "type": "chart",
+                    "kind": "line",
+                    "id": "open-issues",
+                    "title": "Open issues",
+                    "x": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+                    "series": [
+                      { "label": "Bugs", "values": [19, 18, 18, 16, 15, 14, 14], "tone": "danger" },
+                      { "label": "Ideas", "values": [31, 32, 32, 33, 35, 35, 36] }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "chart",
+                "kind": "combined",
+                "id": "review-queue",
+                "title": "Opened, merged and waiting for review",
+                "unit": "PRs",
+                "note": "Waiting counts the PRs open on Sunday evening.",
+                "x": ["1 Dec", "8 Dec", "15 Dec", "22 Dec", "29 Dec", "5 Jan"],
+                "series": [
+                  { "label": "Waiting", "as": "area", "values": [15, 16, 17, 16, 19, 22], "tone": "neutral" },
+                  { "label": "Opened", "as": "bar", "values": [24, 20, 26, 23, 25, 30] },
+                  { "label": "Merged", "as": "line", "values": [21, 19, 25, 24, 22, 27], "tone": "ok" }
+                ]
+              },
+              {
+                "type": "chart",
+                "kind": "scatter",
+                "id": "size-and-review",
+                "title": "Size of a change and time to merge",
+                "xLabel": "Changed lines",
+                "yLabel": "Hours",
+                "note": "Changes under 200 lines were merged within a working day.",
+                "series": [
+                  {
+                    "label": "Features",
+                    "points": [
+                      { "x": 140, "y": 5.5, "label": "Tables in notes" },
+                      { "x": 620, "y": 41, "label": "Shared notebooks", "link": { "url": "https://example.com/paperboat/pulls/412" } },
+                      { "x": 310, "y": 19, "label": "Search filters" },
+                      { "x": 85, "y": 3 },
+                      { "x": 450, "y": 26.5, "label": "Offline search" },
+                      { "x": 190, "y": 7 }
+                    ]
+                  },
+                  {
+                    "label": "Repairs",
+                    "tone": "ok",
+                    "points": [
+                      { "x": 12, "y": 1, "label": "Cursor jumps after paste" },
+                      { "x": 48, "y": 2.5, "label": "Lost sync after sleep", "link": { "to": "paperboat-checks", "at": "sync-retries" } },
+                      { "x": 230, "y": 30, "label": "Notes shown twice", "link": { "to": "paperboat-checks" } },
+                      { "x": 27, "y": 1.5 },
+                      { "x": 96, "y": 6 }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "section",
+            "id": "quality",
+            "title": "Quality",
+            "blocks": [
+              {
+                "type": "columns",
+                "blocks": [
+                  {
+                    "type": "chart",
+                    "kind": "area",
+                    "id": "coverage",
+                    "title": "Test coverage",
+                    "unit": "%",
+                    "max": 100,
+                    "x": ["17 Nov", "24 Nov", "1 Dec", "8 Dec", "15 Dec", "22 Dec", "29 Dec", "5 Jan"],
+                    "series": [
+                      { "label": "Lines", "values": [71, 72, 74, 75, 78, 79, 82, 84] },
+                      { "label": "Branches", "values": [58, 60, 61, 63, 66, 68, 70, 73] }
+                    ]
+                  },
+                  {
+                    "type": "chart",
+                    "kind": "bar",
+                    "id": "passed-by-system",
+                    "title": "Checks passed at the first try",
+                    "unit": "%",
+                    "max": 100,
+                    "series": [
+                      { "label": "Linux", "value": 100, "prev": 98, "tone": "ok" },
+                      { "label": "macOS", "value": 94.5, "prev": 95, "tone": "info" },
+                      { "label": "Windows", "value": 78, "prev": 91, "tone": "danger", "link": { "to": "paperboat-checks", "at": "windows-paths" } }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "chart",
+                "kind": "donut",
+                "id": "crashes",
+                "title": "Crashes by system",
+                "note": "No crash was reported this week.",
+                "series": []
+              },
+              { "type": "report", "to": "paperboat-checks", "note": "Check runs, their time and the last 48 builds." }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "paperboat-checks",
+      "type": "report",
+      "title": "Paperboat checks and release",
+      "summary": "259 check runs, 9 failed. Version 3.2 went out on Thursday; its upload needed a second try.",
+      "report": {
+        "source": "Example check digest",
+        "icon": "ci",
+        "parent": "paperboat-week",
+        "run": { "at": "2026-01-12T07:30:00Z", "status": "partial", "note": "Build times before Monday are read from the log.", "previous": "2026-01-05T07:30:00Z" },
+        "glance": { "label": "Failed runs", "value": "9 of 259", "tone": "warn", "link": { "to": "paperboat-checks", "at": "runs-by-day" } },
+        "blocks": [
+          {
+            "type": "chart",
+            "kind": "stacked",
+            "id": "runs-by-day",
+            "title": "Check runs by day",
+            "unit": "runs",
+            "categories": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+            "series": [
+              { "label": "Passed", "values": [42, 47, 51, 44, 39, 8, 6], "tone": "ok" },
+              { "label": "Passed on a retry", "values": [3, 2, 4, 1, 2, 0, 1], "tone": "warn" },
+              { "label": "Failed", "values": [2, 1, 3, 2, 1, 0, 0], "tone": "danger" }
+            ]
+          },
+          {
+            "type": "chart",
+            "kind": "line",
+            "id": "build-time",
+            "title": "Build time, last 48 builds",
+            "unit": "s",
+            "note": "The new cache was switched on at build 1026.",
+            "x": [
+              "1001", "1002", "1003", "1004", "1005", "1006", "1007", "1008", "1009", "1010", "1011", "1012",
+              "1013", "1014", "1015", "1016", "1017", "1018", "1019", "1020", "1021", "1022", "1023", "1024",
+              "1025", "1026", "1027", "1028", "1029", "1030", "1031", "1032", "1033", "1034", "1035", "1036",
+              "1037", "1038", "1039", "1040", "1041", "1042", "1043", "1044", "1045", "1046", "1047", "1048"
+            ],
+            "series": [
+              {
+                "label": "Application",
+                "values": [
+                  184, 181, 188, 190, 183, 186, 192, 189, 187, 191, 195, 188,
+                  186, 190, 193, 197, 191, 188, 194, 196, 190, 192, 198, 195,
+                  193, 142, 128, 121, 119, 124, 118, 117, 122, 120, 116, 119,
+                  151, 118, 115, 117, 121, 116, 114, 118, 117, 113, 116, 115
+                ]
+              },
+              {
+                "label": "Documentation",
+                "values": [
+                  46, 45, 47, 46, 48, 46, 45, 47, 49, 47, 46, 48,
+                  47, 46, 48, 49, 47, 48, 50, 48, 47, 49, 48, 50,
+                  49, 38, 35, 33, 34, 32, 33, 31, 32, 33, 31, 32,
+                  40, 32, 31, 30, 32, 31, 30, 31, 32, 30, 31, 30
+                ],
+                "tone": "neutral"
+              }
+            ]
+          },
+          {
+            "type": "chart",
+            "kind": "donut",
+            "id": "check-time",
+            "title": "Check time by stage",
+            "unit": "min",
+            "series": [
+              { "label": "Browser tests", "value": 655, "tone": "warn", "link": { "to": "paperboat-checks", "at": "browser-tests" } },
+              { "label": "Build", "value": 412, "link": { "to": "paperboat-checks", "at": "build-time" } },
+              { "label": "Unit tests", "value": 268, "link": { "url": "https://example.com/paperboat/checks/unit" } },
+              { "label": "Packaging", "value": 95 }
+            ]
+          },
+          {
+            "type": "table",
+            "id": "slow-checks",
+            "title": "Checks to look at",
+            "columns": [
+              { "label": "Check", "sort": "text" },
+              { "label": "Runs", "align": "right", "sort": "number" },
+              { "label": "Failed", "align": "right", "sort": "number" },
+              { "label": "What happened" }
+            ],
+            "rows": [
+              { "id": "browser-tests", "cells": ["Browser tests", "64", "2", "The two slowest files take half of the time"], "sort": [null, 64, 2, null], "tone": "warn" },
+              { "id": "windows-paths", "cells": ["Windows paths", "18", "4", "Long folder names are cut off"], "sort": [null, 18, 4, null], "tone": "danger" },
+              { "id": "sync-retries", "cells": ["Sync retries", "37", "3", "Fixed on Friday"], "sort": [null, 37, 3, null], "tone": "ok" }
+            ]
+          },
+          {
+            "type": "chart",
+            "kind": "timeline",
+            "id": "release-day",
+            "title": "Release of version 3.2",
+            "day": "Thu 8 Jan",
+            "from": "08:00",
+            "to": "18:00",
+            "rows": [
+              { "label": "Release build", "time": "09:10", "status": "success" },
+              { "label": "Upload", "time": "10:05", "status": "failed", "link": { "url": "https://example.com/paperboat/releases/3.2/upload" } },
+              { "label": "Upload, second try", "time": "11:20", "status": "success" },
+              { "label": "Rollout to everyone", "time": "15:30", "status": "partial" }
+            ]
+          },
+          {
+            "type": "chart",
+            "kind": "graph",
+            "id": "release-path",
+            "title": "From a change to a release",
+            "nodes": [
+              { "id": "change", "label": "Change" },
+              { "id": "checks", "label": "Checks", "sub": "9 of 259 failed", "tone": "warn", "link": { "to": "paperboat-checks", "at": "runs-by-day" } },
+              { "id": "build", "label": "Release build", "tone": "ok" },
+              { "id": "rollout", "label": "Rollout", "sub": "version 3.2", "tone": "info" }
+            ],
+            "edges": [
+              { "from": "change", "to": "checks" },
+              { "from": "checks", "to": "build" },
+              { "from": "build", "to": "rollout" }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

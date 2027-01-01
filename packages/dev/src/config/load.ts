@@ -1,4 +1,4 @@
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { createContext, Script } from "node:vm";
 
@@ -7,7 +7,7 @@ import type TypeScript from "typescript";
 import { DevFnConfigError } from "./errors.js";
 import { noteProjectFolder } from "./host-programs.js";
 import { resolveContainedPath } from "./paths.js";
-import { validateDevFnConfig, validateDevFnPolicy } from "./schema.js";
+import { validateDevFnManifest, validateDevFnPolicy } from "./schema.js";
 import { defaultStateDir, readTrustedManifest } from "./trust.js";
 import type { DevFnConfig, DevFnPolicy } from "./types.js";
 
@@ -55,11 +55,26 @@ export async function findDevFnRoot(start = process.cwd()): Promise<string> {
   return (await resolveDevFnManifestPath({ cwd: start })).root;
 }
 
+export async function resolveExplicitConfigFolder(file: string): Promise<string> {
+  const folder = path.dirname(file);
+  try {
+    const resolved = await realpath(folder);
+    if ((await stat(resolved)).isDirectory()) return resolved;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+  }
+  throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", `Config file not found: ${file}. The config folder is missing: ${folder}`);
+}
+
 export async function resolveDevFnManifestPath(options: ManifestPathOptions = {}): Promise<{ root: string; path: string }> {
   const start = options.cwd ?? process.cwd();
   if (options.configPath) {
     const resolved = path.resolve(start, options.configPath);
-    if (!await exists(resolved)) throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", `Config file not found: ${resolved}`);
+    if (!await exists(resolved)) {
+      await resolveExplicitConfigFolder(resolved);
+      throw new DevFnConfigError("DEVFN_CONFIG_NOT_FOUND", `Config file not found: ${resolved}`);
+    }
     return { root: path.dirname(resolved), path: resolved };
   }
   let root = path.resolve(start);
@@ -87,7 +102,7 @@ export async function loadDevFnConfig(options: ManifestPathOptions = {}): Promis
   const resolved = await resolveDevFnManifestPath(options);
   const root = resolved.root;
   const { loadConfig, ConfigLoaderError } = await import("@clifn/core").catch((cause) => {
-    throw new Error("Dev configuration loading requires @clifn/core@0.13.2. Install it or use @devroll/cli.", { cause });
+    throw new Error("Dev configuration loading requires @clifn/core 0.13.2 or 0.15.0. Install it or use @devroll/cli.", { cause });
   });
   try {
     const loaded = await loadConfig<DevFnConfig>({
@@ -95,7 +110,7 @@ export async function loadDevFnConfig(options: ManifestPathOptions = {}): Promis
       configPath: resolved.path,
       candidates: DEVFN_CONFIG_CANDIDATES,
       exportNames: ["config", "devfnConfig"],
-      validate: validateDevFnConfig,
+      validate: validateDevFnManifest,
     });
     noteProjectFolder(root);
     return { ...loaded, root };
@@ -111,21 +126,24 @@ export async function loadDevFnConfig(options: ManifestPathOptions = {}): Promis
   }
 }
 
-export async function loadTrustedDevFnConfig(options: ManifestPathOptions & { stateDir?: string; signal?: AbortSignal } = {}): Promise<{ config: DevFnConfig; path: string; root: string }> {
+export async function loadTrustedDevFnConfig(options: ManifestPathOptions & { stateDir?: string; signal?: AbortSignal; expectedDigest?: string } = {}): Promise<{ config: DevFnConfig; path: string; root: string }> {
   const loaded = await readTrustedDevFnConfig(options);
   noteProjectFolder(loaded.root);
   return loaded;
 }
 
-async function readTrustedDevFnConfig(options: ManifestPathOptions & { stateDir?: string; signal?: AbortSignal }): Promise<{ config: DevFnConfig; path: string; root: string }> {
+async function readTrustedDevFnConfig(options: ManifestPathOptions & { stateDir?: string; signal?: AbortSignal; expectedDigest?: string }): Promise<{ config: DevFnConfig; path: string; root: string }> {
   options.signal?.throwIfAborted();
   const resolved = await resolveDevFnManifestPath(options);
   options.signal?.throwIfAborted();
   const snapshot = await readTrustedManifest(resolved.root, resolved.path, options.stateDir ?? defaultStateDir());
   options.signal?.throwIfAborted();
+  if (options.expectedDigest !== undefined && snapshot.digest !== options.expectedDigest) {
+    throw new Error("DevFn manifest is not trusted for the current source snapshot.");
+  }
   const source = snapshot.bytes.toString("utf8");
   if (resolved.path.endsWith(".json")) {
-    try { return { config: validateDevFnConfig(JSON.parse(source)), path: resolved.path, root: resolved.root }; }
+    try { return { config: validateDevFnManifest(JSON.parse(source)), path: resolved.path, root: resolved.root }; }
     catch (error) {
       if (error instanceof DevFnConfigError) throw error;
       throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `Unable to parse trusted JSON manifest ${resolved.path}.`);
@@ -139,7 +157,7 @@ async function readTrustedDevFnConfig(options: ManifestPathOptions & { stateDir?
     throw new DevFnConfigError("DEVFN_CONFIG_INVALID", "Executable DevFn manifests must be self-contained; imports and require() are not permitted.");
   }
   try {
-    return { config: validateDevFnConfig(evaluateTrustedManifest(ts, source, resolved.path)), path: resolved.path, root: resolved.root };
+    return { config: validateDevFnManifest(evaluateTrustedManifest(ts, source, resolved.path)), path: resolved.path, root: resolved.root };
   } catch (error) {
     if (error instanceof DevFnConfigError) throw error;
     throw new DevFnConfigError("DEVFN_CONFIG_INVALID", `Unable to evaluate trusted manifest ${resolved.path} in the restricted context.`);

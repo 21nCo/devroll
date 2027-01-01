@@ -56,6 +56,13 @@ const listItemSchema = z.strictObject({
 
 const chartBase = { type: z.literal("chart"), id: blockId, title: text, note: text.optional() };
 const seriesValues = z.strictObject({ label: text, values: z.array(z.number()), tone: tone.optional() });
+const unit = text.optional();
+/** The fixed end of a value axis. No value may lie above it, so a drawing never cuts one off. */
+const max = z.number().positive("Expected a number above 0").optional();
+/** The parts of a whole, for pie and donut. */
+const slices = z.array(z.strictObject({
+  label: text, value: z.number().min(0, "Expected 0 or more"), tone: tone.optional(), link: reportLinkSchema.optional(),
+}));
 
 function checkSeriesLength(axis: string, length: number, series: { values: number[] }[], ctx: z.RefinementCtx): void {
   series.forEach(({ values }, index) => {
@@ -65,19 +72,101 @@ function checkSeriesLength(axis: string, length: number, series: { values: numbe
   });
 }
 
+const ABOVE_MAX = "Value is above max";
+
+function checkSeriesMax(chart: { max?: number; series: { values: number[] }[] }, ctx: z.RefinementCtx): void {
+  const { max: end, series } = chart;
+  if (end === undefined) return;
+  series.forEach(({ values }, index) => values.forEach((value, at) => {
+    if (value > end) ctx.addIssue({ code: "custom", path: ["series", index, "values", at], message: ABOVE_MAX });
+  }));
+}
+
+/**
+ * A stacked column reaches as high as its positive parts together. The part that takes a column past max is reported.
+ * It reads each value once, so series that do not match the categories cost no more than their own values.
+ */
+function checkStackMax(chart: { max?: number; series: { values: number[] }[] }, ctx: z.RefinementCtx): void {
+  const { max: end, series } = chart;
+  if (end === undefined) return;
+  const passes = (sum: number): boolean => sum - end > end * (8 * Number.EPSILON);
+  const sums: number[] = [];
+  const remainders: number[] = [];
+  series.forEach(({ values }, index) => values.forEach((value, at) => {
+    const before = sums[at] ?? 0;
+    const path = ["series", index, "values", at];
+    if (value > end) ctx.addIssue({ code: "custom", path, message: ABOVE_MAX });
+    if (passes(before)) return;
+    // Compensate for rounding across many parts, so the range needs only floating-point precision as slack.
+    const part = Math.max(value, 0) - (remainders[at] ?? 0);
+    const sum = before + part;
+    sums[at] = sum;
+    remainders[at] = (sum - before) - part;
+    if (value <= end && passes(sum)) {
+      ctx.addIssue({ code: "custom", path, message: "The positive values of this category add up to more than max" });
+    }
+  }));
+}
+
 const chartSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     ...chartBase,
     kind: z.literal("bar"),
-    unit: text.optional(),
+    unit,
+    max,
     series: z.array(z.strictObject({
       label: text, value: z.number(), prev: z.number().optional(), tone: tone.optional(), link: reportLinkSchema.optional(),
     })),
+  }).superRefine((chart, ctx) => {
+    const { max: end, series } = chart;
+    if (end === undefined) return;
+    series.forEach((bar, index) => {
+      for (const field of ["value", "prev"] as const) {
+        const value = bar[field];
+        if (value !== undefined && value > end) ctx.addIssue({ code: "custom", path: ["series", index, field], message: ABOVE_MAX });
+      }
+    });
   }),
-  z.strictObject({ ...chartBase, kind: z.literal("line"), x: z.array(text), series: z.array(seriesValues) })
-    .superRefine((chart, ctx) => checkSeriesLength("x", chart.x.length, chart.series, ctx)),
-  z.strictObject({ ...chartBase, kind: z.literal("stacked"), categories: z.array(text), series: z.array(seriesValues) })
-    .superRefine((chart, ctx) => checkSeriesLength("categories", chart.categories.length, chart.series, ctx)),
+  z.strictObject({ ...chartBase, kind: z.literal("line"), unit, max, x: z.array(text), series: z.array(seriesValues) })
+    .superRefine((chart, ctx) => {
+      checkSeriesLength("x", chart.x.length, chart.series, ctx);
+      checkSeriesMax(chart, ctx);
+    }),
+  z.strictObject({ ...chartBase, kind: z.literal("stacked"), unit, max, categories: z.array(text), series: z.array(seriesValues) })
+    .superRefine((chart, ctx) => {
+      checkSeriesLength("categories", chart.categories.length, chart.series, ctx);
+      checkStackMax(chart, ctx);
+    }),
+  z.strictObject({ ...chartBase, kind: z.literal("area"), unit, max, x: z.array(text), series: z.array(seriesValues) })
+    .superRefine((chart, ctx) => {
+      checkSeriesLength("x", chart.x.length, chart.series, ctx);
+      checkSeriesMax(chart, ctx);
+    }),
+  z.strictObject({ ...chartBase, kind: z.literal("pie"), unit, series: slices }),
+  z.strictObject({ ...chartBase, kind: z.literal("donut"), unit, series: slices }),
+  z.strictObject({
+    ...chartBase,
+    kind: z.literal("scatter"),
+    xLabel: text.optional(),
+    yLabel: text.optional(),
+    series: z.array(z.strictObject({
+      label: text,
+      tone: tone.optional(),
+      points: z.array(z.strictObject({ x: z.number(), y: z.number(), label: text.optional(), link: reportLinkSchema.optional() })),
+    })),
+  }),
+  /** Bars, lines and areas over the same x labels and one value axis. */
+  z.strictObject({
+    ...chartBase,
+    kind: z.literal("combined"),
+    unit,
+    max,
+    x: z.array(text),
+    series: z.array(seriesValues.extend({ as: z.enum(["bar", "line", "area"]) })),
+  }).superRefine((chart, ctx) => {
+    checkSeriesLength("x", chart.x.length, chart.series, ctx);
+    checkSeriesMax(chart, ctx);
+  }),
   z.strictObject({
     ...chartBase,
     kind: z.literal("timeline"),
@@ -317,8 +406,8 @@ function blockLinks(block: ReportBlock, path: Path): BlockLink[] {
   const addText = (value: string, textPath: Path): void => {
     for (const link of inlineReportLinks(value)) links.push({ link, path: textPath, inline: true });
   };
-  const each = <T extends { link?: ReportLink }>(entries: T[], key: string): void => {
-    entries.forEach((entry, index) => add(entry.link, [...path, key, index, "link"]));
+  const each = <T extends { link?: ReportLink }>(entries: T[], ...keys: Path): void => {
+    entries.forEach((entry, index) => add(entry.link, [...path, ...keys, index, "link"]));
   };
   switch (block.type) {
     case "text": addText(block.text, [...path, "text"]); break;
@@ -332,7 +421,8 @@ function blockLinks(block: ReportBlock, path: Path): BlockLink[] {
       break;
     case "table": each(block.rows, "rows"); break;
     case "chart":
-      if (block.kind === "bar") each(block.series, "series");
+      if (block.kind === "bar" || block.kind === "pie" || block.kind === "donut") each(block.series, "series");
+      else if (block.kind === "scatter") block.series.forEach(({ points }, index) => each(points, "series", index, "points"));
       else if (block.kind === "timeline") each(block.rows, "rows");
       else if (block.kind === "graph") each(block.nodes, "nodes");
       break;

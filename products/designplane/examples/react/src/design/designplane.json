@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "widths": [
+    390,
+    768,
+    1440
+  ],
+  "screens": [
+    {
+      "name": "landing",
+      "frames": [
+        "landing/hero",
+        "landing/cta"
+      ]
+    }
+  ],
+  "routes": [],
+  "tiles": {}
+}

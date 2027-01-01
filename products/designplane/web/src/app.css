@@ -1,0 +1,275 @@
+/*
+ * Designplane's canvas app. Colour, radius, type and spacing come from the UIfn theme variables that
+ * src/theme/mount.ts puts on the root element; nothing here names a colour of its own.
+ *
+ * Layer order: UIfn's component styles sit above Tailwind's reset and below the app's own component rules and the
+ * utilities, so a utility class on a UIfn part wins and the reset does not flatten the parts.
+ */
+@layer theme, base, uifn, components, utilities;
+
+@import "tailwindcss";
+@config "../tailwind.config.js";
+
+@theme inline {
+  --color-*: initial;
+  --color-canvas: var(--uifn-color-surface-canvas);
+  --color-surface: var(--uifn-color-surface-depth-1);
+  --color-raised: var(--uifn-color-surface-raised);
+  --color-sunken: var(--uifn-color-surface-sunken);
+  --color-line: var(--uifn-color-border-default);
+  --color-line-strong: var(--uifn-color-border-strong);
+  --color-fg: var(--uifn-color-text-primary);
+  --color-muted: var(--uifn-color-text-muted);
+  --color-accent: var(--uifn-color-accent-solid);
+  --color-accent-soft: var(--uifn-color-accent-subtle);
+  --color-accent-text: var(--uifn-color-accent-text);
+  --color-on-accent: var(--uifn-color-accent-contrast);
+  --color-danger: var(--uifn-color-danger-solid);
+  --color-danger-soft: var(--uifn-color-danger-subtle);
+  --color-warning: var(--uifn-color-warning-solid);
+  --color-warning-soft: var(--uifn-color-warning-subtle);
+  --color-success: var(--uifn-color-success-solid);
+  --color-success-soft: var(--uifn-color-success-subtle);
+  --color-transparent: transparent;
+  --color-current: currentColor;
+
+  --font-sans: var(--uifn-typography-family-sans);
+  --font-mono: var(--uifn-typography-family-mono);
+
+  /* One step of the spacing scale is UIfn's smallest space, 4px. */
+  --spacing: var(--uifn-space-1);
+
+  --text-xs: var(--uifn-typography-size-xs);
+  --text-sm: var(--uifn-typography-size-sm);
+  --text-base: var(--uifn-typography-size-md);
+  --text-lg: var(--uifn-typography-size-lg);
+
+  --radius-sm: var(--uifn-radius-sm);
+  --radius-md: var(--uifn-radius-md);
+  --radius-lg: var(--uifn-radius-lg);
+  --radius-xl: var(--uifn-radius-xl);
+
+  --shadow-sm: var(--uifn-elevation-shadow-sm);
+  --shadow-md: var(--uifn-elevation-shadow-md);
+  --shadow-lg: var(--uifn-elevation-shadow-lg);
+}
+
+/* The stacking order of the app, lowest first. UIfn's dialogs, menus and tooltips sit above all of it. */
+:root {
+  --z-tile-shield: 1;
+  --z-pins: 2;
+  --z-tile-header: 3;
+  --z-canvas-hud: 10;
+  --z-chrome: 20;
+}
+
+@utility z-canvas-hud {
+  z-index: var(--z-canvas-hud);
+}
+
+@utility z-chrome {
+  z-index: var(--z-chrome);
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+  }
+
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+  }
+
+  html,
+  body,
+  #app {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    overflow: hidden;
+    background: var(--uifn-color-surface-canvas, Canvas);
+    color: var(--uifn-color-text-primary, CanvasText);
+    font-family: var(--uifn-typography-family-sans, "Twenty One Native", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    font-size: var(--uifn-typography-size-sm, 0.8125rem);
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+
+    /* Dense controls: 28px for small ones, 32px otherwise. Set here, not in the theme, so portals inherit them. */
+    --uifn-control-size-sm: 1.75rem;
+    --uifn-control-size-md: 2rem;
+  }
+
+  code,
+  pre,
+  kbd {
+    font-family: var(--uifn-typography-family-mono, ui-monospace, monospace);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--uifn-color-accent-solid, Highlight);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* An icon-only control: a UIfn tooltip trigger drawn without a border until it is hovered or pressed. */
+  .dp-icon-button {
+    display: inline-flex;
+    inline-size: var(--uifn-control-size-sm);
+    block-size: var(--uifn-control-size-sm);
+    min-block-size: 0;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    color: var(--uifn-color-text-muted);
+  }
+
+  .dp-icon-button:hover:not(:disabled),
+  .dp-icon-button[aria-pressed="true"] {
+    border-color: transparent;
+    background: var(--uifn-color-surface-sunken);
+    color: var(--uifn-color-text-primary);
+  }
+
+  .dp-icon-button[aria-pressed="true"] {
+    background: var(--uifn-color-accent-subtle);
+    color: var(--uifn-color-accent-text);
+  }
+
+  .dp-icon-button:disabled {
+    cursor: default;
+    opacity: 0.5;
+  }
+
+  /* The icons are Phosphor's filled outlines; UIfn's button draws its icon as a stroke. */
+  [data-uifn-component="button"][data-uifn-part="icon"] svg {
+    fill: currentColor;
+    stroke: none;
+  }
+
+  /*
+   * A menu's trigger. UIfn sizes and tints a button by its recipe but leaves a menu trigger as a plain bordered
+   * control, and the composed menu gives no class to its trigger, so the recipe attributes are read here.
+   */
+  [data-uifn-component="menu"][data-uifn-part="trigger"] {
+    display: inline-flex;
+    flex: none;
+    font-weight: var(--uifn-typography-weight-semibold, 650);
+    white-space: nowrap;
+  }
+
+  [data-uifn-component="menu"][data-uifn-part="trigger"][data-uifn-size="sm"] {
+    --uifn-control-block-size: var(--uifn-control-size-sm);
+    gap: var(--uifn-control-gap-sm, 0.375rem);
+    padding: var(--uifn-space-1) var(--uifn-space-2);
+    font-size: var(--uifn-typography-size-sm);
+  }
+
+  [data-uifn-component="menu"][data-uifn-part="trigger"][data-uifn-variant="ghost"] {
+    border-color: transparent;
+    background: transparent;
+  }
+
+  [data-uifn-component="menu"][data-uifn-part="trigger"][data-uifn-variant="ghost"]:is(:hover, [aria-expanded="true"]) {
+    border-color: transparent;
+    background: var(--uifn-color-surface-sunken);
+  }
+
+  [data-uifn-component="menu"][data-uifn-part="trigger"][data-uifn-variant="secondary"] {
+    border-color: var(--uifn-color-border-default);
+    background: var(--uifn-color-surface-raised);
+  }
+
+  /* A tooltip trigger that shows only its content, such as a chip. */
+  .dp-plain-trigger {
+    display: inline-flex;
+    min-block-size: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  .dp-plain-trigger:hover {
+    background: transparent;
+  }
+
+  .dp-code {
+    margin: 0;
+    padding: var(--uifn-space-3) var(--uifn-space-4);
+    overflow-x: auto;
+    border: 1px solid var(--uifn-color-border-default);
+    border-radius: var(--uifn-radius-md);
+    background: var(--uifn-color-surface-sunken);
+    color: var(--uifn-color-text-primary);
+    font-size: var(--uifn-typography-size-xs);
+    line-height: 1.6;
+    text-align: start;
+    white-space: pre;
+  }
+
+  .dp-kbd {
+    display: inline-flex;
+    min-inline-size: var(--uifn-space-5);
+    align-items: center;
+    justify-content: center;
+    padding: 0 var(--uifn-space-1);
+    border: 1px solid var(--uifn-color-border-default);
+    border-radius: var(--uifn-radius-sm);
+    background: var(--uifn-color-surface-raised);
+    color: var(--uifn-color-text-muted);
+    font-size: var(--uifn-typography-size-xs);
+    line-height: 1.5;
+  }
+
+  .dp-spin {
+    animation: dp-spin 900ms linear infinite;
+  }
+
+  /* The chat, thread list and agent homes are custom elements themed through these properties. */
+  .dp-iteration {
+    --devroll-font: var(--uifn-typography-family-sans);
+    --devroll-mono: var(--uifn-typography-family-mono);
+    --devroll-bg: var(--uifn-color-surface-depth-1);
+    --devroll-surface: var(--uifn-color-surface-sunken);
+    --devroll-raised: var(--uifn-color-surface-raised);
+    --devroll-border: var(--uifn-color-border-default);
+    --devroll-border-strong: var(--uifn-color-border-strong);
+    --devroll-text: var(--uifn-color-text-primary);
+    --devroll-text-muted: var(--uifn-color-text-muted);
+    --devroll-accent: var(--uifn-color-accent-solid);
+    --devroll-accent-text: var(--uifn-color-accent-contrast);
+    --devroll-accent-fg: var(--uifn-color-accent-text);
+    --devroll-accent-soft: var(--uifn-color-accent-subtle);
+    --devroll-shadow: var(--uifn-elevation-shadow-lg);
+    --devroll-danger: var(--uifn-color-danger-solid);
+    --devroll-success: var(--uifn-color-success-solid);
+    --devroll-radius: var(--uifn-radius-md);
+  }
+}
+
+@keyframes dp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes dp-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

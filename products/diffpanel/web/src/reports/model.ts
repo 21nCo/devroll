@@ -84,6 +84,8 @@ export interface RenderContext {
   readonly items: readonly ReviewRequestItem[];
   /** The live review's ID for shareable links. Static rendering uses document anchors. */
   readonly reviewId?: string;
+  /** Why the report opens with values for its bars: the bar layout took too long to load, or could not be loaded. */
+  readonly barLayoutMissing?: "late" | "failed";
   /** App mode: follows a link to an item or anchor in place. `from` is the report the link sits in. */
   readonly navigate?: (link: ReportLink, from: string) => void;
   /** App mode: the selected report's receipt and its available actions. */

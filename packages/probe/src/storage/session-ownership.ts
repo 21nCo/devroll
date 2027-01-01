@@ -16,6 +16,7 @@ const EARLIER_DEFAULT_MAX_SLOTS = 256;
 // Room for the longest identities and paths of 65536 slots.
 const REGISTRY_BYTES = 128 * 1024 * 1024;
 const SLOT_BYTES = 8192;
+const slotFilename = /^[0-9a-f]{64}\.sqlite$/;
 const ownershipFailure = (message: string, cause?: unknown) => createProbefnError({
   code: 'E_STORAGE_WRITE_FAILED', message, retryable: false, ...(cause ? { cause } : {}),
 });
@@ -41,18 +42,16 @@ export class SessionOwnership {
     const fold = alternate === directory;
     const keys = [...(input.sessionId === undefined ? [] : [`session:${input.sessionId}`]), `run:${input.runId}`].map(key => fold ? key.toLowerCase() : key).sort();
     const registryPath = path.join(directory, 'registry.sqlite');
-    // List slots before looking for the registry: it is created before any slot, so a listed slot proves it existed.
-    const listsSlot = async () => (await readdir(directory)).some(name => /^[0-9a-f]{64}\.sqlite$/.test(name));
-    let slotsRemain = await listsSlot();
+    const established = await safeFile(registryPath);
     await safeSideFiles(registryPath);
-    let registryInfo = await safeFile(registryPath);
-    // An empty listing says nothing about slots made after it: list again before letting SQLite create the registry.
-    if (!registryInfo && !slotsRemain && await listsSlot()) {
-      slotsRemain = true;
-      registryInfo = await safeFile(registryPath);
-    }
-    if (!registryInfo && slotsRemain) {
-      throw ownershipFailure('Ownership registry disappeared while lock slots remain.');
+    // An established registry needs only the listing under its write lock. On
+    // bootstrap, a slot proves a registry existed before we create one.
+    if (!await safeFile(registryPath)) {
+      const slotsRemain = (await readdir(directory)).some(name => slotFilename.test(name));
+      if (slotsRemain && (established || !await safeFile(registryPath))) {
+        throw ownershipFailure('Ownership registry disappeared while lock slots remain.');
+      }
+      if (established) throw ownershipFailure('Ownership registry disappeared during acquisition.');
     }
     const registry = new DatabaseSync(registryPath);
     const slots: HeldSlot[] = [];
@@ -67,8 +66,9 @@ export class SessionOwnership {
       const earlierDefault = Number(stored?.max_slots) === EARLIER_DEFAULT_MAX_SLOTS && registry.prepare('PRAGMA user_version').get()!.user_version === 0;
       const storedSlots = stored && !earlierDefault ? Number(stored.max_slots) : undefined;
       const maximumSlots = input.maxOwnershipSlots ?? storedSlots ?? DEFAULT_MAX_SLOTS;
-      const allocatedAtStart = (await readdir(directory)).filter(name => /^[0-9a-f]{64}\.sqlite$/.test(name)).length;
-      if (maximumSlots < allocatedAtStart) throw createProbefnError({ code: 'E_STORAGE_CAP_EXCEEDED', message: 'Ownership slot budget is below existing metadata allocation.', retryable: false });
+      let allocated = (await readdir(directory)).filter(name => slotFilename.test(name)).length;
+      let registered = Number(registry.prepare('SELECT count(*) AS n FROM slots').get()!.n);
+      if (maximumSlots < allocated) throw createProbefnError({ code: 'E_STORAGE_CAP_EXCEEDED', message: 'Ownership slot budget is below existing metadata allocation.', retryable: false });
       registry.prepare('INSERT INTO limits VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET max_slots=excluded.max_slots').run(maximumSlots);
       registry.exec('PRAGMA user_version=1');
       for (const key of keys) {
@@ -79,8 +79,7 @@ export class SessionOwnership {
         if (previous && (!before || previous.filename !== filename || !sameFile({ dev: previous.dev as FileNumber, ino: previous.ino as FileNumber }, before))) {
           throw ownershipFailure('Registered ownership lock was removed or replaced; refusing to fork authority.');
         }
-        const allocated = (await readdir(directory)).filter(name => /^[0-9a-f]{64}\.sqlite$/.test(name)).length;
-        if (!before && Math.max(allocated, Number(registry.prepare('SELECT count(*) AS n FROM slots').get()!.n)) >= maximumSlots) {
+        if (!before && Math.max(allocated, registered) >= maximumSlots) {
           throw createProbefnError({ code: 'E_STORAGE_CAP_EXCEEDED', message: `Ownership metadata slot budget exhausted: this project may keep ${maximumSlots} locks, one for each session and run. Raise storageCaps.maxOwnershipSlots (at most 65536) and start a session with that configuration.`, retryable: false,
             details: { budget: 'ownership-metadata', maxSlots: maximumSlots } });
         }
@@ -92,7 +91,11 @@ export class SessionOwnership {
           const info = await safeFile(filename);
           if (!info || (before && !sameFile(before, info))) throw ownershipFailure('Ownership lock identity changed during acquisition.');
           slots.push({ database, filename, dev: info.dev, ino: info.ino });
-          if (!previous) registry.prepare('INSERT INTO slots VALUES (?, ?, ?, ?)').run(key, filename, info.dev, info.ino);
+          if (!before) allocated++;
+          if (!previous) {
+            registry.prepare('INSERT INTO slots VALUES (?, ?, ?, ?)').run(key, filename, info.dev, info.ino);
+            registered++;
+          }
         } catch (error) { database.close(); throw error; }
       }
       registry.exec('COMMIT'); transaction = false;

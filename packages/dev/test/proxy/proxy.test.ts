@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { requestedProxySettings, parsePersistedProxyRoutes, withFileLock } from "../../src/ports/index.js";
+import { REMOTE_LEGACY_TARGET_PORT } from "../../src/ports/proxy-state.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 import { CaddyProxyController, proxyOwnerStatus, renderCaddyfile, UPSTREAM_DIAL_RETRY, UPSTREAM_MAX_CONNECTIONS, type ProxyRoute } from "../../src/proxy/index.js";
 import { temporaryDirectories } from "../../test-support/temp-directories.mjs";
@@ -100,6 +101,48 @@ describe("Caddy route rendering", () => {
         "  }",
       ].join("\n"));
     }
+  });
+
+  it.each([
+    "/tmp/devroll-gate-ABC123/http.sock",
+    "/tmp/devroll-gates-1000/gate-ABC123/http.sock",
+  ])("preserves a remote preview's WebSocket across sibling route reloads with %s", (remoteSocket) => {
+    const local: ProxyRoute = { id: "local", instanceId: "local", hostname: "local-app.localhost",
+      targetHost: "127.0.0.1", targetPort: 4100, tls: "internal", updatedAt: "now" };
+    const remote: ProxyRoute = { ...local, id: "remote", instanceId: "remote", hostname: "remote-app.localhost",
+      targetPort: 4101, serviceProcess: { pid: 1234, birthSignature: "linux:123" }, remotePreview: true,
+      remoteSocket };
+    const routes = parsePersistedProxyRoutes({ version: 1, routes: [local, remote] });
+    const config = renderCaddyfile(routes);
+    expect(config).toContain(guardedProxy("127.0.0.1:4100", "  "));
+    expect(config).toContain(`reverse_proxy unix/${remoteSocket} {\n    lb_try_duration 1s\n    stream_close_delay 30m`);
+  });
+
+  it("serves the stopped page for a legacy remote route without dialing its old port", () => {
+    const config = renderCaddyfile([{ id: "remote", instanceId: "remote", hostname: "remote-app.localhost",
+      targetHost: "127.0.0.1", targetPort: 4101, tls: "internal", updatedAt: "now",
+      serviceProcess: { pid: 1234, birthSignature: "linux:123" }, remotePreview: true }]);
+    expect(config).not.toContain("reverse_proxy");
+    expect(config).toContain("header x-devroll-preview-stopped 1");
+    expect(config).toContain("This preview has stopped on this computer.");
+  });
+
+  it("keeps the version 1 TCP destination readable alongside old and other remote rows", () => {
+    const old: ProxyRoute = { id: "old", instanceId: "old", hostname: "old.localhost",
+      targetHost: "127.0.0.1", targetPort: 4100, tls: "internal", updatedAt: "now" };
+    const previews = ["first", "second"].map((name): ProxyRoute => ({
+      ...old, id: name, instanceId: name, hostname: `${name}.localhost`, targetPort: REMOTE_LEGACY_TARGET_PORT,
+      remotePreview: true, remoteSocket: `/tmp/devroll-gate-${name.padEnd(6, "0")}/http.sock`,
+      serviceProcess: { pid: 1234, birthSignature: "linux:123" },
+    }));
+    const state = JSON.parse(JSON.stringify({ version: 1, routes: [old, ...previews] }));
+    const routes = parsePersistedProxyRoutes(state);
+    // Released renderers use these version 1 fields and ignore socket metadata.
+    const legacy = routes.map(({ id, instanceId, hostname, targetHost, targetPort, tls, updatedAt }) =>
+      ({ id, instanceId, hostname, targetHost, targetPort, tls, updatedAt }));
+    expect(renderCaddyfile(legacy).match(/reverse_proxy 127\.0\.0\.1:1 \{/g)).toHaveLength(2);
+    expect(renderCaddyfile(legacy)).toContain("reverse_proxy 127.0.0.1:4100");
+    expect(renderCaddyfile(routes).match(/reverse_proxy unix\//g)).toHaveLength(2);
   });
 
   it("renders explicit routes without a catch-all", () => {
