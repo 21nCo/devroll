@@ -208,6 +208,8 @@ type AgentUi = typeof import("./agent-ui.js");
 export interface BarAgentOptions {
   /** Called when the agent's threads, turns or availability changed. */
   readonly onChange?: () => void;
+  /** Called before hiding a focused control in the Chat sheet. */
+  readonly onHideFocusedChat?: () => void;
   /** The user asked for the agent homes from an agent picker: show the chat sheet. */
   readonly onManageAgents?: () => void;
 }
@@ -537,6 +539,9 @@ export class BarAgent {
     this.#notice.textContent = problem ?? "";
     const client = this.#client;
     const usable = client !== null && problem === null;
+    if (!usable && (this.#head.matches(":focus-within") || this.#body.matches(":focus-within"))) {
+      this.#options.onHideFocusedChat?.();
+    }
     this.#head.hidden = !usable;
     this.#body.hidden = !usable;
     this.element.dataset.view = this.#view;

@@ -80,6 +80,40 @@ test("shows Chat with chat on and does not restore an open Chat sheet after swit
   await expect.soft(sheet).toBeHidden();
   await expect.soft(chat).toBeHidden();
   await expect.soft(inBar(page, "[data-role=agent-notice]")).not.toContainText("Restart the dev server");
+
+  await daemon.close();
+  daemon = await startDaemon({ projectRoot: root, agentChat: true });
+  await call("POST", "/origins", { schemaVersion: SCHEMA_VERSION, origins: [fixtureServer.origin] });
+  await openFixture();
+  await mountBar(page, { daemonUrl: daemon.url, token: daemon.info.token });
+  await expect(chat).toBeVisible();
+  await expect(sheet).toBeVisible();
+});
+
+test("focus returns to the toolbar when the focused Chat button or sheet disappears", async ({ page, openFixture, fixtureServer }) => {
+  await openFixture();
+  const chat = inBar(page, "[data-role=chat-toggle]");
+  const logo = inBar(page, "[data-role=logo]");
+  const sheet = inBar(page, "[data-section=chat]");
+  for (const where of ["button", "composer"]) {
+    await daemon.close();
+    daemon = await startDaemon({ projectRoot: root, agentChat: true });
+    await call("POST", "/origins", { schemaVersion: SCHEMA_VERSION, origins: [fixtureServer.origin] });
+    await mountBar(page, { daemonUrl: daemon.url, token: daemon.info.token });
+    await expect(chat).toBeVisible();
+    if (where === "composer") await chat.click();
+    const focused = where === "button" ? chat : sheet.locator("devroll-chat [data-role=text]");
+    await focused.focus();
+    await expect(focused).toBeFocused();
+
+    await daemon.close();
+    daemon = await startDaemon({ projectRoot: root });
+    await call("POST", "/origins", { schemaVersion: SCHEMA_VERSION, origins: [fixtureServer.origin] });
+    await mountBar(page, { daemonUrl: daemon.url, token: daemon.info.token });
+    await expect(chat).toBeHidden();
+    await expect(sheet).toBeHidden();
+    await expect.soft(logo, `focus after hiding the ${where}`).toBeFocused();
+  }
 });
 
 test("connects once its origin is registered, reports slots and follows an agent's work live", async ({ page, openFixture, fixtureServer }) => {

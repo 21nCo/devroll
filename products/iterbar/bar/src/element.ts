@@ -375,6 +375,7 @@ export class IterbarBarElement extends ElementBase {
       this.#threads?.syncAgent();
       this.#syncChatButton();
     },
+    onHideFocusedChat: () => this.#logo.focus(),
     onManageAgents: () => this.#openPanel("chat", false),
   });
   /** The help button, last in the toolbar's icon group: the setup sheet, with the connection at its top. */
@@ -2301,6 +2302,13 @@ export class IterbarBarElement extends ElementBase {
     this.#layout();
   }
 
+  #returnChatFocus(): void {
+    const focused = this.#root.activeElement;
+    if (focused === this.#chatButton || (this.#shownPanel === "chat" && this.#panel.contains(focused))) {
+      this.#logo.focus();
+    }
+  }
+
   /** Sets `status` on each thread through the daemon, merging what it answers; rejects saying how many failed. */
 
   async #setStatuses(ids: readonly string[], status: FeedbackStatus): Promise<void> {
@@ -2651,6 +2659,7 @@ export class IterbarBarElement extends ElementBase {
     this.#agentRuns.disconnected();
     // Threads belong to the daemon that listed them; another daemon (or none) must not show them.
     if (key !== this.#connectionKey) {
+      this.#returnChatFocus();
       this.#threads.clear();
       this.#threads.supportsDelivery = false;
       this.#updateNotice.update(null);
@@ -2692,10 +2701,10 @@ export class IterbarBarElement extends ElementBase {
         this.#threads.supportsDelivery = features.includes("delivery");
         const chat = features.includes(AGENT_FEATURE);
         const wasAvailable = this.#agent.available;
+        if (wasAvailable && !chat) this.#returnChatFocus();
         this.#agent.available = chat;
         if (this.#state.panel === "chat") {
-          if (!chat) this.#saveState({ ...this.#state, panel: null });
-          else if (!wasAvailable && this.#agent.available) this.#applyState();
+          if (wasAvailable !== this.#agent.available) this.#applyState();
         } else if (this.#state.panel === "inbox") this.#agent.use();
       },
       onDeleted: (feedbackId) => {
