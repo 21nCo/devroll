@@ -1,5 +1,5 @@
 import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { daemonAdapters, describeLoadedAdapters, loadAgentAdapters, type LoadedAdapters } from "./adapters.js";
 import { cleanUp, fakeAgent, LINE_AGENT_DESCRIPTION, temporaryDirectory } from "./test-support.js";
@@ -134,6 +134,28 @@ describe("loading adapters from the user's adapters file", () => {
     expect(outcome(await loadAgentAdapters({ builtIn, file }))).toEqual([["skipped", null, expect.stringContaining("the module's folder is writable by other users")]]);
     await chmod(modules, 0o700);
     expect(outcome(await loadAgentAdapters({ builtIn, file }))).toEqual([["loaded", "line-agent", null]]);
+  });
+
+  it("checks ancestors of the adapters list and allows a sticky ancestor", async () => {
+    const parent = config;
+    const folder = join(parent, "private");
+    const list = join(folder, "adapters.json");
+    await mkdir(folder, { mode: 0o700 });
+    await writeFile(list, JSON.stringify({ adapters: [] }));
+    await chmod(parent, 0o777);
+    expect((await loadAgentAdapters({ builtIn, file: list })).problem).toContain("writable by other users");
+    await chmod(parent, 0o1777);
+    expect((await loadAgentAdapters({ builtIn, file: list })).problem).toBeNull();
+  });
+
+  it("checks ancestors of an adapter module and allows a sticky ancestor", async () => {
+    const path = join(modules, "private", "adapter.mjs");
+    await mkdir(dirname(path), { mode: 0o700 });
+    await writeFile(path, moduleSource('adapter("line-agent")'));
+    await chmod(modules, 0o777);
+    expect(outcome(await load([path]))).toEqual([["skipped", null, expect.stringContaining("writable by other users")]]);
+    await chmod(modules, 0o1777);
+    expect(outcome(await load([path]))).toEqual([["loaded", "line-agent", null]]);
   });
 
   it("does not follow a link in place of the file, and reports a file it cannot understand", async () => {

@@ -7,6 +7,7 @@ import type { AgentAdapter } from "@devroll/harness";
 import { z } from "zod";
 import { agentKindSchema, KNOWN_AGENT_KINDS } from "../protocol.js";
 import { errorMessage } from "./errors.js";
+import { checkLink } from "./store.js";
 
 /** `~/.config/devroll/adapters.json`: per user, beside the agent homes file, never inside a repository. */
 export function defaultAdaptersFile(): string {
@@ -66,6 +67,11 @@ async function ownershipProblem(path: string, what: string): Promise<string | nu
 
 const record = (value: unknown): Record<string, unknown> | null => (typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null);
 
+/** Checks every folder on the way to the file, including the targets of directory links. */
+const pathProblem = (file: string, what: string, folder: string): Promise<string | null> =>
+  checkLink(file, (path, writable) => new Error(`${path === file ? what : folder} ${writable ? "is writable by other users" : "belongs to another user"} (${path})`))
+    .then(() => null, errorMessage);
+
 /** The file a package is imported by, from its package.json: `exports["."]` (its `import` or `default`), else `module` or `main`. */
 function packageEntry(manifest: Record<string, unknown>): unknown {
   const exported = record(manifest.exports)?.["."] ?? manifest.exports;
@@ -114,8 +120,9 @@ function adapterProblem(value: unknown): string | null {
 async function loadOne(module: string, file: string, taken: ReadonlySet<string>, importModule: (url: string) => Promise<unknown>): Promise<AdapterLoadResult & { adapter?: AgentAdapter }> {
   const skipped = (reason: string, kind: string | null = null) => ({ module, status: "skipped" as const, kind, reason });
   try {
-    const located = await realpath(await locate(module, file));
-    const unsafe = await ownershipProblem(located, "the module file") ?? await ownershipProblem(dirname(located), "the module's folder");
+    const entry = await locate(module, file);
+    const located = await realpath(entry);
+    const unsafe = await ownershipProblem(located, "the module file") ?? await pathProblem(entry, "the module file", "the module's folder");
     if (unsafe) return skipped(unsafe);
     const loaded = await importModule(pathToFileURL(located).href) as { default?: unknown };
     let exported = loaded?.default;
@@ -134,7 +141,7 @@ async function loadOne(module: string, file: string, taken: ReadonlySet<string>,
 /**
  * The adapters a daemon runs: the built-in ones and those named in the user's adapters file. An adapter is code
  * that runs inside the daemon with the user's rights, so the file is read only from the user's own config folder and
- * only when it, its folder and each module belong to the user and are writable by nobody else. A bad entry is
+ * only when it, each module and their ancestors are held by the user or root. A bad entry is
  * reported and skipped; it never stops the daemon or the built-in agents. Nothing over HTTP can add an adapter.
  */
 export async function loadAgentAdapters(options: LoadAdaptersOptions): Promise<LoadedAdapters> {
@@ -151,7 +158,7 @@ export async function loadAgentAdapters(options: LoadAdaptersOptions): Promise<L
   const entry = await lstat(file).catch(() => null);
   if (!entry) return done(null);
   if (!entry.isFile()) return done("it is not a regular file");
-  const unsafe = await ownershipProblem(file, "the file") ?? await ownershipProblem(dirname(file), "its folder");
+  const unsafe = await ownershipProblem(file, "the file") ?? await pathProblem(file, "the file", "its folder");
   if (unsafe) return done(unsafe);
   let json: unknown;
   try {

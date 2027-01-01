@@ -56,18 +56,19 @@ function missing(error: unknown): boolean {
 }
 
 /** Refuses a `threads` folder that is a link to where another account can write: it could change what the agent is told. */
-async function checkLink(folder: string): Promise<void> {
-  if (!(await lstat(folder).catch(() => null))?.isSymbolicLink()) return;
+export async function checkLink(folder: string, unsafe?: (path: string, writable: boolean) => Error): Promise<void> {
+  if (!unsafe && !(await lstat(folder).catch(() => null))?.isSymbolicLink()) return;
   // Who can write to a folder on the way, also to one that only holds a next link, can lead it elsewhere,
   // except where only owners may move things (sticky).
-  const rest = [resolve(folder)];
+  const rest = unsafe ? resolve(folder).split("/") : [resolve(folder)];
   for (let at = "/", links = 0; rest.length > 0 && links < 40;) {
     const path = resolve(at, rest.shift()!);
     const found = await lstat(path).catch(() => null);
     if (!found) return;
     const link = found.isSymbolicLink() ? await readlink(path) : null;
     const open = link === null && (found.mode & 0o022) !== 0 && (rest.length === 0 || (found.mode & 0o1000) === 0);
-    if (links > 0 && (open || (found.uid !== 0 && found.uid !== process.getuid?.()))) {
+    if ((unsafe || links > 0) && (open || (found.uid !== 0 && found.uid !== process.getuid?.()))) {
+      if (unsafe) throw unsafe(path, open);
       throw iterationError("invalid_request", `Threads are not kept in ${folder}: it is a link to a folder that other accounts can write to. Take that right away, or replace the link with a folder.`);
     }
     if (link !== null) rest.unshift(...(isAbsolute(link) ? link : `${dirname(path)}/${link}`).split("/"));

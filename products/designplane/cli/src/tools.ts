@@ -216,6 +216,7 @@ export function designplaneTools<TContext = undefined>({ client, currentRoot, pr
 /** The daemon client of a project: it finds the daemon through `.designplane/daemon.json` on every call. */
 export function designplaneDaemonClient(projectRoot: string): DaemonClient {
   return createDaemonClient({
+    projectRoot,
     dataDirectory: join(projectRoot, DATA_DIRECTORY),
     productName: "Designplane",
     startHint: "Ask the user to run `designplane dev` in the project (or to start its dev server), then call the tool again.",

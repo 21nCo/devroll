@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import {
   iterationEndpoints, threadSchema, type ConfirmReadRequest, type PostMessageRequest, type Thread, type ThreadStatus, type WaitForMessagesRequest,
@@ -14,6 +14,7 @@ const addressSchema = z.object({
   port: z.number().int().min(1).max(65535),
   token: z.string().min(1),
   pid: z.number().int().positive(),
+  projectRoot: z.string().optional(),
 });
 const errorBodySchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
 
@@ -26,6 +27,7 @@ export type DaemonAddress = z.infer<typeof addressSchema>;
 export interface DaemonClientOptions {
   /** The folder that holds `daemon.json`, such as `<project>/.designplane`. */
   readonly dataDirectory: string;
+  readonly projectRoot?: string;
   /** Where the iteration routes are mounted. Defaults to `/iteration`. */
   readonly prefix?: string;
   /** The product's name, for messages: "The Designplane daemon ...". */
@@ -118,6 +120,9 @@ export function createDaemonClient(options: DaemonClientOptions): DaemonClient {
       throw unavailable(`The ${product} daemon's daemon.json is not valid JSON.`);
     }
     if (!parsed.success) throw unavailable(`The ${product} daemon's daemon.json is not a daemon description.`);
+    if (options.projectRoot !== undefined && (await realpath(options.projectRoot).catch(() => null)) !== parsed.data.projectRoot) {
+      throw unavailable(`No ${product} daemon is running for this project.`);
+    }
     if (!processExists(parsed.data.pid)) throw unavailable(`The ${product} daemon (pid ${parsed.data.pid}) is no longer running.`);
     return parsed.data;
   }

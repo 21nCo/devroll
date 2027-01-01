@@ -169,11 +169,11 @@ listed as unavailable (`adapterLoaded: false`, with the reason in `error`); a tu
 product's MCP server in the homes of agents that read servers from their home, with the commands the adapter names.
 
 **An adapter is code that runs inside the daemon with your user's rights.** It can read and change anything you
-can. So adapters are loaded only from that one per-user file, and only when the file, its folder, the module file
-and the module's folder belong to you (or root) and nobody else can write them; a link in place of the file is not
-followed. Nothing in a project folder can add an adapter, no request to the daemon can, and there is no endpoint
-that does. A kind that is already taken (the built-in two included) is refused, and one bad entry never stops the
-others or the daemon. List only adapters you trust as you would trust any program you install.
+can. The adapters list, each module file and their ancestor folders must belong to you or root. Only their owners can
+write them, except for sticky ancestor folders. The daemon rejects a link in place of the adapters list. It does not
+check files that an adapter imports. Nothing in a project folder can add an adapter, no request to the daemon can,
+and there is no endpoint that does. A kind that is already taken (the built-in two included) is refused, and one
+bad entry never stops the others or the daemon. List only adapters you trust as you would trust any program you install.
 
 ## Store layout
 

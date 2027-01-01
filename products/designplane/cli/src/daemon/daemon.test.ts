@@ -1,4 +1,4 @@
-import { chmod, lstat, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { join } from "node:path";
 import { designplaneEventSchema, projectInfoSchema, WS_PROTOCOL, WS_TOKEN_PROTOCOL_PREFIX, type DesignplaneEvent, type LayoutFile } from "@designplane/core";
@@ -6,6 +6,7 @@ import { openFilePath, readDaemonInfo } from "@designplane/core/node";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { CANVAS_HTML, cleanUp, startTestDaemon, temporaryDirectory, temporaryProject, type TestDaemon } from "../test-support.js";
+import { designplaneDaemonClient } from "../tools.js";
 import { canvasCsp } from "./daemon.js";
 import { ProjectState, type ProjectStateOptions } from "./routes.js";
 
@@ -17,6 +18,20 @@ const PROJECT = {
   "src/design/landing/hero.frame.svelte": HERO,
   "src/design/pricing/table.frame.tsx": "export default function Table() {\n  return <table />;\n}\n",
 };
+
+it("refuses writes from the MCP client of a copy with no daemon of its own", async () => {
+  const { projectRoot } = await startTestDaemon(PROJECT);
+  const original = designplaneDaemonClient(projectRoot);
+  const created = await original.request("POST", "/iteration/threads", { json: { kind: "chat" } }) as { thread: { id: string } };
+  const copy = await temporaryDirectory("copied-project");
+  await cp(projectRoot, copy, { recursive: true });
+  const copied = designplaneDaemonClient(copy);
+  await expect(copied.setStatus(created.thread.id, "done")).rejects.toMatchObject({
+    code: "daemon_unavailable",
+    message: expect.stringContaining("No Designplane daemon is running for this project."),
+  });
+  expect((await original.getThread(created.thread.id)).status).toBe("open");
+});
 
 /** A request with headers a browser sets and `fetch` may refuse to send. */
 function browserGet(url: string, headers: Record<string, string>): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }> {

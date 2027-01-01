@@ -1058,6 +1058,61 @@ describe("undo", () => {
       expect(await now()).toBe("the user's\n");
     }, GIT_TEST_TIMEOUT_MS);
 
+    const conversions = [
+      {
+        name: "CRLF line endings",
+        configure: async (test: Awaited<ReturnType<typeof project>>) => {
+          await writeFile(test.file(".gitattributes"), "src/changed.txt text eol=crlf\n");
+        },
+        newline: "\r\n",
+        save: (text: string) => text.replaceAll("\r\n", "\n"),
+      },
+      {
+        name: "a clean filter",
+        configure: async (test: Awaited<ReturnType<typeof project>>) => {
+          git(test.projectRoot, "config", "filter.test-clean.clean", "sed '/^personal:/d'");
+          git(test.projectRoot, "config", "filter.test-clean.smudge", "cat");
+          git(test.projectRoot, "config", "filter.test-clean.required", "true");
+          await writeFile(test.file(".gitattributes"), "src/changed.txt filter=test-clean\n");
+        },
+        newline: "\n",
+        save: (text: string) => `${text}personal: keep this\n`,
+      },
+    ];
+
+    describe.each(conversions)("with $name", ({ configure, newline, save }) => {
+      it.each(["early", "between", "late", "no user save"])("undo after %s", async (when) => {
+        const test = await project();
+        await configure(test);
+        const path = test.file("src/changed.txt");
+        const read = () => test.read("src/changed.txt");
+        const before = `before${newline}`;
+        await writeFile(path, before);
+        const thread = await createThread(test.api);
+        await test.begin(thread);
+        const saveIf = async (moment: string) => {
+          if (when === moment) await writeFile(path, save(await read()));
+        };
+        const add = (line: string) => edit(test, test.claude.session(), path, async () => writeFile(path, `${await read()}${line}${newline}`));
+        await saveIf("early");
+        await add("agent edit one");
+        await saveIf("between");
+        await add("agent edit two");
+        await saveIf("late");
+        test.claude.session().reply("Changed.");
+        await idle(test);
+        const left = await read();
+
+        if (when === "no user save") {
+          expect((await test.undo(thread)).body).toMatchObject({ restored: ["src/changed.txt"], ambiguous: [], undone: true });
+          expect(await read()).toBe(before);
+        } else {
+          expect((await test.undo(thread)).body).toMatchObject({ restored: [], skipped: [], ambiguous: ["src/changed.txt"], undone: false });
+          expect(await read()).toBe(left);
+        }
+      }, GIT_TEST_TIMEOUT_MS);
+    });
+
     it("asks when it came while the agent's request waited for an answer", async () => {
       const test = await project();
       const path = test.file("src/changed.txt");
