@@ -9,7 +9,7 @@ import { isFetchBlockedPort } from "./blocked.js";
 import { allocateEphemeralPort, bindProbe, connectionRefused, isPortAvailable, scanListenerState } from "./listeners.js";
 import { withFileLock, withRoutingLock } from "./lock.js";
 import { PortRegistryError, type ComposeLaunchRecord, type LifecycleOwner, type PortAllocation, type RegistryInvocation, type RegistryState, type ReservationInput, type ReservationRequest } from "./types.js";
-import { parsePersistedProxyRoutes, type PersistedProxyRoute } from "./proxy-state.js";
+import { parsePersistedProxyRoutes, REMOTE_LEGACY_TARGET_PORT, type PersistedProxyRoute } from "./proxy-state.js";
 import { parseProxyOwner, proxyOwnerStatus } from "./proxy-owner.js";
 import { proxyAdminSocket, readProxyConfig, socketFileFree } from "./proxy-admin.js";
 import { defaultProxySettings, requestedProxySettings } from "./proxy-settings.js";
@@ -52,7 +52,8 @@ async function routedTargetPorts(stateDir: string, exceptInstanceId: string): Pr
     throw new PortRegistryError("DEVFN_REGISTRY_INVALID", "Proxy route state is unreadable, so the ports its routes target cannot be protected.",
       { cause: error instanceof Error ? error.message : String(error) });
   }
-  return new Map(routes.filter((route) => route.instanceId !== exceptInstanceId).map((route) => [route.targetPort, route.instanceId]));
+  return new Map(routes.filter((route) => route.instanceId !== exceptInstanceId &&
+    !(route.remotePreview && route.targetPort === REMOTE_LEGACY_TARGET_PORT)).map((route) => [route.targetPort, route.instanceId]));
 }
 
 function routedPortAction(instanceId: string): string {

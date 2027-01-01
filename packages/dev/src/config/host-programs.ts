@@ -55,6 +55,9 @@ export async function hostProjects(cwd?: string): Promise<string[]> {
 const searchPathKey = (env: NodeJS.ProcessEnv): string =>
   process.platform === "win32" ? Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH" : "PATH";
 
+/** Read PATH from a copied environment, where Windows variable names become case-sensitive. */
+export const searchPathValue = (env: NodeJS.ProcessEnv): string | undefined => env[searchPathKey(env)];
+
 const inside = (file: string, folders: readonly string[]): boolean => folders.some((folder) => file === folder || file.startsWith(`${folder}${path.sep}`));
 const inNodeModules = (file: string): boolean => /(^|[\\/])node_modules([\\/]|$)/i.test(file);
 
@@ -83,7 +86,7 @@ export async function placesOf(file: string): Promise<string[]> {
 
 /** The PATH folders a project cannot fill: absolute ones, outside every project, and no `node_modules` folder of any package. */
 async function hostFolders(env: NodeJS.ProcessEnv, projects: readonly string[]): Promise<string[]> {
-  const folders = [...new Set((env[searchPathKey(env)] ?? "").split(path.delimiter))].filter((folder) => path.isAbsolute(folder));
+  const folders = [...new Set((searchPathValue(env) ?? "").split(path.delimiter))].filter((folder) => path.isAbsolute(folder));
   // A folder that does not exist holds no program.
   const places = await Promise.all(folders.map(async (folder) => await placesOf(folder).catch(() => undefined)));
   return folders.filter((_folder, index) => places[index]?.every((place) => !inside(place, projects) && !inNodeModules(place)));
