@@ -191,9 +191,12 @@
   .outcome { color: var(--dp-fg); }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .commentrow { display: flex; gap: 8px; align-items: flex-start; }
-  .comment { flex: 1; display: grid; }
+  .comment { flex: 1; display: grid; min-width: 0; }
   textarea { resize: vertical; width: 100%; min-height: 34px; padding: 7px 9px; border: 1px solid var(--dp-border-strong); border-radius: 7px; background: var(--dp-card); font-size: var(--dp-text-sm); line-height: 1.4; }
   textarea:focus { outline: none; border-color: var(--dp-accent); box-shadow: 0 0 0 3px var(--dp-accent-soft); }
   textarea[aria-invalid="true"] { border-color: var(--dp-warn); }
+  @media (max-width: 480px) {
+    textarea:placeholder-shown { min-height: calc(2lh + 16px); }
+  }
   .warn { display: flex; gap: 5px; align-items: center; color: var(--dp-warn-text); }
 </style>

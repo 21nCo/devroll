@@ -1,8 +1,15 @@
 import { cleanup, fireEvent, render, within } from "@testing-library/svelte";
 import { validateReviewRequest, type ReportBlock, type ReportLink, type ReviewReportItem } from "diffpanel";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import ReportDetail from "../../ReportDetail.svelte";
-import { barScale, chartText, extent, fmt, graphLayout, lineRange, stackColumns, timelineAt, timelineTicks, type ChartBlock, type ChartOf } from "./model";
+import { loadBarLayout, needsBarLayout } from "./bar-layout";
+import { chartText, extent, fmt, graphLayout, stackTotals, timelineAt, timelineTicks, type ChartBlock, type ChartOf } from "./model";
+
+// These tests are about what stands around the drawing. drawn-chart.test.ts holds what ChartFn is given.
+vi.mock("chartfn/echarts", () => ({ fittingHeight: () => undefined, echartsAdapter: {}, chartFn: () => ({ render: () => ({ ok: true, result: { update() {}, dispose() {} } }) }) }));
+vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+// The page has it before it shows a report with a bar chart.
+beforeAll(async () => { await loadBarLayout(); });
 
 const graphLayers = (chart: ChartOf<"graph">) => graphLayout(chart).layers;
 
@@ -40,6 +47,21 @@ const STACKED: ChartOf<"stacked"> = {
   type: "chart", kind: "stacked", title: "Runs by result", categories: ["W1", "W2"],
   series: [{ label: "passed", values: [5, 6], tone: "ok" }, { label: "failed", values: [2, 0], tone: "danger" }],
 };
+const AREA: ChartOf<"area"> = { type: "chart", kind: "area", title: "Test coverage", unit: "%", max: 100, x: ["v1", "v2"], series: [{ label: "Lines", values: [71, 84.5] }] };
+const PIE: ChartOf<"pie"> = {
+  type: "chart", kind: "pie", title: "Merged by type", unit: "PRs", series: [{ label: "features", value: 11, link: { to: "other" } }, { label: "none", value: 0 }],
+};
+const DONUT: ChartOf<"donut"> = { type: "chart", kind: "donut", title: "Time by work", series: [{ label: "repairs", value: 1234.5, link: { url: "https://example.com/repairs" } }] };
+const SCATTER: ChartOf<"scatter"> = {
+  type: "chart", kind: "scatter", title: "Size and time", xLabel: "Lines", series: [
+    { label: "merged", points: [{ x: 40, y: 2, label: "Fix login", link: { to: "other" } }, { x: 310, y: 9 }] },
+    { label: "open", points: [{ x: 5, y: 0.25, link: { url: "https://example.com/open" } }] },
+  ],
+};
+const COMBINED: ChartOf<"combined"> = {
+  type: "chart", kind: "combined", title: "Opened and merged", unit: "PRs", x: ["W1", "W2"],
+  series: [{ label: "opened", as: "bar", values: [12, 9] }, { label: "merged", as: "line", values: [10, 11] }],
+};
 const TIMELINE: ChartOf<"timeline"> = {
   type: "chart", kind: "timeline", title: "Today's runs", day: "Mon 14 Dec", from: "06:30", to: "10:00", rows: [
     { label: "sample-sync", time: "07:00", status: "success" },
@@ -59,34 +81,10 @@ const GRAPH: ChartOf<"graph"> = {
 afterEach(cleanup);
 
 describe("each chart kind", () => {
-  it("draws bars with their values and previous values on one scale", () => {
+  it("carries its kind and its anchor", () => {
     const chart = show(BAR);
     expect(chart.dataset.chart).toBe("bar");
     expect(chart.id).toBe("r-weekly--merged");
-    const rows = [...chart.querySelectorAll<HTMLElement>(".bar")];
-    expect(rows.map((row) => row.querySelector(".value")!.textContent)).toEqual(["12 PRs · was 8", "3 PRs", "0 PRs · was 5"]);
-    const fills = rows.map((row) => row.querySelector(".fill")?.getAttribute("width"));
-    // A zero value draws no bar.
-    expect(fills).toEqual(["100%", "25%", undefined]);
-    const prevs = [...chart.querySelectorAll(".prev")].map((rect) => rect.getAttribute("width"));
-    expect(prevs).toEqual([`${(8 / 12) * 100}%`, `${(5 / 12) * 100}%`]);
-    expect(rows[1]!.querySelector(".fill")!.getAttribute("fill")).toBe("var(--dp-warn)");
-  });
-
-  it("draws negative bars to the left of zero on the same scale", () => {
-    const signed: ChartOf<"bar"> = { type: "chart", kind: "bar", title: "Change", series: [{ label: "up", value: 6, prev: -2 }, { label: "down", value: -4 }] };
-    const scale = barScale(signed);
-    expect(scale.zero).toBe(40);
-    expect(scale.span(6)).toEqual({ x: 40, width: 60 });
-    expect(scale.span(-4)).toEqual({ x: 0, width: 40 });
-    expect(scale.span(-2)).toEqual({ x: 20, width: 20 });
-    expect(scale.span(0)).toEqual({ x: 40, width: 0 });
-    // A tiny bar keeps a sliver but stays inside the track.
-    const tiny = barScale({ ...signed, series: [{ label: "a", value: -1 }, { label: "b", value: 999 }] });
-    expect(tiny.span(-1)).toEqual({ x: 0, width: 0.1 });
-    const chart = show(signed);
-    expect([...chart.querySelectorAll(".fill")].map((rect) => rect.getAttribute("x"))).toEqual(["40%", "0%"]);
-    expect(chart.querySelector(".zero")!.getAttribute("x1")).toBe("40%");
   });
 
   it("finds a long series' range without spreading it into a call", () => {
@@ -98,37 +96,12 @@ describe("each chart kind", () => {
     expect([fmt(0.0004), fmt(0.125), fmt(1234.5), fmt(0)]).toEqual(["0.0004", "0.125", "1,234.5", "0"]);
   });
 
-  it("draws one line per series through its points", () => {
-    const chart = show(LINE);
-    const paths = [...chart.querySelectorAll(".frame path")];
-    expect(paths).toHaveLength(2);
-    expect(paths.every((path) => path.getAttribute("d")!.match(/[ML]/g)!.length === 3)).toBe(true);
-    expect([...chart.querySelectorAll("circle title")].map((title) => title.textContent)).toEqual([
-      "open, Mon: 4", "open, Tue: 7", "open, Wed: 2", "stale, Mon: 1", "stale, Tue: 0", "stale, Wed: 3",
-    ]);
-    expect(lineRange(LINE)).toEqual({ min: 0, max: 10 });
-    expect(chart.querySelector(".legend")!.textContent).toContain("stale");
-  });
-
-  it("stacks each category's series and shows its total", () => {
-    const chart = show(STACKED);
-    expect(stackColumns(STACKED).columns.map((column) => column.total)).toEqual([7, 6]);
-    expect([...chart.querySelectorAll(".total")].map((text) => text.textContent)).toEqual(["7", "6"]);
-    // A zero part draws nothing.
-    expect(chart.querySelectorAll(".frame rect")).toHaveLength(3);
-    expect(chart.querySelector(".legend")!.textContent).toContain("passed 11");
-  });
-
-  it("stacks negative parts below zero and shows the signed total", () => {
+  it("adds up each category's series, with its sign", () => {
+    expect(stackTotals(STACKED)).toEqual([7, 6]);
     const signed: ChartOf<"stacked"> = {
       type: "chart", kind: "stacked", title: "Net change", categories: ["W1"], series: [{ label: "added", values: [10] }, { label: "removed", values: [-8] }],
     };
-    const stack = stackColumns(signed);
-    expect(stack.columns[0]!.parts.map((part) => [part.from, part.to])).toEqual([[0, 10], [0, -8]]);
-    expect([stack.min, stack.max]).toEqual([-8, 10]);
-    const chart = show(signed);
-    expect(chart.querySelector(".total")!.textContent).toBe("2");
-    expect(chartText(signed)).toEqual(["W1: 2 in all (added 10, removed -8)"]);
+    expect(chartText(signed)).toEqual(["W1: 2 in all (added 10, removed -8)", "Sum of added: 10", "Sum of removed: -8"]);
   });
 
   it("puts each run on the day's timeline by time and status", () => {
@@ -221,12 +194,17 @@ describe("each chart kind", () => {
   it("says so when a chart has nothing to draw", () => {
     const chart = show({ type: "chart", kind: "bar", title: "Nothing yet", series: [] });
     expect(chart.textContent).toContain("No data.");
-    expect(chart.querySelector("svg.track")).toBeNull();
+    expect(chart.querySelector(".frame")!.children).toHaveLength(1);
   });
 
   it.each([
     { type: "chart", kind: "line", title: "No points", x: [], series: [{ label: "open", values: [] }] },
     { type: "chart", kind: "stacked", title: "No series", categories: ["W1"], series: [] },
+    { type: "chart", kind: "area", title: "No points", x: [], series: [{ label: "open", values: [] }] },
+    { type: "chart", kind: "combined", title: "No series", x: ["W1"], series: [] },
+    { type: "chart", kind: "pie", title: "No slices", series: [] },
+    { type: "chart", kind: "donut", title: "No slices", series: [] },
+    { type: "chart", kind: "scatter", title: "No points", series: [{ label: "a", points: [] }] },
   ] as ChartBlock[])("shows no data for a $kind chart without values", (block) => {
     const chart = show(block);
     expect(chart.textContent).toContain("No data.");
@@ -234,18 +212,38 @@ describe("each chart kind", () => {
   });
 });
 
+it("asks for the bar layout only for a bar chart, also inside a section or columns", () => {
+  const columns = (block: ChartBlock): ReportBlock => ({ type: "columns", blocks: [{ type: "text", text: "Beside." }, block] });
+  for (const wrap of [(block: ChartBlock): ReportBlock => block, columns, (block: ChartBlock): ReportBlock => ({ type: "section", id: "part", title: "Part", blocks: [columns(block)] })]) {
+    expect([BAR, LINE, PIE, GRAPH].map((block) => needsBarLayout([wrap(block)]))).toEqual([true, false, false, false]);
+  }
+});
+
 describe("links on marks", () => {
   it("makes each linked mark a link to its target and follows in-report links in place", () => {
     const navigate = vi.fn();
-    const bar = show(BAR, { navigate });
-    const links = within(bar).getAllByRole("link");
-    expect(links.map((link) => link.getAttribute("href"))).toEqual(["#r-other", "https://example.com/beta"]);
-    expect(links[1]!.getAttribute("target")).toBe("_blank");
-    expect(links[1]!.getAttribute("rel")).toBe("noopener noreferrer");
-    fireEvent.click(links[0]!);
-    expect(navigate).toHaveBeenCalledWith({ to: "other" }, "weekly");
-    // An unlinked bar is not a link.
-    expect(bar.querySelectorAll(".bar")[2]!.tagName).toBe("SPAN");
+    for (const [block, hrefs] of [
+      [BAR, ["#r-other", "https://example.com/beta"]],
+      [PIE, ["#r-other"]],
+      [DONUT, ["https://example.com/repairs"]],
+      [SCATTER, ["#r-other", "https://example.com/open"]],
+    ] as [ChartBlock, string[]][]) {
+      navigate.mockClear();
+      const chart = show(block, { navigate });
+      // The folded values have the same ones, also before the chart is drawn.
+      expect(within(chart.querySelector("details")!).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(hrefs);
+      const links = within(within(chart).getByRole("list", { name: "Links in the chart" })).getAllByRole("link");
+      expect(links.map((link) => link.getAttribute("href"))).toEqual(hrefs);
+      for (const link of links) {
+        const outer = link.getAttribute("href")!.startsWith("https:");
+        expect([link.getAttribute("target"), link.getAttribute("rel")]).toEqual(outer ? ["_blank", "noopener noreferrer"] : [null, null]);
+        if (outer) continue;
+        fireEvent.click(link);
+        expect(navigate).toHaveBeenCalledWith({ to: "other" }, "weekly");
+      }
+      cleanup();
+    }
+    expect(within(show(LINE)).queryAllByRole("link")).toEqual([]);
     cleanup();
 
     const timeline = show(TIMELINE, { mode: "export" });
@@ -260,7 +258,18 @@ describe("links on marks", () => {
 });
 
 describe("accessibility", () => {
-  it.each([BAR, LINE, STACKED, TIMELINE, GRAPH] as ChartBlock[])("gives the $kind chart a title and a text alternative listing its values", (block) => {
+  it.each([BAR, LINE, STACKED, AREA, PIE, DONUT, SCATTER, COMBINED] as ChartBlock[])("gives the $kind chart a title and its values in a folded list for everyone", (block) => {
+    const chart = show(block);
+    expect(document.getElementById(chart.getAttribute("aria-labelledby")!)!.textContent).toBe(block.title);
+    expect(within(chart).getByRole("img", { name: block.title }).className).toContain("canvas");
+    const details = chart.querySelector("details")!;
+    expect([details.open, details.querySelector("summary")!.textContent]).toEqual([false, "Values"]);
+    expect([...details.querySelectorAll("li")].map((li) => li.textContent)).toEqual(chartText(block));
+    expect(chart.querySelector("[hidden]")).toBeNull();
+    expect(chart.hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it.each([TIMELINE, GRAPH] as ChartBlock[])("gives the $kind chart a title and a text alternative listing its values", (block) => {
     const chart = show(block);
     const title = document.getElementById(chart.getAttribute("aria-labelledby")!)!;
     expect(title.textContent).toBe(block.title);
@@ -272,7 +281,15 @@ describe("accessibility", () => {
   it("lists each kind's values in words", () => {
     expect(chartText(BAR)).toEqual(["alpha: 12 PRs, previously 8 PRs", "beta: 3 PRs", "gamma: 0 PRs, previously 5 PRs"]);
     expect(chartText(LINE)).toEqual(["open: Mon 4, Tue 7, Wed 2", "stale: Mon 1, Tue 0, Wed 3"]);
-    expect(chartText(STACKED)).toEqual(["W1: 7 in all (passed 5, failed 2)", "W2: 6 in all (passed 6, failed 0)"]);
+    expect(chartText(STACKED)).toEqual(["W1: 7 in all (passed 5, failed 2)", "W2: 6 in all (passed 6, failed 0)", "Sum of passed: 11", "Sum of failed: 2"]);
+    expect(chartText({ ...LINE, unit: "PRs", series: LINE.series.slice(0, 1) })).toEqual(["open: Mon 4 PRs, Tue 7 PRs, Wed 2 PRs"]);
+    expect(chartText({ ...STACKED, unit: "runs", categories: ["W1"], series: [{ label: "passed", values: [5] }] })).toEqual(["W1: 5 runs in all (passed 5 runs)", "Sum of passed: 5 runs"]);
+    expect(chartText(AREA)).toEqual(["Scale ends at 100 %", "Lines: v1 71 %, v2 84.5 %"]);
+    expect(chartText({ ...SCATTER, series: [...SCATTER.series.slice(1), { label: "closed", points: [] }] })).toEqual(["open: Lines 5, y 0.25", "closed: no points"]);
+    expect(chartText(PIE)).toEqual(["features: 11 PRs", "none: 0 PRs"]);
+    expect(chartText(DONUT)).toEqual(["repairs: 1,234.5"]);
+    expect(chartText(SCATTER)).toEqual(["merged, Fix login: Lines 40, y 2", "merged: Lines 310, y 9", "open: Lines 5, y 0.25"]);
+    expect(chartText(COMBINED)).toEqual(["opened: W1 12 PRs, W2 9 PRs", "merged: W1 10 PRs, W2 11 PRs"]);
     expect(chartText(TIMELINE)).toEqual([
       "sample-sync: ran at 07:00", "sample-audit: failed at 08:15", "sample-digest: didn't run at 09:30", "sample-index: partial run at 09:45",
     ]);

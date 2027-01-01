@@ -1,13 +1,20 @@
 import { readFileSync } from "node:fs";
 import { cleanup, render } from "@testing-library/svelte";
 import { validateReviewRequest, type ReviewReportItem } from "diffpanel";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { STYLES } from "../../../export/assets";
 import { topLevelRules } from "../../../theme/tokens";
 import ReportDetail from "../../ReportDetail.svelte";
-import { barScale, chartText, stackColumns, sum, timelineAt, type ChartBlock, type ChartOf } from "./model";
+import { chartText, sum, textWidth, timelineAt, type ChartBlock, type ChartOf } from "./model";
+import { canDraw, chartSpec, chartWidth, legendOf, type DrawnChart } from "./spec";
+import { coloursFromCss } from "./app-colours";
 
 // Synthetic charts only: the repository is public.
+
+vi.mock("chartfn/echarts", () => ({ fittingHeight: () => undefined, echartsAdapter: {}, chartFn: () => ({ render: () => ({ ok: true, result: { update() {}, dispose() {} } }) }) }));
+vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+const colours = coloursFromCss(readFileSync(`${import.meta.dirname}/../../../app.css`, "utf8")).light;
+const spec = (block: DrawnChart) => chartSpec(block, colours, false);
 
 function show(chart: ChartBlock): HTMLElement {
   const item: ReviewReportItem = { id: "sample", type: "report", title: "Sample report", summary: "A synthetic report.", report: { source: "sample-routine", blocks: [chart] } };
@@ -20,9 +27,6 @@ function show(chart: ChartBlock): HTMLElement {
 }
 
 const all = <T extends Element = Element>(root: ParentNode, selector: string) => [...root.querySelectorAll<T>(selector)];
-const num = (element: Element, name: string) => Number(element.getAttribute(name));
-/** The width these tests expect of a label: 6 units per character at size 10. */
-const wide = (text: string, size = 10) => (text.length * 6 * size) / 10;
 
 /** The declarations of a component's one rule for `selector`. */
 function style(component: string, selector: string): string {
@@ -38,169 +42,78 @@ const graph = (ids: string[], edges: [string, string][]): ChartOf<"graph"> => ({
   type: "chart", kind: "graph", title: "Graph", nodes: ids.map((id) => ({ id, label: `Node ${id}` })), edges: edges.map(([from, to]) => ({ from, to })),
 });
 
-/** The x labels as drawn, each with the stretch its estimated width covers. */
-function xLabels(chart: HTMLElement) {
-  return all(chart, ".frame text.axis").filter((text) => num(text, "y") > 150).map((text) => {
-    const [x, width, anchor] = [num(text, "x"), wide(text.textContent!), text.getAttribute("text-anchor")];
-    const start = anchor === "start" ? x : anchor === "end" ? x - width : x - width / 2;
-    return { text: text.textContent!, start, end: start + width };
-  });
-}
-
 afterEach(cleanup);
 
-describe("a line chart with many points", () => {
-  const days = Array.from({ length: 31 }, (_, index) => `Dec ${index + 1}`);
-
-  it.each([["short", 1], ["long", 1_000_000]])("shows only the x labels that fit beside %s y numbers, with the first and the last", (_name, factor) => {
-    const chart = show(line(days, [{ label: "open", values: days.map((_, index) => (index + 1) * factor) }]));
-    const labels = xLabels(chart);
-    expect(labels.length).toBeGreaterThan(5);
-    expect([labels[0]!.text, labels.at(-1)!.text]).toEqual(["Dec 1", "Dec 31"]);
-    labels.slice(1).forEach((label, index) => expect(label.start).toBeGreaterThanOrEqual(labels[index]!.end));
-    // Every point still names its day in full.
-    expect(all(chart, "circle title").map((title) => title.textContent!.split(":")[0])).toEqual(days.map((day) => `open, ${day}`));
-  });
-
-  it("widens the drawing when the first and the last label alone do not fit", () => {
-    const long = ["a".repeat(60), "middle", "b".repeat(60)];
-    const labels = xLabels(show(line(long, [{ label: "open", values: [1, 2, 3] }])));
-    expect(labels.map((label) => label.text)).toEqual([long[0], long[2]]);
-    expect(labels[1]!.start).toBeGreaterThanOrEqual(labels[0]!.end);
-  });
-
-  it("keeps its axis text at 9px or more in a frame that scrolls", () => {
-    const chart = show(line(["Mon", "Tue"], [{ label: "open", values: [1, 2] }]));
-    const svg = chart.querySelector<SVGElement>(".frame > svg")!;
-    const width = Number(svg.getAttribute("viewBox")!.split(" ")[2]);
-    expect(svg.style.minWidth).toBe("504px");
-    expect((10 * Number.parseFloat(svg.style.minWidth)) / width).toBeGreaterThanOrEqual(9);
-    expect(style("LineChart.svelte", ".axis")).toContain("font-size: 10px");
-    expect(style("ChartBlock.svelte", ".frame")).toContain("overflow-x: auto");
-  });
-});
-
 describe("series that share a palette colour", () => {
-  const six = Array.from({ length: 6 }, (_, index) => ({ label: `s${index + 1}`, values: [index + 1, index + 2] }));
+  const many = (count: number) => Array.from({ length: count }, (_, index) => ({ label: `s${index + 1}`, values: [index + 1, index + 2] }));
+  const marks = (block: DrawnChart) => spec(block).data.series.map((series) => `${String(series.color)} ${String(series.pattern)}`);
 
-  it("have different lines, the same in the legend", () => {
-    const chart = show(line(["Mon", "Tue"], six));
-    const mark = (element: Element) => `${element.getAttribute("stroke")} ${element.getAttribute("stroke-dasharray")}`;
-    const drawn = all(chart, ".frame > svg path").map(mark);
-    expect(new Set(drawn).size).toBe(6);
-    expect(all(chart, ".legend line").map(mark)).toEqual(drawn);
-  });
-
-  it("have different fills, the same in the legend", () => {
-    const chart = show(stacked(["W1"], six.map(({ label, values }) => ({ label, values: values.slice(1) }))));
-    const drawn = all(chart, ".frame > svg > rect").map((rect) => rect.getAttribute("fill")!);
-    expect(new Set(drawn).size).toBe(6);
-    expect(all(chart, ".legend span").map((entry) => entry.querySelector("rect")?.getAttribute("fill") ?? entry.querySelector("i")!.getAttribute("style")!.match(/var\([^)]*\)/)![0])).toEqual(drawn);
-    // Each patterned fill exists, in its series' own colour.
-    const patterns = drawn.slice(4).map((fill) => chart.querySelector(`[id="${fill.match(/^url\(#(.+)\)$/)![1]}"]`)!);
-    expect(patterns.map((pattern) => pattern.querySelector("rect")!.getAttribute("fill"))).toEqual(drawn.slice(0, 2));
-  });
-
-  it.each([6, 9])("show the legend's marks for %i series with a single point", (count) => {
-    const chart = show(line(["Mon"], Array.from({ length: count }, (_, index) => ({ label: `s${index + 1}`, values: [index + 1] }))));
-    const mark = (element: Element, length: number) => `${element.getAttribute("stroke")} ${element.getAttribute("stroke-dasharray")} ${length}`;
-    // A path that only moves to its point draws nothing, so the drawn length counts too.
-    const drawn = all(chart, ".frame > svg path").map((path) => mark(path, Number(path.getAttribute("d")!.match(/ h([\d.]+)$/)?.[1] ?? 0)));
-    expect(new Set(drawn).size).toBe(count);
-    expect(all(chart, ".legend line").map((sample) => mark(sample, num(sample, "x2")))).toEqual(drawn);
-    // The point of a dashed line does not cover its dashes.
-    expect(all(chart, "circle").map((point) => point.getAttribute("fill") === "transparent" && !point.hasAttribute("stroke"))).toEqual(drawn.map((_, index) => index >= 4));
-  });
-
-  it("keep a single point plain while no palette colour repeats", () => {
-    const chart = show(line(["Mon"], six.slice(0, 4).map(({ label, values }) => ({ label, values: values.slice(1) }))));
-    expect(all(chart, ".frame > svg path").map((path) => path.getAttribute("d"))).toEqual(all(chart, "circle").map((point) => `M${num(point, "cx").toFixed(1)},${num(point, "cy").toFixed(1)}`));
-    expect(all(chart, ".legend i")).toHaveLength(4);
-  });
-
-  it("show their colour in however thin a segment", () => {
-    const chart = show(stacked(["W1"], Array.from({ length: 40 }, (_, index) => ({ label: `s${index}`, values: [1] }))));
-    const patterns = all(chart, "pattern");
-    expect(patterns).toHaveLength(36);
-    for (const pattern of patterns) {
-      const [size, stripe] = [num(pattern, "width"), num(pattern.querySelector(".stripe")!, "width")];
-      const angle = (Number(pattern.getAttribute("patternTransform")!.match(/^rotate\((\d+)\)$/)![1]) * Math.PI) / 180;
-      const striped = (x: number, y: number) => {
-        const across = x * Math.cos(angle) + y * Math.sin(angle);
-        return across - size * Math.floor(across / size) < stripe;
-      };
-      // At every height, the 28 units a segment is wide show at least some of its own colour.
-      for (let y = 0; y < size * 2; y += 0.25) {
-        expect(Array.from({ length: 57 }, (_, step) => striped(step / 2, y)), `${pattern.id} at ${y}`).toContain(false);
-      }
-    }
+  it.each([["line", line(["Mon", "Tue"], many(16))], ["stacked", stacked(["W1", "W2"], many(16))]] as const)("are told apart in a %s chart, up to 16 of them", (_name, block) => {
+    expect(new Set(marks(block)).size).toBe(16);
+    expect(spec(block).data.series.map((series) => series.pattern)).toEqual(legendOf(block).map((entry) => entry.pattern));
   });
 
   it("stay plain while no palette colour repeats", () => {
-    const series = six.map((entry, index) => (index === 0 ? { ...entry, tone: "danger" as const } : entry)).slice(0, 5);
-    const lines = show(line(["Mon", "Tue"], series));
-    expect(all(lines, "[stroke-dasharray]")).toEqual([]);
-    expect(all(lines, ".legend i")).toHaveLength(5);
-    cleanup();
-    expect(all(show(stacked(["W1", "W2"], series)), "pattern")).toEqual([]);
+    // A tone takes no place in the palette.
+    const series = many(5).map((entry, index) => (index === 0 ? { ...entry, tone: "danger" as const } : entry));
+    expect(legendOf(line(["Mon", "Tue"], series)).map((entry) => entry.pattern)).toEqual(Array(5).fill("solid"));
   });
 
-  it("have different marks however many they are", () => {
-    const many = Array.from({ length: 40 }, (_, index) => ({ label: `s${index}`, values: [index, 1] }));
-    const lines = all(show(line(["Mon", "Tue"], many)), ".frame > svg path");
-    expect(new Set(lines.map((path) => `${path.getAttribute("stroke")} ${path.getAttribute("stroke-dasharray")}`)).size).toBe(40);
-    cleanup();
-    const patterns = all(show(stacked(["W1", "W2"], many)), "pattern");
-    expect(new Set(patterns.map((pattern) => `${pattern.querySelector("rect")!.getAttribute("fill")} ${pattern.getAttribute("width")} ${pattern.getAttribute("patternTransform")}`)).size).toBe(36);
+  it("get a free colour when the tone of another one has theirs, and a pattern when none is free", () => {
+    const toned = (count: number) => many(count).map((entry, index) => (index === 1 ? { ...entry, tone: "info" as const } : entry));
+    const colours = (count: number) => legendOf(line(["Mon", "Tue"], toned(count))).map((entry) => [entry.colour, entry.pattern]);
+    expect(colours(3)).toEqual([["var(--dp-ok)", "solid"], ["var(--dp-accent)", "solid"], ["var(--dp-warn)", "solid"]]);
+    expect(colours(5).map(([, pattern]) => pattern)).toEqual(["solid", "solid", "solid", "solid", "dashed"]);
+    expect(new Set(marks(line(["Mon", "Tue"], toned(12)))).size).toBe(12);
   });
 });
 
 describe("extreme values", () => {
   const BIG = 1e308;
-  const written = (chart: HTMLElement) => chart.outerHTML;
 
   it.each([
     ["line", line(["Mon", "Tue"], [{ label: "a", values: [BIG, -BIG] }])],
     ["line up to the largest number", line(["Mon", "Tue"], [{ label: "a", values: [Number.MAX_VALUE, -Number.MAX_VALUE] }])],
-    ["stacked", stacked(["W1", "W2"], [{ label: "a", values: [BIG, -BIG] }, { label: "b", values: [-BIG, BIG] }])],
     ["stacked past the largest number", stacked(["W1", "W2"], [{ label: "a", values: [BIG, -BIG] }, { label: "b", values: [BIG, -BIG] }])],
-    ["bar", { type: "chart", kind: "bar", title: "Bar", series: [{ label: "a", value: BIG }, { label: "b", value: -BIG }] }],
-  ] as [string, ChartBlock][])("keep a %s chart's geometry finite", (_name, block) => {
-    expect(written(show(block))).not.toMatch(/NaN|Infinity|∞/);
+    ["bar", { type: "chart", kind: "bar", title: "Bar", series: [{ label: "a", value: BIG }, { label: "b", value: 1, prev: -BIG }] }],
+    ["pie", { type: "chart", kind: "pie", title: "Pie", series: [{ label: "a", value: BIG }, { label: "b", value: BIG }] }],
+    ["scatter", { type: "chart", kind: "scatter", title: "Scatter", series: [{ label: "a", points: [{ x: BIG, y: 1 }, { x: -BIG, y: 2 }] }] }],
+  ] as [string, DrawnChart][])("show a %s chart's values as a list", (_name, block) => {
+    expect(canDraw(block)).toBe(false);
+    const chart = show(block);
+    expect(all(chart, ".frame > .values li").map((row) => row.textContent)).toEqual(chartText(block));
+    expect(chart.querySelector(".reason")!.textContent).toBe("This chart could not be drawn. These are its values.");
+    expect(chart.querySelector(".canvas, .legend")).toBeNull();
+    expect(chart.outerHTML).not.toMatch(/NaN|Infinity|∞/);
   });
 
-  it("keep their places in the drawing", () => {
-    const [top, bottom] = all(show(line(["Mon", "Tue"], [{ label: "a", values: [BIG, -BIG] }])), "circle").map((point) => num(point, "cy"));
-    expect([top, bottom]).toEqual([12, 136]);
-    expect(barScale({ type: "chart", kind: "bar", title: "Bar", series: [{ label: "a", value: BIG }, { label: "b", value: -BIG }] }).zero).toBe(50);
-    const { columns, min, max } = stackColumns(stacked(["W1", "W2"], [{ label: "a", values: [BIG, 0] }, { label: "b", values: [BIG, BIG] }]));
-    expect(min).toBe(0);
-    expect(columns.map((column) => column.up / max)).toEqual([1, 0.5]);
-    expect(columns[0]!.total).toBe(2n * BigInt(BIG.toLocaleString("en-GB", { useGrouping: false })));
+  it("are drawn while the scale can hold them, its fixed end included", () => {
+    const low = line(["Mon"], [{ label: "a", values: [-1e306] }]);
+    expect([canDraw({ ...low, max: 1e306 }), canDraw({ ...low, max: 1.7e308 })]).toEqual([true, false]);
+    expect(canDraw({ ...stacked(["W1"], [{ label: "a", values: [1] }]), max: 1.7e308 })).toBe(false);
+    expect(canDraw({ type: "chart", kind: "bar", title: "Bar", max: 1.7e308, series: [{ label: "a", value: 1 }] })).toBe(false);
+    expect(canDraw(line(["Mon", "Tue"], [{ label: "a", values: [1e300, -1e300] }]))).toBe(true);
   });
 });
 
 describe("a stacked chart", () => {
   it("shows a balanced column of decimals as 0", () => {
     const block = stacked(["W1"], [{ label: "a", values: [0.1] }, { label: "b", values: [0.2] }, { label: "c", values: [-0.3] }]);
-    expect(show(block).querySelector(".total")!.textContent).toBe("0");
-    expect(chartText(block)).toEqual(["W1: 0 in all (a 0.1, b 0.2, c -0.3)"]);
+    expect(spec(block).data.totals).toEqual(["0"]);
+    expect(chartText(block)).toEqual(["W1: 0 in all (a 0.1, b 0.2, c -0.3)", "Sum of a: 0.1", "Sum of b: 0.2", "Sum of c: -0.3"]);
   });
 
   it("keeps a small total beside large parts, and balances the legend's totals too", () => {
-    const total = (...values: number[]) => stackColumns(stacked(["W1"], values.map((value, index) => ({ label: `s${index}`, values: [value] })))).columns[0]!.total;
+    const total = (...values: number[]) => sum(values);
     expect([total(1e9, 0.5, -1e9), total(1e-200, 2e-200), total(1.25, -0.75)]).toEqual([0.5, 3e-200, 0.5]);
-    const chart = show(stacked(["W1", "W2", "W3"], [{ label: "net", values: [0.1, 0.2, -0.3] }]));
-    expect(chart.querySelector(".legend")!.textContent!.trim()).toBe("net 0");
+    expect(legendOf(stacked(["W1", "W2", "W3"], [{ label: "net", values: [0.1, 0.2, -0.3] }]))[0]!.sum).toBe("0");
   });
 
   it("shows 0 when a computed offset cancels its own subtotal", () => {
     const block = stacked(["W1"], [{ label: "a", values: [0.1] }, { label: "b", values: [0.2] }, { label: "c", values: [-(0.1 + 0.2)] }]);
-    expect(show(block).querySelector(".total")!.textContent).toBe("0");
-    expect(chartText(block)).toEqual(["W1: 0 in all (a 0.1, b 0.2, c -0.3)"]);
-    cleanup();
-    const chart = show(stacked(["W1", "W2", "W3"], [{ label: "net", values: [-(0.1 + 0.2), 0.1, 0.2] }]));
-    expect(chart.querySelector(".legend")!.textContent!.trim()).toBe("net 0");
+    expect(spec(block).data.totals).toEqual(["0"]);
+    expect(chartText(block)).toEqual(["W1: 0 in all (a 0.1, b 0.2, c -0.3)", "Sum of a: 0.1", "Sum of b: 0.2", "Sum of c: -0.3"]);
+    expect(legendOf(stacked(["W1", "W2", "W3"], [{ label: "net", values: [-(0.1 + 0.2), 0.1, 0.2] }]))[0]!.sum).toBe("0");
     const many = Array.from({ length: 100 }, (_, index) => index / 10 + 0.01);
     expect(sum([...many, -many.reduce((so, value) => so + value, 0)])).toBe(0);
     const offset = (...values: number[]) => sum([...values, -values.reduce((so, value) => so + value, 0)]);
@@ -219,7 +132,7 @@ describe("a stacked chart", () => {
   it("shows 0 for a tiny remainder in the drawing and the text, in whatever order the parts are listed", () => {
     const values = [1 / 3, 2 ** -54, 0.5, -(1 / 3), -0.5];
     const block = stacked(["W1"], values.map((value, index) => ({ label: `s${index}`, values: [value] })));
-    expect(show(block).querySelector(".total")!.textContent).toBe("0");
+    expect(spec(block).data.totals).toEqual(["0"]);
     expect(chartText(block)[0]).toMatch(/^W1: 0 in all /);
     const offset = -(1000.1 + 0.2 - 1000.1);
     expect([sum([1000.1, -1000.1, 0.2, offset]), sum([offset, 0.2, 1000.1, -1000.1])]).toEqual([0, 0]);
@@ -229,24 +142,44 @@ describe("a stacked chart", () => {
 
   it("shows the real total of a column of small numbers", () => {
     const block = stacked(["W1"], [{ label: "a", values: [0.000001] }, { label: "b", values: [0.000002] }]);
-    expect(show(block).querySelector(".total")!.textContent).toBe("0.000003");
+    expect(spec(block).data.totals).toEqual(["0.000003"]);
   });
 
-  it("gives each column at least the width of its category and its total", () => {
-    const categories = ["Payments and invoices", "Search", "Customer notifications", "Docs", "Background workers", "Sign-in"];
-    const chart = show(stacked(categories, [{ label: "a", values: [1, 1_234_567_890_123, 3, 4, 5, 6] }]));
-    const texts = (selector: string, size: number) => all(chart, `.frame > svg ${selector}`).map((text) => ({ x: num(text, "x"), half: wide(text.textContent!, size) / 2 }));
-    for (const row of [texts(".axis", 10), texts(".total", 11)]) {
-      expect(row).toHaveLength(6);
-      expect(row[0]!.x - row[0]!.half).toBeGreaterThanOrEqual(0);
-      row.slice(1).forEach((label, index) => expect(label.x - label.half).toBeGreaterThanOrEqual(row[index]!.x + row[index]!.half));
-      expect(row.at(-1)!.x + row.at(-1)!.half).toBeLessThanOrEqual(num(chart.querySelector(".frame > svg")!, "width"));
+  it("is wide enough for each column's category and total", () => {
+    const one = [{ label: "a", values: [1, 1] }];
+    const width = (categories: string[], values = one) => chartWidth(stacked(categories, values));
+    // 56 for a column with short texts.
+    expect(width(["W1", "W2"]) - 2 * 56).toBeLessThan(80);
+    expect(width(["W1", "W2"])).toBeGreaterThanOrEqual(2 * 56);
+    expect(width(["Customer notifications", "W2"])).toBeGreaterThan(2 * 22 * 7);
+    expect(width(["W1", "W2"], [{ label: "a", values: [1, 1_234_567_890_123] }])).toBeGreaterThan(2 * "1,234,567,890,123".length * 7);
+    // A longer label or total has no more than 200.
+    const long = "Payments and checkout processes of all shops in every country";
+    expect(width([long, "W2"])).toBe(width([long.repeat(3), "W2"]));
+    expect(width([long, "W2"]) - 2 * 200).toBeLessThan(80);
+    expect(chartWidth({ ...stacked(["W1", "W2"], one), unit: long }) - 2 * 200).toBeLessThan(120);
+    // As far as a picture can be drawn.
+    expect(chartWidth(stacked(Array.from({ length: 200 }, (_, index) => `W${index}`), [{ label: "a", values: Array<number>(200).fill(1) }]))).toBe(4096);
+  });
+
+  it("never takes text for narrower than ChartFn does", () => {
+    // Parts of the font size, by kind of character, as ChartFn estimates them.
+    for (const [characters, part] of [[".il", 0.36], ["( t", 0.45], ["m%", 0.98], ["W@", 1.05], ["AÄ&", 0.8], ["a0ü€", 0.66], ["漢🙂", 1.3]] as const) {
+      for (const character of characters.match(/./gu)!) expect(textWidth(character, 12), character).toBeGreaterThanOrEqual(part * 12);
     }
+    expect(chartWidth(stacked(Array(8).fill("Payments and checkout") as string[], [{ label: "a", values: Array<number>(8).fill(1) }]))).toBeGreaterThan(8 * (textWidth("Payments and checkout", 12) + 4) + 40);
   });
 
-  it("keeps the 56-unit columns when their labels fit", () => {
-    const chart = show(stacked(["W1", "W2", "W3", "W4", "W5", "W6"], [{ label: "a", values: [1, 2, 3, 4, 5, 6] }]));
-    expect(all(chart, ".frame > svg .axis").map((text) => num(text, "x"))).toEqual([28, 84, 140, 196, 252, 308]);
+  it("has room for the total of the visible series when that is the longer one", () => {
+    const block = stacked(["W1"], [{ label: "in", values: [1_000_000_000] }, { label: "out", values: [-999_999_999] }]);
+    expect(chartWidth(block, [0])).toBeGreaterThan(chartWidth(block));
+    expect(chartWidth(block, [0, 1])).toBe(chartWidth(block));
+  });
+
+  it("scrolls in its frame when it is wider", () => {
+    const block = stacked(["W1", "W2"], [{ label: "a", values: [1, 2] }]);
+    expect(show(block).querySelector<HTMLElement>(".drawing")!.style.minWidth).toBe(`${chartWidth(block)}px`);
+    expect(style("ChartBlock.svelte", ".frame")).toContain("overflow-x: auto");
   });
 });
 

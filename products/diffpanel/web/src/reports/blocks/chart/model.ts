@@ -1,38 +1,55 @@
 import type { ReportBlock } from "diffpanel";
 import { runLabel, type Tone } from "../../model";
+import { CHART_PALETTE, CHART_TONES } from "./theme";
 
 // Chart geometry and text alternatives. Pure functions over the validated block, so the components only draw.
 
 export type ChartBlock = Extract<ReportBlock, { type: "chart" }>;
 export type ChartOf<K extends ChartBlock["kind"]> = Extract<ChartBlock, { kind: K }>;
+/** The kinds ChartFn draws. Timelines and graphs are drawn by Diffpanel itself. */
+export type DrawnChart = Exclude<ChartBlock, { kind: "timeline" | "graph" }>;
+export const isDrawnChart = (block: ChartBlock): block is DrawnChart => block.kind !== "timeline" && block.kind !== "graph";
 
-const TONES: Record<Tone, string> = {
-  danger: "var(--dp-danger)", warn: "var(--dp-warn)", info: "var(--dp-accent)", ok: "var(--dp-ok)", neutral: "var(--dp-faint)",
-};
-const PALETTE = ["var(--dp-accent)", "var(--dp-ok)", "var(--dp-warn)", "var(--dp-later)"];
-/** A series' colour: its tone when it has one, else the palette by position. */
-export const colour = (tone: Tone | undefined, index: number): string => (tone ? TONES[tone] : PALETTE[index % PALETTE.length]!);
-
-/** For each series, how many earlier series without a tone already took its palette colour; a series with a tone has none. */
-export function repeats(series: readonly { tone?: Tone | undefined }[]): number[] {
-  const taken = PALETTE.map(() => 0);
-  return series.map(({ tone }, index) => (tone ? 0 : taken[index % PALETTE.length]!++));
-}
-
-/** The dash pattern of a line whose colour is repeated: one long dash, with one more short dash per further repeat. */
-export const dash = (repeat: number): string | undefined => (repeat > 0 ? `8 3${" 2 3".repeat(repeat - 1)}` : undefined);
+type Toned = readonly { tone?: Tone | undefined }[];
 
 /**
- * The stripes of a fill whose colour is repeated: three directions, then the same three further apart. None runs level,
- * because a level stripe can cover the whole of a thin segment.
+ * The place in the palette of each series or slice without a tone: its position, or the first colour nobody has when the
+ * tone of another one took that colour. When none is free it keeps its own.
  */
-export const stripes = (repeat: number): { size: number; angle: number } => ({ size: 5 + 3 * Math.floor((repeat - 1) / 3), angle: [45, 0, 135][(repeat - 1) % 3]! });
+export function palettePlaces(series: Toned): number[] {
+  const places = CHART_PALETTE.length;
+  const byTone = new Set<string>(series.flatMap(({ tone }) => (tone ? [CHART_TONES[tone]] : [])));
+  const taken = new Set(series.flatMap(({ tone }, index) => (tone ? [] : [index % places])));
+  return series.map(({ tone }, index) => {
+    const own = index % places;
+    if (tone || !byTone.has(CHART_PALETTE[own]!)) return own;
+    const free = CHART_PALETTE.findIndex((name, place) => !byTone.has(name) && !taken.has(place));
+    if (free < 0) return own;
+    taken.add(free);
+    return free;
+  });
+}
+
+/** The colour of a series or slice as a style: its tone when it has one, else the palette by its place. */
+export const colour = (tone: Tone | undefined, index: number): string => `var(${tone ? CHART_TONES[tone] : CHART_PALETTE[index % CHART_PALETTE.length]!})`;
+
+/** For each series, how many earlier ones have the same colour, whether by tone or by place. */
+export function repeats(series: Toned): number[] {
+  const places = palettePlaces(series);
+  const taken = new Map<string, number>();
+  return series.map(({ tone }, index) => {
+    const own = colour(tone, places[index]!);
+    const before = taken.get(own) ?? 0;
+    taken.set(own, before + 1);
+    return before;
+  });
+}
 
 const WHOLE = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 3 });
 const SMALL = new Intl.NumberFormat("en-GB", { maximumSignificantDigits: 3 });
 /** A value as text; a value under one keeps its significant digits rather than reading as 0. */
 export const fmt = (value: number | bigint): string => (typeof value === "number" && value !== 0 && Math.abs(value) < 1 ? SMALL : WHOLE).format(value);
-const withUnit = (value: number, unit: string | undefined) => (unit ? `${fmt(value)} ${unit}` : fmt(value));
+export const withUnit = (value: number | bigint, unit: string | undefined) => (unit ? `${fmt(value)} ${unit}` : fmt(value));
 
 /** The lowest and highest of `values` and zero, without spreading (a long series would overflow the call stack). */
 export function extent(values: Iterable<number>): { min: number; max: number } {
@@ -43,13 +60,6 @@ export function extent(values: Iterable<number>): { min: number; max: number } {
     if (value > max) max = value;
   }
   return { min, max };
-}
-
-/** Where `value` sits between `start` (0) and `end` (1), also when the distance between them is too large for a number. */
-export function place(value: number, start: number, end: number): number {
-  if (start === end) return 0;
-  const range = end - start;
-  return Number.isFinite(range) ? (value - start) / range : (value / 2 - start / 2) / (end / 2 - start / 2);
 }
 
 /**
@@ -70,14 +80,16 @@ export function sum(values: readonly number[]): number | bigint {
   return Number.isFinite(value) ? value : total / 10n ** BigInt(-power);
 }
 
-/** The estimated width of chart text, on the wide side: 6 units for most characters at size 10, more for wide ones. */
-export function textWidth(text: string, size = 10): number {
+/** Widths of characters in parts of the font size. ChartFn cuts text by the same estimate, so none of these may be less than its own. */
+const WIDTHS: readonly (readonly [RegExp, number])[] = [
+  [/^[.,:;'|!iIjl\u00b7]$/, 0.36], [/^[\s()[\]{}/\\"`ftr*^-]$/, 0.45], [/^[mw%]$/, 0.98], [/^[MW@\u2014\u2026]$/, 1.05],
+  [/^[\p{Lu}&+=<>~#]$/u, 0.8], [/^[\u0020-\u10ff\u2000-\u20ff]$/, 0.66],
+];
+/** The estimated width of chart text, on the wide side. */
+export function textWidth(text: string, size: number): number {
   let width = 0;
-  for (const char of text) {
-    if (char.codePointAt(0)! >= 0x1100) width += 12; // Such as CJK and emoji.
-    else width += /[MW@%]/.test(char) ? 10 : /[A-Zmw]/.test(char) ? 8 : 6;
-  }
-  return (width * size) / 10;
+  for (const char of text) width += WIDTHS.find(([kind]) => kind.test(char))?.[1] ?? 1.3; // The rest is wide, such as CJK and emoji.
+  return width * size;
 }
 
 /** A share of `max` as a percentage in 0..100; a zero or negative max gives 0. */
@@ -87,104 +99,21 @@ export const share = (value: number, max: number): number => (max > 0 ? Math.min
 export function hasData(chart: ChartBlock): boolean {
   switch (chart.kind) {
     case "bar": return chart.series.length > 0;
-    case "line": return chart.x.length > 0 && chart.series.length > 0;
+    case "line":
+    case "area":
+    case "combined": return chart.x.length > 0 && chart.series.length > 0;
     case "stacked": return chart.categories.length > 0 && chart.series.length > 0;
+    case "pie":
+    case "donut": return chart.series.some((slice) => slice.value > 0);
+    case "scatter": return chart.series.some((series) => series.points.length > 0);
     case "timeline": return chart.rows.length > 0;
     case "graph": return chart.nodes.length > 0;
   }
 }
 
-/**
- * A bar chart's scale: one signed axis for every value and previous value, with zero inside it. `span` gives a
- * value's bar as a left edge and a width, in percent; a zero value has no width.
- */
-export function barScale(chart: ChartOf<"bar">): { zero: number; span: (value: number) => { x: number; width: number } } {
-  const { min, max } = extent(chart.series.flatMap((s) => (s.prev === undefined ? [s.value] : [s.value, s.prev])));
-  const at = (value: number) => place(value, min, max) * 100;
-  const zero = at(0);
-  return {
-    zero,
-    span: (value) => {
-      if (value === 0) return { x: zero, width: 0 };
-      // A tiny value keeps a visible sliver, but never past the track's ends.
-      const width = Math.max(0.6, Math.abs(at(value) - zero));
-      if (value > 0) return { x: zero, width: Math.min(width, 100 - zero) };
-      const x = Math.max(0, zero - width);
-      return { x, width: zero - x };
-    },
-  };
-}
-
-/**
- * A stacked chart's columns: positive parts stack up from zero, negative parts down, and the total is signed. When a
- * column adds up to more than a number holds, every height is scaled down alike; values and totals stay as they are.
- */
-export function stackColumns(chart: ChartOf<"stacked">) {
-  const stack = (scale: number) => {
-    const columns = chart.categories.map((category, index) => {
-      let up = 0;
-      let down = 0;
-      const parts = chart.series.map((series, si) => {
-        const value = series.values[index]!;
-        const height = value / scale;
-        const start = value >= 0 ? up : down;
-        if (value >= 0) up += height;
-        else down += height;
-        return { si, label: series.label, value, from: start, to: start + height };
-      });
-      return { category, total: sum(parts.map((part) => part.value)), up, down, parts };
-    });
-    return { columns, ...extent(columns.flatMap((column) => [column.up, column.down])) };
-  };
-  const plain = stack(1);
-  return Number.isFinite(plain.min) && Number.isFinite(plain.max) ? plain : stack(2 * chart.series.length);
-}
-
-/** Each stacked column's width: an even share of the drawing, or more when its category or total needs it. */
-export function columnWidths(columns: readonly { category: string; total: number | bigint }[]): number[] {
-  const even = Math.max(320, columns.length * 56) / columns.length;
-  return columns.map(({ category, total }) => Math.max(even, textWidth(category) + 4, textWidth(fmt(total), 11) + 4));
-}
-
-/** The value range a line chart draws: from zero (or the lowest value) to a rounded-up top. */
-export function lineRange(chart: ChartOf<"line">): { min: number; max: number } {
-  const { min, max: top } = extent(chart.series.flatMap((s) => s.values));
-  const max = top === min ? min + 1 : top > 5 ? Math.min(Number.MAX_VALUE, Math.ceil(top / 5) * 5) : top;
-  return { min, max };
-}
-
-/** The space left of a line chart's drawing area, so the longest of its axis numbers, up to 31 characters, shows in full. */
-export function lineLeft(ticks: readonly number[]): number {
-  const longest = Math.max(...ticks.map((value) => fmt(value).length));
-  return longest <= 5 ? 34 : Math.min(200, 10 + 6 * longest);
-}
-
-/** How a line chart's x label sits on its point; the end labels align inward, so a long one stays inside the drawing. */
-export const labelAnchor = (index: number, count: number): "start" | "middle" | "end" =>
-  count < 2 ? "middle" : index === 0 ? "start" : index === count - 1 ? "end" : "middle";
-
-const LABEL_GAP = 6;
-/** The drawing width a line chart needs so its first and last x labels fit side by side, 560 or more. */
-export function lineWidth(labels: readonly string[], sides: number): number {
-  const ends = labels.length < 2 ? textWidth(labels[0] ?? "") : textWidth(labels[0]!) + LABEL_GAP + textWidth(labels.at(-1)!);
-  return Math.max(560, sides + ends);
-}
-
-/** The x labels that fit beside each other, by index: always the first and the last, and each other one with room. */
-export function lineLabels(labels: readonly string[], x: (index: number) => number): number[] {
-  const last = labels.length - 1;
-  if (last < 1) return labels.map((_, index) => index);
-  const limit = x(last) - textWidth(labels[last]!) - LABEL_GAP;
-  const shown = [0];
-  let end = x(0) + textWidth(labels[0]!);
-  for (let index = 1; index < last; index += 1) {
-    const half = textWidth(labels[index]!) / 2;
-    if (x(index) - half < end + LABEL_GAP || x(index) + half > limit) continue;
-    shown.push(index);
-    end = x(index) + half;
-  }
-  return [...shown, last];
-}
+/** The signed total of each category of a stacked chart. */
+export const stackTotals = (chart: Pick<ChartOf<"stacked">, "categories" | "series">): (number | bigint)[] =>
+  chart.categories.map((_, index) => sum(chart.series.map((series) => series.values[index]!)));
 
 /** Minutes since midnight of an `HH:MM` time. */
 export const minutes = (time: string): number => {
@@ -299,17 +228,71 @@ export function graphLayout(chart: ChartOf<"graph">): { layers: string[][]; back
 
 const runWord = (status: ChartOf<"timeline">["rows"][number]["status"]) => runLabel(status).toLowerCase();
 
-/** The chart's values as plain lines, for screen readers and anyone the drawing does not serve. */
-export function chartText(chart: ChartBlock): string[] {
-  if (!hasData(chart)) return [];
+/** Stands for the values of a scatter series that has none. */
+export const NO_POINTS = "no points";
+
+/** A bar, slice or point by its place in the block. The bars and the slices of a chart are one series. */
+export interface Mark {
+  seriesIndex: number;
+  dataIndex: number;
+}
+/** One line of a chart's value list, with its mark when the line is about a single one. */
+export interface ChartRow {
+  label: string;
+  value?: string;
+  mark?: Mark;
+}
+
+/** The fixed end of a chart's scale in words. */
+export const scaleEnd = (chart: DrawnChart): string | undefined =>
+  "max" in chart && chart.max !== undefined ? `Scale ends at ${withUnit(chart.max, chart.unit)}` : undefined;
+
+/** Every value of a chart, below the fixed end of its scale. */
+export function chartRows(chart: DrawnChart): ChartRow[] {
+  if (chart.kind !== "pie" && chart.kind !== "donut" && !hasData(chart)) return [];
+  const end = scaleEnd(chart);
+  return end === undefined ? valueRows(chart) : [{ label: end }, ...valueRows(chart)];
+}
+
+function valueRows(chart: DrawnChart): ChartRow[] {
   switch (chart.kind) {
     case "bar":
-      return chart.series.map((s) => `${s.label}: ${withUnit(s.value, chart.unit)}${s.prev === undefined ? "" : `, previously ${withUnit(s.prev, chart.unit)}`}`);
+      return chart.series.map((s, dataIndex) => ({
+        label: s.label,
+        value: `${withUnit(s.value, chart.unit)}${s.prev === undefined ? "" : `, previously ${withUnit(s.prev, chart.unit)}`}`,
+        mark: { seriesIndex: 0, dataIndex },
+      }));
+    case "pie":
+    case "donut":
+      return chart.series.map((s, dataIndex) => ({ label: s.label, value: withUnit(s.value, chart.unit), mark: { seriesIndex: 0, dataIndex } }));
     case "line":
-      return chart.series.map((s) => `${s.label}: ${chart.x.map((x, index) => `${x} ${fmt(s.values[index]!)}`).join(", ")}`);
-    case "stacked":
-      return stackColumns(chart).columns.map((column) =>
-        `${column.category}: ${fmt(column.total)} in all (${column.parts.map((part) => `${part.label} ${fmt(part.value)}`).join(", ")})`);
+    case "area":
+    case "combined":
+      return chart.series.map((s) => ({ label: s.label, value: chart.x.map((x, index) => `${x} ${withUnit(s.values[index]!, chart.unit)}`).join(", ") }));
+    case "stacked": {
+      const totals = stackTotals(chart);
+      return [
+        ...chart.categories.map((category, index) => ({
+          label: category,
+          value: `${withUnit(totals[index]!, chart.unit)} in all (${chart.series.map((s) => `${s.label} ${withUnit(s.values[index]!, chart.unit)}`).join(", ")})`,
+        })),
+        ...chart.series.map((s) => ({ label: `Sum of ${s.label}`, value: withUnit(sum(s.values), chart.unit) })),
+      ];
+    }
+    case "scatter":
+      return chart.series.flatMap((s, seriesIndex): ChartRow[] => (s.points.length === 0 ? [{ label: s.label, value: NO_POINTS }] : s.points.map((point, dataIndex) => ({
+        label: point.label === undefined ? s.label : `${s.label}, ${point.label}`,
+        value: `${chart.xLabel ?? "x"} ${fmt(point.x)}, ${chart.yLabel ?? "y"} ${fmt(point.y)}`,
+        mark: { seriesIndex, dataIndex },
+      }))));
+  }
+}
+
+/** The chart's values as plain lines, for anyone the drawing does not serve. */
+export function chartText(chart: ChartBlock): string[] {
+  if (isDrawnChart(chart)) return chartRows(chart).map(({ label, value }) => (value === undefined ? label : `${label}: ${value}`));
+  if (!hasData(chart)) return [];
+  switch (chart.kind) {
     case "timeline": {
       const rows = chart.rows.map((row) => `${row.label}: ${runWord(row.status)} at ${row.time}${timelineInside(chart, row.time) ? "" : ", outside the window"}`);
       // Times past midnight need the window to make sense. The chart's frame names every window.

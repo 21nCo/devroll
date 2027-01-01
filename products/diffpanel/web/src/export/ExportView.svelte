@@ -8,7 +8,7 @@
   import { anchorId, fragment, setRenderContext } from "../reports/model";
   import Icon from "../shell/Icon.svelte";
   import StaticDecision from "./StaticDecision.svelte";
-  import { formatExportedAt, linkedElsewhere, type ExportFiles, type ExportScope } from "./model";
+  import { formatExportedAt, linkedElsewhere, MAX_EXPORT_WIDTH, type ExportFiles, type ExportScope } from "./model";
 
   // A review as one static page: the app's report renderer in export mode, so links between reports are in-page anchors.
   let { request, decisions, scope, exportedAt, files, bundled = false }: {
@@ -57,7 +57,7 @@
     <p class="xs muted foot">Exported <time datetime={exportedAt}>{formatExportedAt(exportedAt)}</time>. Source: {#if bundled}the JSON file paired with this ZIP{:else}<code>{files.json}</code>{/if}. This file opens without Diffpanel{single ? "" : ", and links between reports stay inside it"}.{#if bundled}{" "}Its images are in the <code>assets</code> folder: keep both together.{/if}</p>
   </aside>
 
-  <main>
+  <main style:max-width="{MAX_EXPORT_WIDTH}px">
     <header class="top">
       <div class="xs muted">{single ? "One report" : bundle ? "Bundle" : "Review"} · from {request.requestedBy.agent}{bundle?.period ? ` · ${bundle.period}` : ""}</div>
       <h1>{request.title}</h1>
@@ -112,7 +112,7 @@
   .dot { flex: none; width: 8px; height: 8px; border: 1.5px solid var(--k); border-radius: 50%; }
   .foot { margin-top: auto; overflow-wrap: anywhere; }
   /* Keep the report strip and table scroll areas inside the export column. */
-  main { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 28px; min-width: 0; max-width: 1100px; padding: 22px 32px 60px; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 28px; min-width: 0; padding: 22px 32px 60px; }
   .top { display: grid; gap: 6px; }
   h1 { font-size: 22px; }
   .ask { white-space: pre-line; }

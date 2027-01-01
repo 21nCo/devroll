@@ -41,9 +41,18 @@ Build one `diffpanel.review/1` request:
   - **Key numbers**: `stats` block (`label`, `value`, optional `delta` with required `text` and `dir` and optional `good`, `note`, `tone`, `link`).
   - **Period changes and attention items**: `list` blocks with `style: "changes"` (`dir`, `good`) and `style: "attention"` (`tone`, and a stable `id` on each line only when a watcher will handle **Ask for a decision** receipts — omitting `id` hides that control). Place short lists side by side inside a `columns` block.
   - **Tables**: `table` block with labelled `columns` (`align: "right"`, `sort: "text" | "number"`), `rows` with one cell per column, matching numeric `sort` keys (`null` for unsorted columns), row `id` anchors, and `filter: true` for longer tables.
-  - **Trends and follow-ups**: `chart` (`bar`, `line`, `stacked`, `timeline`, `graph`) and `checklist`.
+  - **Charts**: `chart` block with `title`, `kind` and optional `note`. Pick the kind by what the reader should see (all kinds in use: `products/diffpanel/examples/reports/chart-kinds.json`):
+    - `bar`: compare amounts, also with last period. `series` of `label`, `value`, optional `prev`, `tone`, `link`.
+    - `line` and `area`: change over time; `area` for one or two series where the amount itself matters. `x` labels and `series` of `label`, `values` (one per `x`), optional `tone`.
+    - `stacked`: parts and their sum per category. As `line`, with `categories` instead of `x`.
+    - `combined`: different measures in the same unit over the same `x`. As `line`, and every series sets `as: "bar" | "line" | "area"`.
+    - `pie` and `donut`: shares of one whole, for up to about six parts (otherwise `bar`). `series` of `label`, `value` (0 or more), optional `tone`, `link`.
+    - `scatter`: how two numbers relate. `series` of `label`, `points` (`x`, `y`, optional `label`, `link`), optional `tone`; name the axes with `xLabel` and `yLabel`.
+    - `timeline`: when runs happened in a day. `graph`: nodes and the edges between them.
+    - `unit` is optional on all but `scatter`, `timeline` and `graph`. `max` fixes the end of the value axis on `bar`, `line`, `stacked`, `area` and `combined`, for example `100` with `unit: "%"`; a value, `prev` or stacked sum above it is refused. There are no fields for chart library settings; unknown fields are refused.
+  - **Follow-ups**: `checklist` block.
   - **Details and evidence**: `section` (required unique `id`, optional `collapsed: true`) containing tables or evidence blocks (`code` up to 400 lines, `diff`, `link`, `diagram`, `issues`).
-  - **Links out**: `link` block (`label`, `url`, optional `note`) or `link: { url }` on stats, list lines, checklist items, table rows, or bar entries, timeline rows and graph nodes in charts. Every link sets either `to` (with optional `at`) or an `http`/`https` `url`, never both.
+  - **Links out**: `link` block (`label`, `url`, optional `note`) or `link: { url }` on stats, list lines, checklist items, table rows, or bar entries, pie and donut slices, scatter points, timeline rows and graph nodes in charts (the other kinds take no links). Every link sets either `to` (with optional `at`) or an `http`/`https` `url`, never both.
 - Limits: at most 2 MB compact UTF-8 JSON, at most 200 items, `section`/`columns` nesting at most 4 deep, unique anchor IDs (`block.id`, `section.id`, list line `id`, table row `id`) within each report, and unique item/group IDs across the review.
 
 ## 3. Add the report to that Monday's bundle

@@ -5,6 +5,7 @@ import {
   inlineReportLinks,
   REPORT_BLOCK_TYPES,
   reduceReviewDecisions,
+  reportLinks,
   reviewRequestJsonSchema,
   validateReviewRequest,
   type ReportBlock,
@@ -104,6 +105,19 @@ const exampleBlocks: Record<(typeof REPORT_BLOCK_TYPES)[number], unknown[]> = {
     { type: "chart", kind: "bar", title: "Bars", unit: "runs", series: [{ label: "A", value: 3, prev: 2, tone: "info", link }] },
     { type: "chart", kind: "line", title: "Lines", x: ["Mon", "Tue"], series: [{ label: "A", values: [1, 2] }] },
     { type: "chart", kind: "stacked", title: "Stacks", categories: ["Mon"], series: [{ label: "A", values: [4], tone: "ok" }] },
+    { type: "chart", kind: "area", title: "Areas", unit: "%", max: 100, x: ["Mon"], series: [{ label: "A", values: [80], tone: "ok" }] },
+    { type: "chart", kind: "pie", title: "Slices", unit: "h", series: [{ label: "A", value: 0 }, { label: "B", value: 2.5, tone: "warn", link }] },
+    { type: "chart", kind: "donut", title: "Ring", series: [{ label: "A", value: 4, link: { url } }] },
+    {
+      type: "chart", kind: "scatter", title: "Points", xLabel: "Lines", yLabel: "Hours",
+      series: [{ label: "A", tone: "info", points: [{ x: -1, y: 2, label: "One", link }, { x: 3, y: -4.5 }] }],
+    },
+    {
+      type: "chart", kind: "combined", title: "Mixed", unit: "PRs", max: 10, x: ["W1", "W2"],
+      series: [
+        { label: "A", as: "bar", values: [10, 2] }, { label: "B", as: "line", values: [1, -2], tone: "ok" }, { label: "C", as: "area", values: [0, 1] },
+      ],
+    },
     {
       type: "chart", kind: "timeline", title: "Day", day: "Mon", from: "06:00", to: "18:00",
       rows: [{ label: "Job", time: "06:30", status: "partial", link }],
@@ -344,6 +358,97 @@ describe("report items in diffpanel.review/1", () => {
       "$.items[0].report.blocks[2].from");
   });
 
+  const stacked = (max: number, ...values: number[][]): Json => ({
+    kind: "stacked", max, categories: values[0]!.map((_, index) => `Day ${index + 1}`), series: values.map((list, index) => ({ label: `S${index + 1}`, values: list })),
+  });
+  const chartRequest = (chart: Json): Json => makeRequest([{ type: "chart", title: "Chart", ...chart }]);
+  const slice = { label: "A", value: 1 };
+  const row = { label: "A", values: [1] };
+
+  it.each<[string, Json, string, RegExp]>([
+    ["a bar above max", { kind: "bar", max: 10, series: [slice, { label: "B", value: 10.5 }] }, "series[1].value", /above max/],
+    ["a previous bar above max", { kind: "bar", max: 10, series: [{ ...slice, prev: 11 }] }, "series[0].prev", /above max/],
+    ["a line value above max", { kind: "line", max: 10, x: ["a", "b"], series: [{ label: "A", values: [1, 11] }] }, "series[0].values[1]", /above max/],
+    ["an area value above max", { kind: "area", max: 10, x: ["a"], series: [row, { label: "B", values: [11] }] }, "series[1].values[0]", /above max/],
+    ["a combined value above max", { kind: "combined", max: 10, x: ["a"], series: [{ label: "A", as: "bar", values: [11] }] }, "series[0].values[0]", /above max/],
+    ["one stacked part above max", stacked(10, [11], [1]), "series[0].values[0]", /above max/],
+    ["a stacked sum above max", stacked(10, [1, 6], [2, 5], [3, 1]), "series[1].values[1]", /add up to more than max/],
+    ["a stacked sum above max that a negative part would hide", stacked(10, [6], [-5], [5]), "series[2].values[0]", /add up to more than max/],
+    ["a stacked sum just beyond the rounding error", stacked(1, [0.5], [0.50000001]), "series[1].values[0]", /add up to more than max/],
+    ["a stacked sum one whole unit over a large max", stacked(1_000_000_000, [1_000_000_000], [1]), "series[1].values[0]", /add up to more than max/],
+    ["a stacked sum too large for a number", stacked(Number.MAX_VALUE, [Number.MAX_VALUE], [Number.MAX_VALUE]), "series[1].values[0]", /add up to more than max/],
+    ["a max of 0", { kind: "bar", max: 0, series: [] }, "max", /above 0/],
+    ["a negative max", { kind: "line", max: -1, x: [], series: [] }, "max", /above 0/],
+    ["a negative pie slice", { kind: "pie", series: [slice, { label: "B", value: -1 }] }, "series[1].value", /0 or more/],
+    ["a negative donut slice", { kind: "donut", series: [{ label: "A", value: -0.1 }] }, "series[0].value", /0 or more/],
+    ["an area with fewer values than x", { kind: "area", x: ["a", "b"], series: [row] }, "series[0].values", /one value per entry of x/],
+    ["a combined chart with more values than x", { kind: "combined", x: [], series: [{ ...row, as: "line" }] }, "series[0].values", /one value per entry of x/],
+    ["a combined series without as", { kind: "combined", x: ["a"], series: [row] }, "series[0].as", /./],
+    ["a combined series drawn as a pie", { kind: "combined", x: ["a"], series: [{ ...row, as: "pie" }] }, "series[0].as", /./],
+    ["a point without y", { kind: "scatter", series: [{ label: "A", points: [{ x: 1 }] }] }, "series[0].points[0].y", /./],
+    ["a blank point label", { kind: "scatter", series: [{ label: "A", points: [{ x: 1, y: 1, label: " " }] }] }, "series[0].points[0].label", /non-blank/],
+    ["library settings", { kind: "area", x: [], series: [], options: {} }, "options", /Unknown field/],
+    ["max on a pie", { kind: "pie", max: 10, series: [] }, "max", /Unknown field/],
+    ["max on a donut", { kind: "donut", max: 10, series: [] }, "max", /Unknown field/],
+    ["max on a scatter chart", { kind: "scatter", max: 10, series: [] }, "max", /Unknown field/],
+    ["unit on a scatter chart", { kind: "scatter", unit: "h", series: [] }, "unit", /Unknown field/],
+    ["prev on a slice", { kind: "pie", series: [{ ...slice, prev: 1 }] }, "series[0].prev", /Unknown field/],
+    ["an unknown field on a point", { kind: "scatter", series: [{ label: "A", points: [{ x: 1, y: 1, size: 3 }] }] }, "series[0].points[0].size", /Unknown field/],
+    ["a link on a line series", { kind: "line", x: ["a"], series: [{ ...row, link }] }, "series[0].link", /Unknown field/],
+    ["a link on a stacked series", { kind: "stacked", categories: ["a"], series: [{ ...row, link }] }, "series[0].link", /Unknown field/],
+    ["a link on an area series", { kind: "area", x: ["a"], series: [{ ...row, link }] }, "series[0].link", /Unknown field/],
+    ["a link on a combined series", { kind: "combined", x: ["a"], series: [{ ...row, as: "bar", link }] }, "series[0].link", /Unknown field/],
+    ["a link on a scatter series", { kind: "scatter", series: [{ label: "A", points: [], link }] }, "series[0].link", /Unknown field/],
+  ])("rejects %s", (_, chart, path, message) => {
+    expectError(chartRequest(chart), `$.items[0].report.blocks[2].${path}`, message);
+  });
+
+  it.each<[string, Json]>([
+    ["values and previous values at max", { kind: "bar", max: 10, series: [{ label: "A", value: 10, prev: 10 }, { label: "B", value: -20 }] }],
+    ["a stacked sum at max", stacked(10, [4], [6])],
+    ["a stacked sum above max by a rounding error", stacked(0.3, [0.1], [0.2])],
+    ["a stacked sum at max within a few rounding steps", stacked(31.9, [0.6], [22.1], [0.8], [8.4])],
+    ["a stacked sum at max after many decimal parts", stacked(6, ...Array.from({ length: 30 }, () => [0.2]))],
+    ["stacked parts below 0 next to a full column", stacked(10, [-5], [10], [-5])],
+    ["charts without values", { kind: "combined", max: 10, x: [], series: [] }],
+  ])("accepts %s", (_, chart) => {
+    expectValid(chartRequest(chart));
+  });
+
+  it("names every value above max, and a full column once", () => {
+    const { errors } = validateReviewRequest(chartRequest(stacked(10, [11, 6, 1], [12, 5, 1], [1, 1, 1])));
+    expect(errors.map((error) => error.split(": ", 1)[0])).toEqual([
+      "$.items[0].report.blocks[2].series[0].values[0]",
+      "$.items[0].report.blocks[2].series[1].values[0]",
+      "$.items[0].report.blocks[2].series[1].values[1]",
+    ]);
+  });
+
+  const linkedCharts: [string, string, (chartLink: Json) => Json][] = [
+    ["bar", "series[0]", (chartLink) => ({ kind: "bar", series: [{ ...slice, link: chartLink }] })],
+    ["pie", "series[1]", (chartLink) => ({ kind: "pie", series: [slice, { ...slice, link: chartLink }] })],
+    ["donut", "series[0]", (chartLink) => ({ kind: "donut", series: [{ ...slice, link: chartLink }] })],
+    ["scatter", "series[1].points[1]", (chartLink) => ({
+      kind: "scatter",
+      series: [{ label: "A", points: [] }, { label: "B", points: [{ x: 1, y: 1 }, { x: 2, y: 2, link: chartLink }] }],
+    })],
+  ];
+
+  it.each(linkedCharts)("checks and lists the links of a %s chart", (_, path, chart) => {
+    const at = `$.items[0].report.blocks[2].${path}.link`;
+    expectError(chartRequest(chart({ to: "missing" })), `${at}.to`, /Unknown link target/);
+    expectError(chartRequest(chart({ to: "child-report", at: "missing" })), `${at}.at`, /Unknown anchor/);
+    expectError(chartRequest(chart({ url: "javascript:alert(1)" })), `${at}.url`);
+    expectError(chartRequest(chart({ to: "child-report", url })), `${at}.url`, /not both/);
+    for (const chartLink of [{ to: "rerun" }, link, { url }]) {
+      const result = validateReviewRequest(chartRequest(chart(chartLink)));
+      if (!result.valid) throw new Error(result.errors.join("\n"));
+      const item = result.request.items[0]!;
+      if (item.type !== "report") throw new Error("Expected a report item");
+      expect(reportLinks(item.report)).toContainEqual(chartLink);
+    }
+  });
+
   it("allows sections and columns four deep and rejects a fifth level", () => {
     const nest = (depth: number): ReportBlock => depth === 0
       ? { type: "text", text: "Leaf" }
@@ -442,6 +547,16 @@ describe("review request JSON Schema", () => {
     const request = makeRequest([{ type: "checklist", title: "A", items: [{ text: "A", done: true, link: badLink }] }]);
     expect(validate(request)).toBe(false);
     expect(validateReviewRequest(request).valid).toBe(false);
+  });
+
+  it.each<[string, Json]>([
+    ["max of 0", { kind: "bar", max: 0, series: [] }],
+    ["negative slice", { kind: "pie", series: [{ label: "A", value: -1 }] }],
+    ["chart setting outside the format", { kind: "area", x: [], series: [], options: {} }],
+    ["link on an area series", { kind: "area", x: ["a"], series: [{ label: "A", values: [1], link }] }],
+    ["unknown chart kind", { kind: "radar", series: [] }],
+  ])("rejects a %s", (_, chart) => {
+    expect(validate(makeRequest([{ type: "chart", title: "Chart", ...chart }]))).toBe(false);
   });
 
   it("lists every block type", () => {
