@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -11,8 +12,11 @@ import type { Feedback, FeedbackDraft } from "@iterbar/core";
 import { attachmentPath, iterbarPaths } from "@iterbar/core/node";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startDaemon, type RunningDaemon } from "../daemon/index.js";
+import { AGENT_TURNS_FILE, createTurnRecords } from "../daemon/agent.js";
+import { startDaemonWithAgent } from "../daemon/daemon.js";
 import { bearer, json, multipart, send } from "../daemon/test-support/client.js";
 import { chooseVariantDraft, commentDraft, deadPid, EVIDENCE, PNG, temporaryProject } from "../store/test-support/helpers.js";
+import { openFeedbackStore } from "../store/index.js";
 import { MAX_CURSOR_TIME_MS } from "./cursor.js";
 import { createIterbarMcpServer } from "./server.js";
 import { deliveryContractProblems } from "./test-support/delivery.js";
@@ -302,6 +306,85 @@ describe("daemon_unavailable", { timeout: 60_000 }, () => {
 });
 
 describe("wait_for_feedback", { timeout: 60_000 }, () => {
+  it("delivers a reply to an MCP agent after restarting without agent chat", async () => {
+    const chat = await startDaemon({ projectRoot: root, agentChat: true, onError: (error) => unexpected.push(error) });
+    daemons.push(chat);
+    const item = await sendFeedback(chat);
+    const handed = await send(chat.info, {
+      method: "POST", path: `/feedback/${item.id}/bar-agent`, headers: { ...bearer(chat.info.token), ...json },
+      body: JSON.stringify({ schemaVersion: 2, on: true }),
+    });
+    expect(handed.status).toBe(200);
+    expect(JSON.parse(handed.text)).toHaveProperty("barAgent");
+    await chat.close();
+
+    const failure = new Error("Test agent setup failed");
+    const reported: unknown[] = [];
+    const failed = await startDaemonWithAgent({ projectRoot: root, agentChat: true, onError: (error) => reported.push(error) }, {
+      get adapters(): never { throw failure; },
+    });
+    daemons.push(failed);
+    expect(reported).toEqual([failure]);
+    expect(failed.info.features).not.toContain("agent");
+    const preserved = await send(failed.info, { path: `/feedback/${item.id}`, headers: bearer(failed.info.token) });
+    expect(JSON.parse(preserved.text)).toEqual(JSON.parse(handed.text));
+    await failed.close();
+
+    const daemon = await start();
+    const { client } = await connect();
+    const { cursor } = await ok<{ cursor: string }>(client, "list_feedback");
+    const waiting = ok<WaitOutput>(client, "wait_for_feedback", { cursor, timeoutSeconds: 5 });
+    const replied = await userReply(daemon, item.id, "Please continue.");
+    expect(await waiting).toMatchObject({
+      outcome: "feedback",
+      events: [{ kind: "user_reply", feedbackId: item.id, replyId: replied.replies[0]?.id }],
+    });
+    expect(await ok(client, "set_status", { feedbackId: item.id, status: "working", expectedStatus: "open" }))
+      .toMatchObject({ feedback: { id: item.id, status: "working" } });
+  });
+
+  it("leaves a live chat daemon's comments alone when a second start omits chat", async () => {
+    const chat = await startDaemon({ projectRoot: root, agentChat: true, onError: (error) => unexpected.push(error) });
+    daemons.push(chat);
+    const item = await sendFeedback(chat);
+    const headers = bearer(chat.info.token);
+    const handed = await send(chat.info, {
+      method: "POST", path: `/feedback/${item.id}/bar-agent`, headers: { ...headers, ...json },
+      body: JSON.stringify({ schemaVersion: 2, on: true }),
+    });
+    expect(handed.status).toBe(200);
+    expect(JSON.parse(handed.text)).toHaveProperty("barAgent");
+
+    await expect(start()).rejects.toThrow(/held by process/);
+    const stored = await send(chat.info, { path: `/feedback/${item.id}`, headers });
+    expect(JSON.parse(stored.text)).toEqual(JSON.parse(handed.text));
+  });
+
+  it("restores statuses from interrupted bar turns before serving feedback without chat", async () => {
+    const daemon = await start();
+    const recorded = await sendFeedback(daemon);
+    const unrecorded = await sendFeedback(daemon);
+    const external = await sendFeedback(daemon);
+    await daemon.close();
+    const store = await openFeedbackStore(root);
+    try {
+      for (const { id } of [recorded, unrecorded, external]) await store.setStatus(id, "working");
+      for (const { id } of [recorded, unrecorded]) await store.setBarAgent(id, true);
+      const records = createTurnRecords(join(store.paths.directory, AGENT_TURNS_FILE), store.paths.tmpDirectory);
+      await records.remember("test-turn", { feedbackId: recorded.id, before: "needs-info" });
+    } finally {
+      await store.close();
+    }
+    const restarted = await start();
+    const response = await send(restarted.info, { path: "/feedback", headers: bearer(restarted.info.token) });
+    const { items } = JSON.parse(response.text) as { items: Feedback[] };
+    expect(items.map(({ id, status, barAgent }) => [id, status, barAgent])).toEqual([
+      [recorded.id, "needs-info", undefined],
+      [unrecorded.id, "open", undefined],
+      [external.id, "working", undefined],
+    ]);
+  });
+
   it("resolves when new feedback arrives after the cursor", async () => {
     const daemon = await start();
     const { client } = await connect();

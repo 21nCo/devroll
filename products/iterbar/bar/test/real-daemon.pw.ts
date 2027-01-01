@@ -36,6 +36,86 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
   return (response.status === 204 ? undefined : await response.json()) as T;
 }
 
+test("keeps Chat hidden with chat off, before opening the inbox and after reloading", async ({ page, openFixture, fixtureServer }) => {
+  await call("POST", "/origins", { schemaVersion: SCHEMA_VERSION, origins: [fixtureServer.origin] });
+  const chat = inBar(page, "[data-role=chat-toggle]");
+  for (const load of [1, 2]) {
+    const features = page.waitForResponse(`${daemon.url}/info?features=1`);
+    await openFixture();
+    await mountBar(page, { daemonUrl: daemon.url, token: daemon.info.token });
+    expect((await features).ok()).toBe(true);
+    await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+    await expect.soft(chat, `toolbar on load ${load}`).toBeHidden();
+  }
+  await openPanel(page, "variants");
+  await expect.soft(chat, "Variants open").toBeHidden();
+  await openPanel(page, "settings");
+  await expect.soft(chat, "Settings open").toBeHidden();
+});
+
+test("shows Chat with chat on and does not restore an open Chat sheet after switching off", async ({ page, openFixture, fixtureServer }) => {
+  await daemon.close();
+  daemon = await startDaemon({ projectRoot: root, agentChat: true });
+  await call("POST", "/origins", { schemaVersion: SCHEMA_VERSION, origins: [fixtureServer.origin] });
+  await openFixture();
+  await mountBar(page, { daemonUrl: daemon.url, token: daemon.info.token });
+
+  const chat = inBar(page, "[data-role=chat-toggle]");
+  const sheet = inBar(page, "[data-section=chat]");
+  await expect(chat).toBeVisible();
+  await chat.click();
+  await expect(sheet).toBeVisible();
+  await openFixture();
+  await mountBar(page, { daemonUrl: daemon.url, token: daemon.info.token });
+  await expect(sheet).toBeVisible();
+
+  await daemon.close();
+  daemon = await startDaemon({ projectRoot: root });
+  await call("POST", "/origins", { schemaVersion: SCHEMA_VERSION, origins: [fixtureServer.origin] });
+  const features = page.waitForResponse(`${daemon.url}/info?features=1`);
+  await openFixture();
+  await mountBar(page, { daemonUrl: daemon.url, token: daemon.info.token });
+  expect((await features).ok()).toBe(true);
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+  await expect.soft(sheet).toBeHidden();
+  await expect.soft(chat).toBeHidden();
+  await expect.soft(inBar(page, "[data-role=agent-notice]")).not.toContainText("Restart the dev server");
+
+  await daemon.close();
+  daemon = await startDaemon({ projectRoot: root, agentChat: true });
+  await call("POST", "/origins", { schemaVersion: SCHEMA_VERSION, origins: [fixtureServer.origin] });
+  await openFixture();
+  await mountBar(page, { daemonUrl: daemon.url, token: daemon.info.token });
+  await expect(chat).toBeVisible();
+  await expect(sheet).toBeVisible();
+});
+
+test("focus returns to the toolbar when the focused Chat button or sheet disappears", async ({ page, openFixture, fixtureServer }) => {
+  await openFixture();
+  const chat = inBar(page, "[data-role=chat-toggle]");
+  const logo = inBar(page, "[data-role=logo]");
+  const sheet = inBar(page, "[data-section=chat]");
+  for (const where of ["button", "composer"]) {
+    await daemon.close();
+    daemon = await startDaemon({ projectRoot: root, agentChat: true });
+    await call("POST", "/origins", { schemaVersion: SCHEMA_VERSION, origins: [fixtureServer.origin] });
+    await mountBar(page, { daemonUrl: daemon.url, token: daemon.info.token });
+    await expect(chat).toBeVisible();
+    if (where === "composer") await chat.click();
+    const focused = where === "button" ? chat : sheet.locator("devroll-chat [data-role=text]");
+    await focused.focus();
+    await expect(focused).toBeFocused();
+
+    await daemon.close();
+    daemon = await startDaemon({ projectRoot: root });
+    await call("POST", "/origins", { schemaVersion: SCHEMA_VERSION, origins: [fixtureServer.origin] });
+    await mountBar(page, { daemonUrl: daemon.url, token: daemon.info.token });
+    await expect(chat).toBeHidden();
+    await expect(sheet).toBeHidden();
+    await expect.soft(logo, `focus after hiding the ${where}`).toBeFocused();
+  }
+});
+
 test("connects once its origin is registered, reports slots and follows an agent's work live", async ({ page, openFixture, fixtureServer }) => {
   await openFixture("/shop?iterbar=pricing:v2");
   await registerSlots(page, [PRICING]);

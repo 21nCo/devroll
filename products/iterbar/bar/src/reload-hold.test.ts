@@ -15,6 +15,20 @@ describe("isBusy", () => {
       expect(isBusy({ ...IDLE, ...work }), JSON.stringify(work)).toBe(true);
     }
   });
+
+  it("is true while the user writes to the built-in agent, and while that agent is in a turn", () => {
+    expect(isBusy({ ...IDLE, agentText: false, agentRunning: false })).toBe(false);
+    expect(isBusy({ ...IDLE, agentText: true })).toBe(true);
+    expect(isBusy({ ...IDLE, agentRunning: true })).toBe(true);
+    const onShow = vi.fn();
+    let running = true;
+    const hold = new ReloadHold({ state: () => ({ ...IDLE, agentRunning: running }), onShow });
+    expect(hold.hold()).toBe(true);
+    running = false;
+    // The held reload still waits for the user once the turn is over.
+    expect(hold.hold()).toBe(true);
+    expect(onShow).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("ReloadHold", () => {

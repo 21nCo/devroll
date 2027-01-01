@@ -200,7 +200,7 @@ A SvelteKit example is in
 
 ```text
 iterbar init [--agent <name>] [--scope user|project] [--root <directory>] [--force] [--dry-run]
-iterbar dev [--root <directory>]
+iterbar dev [--root <directory>] [--agent-chat]
 iterbar mcp [--root <directory>]
 ```
 
@@ -215,6 +215,10 @@ package, or else one npm fetches the first time, with your own npm settings, int
 (`%LOCALAPPDATA%\devroll\cli` on Windows). When `npx` or another npm command starts it, npm passes the project's settings on
 as lower-case `npm_config_*` variables, so those do not count: set a registry of your own in `~/.npmrc` or, except on
 Windows, as `NPM_CONFIG_REGISTRY`.
+
+Agent chat is off by default. Starting the project's daemon with `iterbar dev --agent-chat` lets any script in
+the page use the agent and answer its approval questions. Start that command before the Vite dev server so the
+plugin can connect to it.
 
 Every command takes `--root <directory>` (default: the current directory) and `--help`. `init` writes Claude Code's
 server entry in `<root>/.mcp.json` and Cursor's in `<root>/.cursor/mcp.json` (Cursor's adds `--root ${workspaceFolder}`).

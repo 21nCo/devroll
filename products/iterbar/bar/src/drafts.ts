@@ -1,7 +1,7 @@
 import { MAX_COMMENT_LENGTH } from "./composer.js";
 import { h } from "./dom.js";
 import { draftEvidenceText, EVIDENCE_COUNT_REFRESH_MS, type DraftEvidenceView } from "./evidence/view.js";
-import { formatLabel, labelTooltip, type TargetLabel } from "./pick/target.js";
+import { formatLabel, labelTooltip, type TargetLabel } from "@devroll/capture";
 
 /** A comment waiting in the tray, as the tray shows it. */
 export interface DraftView {

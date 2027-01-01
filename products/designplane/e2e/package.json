@@ -1,0 +1,28 @@
+{
+  "name": "@designplane/e2e",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Browser tests for Designplane: the canvas, driven in Chromium against copies of the Svelte and React examples.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "clean": "rm -rf test-results playwright-report",
+    "lint": "eslint test playwright.config.ts",
+    "test:browser": "pnpm --filter '@designplane/e2e^...' build && playwright test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@designplane/cli": "workspace:*",
+    "@designplane/vite": "workspace:*",
+    "@devroll/harness": "workspace:*",
+    "@iterbar/react": "workspace:*",
+    "@iterbar/svelte": "workspace:*",
+    "@iterbar/vite": "workspace:*",
+    "@playwright/test": "1.64.1",
+    "@types/node": "^22.15.30",
+    "typescript": "^5.8.3"
+  }
+}

@@ -30,6 +30,8 @@ Every tool that returns feedback returns full items:
 - `id`, `kind` (`comment` or `choose_variant`), `status` (`open`, `working`, `needs-info`, `done`, `resolved`,
   `archived`), `createdAt`, `updatedAt`. `resolved` is an older name for `done`; `archived` means the user put the
   thread away in the bar. A thread the user deletes in the bar is gone: `get_feedback` then fails with `not_found`;
+- `barAgent: { since }`, only while the user has handed the thread to the agent that runs in the bar: no tool gives
+  you events for such an item, and `set_status` `working` on it fails with `status_changed`;
 - `text`: the comment, or the optional note of a variant choice; `choice: { slot, variant }` for `choose_variant`;
 - `pageUrl` and `activeVariants` (`[{ slot, variant }]`, the variants shown when it was sent);
 - `target`: `null`, or the element: `selector`, `textExcerpt`, `boundingBox` and `sourceLocation`

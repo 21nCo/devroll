@@ -64,6 +64,29 @@ export function sendBytes(
   response.end(data);
 }
 
+export interface PageResponse {
+  readonly body: string | Uint8Array;
+  /** The full `Content-Type`, such as `text/html; charset=utf-8`. */
+  readonly mediaType: string;
+  /** The page's content security policy. A daemon that serves its own web app decides what the app may load. */
+  readonly csp: string;
+  readonly status?: number;
+  readonly headers?: OutgoingHttpHeaders;
+}
+
+/** Sends a document or one of its assets to run in the daemon's origin, under the caller's content security policy. */
+export function sendPage(response: ServerResponse, page: PageResponse): void {
+  const data = typeof page.body === "string" ? Buffer.from(page.body) : page.body;
+  response.writeHead(page.status ?? 200, {
+    ...BASE_HEADERS,
+    ...page.headers,
+    "content-type": page.mediaType,
+    "content-length": data.byteLength,
+    "content-security-policy": page.csp,
+  });
+  response.end(data);
+}
+
 export function sendEmpty(response: ServerResponse, status: number, headers: OutgoingHttpHeaders = {}): void {
   response.writeHead(status, { ...BASE_HEADERS, ...headers });
   response.end();

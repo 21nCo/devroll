@@ -13,9 +13,10 @@ const run = (cwd, executable, args, options = {}) =>
   execFileSync(executable, args, { cwd, timeout: 240_000, stdio: "inherit", ...options });
 const json = async (file) => JSON.parse(await readFile(file, "utf8"));
 const packageNames = ["core", "cli", "variants", "controls", "bar", "vite", "react", "svelte"];
+const runtimeDependencies = (manifest) => ({ ...manifest.dependencies, ...manifest.optionalDependencies });
 const withoutPeers = (version) => version.split("(")[0];
 
-function pinWorkspaceDependencies(manifest, workspace, entry, localPackages) {
+function pinWorkspaceDependencies(manifest, workspace, entry, localPackages, namesByDirectory) {
   const importers = new Set([entry]);
   const snapshots = new Set();
   const overrides = Object.create(null);
@@ -39,7 +40,9 @@ function pinWorkspaceDependencies(manifest, workspace, entry, localPackages) {
           manifest[field][name] = withoutPeers(version);
           snapshots.add(`${name}@${version}`);
         } else {
-          pin(`@iterbar/${posix.basename(directory)}`, name, version);
+          const parent = namesByDirectory.get(directory);
+          assert(parent, `Missing a packed manifest for ${directory}`);
+          pin(parent, name, version);
         }
       }
     }
@@ -87,9 +90,18 @@ try {
   await mkdir(packs);
   const tarballs = new Map();
   const manifests = new Map();
-  for (const name of packageNames) {
-    const directory = join(root, "products/iterbar", name);
+  const namesByDirectory = new Map();
+  const releasePaths = new Map((await json(join(root, "release-packages.json"))).map(({ name, path }) => [name, path]));
+  const directories = new Set(packageNames.map((name) => `products/iterbar/${name}`));
+  for (const path of directories) {
+    const directory = join(root, path);
     const manifest = await json(join(directory, "package.json"));
+    namesByDirectory.set(path, manifest.name);
+    for (const [dependency, range] of Object.entries(runtimeDependencies(manifest))) {
+      if (!range.startsWith("workspace:")) continue;
+      assert(releasePaths.has(dependency), `Missing a release path for ${dependency}`);
+      directories.add(releasePaths.get(dependency));
+    }
     const workspaceReferences = JSON.stringify(manifest).includes('"workspace:');
     const executable = workspaceReferences ? "pnpm" : "npm";
     const output = run(directory, executable, ["pack", "--json", "--pack-destination", packs], {
@@ -119,7 +131,7 @@ try {
       }
     }
     for (const dependency of packages) {
-      for (const [child, range] of Object.entries(manifests.get(dependency).dependencies ?? {})) {
+      for (const [child, range] of Object.entries(runtimeDependencies(manifests.get(dependency)))) {
         if (!range.startsWith("workspace:")) continue;
         assert(tarballs.has(child), `Missing a tarball for ${child}`);
         if (!packages.has(child)) manifest.dependencies[child] = tarballs.get(child);
@@ -128,7 +140,7 @@ try {
     }
     const manifestFile = join(app, "package.json");
     const consumerManifest = JSON.stringify(manifest);
-    pinWorkspaceDependencies(manifest, workspace, `products/iterbar/examples/${name}`, manifests);
+    pinWorkspaceDependencies(manifest, workspace, `products/iterbar/examples/${name}`, manifests, namesByDirectory);
     await writeFile(manifestFile, JSON.stringify(manifest));
     if (name === "vite-react") {
       const config = await json(join(app, "tsconfig.json"));

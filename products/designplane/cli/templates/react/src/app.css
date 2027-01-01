@@ -1,0 +1,10 @@
+@import "tailwindcss";
+@import "@21n/fonts/styles.css";
+
+@theme {
+  --font-sans: "Twenty One Native", ui-sans-serif, system-ui, sans-serif;
+}
+
+html {
+  font-family: var(--font-sans);
+}

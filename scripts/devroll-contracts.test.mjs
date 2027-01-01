@@ -61,11 +61,11 @@ test("Dev's optional peers are supplied by the CLI, with native bindings owned b
   const dev = await manifest("dev");
   const cli = await manifest("cli");
   assert.deepEqual(dev.dependencies, { "@runfn/core": "0.0.1", "@runfn/ssh": "0.0.2", yaml: "^2.9.1" });
-  assert.deepEqual(dev.peerDependencies, { "@clifn/core": "0.13.2", typescript: "^5.8.3" });
+  assert.deepEqual(dev.peerDependencies, { "@clifn/core": "0.13.2 || 0.15.0", typescript: "^5.8.3" });
   assert.deepEqual(dev.peerDependenciesMeta, { "@clifn/core": { optional: true }, typescript: { optional: true } });
-  for (const [name, version] of Object.entries(dev.peerDependencies)) {
-    assert.equal(cli.dependencies[name], version);
-  }
+  assert.equal(cli.dependencies["@clifn/core"], "0.15.0");
+  assert.equal(dev.devDependencies["@clifn/core"], cli.dependencies["@clifn/core"]);
+  assert.equal(cli.dependencies.typescript, dev.peerDependencies.typescript);
   for (const id of Object.keys(exportsByPackage)) {
     const pkg = await manifest(id);
     for (const field of ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"]) {

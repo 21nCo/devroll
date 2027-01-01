@@ -1,0 +1,32 @@
+{
+  "name": "@designplane/example-react",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Designplane example: a Vite and React app with two landing frames, one of them with an Iterbar Variants slot.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "clean": "rm -rf dist",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@21n/fonts": "1.0.1",
+    "@iterbar/react": "workspace:*",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@designplane/cli": "workspace:*",
+    "@designplane/vite": "workspace:*",
+    "@iterbar/vite": "workspace:*",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.8.3",
+    "vite": "^7.3.8"
+  }
+}
