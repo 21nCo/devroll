@@ -580,7 +580,8 @@ export class CaddyProxyController implements SupervisorController {
   }
 
   /** Check Caddy's executable, configuration and physical listeners before a replacement is stopped. */
-  public async assertActivationReady(routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId: string, signal?: AbortSignal): Promise<void> {
+  public async assertActivationReady(routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId: string, signal?: AbortSignal,
+    { reuseProxySettings = false } = {}): Promise<void> {
     if (!routes.length) return;
     await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, async () => {
       if (!await this.available()) throw new ProxyError("DEVFN_PROXY_UNAVAILABLE", "Caddy is required for this profile but is unavailable.");
@@ -593,11 +594,6 @@ export class CaddyProxyController implements SupervisorController {
       const candidateRoutes = [...kept, ...selected];
       // Render exactly as activation does: activated siblings use their
       // private certificate snapshots, not sources that may since be gone.
-      const effective = await effectiveProxySettings(this.stateDir, this.options.env);
-      if (effective.running && effective.requested === undefined) requestedProxySettings(this.options.env);
-      if (effective.running && effective.requested && !sameProxySettings(effective.settings, effective.requested)) throw proxySettingsConflict(effective.settings, effective.requested, effective.owner?.pid);
-      const settings = effective.settings;
-      const config = this.renderState({ version: 1, routes: candidateRoutes }, await ipv6LoopbackAvailable(), settings);
       let owner: ProxyOwner | null = null;
       try { owner = parseProxyOwner(await readFile(this.ownerPath, "utf8")); }
       catch (error) {
@@ -609,6 +605,15 @@ export class CaddyProxyController implements SupervisorController {
       if (ownerStatus === "unverified") {
         throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", "The recorded DevFn Caddy identity cannot be verified for activation.");
       }
+      let settings = reuseProxySettings && ownerStatus === "active" ? owner?.ports ?? defaultProxySettings()
+        : reuseProxySettings && owner?.ports ? this.startSettings(owner.ports) : undefined;
+      if (!settings) {
+        const effective = await effectiveProxySettings(this.stateDir, this.options.env);
+        if (effective.running && effective.requested === undefined) requestedProxySettings(this.options.env);
+        if (effective.running && effective.requested && !sameProxySettings(effective.settings, effective.requested)) throw proxySettingsConflict(effective.settings, effective.requested, effective.owner?.pid);
+        settings = effective.settings;
+      }
+      const config = this.renderState({ version: 1, routes: candidateRoutes }, await ipv6LoopbackAvailable(), settings);
       const adminResponds = await adminAnswers(settings);
       const scan = await scanListenerState(false);
       // A reused PID proves nothing about the old Caddy: the admin endpoint it recorded must be free too.
@@ -1368,10 +1373,8 @@ export class CaddyProxyController implements SupervisorController {
    * on Caddy. Every call that changes routes, and routes(), first recovers or
    * rolls back a pending journal, and fails while Caddy cannot confirm it.
    */
-  public async removeInstance(instanceId: string, remoteHelper?: NonNullable<ProxyRoute["serviceProcess"]>): Promise<void> {
-    const matches = (route: ProxyRoute) => route.instanceId === instanceId && (!remoteHelper ||
-      (route.remotePreview === true && route.serviceProcess?.pid === remoteHelper.pid &&
-        route.serviceProcess.birthSignature === remoteHelper.birthSignature));
+  public async removeInstance(instanceId: string, { remoteOnly = false } = {}): Promise<void> {
+    const matches = (route: ProxyRoute) => route.instanceId === instanceId && (!remoteOnly || route.remotePreview === true);
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
     await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, async () => {
       if (!await this.hasRoutesMatching(matches)) { await this.pruneWithoutJournal(); return; }

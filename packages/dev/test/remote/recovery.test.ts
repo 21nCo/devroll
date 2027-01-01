@@ -20,6 +20,7 @@ import { machineInUse, readRecoveryClaim, recordMachineClaim, withMachineClaimLo
 const mocks = vi.hoisted(() => ({
   stopByOperation: vi.fn(), removeInstance: vi.fn(), stopGroup: vi.fn(), registration: vi.fn(), close: vi.fn(),
   readSource: vi.fn(), releaseClaim: vi.fn(), ssh: vi.fn(),
+  attach: vi.fn(), stop: vi.fn(),
   proxyHasSocket: vi.fn(), repairRoute: vi.fn(), restartProxy: vi.fn(), spawnRemote: vi.fn(),
   activationReady: vi.fn(), proxyListeners: vi.fn(), proxyAdmin: vi.fn(),
 }));
@@ -53,11 +54,11 @@ vi.mock("node:fs/promises", async (original) => {
 });
 vi.mock("../../src/remote/source.js", () => ({ readRemoteSource: mocks.readSource }));
 vi.mock("@runfn/ssh", () => ({ ssh: (settings: unknown) => {
-  mocks.ssh(settings);
-  return { close: mocks.close, stopByOperation: mocks.stopByOperation };
+  return { close: mocks.close, stopByOperation: mocks.stopByOperation, ...mocks.ssh(settings) };
 } }));
 vi.mock("@runfn/core", () => ({ runfn: () => ({
   capabilities: () => ({ persistent: true, privateForward: true, supervisedService: true, workspaceApply: true, exec: true }),
+  machines: { attach: mocks.attach, stop: mocks.stop },
 }) }));
 vi.mock("../../src/proxy/index.js", async (original) => ({
   ...await original<typeof import("../../src/proxy/index.js")>(),
@@ -199,6 +200,63 @@ async function prepareFailedPreview() {
   return { ...inputs, cwd: receipt.root, stateDir, machine, localNames: {} };
 }
 
+async function recordEndedPreview(profile = "default") {
+  receipt.profile = profile;
+  receipt.remote!.ref = { provider: "ssh", id: "test-allocation" };
+  receipt.remote!.expiresAt = Date.parse(date);
+  await writeReceipt(receipt);
+  await recordMachineClaim(stateDir, receipt);
+  mocks.attach.mockResolvedValue({ expiresAt: Date.parse(date) });
+}
+
+it.skipIf(process.platform === "win32")("closes the verification connection before starting a replacement that fails", async () => {
+  const inputs = await prepareFailedPreview();
+  await recordEndedPreview();
+  const sourceReached = Promise.withResolvers<void>();
+  const connectionClosed = Promise.withResolvers<void>();
+  let closed = false;
+  const close = vi.fn(async () => {
+    await Promise.race([sourceReached.promise, sleep(300)]);
+    closed = true;
+    connectionClosed.resolve();
+  });
+  mocks.ssh.mockReturnValueOnce({ close });
+  const order: boolean[] = [];
+  mocks.readSource.mockImplementation(async () => {
+    order.push(closed);
+    sourceReached.resolve();
+    await connectionClosed.promise;
+    throw new Error("Replacement source failed");
+  });
+
+  await expect(startRemote(inputs)).rejects.toThrow("Replacement source failed");
+  expect(close).toHaveBeenCalledOnce();
+  expect(order).toEqual([true]);
+});
+
+it.skipIf(process.platform === "win32").each(["expired", "missing"])(
+  "checks the new profile before clearing a preview marked %s with a removed profile", async (status) => {
+    const inputs = await prepareFailedPreview();
+    await recordEndedPreview("removed");
+    if (status === "missing") mocks.attach.mockRejectedValue(Object.assign(new Error("Missing"), { code: "NOT_FOUND" }));
+    mocks.activationReady.mockRejectedValueOnce(new Error("New profile's proxy port is held"));
+    mocks.spawnRemote.mockImplementationOnce(() => { throw new Error("Reached replacement helper launch"); });
+
+    await expect(startRemote(inputs)).rejects.toThrow("New profile's proxy port is held");
+    expect(mocks.attach).toHaveBeenCalledWith(receipt.remote!.ref);
+    expect(mocks.attach.mock.invocationCallOrder[0]).toBeLessThan(mocks.activationReady.mock.invocationCallOrder[0]!);
+    expect(mocks.removeInstance).not.toHaveBeenCalled();
+    expect(mocks.stop).not.toHaveBeenCalled();
+    expect(await machineInUse(stateDir, machine)).toBe(true);
+
+    await expect(startRemote({ ...inputs, ...(status === "missing" && { profile: "default" }) }))
+      .rejects.toThrow("Reached replacement helper launch");
+    expect(mocks.activationReady).toHaveBeenCalledTimes(2);
+    expect(mocks.activationReady.mock.invocationCallOrder[1]).toBeLessThan(mocks.stop.mock.invocationCallOrder[0]!);
+    expect(await readStableRemoteReceipt(receipt.root, "default")).toMatchObject({ profile: "default", state: "starting" });
+  },
+);
+
 it.each(["first start", "reconnect"])("refuses a foreign holder of port 8445 on %s", async (mode) => {
   const inputs = await prepareFailedPreview();
   if (mode === "reconnect") {
@@ -303,6 +361,44 @@ it.each(["stopped", "legacy"])("checks the private route before reporting ready 
   expect(proxyState === "legacy" ? mocks.repairRoute : mocks.restartProxy).toHaveBeenCalledOnce();
   expect(mocks.proxyHasSocket).toHaveBeenCalledTimes(2);
 });
+
+it.skipIf(process.platform === "win32").each(["running", "stopped", "stopped with a held port"])(
+  "preflights the recorded ports when refreshing (proxy: %s)", async (proxyState) => {
+    const { CaddyProxyController: RealProxy } = await vi.importActual<typeof import("../../src/proxy/index.js")>("../../src/proxy/index.js");
+    const tools = path.join(directory, "bin");
+    await mkdir(tools);
+    await writeFile(path.join(tools, "caddy"), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+    const env = { PATH: tools, DEVFN_PROXY_HTTP_PORT: "19440", DEVFN_PROXY_HTTPS_PORT: "19441" };
+    const ports = requestedProxySettings({ DEVFN_PROXY_HTTP_PORT: "19442", DEVFN_PROXY_HTTPS_PORT: "19443" });
+    const running = proxyState === "running";
+    const free = proxyState !== "stopped with a held port";
+    const pid = running ? process.pid : 2_147_483_647;
+    await mkdir(stateDir);
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({
+      pid, birthSignature: running ? await processBirthSignature(pid) : "test-stopped-caddy", ports,
+    }));
+    const listeners = (running ? [ports.adminPort, ports.httpPort, ports.httpsPort, 8445] : []).map((port) => ({
+      protocol: "tcp", port, pid, process: "caddy", host: "*",
+    }));
+    listeners.push({ protocol: "tcp", port: free ? Number(env.DEVFN_PROXY_HTTPS_PORT) : ports.httpsPort,
+      pid: 123, process: "test-listener", host: "*" });
+    mocks.proxyListeners.mockReturnValue({ listeners, inspection: { tcp: true, udp: true, docker: false } });
+    if (running) mocks.proxyAdmin.mockResolvedValue({ status: 200 });
+    else mocks.proxyHasSocket.mockResolvedValueOnce(undefined);
+    mocks.proxyHasSocket.mockResolvedValue(true);
+    const proxy = new RealProxy(stateDir, undefined, undefined, undefined, undefined, { env });
+    mocks.activationReady.mockImplementation(proxy.assertActivationReady.bind(proxy));
+
+    const { start, acknowledge } = await startWithPrivateRoute(AbortSignal.timeout(3_000));
+    if (free) await Promise.all([expect(start).resolves.toMatchObject({ ok: true }), acknowledge()]);
+    else await expect(start).rejects.toMatchObject({
+      code: "DEVFN_PROXY_OWNERSHIP_CONFLICT", message: expect.stringContaining("Caddy listener port 19443 is occupied"),
+    });
+    expect(mocks.activationReady).toHaveBeenCalledOnce();
+    expect(mocks.spawnRemote).not.toHaveBeenCalled();
+    expect(mocks.restartProxy).toHaveBeenCalledTimes(!running && free ? 1 : 0);
+  },
+);
 
 it.each(["routing.lock", "proxy.lock"])("ends the wait for a held %s when startup is stopped while Caddy is down", async (lock) => {
   const { CaddyProxyController } = await vi.importActual<typeof import("../../src/proxy/index.js")>("../../src/proxy/index.js");
@@ -430,9 +526,9 @@ it.each(["released", "active"])("recovery leaves a newer local run's lease alone
   expect(await leases()).toEqual({ [receipt.invocationId]: helperLease, "test-other-invocation": "active" });
 });
 
-it("removes only the stopped helper's route when its checkout starts locally during recovery", async () => {
+it.each(["recorded", "replacement", "absent"])("removes remote routes and preserves a restored local checkout (controller: %s)", async (tracked) => {
   const controller = { pid: process.pid, birthSignature: (await processBirthSignature(process.pid))!, startedAt: date };
-  receipt.remote!.controller = controller;
+  if (tracked !== "absent") receipt.remote!.controller = tracked === "recorded" ? controller : { ...controller, pid: 123 };
   await recordMachineClaim(stateDir, receipt);
   const file = path.join(stateDir, "proxy-routes.json");
   const local = { id: "local", instanceId, hostname: "local.localhost", tls: "off",
@@ -500,7 +596,7 @@ it("announces checkout-loss recovery before it stops anything and keeps the clai
   expect(await cli()).toBe(0);
   expect(mocks.stopByOperation).toHaveBeenCalledWith(reservation, { keepFiles: true });
   expect(stderr).toHaveBeenCalledWith(expect.stringContaining(`rm -r -- '${retained}'`));
-  expect(mocks.removeInstance).toHaveBeenCalledWith(instanceId, receipt.remote!.controller);
+  expect(mocks.removeInstance).toHaveBeenCalledWith(instanceId, { remoteOnly: true });
   expect(await machineInUse(stateDir, machine)).toBe(false);
   expect(await cli()).toBe(1);
   expect(mocks.stopByOperation).toHaveBeenCalledTimes(2);

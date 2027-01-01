@@ -142,13 +142,13 @@ async function run() {
   try {
     const routes = await selectedProxyRoutes(profile.config, profile.plan, identity, root,
       { [profile.portName]: REMOTE_LEGACY_TARGET_PORT }, ".localhost", stateDir);
-    const remoteRoutes = routes.map((route) => ({ ...route,
+    const remoteRoutes = () => routes.map((route) => ({ ...route,
       remotePreview: true as const,
       remoteSocket: gate.socketPath,
       serviceProcess: { pid: process.pid, birthSignature: processIdentity } }));
     await withRoutingLock(stateDir, async () => {
       const commitClaims = await assertRemoteRouteOwnership(proxy, registry, stateDir, routes, instanceId, invocation);
-      await proxy.assertActivationReady(remoteRoutes, instanceId, signal);
+      await proxy.assertActivationReady(remoteRoutes(), instanceId, signal);
       const processOwner = { pid: process.pid, birthSignature: processIdentity, recordedAt: remote.controller!.startedAt };
       await registry.reserve({
         projectId: receipt.projectId, instanceId, invocationId: invocation, profile: receipt.profile,
@@ -159,7 +159,7 @@ async function run() {
       await registry.markActive(invocation, { [profile.portName]: { process: processOwner } });
       receipt.allocations = (await registry.read()).allocations.filter((allocation) => allocation.invocationId === invocation);
       await commitClaims();
-      receipt.routes = await proxy.upsert(remoteRoutes, instanceId);
+      receipt.routes = await proxy.upsert(remoteRoutes(), instanceId);
     }, { signal });
     ownsRoutes = true;
     receipt.urls = resolveAllocationUrls(receipt.allocations, receipt.routes, new Set([profile.portName]), {}, await resolveProxySettings(stateDir));
