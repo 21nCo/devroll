@@ -59,6 +59,7 @@ minimumReleaseAgeExclude:
   - '@probefn/*'
   - '@recfn/*'
   - '@reviewfn/*'
+  - '@runfn/*'
   - '@searchfn/*'
   - '@secfn/*'
   - '@sendfn/*'

@@ -70,6 +70,8 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("observes isolated Caddy exact, 
     ({ id, instanceId: "fixture", hostname, targetHost: "127.0.0.1", targetPort, tls, updatedAt: "now", path: routePath, match, stripPrefix });
   const routes = [route("prefix", "app.localhost", prefix.port, "off", "/api", "prefix", true),
     route("exact", "app.localhost", exact.port, "off", "/api", "exact"), route("tls", "secure.localhost", secure.port, "internal"),
+    { ...route("ended", "ended.localhost", await allocateEphemeralPort(), "off"), remotePreview: true,
+      serviceProcess: { pid: 1234, birthSignature: "linux:123" } },
     { ...route("registered", "explicit.dev.example.test", secure.port, "internal"), tls: "certificate" as const,
       registeredDomain: "dev.example.test", certificateFile, keyFile }];
   const config = renderCaddyfile(routes, false, { httpPort, httpsPort, adminPort });
@@ -92,6 +94,7 @@ it.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("observes isolated Caddy exact, 
     expect(await request(httpPort, "app.localhost", "/api/v1")).toMatchObject({ status: 200, body: "/v1" });
     expect(await request(httpPort, "app.localhost", "/API/v1")).toMatchObject({ status: 200, body: "/v1" });
     expect(() => renderCaddyfile([...routes, route("shadow", "app.localhost", exact.port, "off", "/API/", "prefix")])).toThrow(/Ambiguous route/);
+    expect(await request(httpPort, "ended.localhost", "/")).toMatchObject({ status: 503, body: expect.stringContaining("has stopped on this computer") });
     expect(await request(httpPort, "app.localhost", "/apix")).toMatchObject({ status: 404 });
     expect(await request(httpPort, "app.localhost", "/api%2fx")).toMatchObject({ status: 400 });
     expect(await request(httpPort, "unselected.localhost", "/api")).toMatchObject({ status: 404 });

@@ -8,9 +8,10 @@ export function isPageAction(value: unknown): value is PageAction {
 }
 
 export function unknownPageAction(value: unknown, stepIndex?: number) {
+  const action = value === '' ? '""' : typeof value === 'string' ? value : `of type ${typeof value}`;
   return createProbefnError({
     code: 'E_CONFIG_INVALID',
-    message: `${stepIndex === undefined ? '' : `Invalid step ${stepIndex + 1} (page.act). `}Unknown action ${typeof value === 'string' ? value : `of type ${typeof value}`}. Known actions: ${PAGE_ACTIONS.join(', ')}.`,
+    message: `${stepIndex === undefined ? '' : `Invalid step ${stepIndex + 1} (page.act). `}Unknown action ${action}. Known actions: ${PAGE_ACTIONS.join(', ')}.`,
     retryable: false,
   });
 }

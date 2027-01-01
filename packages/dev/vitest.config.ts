@@ -17,7 +17,7 @@ const builtChildScripts = {
     return result === code ? undefined : { code: result, map: null };
   },
 };
-const modules = ["cli", "compose", "config", "core", "ports", "processes", "proxy", "testing"] as const;
+const modules = ["cli", "compose", "config", "core", "ports", "processes", "proxy", "remote", "testing"] as const;
 type Module = typeof modules[number];
 
 const isolatedProxyPorts = new Set<Module>(["cli", "core", "ports", "proxy", "testing"]);

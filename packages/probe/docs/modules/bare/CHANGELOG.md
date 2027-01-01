@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Flow diagnostics list known page actions for an empty action and identify loops in flow-file links.
+- Session startup counts existing ownership slots once under the registry lock. Session reads accept absolute artifact paths through a link to the repository.
+- Layout comparisons report each missing control and match unique test IDs before comparing positions.
+- Flow URL checks retain the last address they read at the deadline. Network URL checks match addresses in batches under the existing pattern time limit.
+
 ## Devroll 0.1.1
 
 - `maxOwnershipSlots` defaults to 65536.

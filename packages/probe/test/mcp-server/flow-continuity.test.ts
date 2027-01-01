@@ -71,7 +71,7 @@ it('refuses an unknown page action in a flow and in a single call', async () => 
   try {
     await f.steps([{ command: 'page.open', url: f.url }, { command: 'page.act', action: 'tap', selector: '#submit' }]);
     await expect(runFlow(f.runtime, { sessionId: 'flow', file: 'flow.json' })).rejects.toMatchObject({ code: 'E_CONFIG_INVALID', message: expect.stringContaining(message) });
-    await expect(f.json('.artifacts/runs/flow/events/network.ndjson')).rejects.toBeDefined();
+    await expect(f.json('.artifacts/runs/flow/events/network.ndjson')).rejects.toMatchObject({ code: 'ENOENT' });
     for (const target of [{ selector: '#submit' }, { query: 'Submit' }, { selector: '#absent' }]) {
       await expect(actOnPage(f.runtime, { sessionId: 'flow', action: 'tap' as 'click', ...target })).rejects.toMatchObject({ code: 'E_CONFIG_INVALID', message });
     }

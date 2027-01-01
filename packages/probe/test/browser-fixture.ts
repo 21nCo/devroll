@@ -60,10 +60,7 @@ export async function startRecordedBrowserFixture(
   });
 
   const startedBrowser = await startFixtureBrowser(browserRunner, input, startedServer.resolvedUrl)
-    .catch(async error => {
-      await devServerManager.stopSession(input.sessionId);
-      throw error;
-    });
+    .catch(error => failBrowserStartup(error, devServerManager, input.sessionId, sessionManager));
   await sessionManager.markRunning(input.sessionId, {
     artifacts: {
       consoleSinkPath: startedBrowser.sinkPaths.consoleSinkPath,
@@ -114,13 +111,22 @@ export function useEphemeralBrowserFixture(
 
     const startedServer = await startFixtureServer(devServerManager, input, 'debug');
     const startedBrowser = await startFixtureBrowser(browserRunner, input, startedServer.resolvedUrl)
-      .catch(async error => {
-        await devServerManager.stopSession(input.sessionId);
-        throw error;
-      });
+      .catch(error => failBrowserStartup(error, devServerManager, input.sessionId));
 
     return { ...fixture, startedBrowser, startedServer };
   };
+}
+
+async function failBrowserStartup(
+  error: unknown, devServerManager: DevServerManager, sessionId: string, sessionManager?: SessionManager,
+): Promise<never> {
+  const errors = [error];
+  try { await devServerManager.stopSession(sessionId, { failed: true }); }
+  catch (stopError) { errors.push(stopError); }
+  try { await sessionManager?.markFailed(sessionId); }
+  catch (stateError) { errors.push(stateError); }
+  if (errors.length > 1) throw new AggregateError(errors, 'Browser fixture startup and cleanup failed.', { cause: error });
+  throw error;
 }
 
 function startFixtureServer(
