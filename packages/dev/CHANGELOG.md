@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- Remote preview starts and reconnects report occupied proxy ports, including port 8445 on macOS, before activating the preview.
+- Recovering a remote preview after losing its checkout removes the stopped helper's route and preserves routes from a restored checkout running locally.
 - The startup cancellation tests stop their helper processes when an assertion fails.
 
 ## @devroll/dev 0.2.0

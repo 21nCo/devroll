@@ -149,6 +149,16 @@ export async function startRemote(options: StartOptions) {
       await clearPreviousRemote(previous);
       previous = null;
     }
+    const manifest = previous?.remote?.manifest ?? await realpath(requestedManifest);
+    const preview = await remoteProfile(config, root, manifest, profile ?? previous?.profile, names, identity);
+    const authorization = randomUUID();
+    const routes = await selectedProxyRoutes(preview.config, preview.plan, identity, root, { [preview.portName]: 49152 }, ".localhost", stateDir);
+    const proxy = new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env: options.env });
+    const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
+    await withRoutingLock(stateDir, async () => {
+      await assertRemoteRouteOwnership(proxy, registry, stateDir, routes, instanceId, authorization);
+      await proxy.assertActivationReady(routes, instanceId, signal);
+    }, { signal });
     if (previous?.remote?.ref && (previous.remote.notFound ||
       previous.remote.expiresAt !== undefined && previous.remote.expiresAt <= Date.now())) {
       signal?.throwIfAborted();
@@ -161,21 +171,14 @@ export async function startRemote(options: StartOptions) {
           const ended = await stopRemoteLocked(previous, stateDir);
           if (!ended.ok) throw new DevFnError("DEVFN_REMOTE_STOP_UNCONFIRMED", ended.cleanup.errors[0]!);
           await clearPreviousRemote(previous);
-          previous = null;
+          return start();
         }
       } finally { await close(); }
     }
-    const manifest = previous?.remote?.manifest ?? await realpath(requestedManifest);
-    const preview = await remoteProfile(config, root, manifest, profile ?? previous?.profile, names, identity);
     if (previous?.remote && (JSON.stringify(previous.localNames ?? {}) !== JSON.stringify(preview.names) ||
         previous.routes.some((route) => route.hostname.toLowerCase() !== preview.hostname))) {
       throw new DevFnError("DEVFN_RUNTIME_INVALID", "A live remote runtime already owns a local address. Run devroll down before renaming it.");
     }
-    const authorization = randomUUID();
-    const routes = await selectedProxyRoutes(preview.config, preview.plan, identity, root, { [preview.portName]: 49152 }, ".localhost", stateDir);
-    const proxy = new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env: options.env });
-    const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
-    await withRoutingLock(stateDir, () => assertRemoteRouteOwnership(proxy, registry, stateDir, routes, instanceId, authorization), { signal });
     const { readRemoteSource } = await import("./source.js");
     await readRemoteSource(root, { runtimeDir: config.runtimeDir, stateDir, signal, incremental: !!previous?.remote?.ref });
     signal?.throwIfAborted();
@@ -408,8 +411,8 @@ export async function recoverRemote(stateDir: string, instanceId: string, announ
       try { keptPath = await stopByOperation(reservation, { keepFiles: true }); }
       finally { await close(); }
       if (keptPath) announce(`Retained files on ${machine} at ${keptPath}. To remove them, run on ${machine}: rm -r -- '${keptPath}'`);
-      await new CaddyProxyController(stateDir).removeInstance(instanceId);
-      // A restored checkout may already run locally under this instance, so only the stopped helper's lease ends here.
+      // A restored checkout may already run locally under this instance.
+      if (controller) await new CaddyProxyController(stateDir).removeInstance(instanceId, controller);
       if (invocationId) await releaseRemotePorts(stateDir, instanceId, invocationId);
     } catch {
       throw new DevFnError("DEVFN_REMOTE_STOP_UNCONFIRMED", `Cleanup unconfirmed. Retry devroll dev machine recover ${instanceId}.`);

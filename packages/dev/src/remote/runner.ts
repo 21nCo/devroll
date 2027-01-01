@@ -12,7 +12,7 @@ import { FilePortRegistry, withRoutingLock } from "../ports/index.js";
 import { REMOTE_LEGACY_TARGET_PORT } from "../ports/proxy-state.js";
 import { processBirthSignature } from "../processes/index.js";
 import { resolveHttpReadinessUrl } from "../processes/readiness.js";
-import { CaddyProxyController, ProxyError, resolveProxySettings } from "../proxy/index.js";
+import { CaddyProxyController, ProxyError, ProxySettingsError, resolveProxySettings } from "../proxy/index.js";
 import { assertRemoteRouteOwnership, attachRecordedMachine, remoteProvider } from "./command.js";
 import { createFreshnessGate, type FreshnessFailure } from "./freshness.js";
 import { readRegisteredMachine } from "./machines.js";
@@ -142,8 +142,13 @@ async function run() {
   try {
     const routes = await selectedProxyRoutes(profile.config, profile.plan, identity, root,
       { [profile.portName]: REMOTE_LEGACY_TARGET_PORT }, ".localhost", stateDir);
+    const remoteRoutes = routes.map((route) => ({ ...route,
+      remotePreview: true as const,
+      remoteSocket: gate.socketPath,
+      serviceProcess: { pid: process.pid, birthSignature: processIdentity } }));
     await withRoutingLock(stateDir, async () => {
       const commitClaims = await assertRemoteRouteOwnership(proxy, registry, stateDir, routes, instanceId, invocation);
+      await proxy.assertActivationReady(remoteRoutes, instanceId, signal);
       const processOwner = { pid: process.pid, birthSignature: processIdentity, recordedAt: remote.controller!.startedAt };
       await registry.reserve({
         projectId: receipt.projectId, instanceId, invocationId: invocation, profile: receipt.profile,
@@ -154,10 +159,7 @@ async function run() {
       await registry.markActive(invocation, { [profile.portName]: { process: processOwner } });
       receipt.allocations = (await registry.read()).allocations.filter((allocation) => allocation.invocationId === invocation);
       await commitClaims();
-      receipt.routes = await proxy.upsert(routes.map((route) => ({ ...route,
-        remotePreview: true,
-        remoteSocket: gate.socketPath,
-        serviceProcess: { pid: process.pid, birthSignature: processIdentity } })), instanceId);
+      receipt.routes = await proxy.upsert(remoteRoutes, instanceId);
     }, { signal });
     ownsRoutes = true;
     receipt.urls = resolveAllocationUrls(receipt.allocations, receipt.routes, new Set([profile.portName]), {}, await resolveProxySettings(stateDir));
@@ -324,8 +326,7 @@ async function run() {
         remote.cleanupPending = remote.createRequested;
         if (!remote.cleanupPending) await releaseMachineClaim(stateDir, receipt).catch(() => {});
       }
-      await persist("failed", error instanceof DevFnError ? error.message :
-        error instanceof ProxyError && error.code === "DEVFN_PROXY_OWNERSHIP_CONFLICT" ? `${error.message} Stop its owner or choose a different remote.name.` :
+      await persist("failed", error instanceof DevFnError || error instanceof ProxyError || error instanceof ProxySettingsError ? error.message :
         "The remote preview could not start. Check the machine registration and view the runtime status.");
     }
   } finally {

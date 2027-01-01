@@ -10,7 +10,7 @@ import { resolveInstanceIdentity } from "../../src/core/identity.js";
 import { readStableRemoteReceipt, writeReceipt } from "../../src/core/runtime.js";
 import { withInstanceLifecycleLock } from "../../src/core/outputs.js";
 import type { LifecycleReceipt } from "../../src/core/types.js";
-import { FilePortRegistry, withFileLock, writeLocalNameClaims } from "../../src/ports/index.js";
+import { FilePortRegistry, requestedProxySettings, withFileLock, writeLocalNameClaims } from "../../src/ports/index.js";
 import { processBirthSignature } from "../../src/processes/index.js";
 import { remoteProfile } from "../../src/remote/profile.js";
 import { recoverRemote, remoteProvider, startRemote, stopRemote } from "../../src/remote/command.js";
@@ -21,7 +21,21 @@ const mocks = vi.hoisted(() => ({
   stopByOperation: vi.fn(), removeInstance: vi.fn(), stopGroup: vi.fn(), registration: vi.fn(), close: vi.fn(),
   readSource: vi.fn(), releaseClaim: vi.fn(), ssh: vi.fn(),
   proxyHasSocket: vi.fn(), repairRoute: vi.fn(), restartProxy: vi.fn(), spawnRemote: vi.fn(),
+  activationReady: vi.fn(), proxyListeners: vi.fn(), proxyAdmin: vi.fn(),
 }));
+vi.mock("../../src/ports/index.js", async (original) => {
+  const ports = await original<typeof import("../../src/ports/index.js")>();
+  return {
+    ...ports,
+    forwardTargetPortFor: () => 8445,
+    scanListenerState: (...args: Parameters<typeof ports.scanListenerState>) =>
+      mocks.proxyListeners() ?? ports.scanListenerState(...args),
+    isPortAvailable: (...args: Parameters<typeof ports.isPortAvailable>) =>
+      mocks.proxyListeners() ? Promise.resolve(true) : ports.isPortAvailable(...args),
+    requestProxyAdmin: (...args: Parameters<typeof ports.requestProxyAdmin>) =>
+      mocks.proxyAdmin() ?? ports.requestProxyAdmin(...args),
+  };
+});
 vi.mock("node:child_process", async (original) => {
   const childProcess = await original<typeof import("node:child_process")>();
   return { ...childProcess, spawn: (...args: Parameters<typeof childProcess.spawn>) => {
@@ -52,6 +66,7 @@ vi.mock("../../src/proxy/index.js", async (original) => ({
     remoteRouteUsesSocket = mocks.proxyHasSocket;
     repairRemoteRoute = mocks.repairRoute;
     restartIfStopped = mocks.restartProxy;
+    assertActivationReady = mocks.activationReady;
     async assertRouteOwnershipAvailable() {}
   },
 }));
@@ -183,6 +198,60 @@ async function prepareFailedPreview() {
   receipt.remote!.reason = "The remote app failed to start.";
   return { ...inputs, cwd: receipt.root, stateDir, machine, localNames: {} };
 }
+
+it.each(["first start", "reconnect"])("refuses a foreign holder of port 8445 on %s", async (mode) => {
+  const inputs = await prepareFailedPreview();
+  if (mode === "reconnect") {
+    receipt.remote!.controller = {
+      pid: process.pid, birthSignature: (await processBirthSignature(process.pid))!, startedAt: date,
+    };
+    await writeReceipt(receipt);
+  }
+  const { CaddyProxyController: RealProxy } = await vi.importActual<typeof import("../../src/proxy/index.js")>("../../src/proxy/index.js");
+  const proxy = new RealProxy(stateDir);
+  proxy.available = async () => true;
+  mocks.activationReady.mockImplementation(proxy.assertActivationReady.bind(proxy));
+  mocks.proxyListeners.mockReturnValue({
+    listeners: [{ protocol: "tcp", port: 8445, pid: 123, process: "test-listener", host: "*" }],
+    inspection: { tcp: true, udp: true, docker: false },
+  });
+  mocks.readSource.mockRejectedValue(new Error("Reached source copy without checking port 8445"));
+
+  await expect(startRemote({ ...inputs, signal: AbortSignal.timeout(3_000) })).rejects.toMatchObject({
+    code: "DEVFN_PROXY_OWNERSHIP_CONFLICT",
+    message: expect.stringContaining("port 8445 is occupied by another process held by pid 123 (test-listener)"),
+  });
+  expect(mocks.spawnRemote).not.toHaveBeenCalled();
+  expect(mocks.proxyHasSocket).not.toHaveBeenCalled();
+  expect(mocks.repairRoute).not.toHaveBeenCalled();
+  expect(mocks.restartProxy).not.toHaveBeenCalled();
+});
+
+it.skipIf(process.platform === "win32")("starts the remote helper beside Devroll's running proxy on port 8445", async () => {
+  const inputs = await prepareFailedPreview();
+  const { CaddyProxyController: RealProxy } = await vi.importActual<typeof import("../../src/proxy/index.js")>("../../src/proxy/index.js");
+  const tools = path.join(directory, "bin");
+  await mkdir(tools);
+  await writeFile(path.join(tools, "caddy"), '#!/bin/sh\ncase "$1" in version|validate) exit 0;; *) exit 1;; esac\n', { mode: 0o700 });
+  const proxy = new RealProxy(stateDir, undefined, undefined, undefined, undefined, { env: { PATH: tools } });
+  mocks.activationReady.mockImplementation(proxy.assertActivationReady.bind(proxy));
+  const ports = requestedProxySettings({});
+  await mkdir(stateDir);
+  await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({
+    pid: process.pid, birthSignature: await processBirthSignature(process.pid), ports,
+  }));
+  mocks.proxyListeners.mockReturnValue({
+    listeners: [ports.adminPort, ports.httpPort, ports.httpsPort, 8445].map((port) => ({
+      protocol: "tcp", port, pid: process.pid, process: "caddy", host: "*",
+    })),
+    inspection: { tcp: true, udp: true, docker: false },
+  });
+  mocks.proxyAdmin.mockResolvedValue({ status: 200 });
+  mocks.spawnRemote.mockImplementationOnce(() => { throw new Error("Reached helper launch beside owned Caddy"); });
+
+  await expect(startRemote(inputs)).rejects.toThrow("Reached helper launch beside owned Caddy");
+  expect(mocks.activationReady).toHaveBeenCalledOnce();
+});
 
 it("reports the original app failure after a second up instead of waiting for its timeout", async () => {
   const inputs = await prepareFailedPreview();
@@ -361,6 +430,31 @@ it.each(["released", "active"])("recovery leaves a newer local run's lease alone
   expect(await leases()).toEqual({ [receipt.invocationId]: helperLease, "test-other-invocation": "active" });
 });
 
+it("removes only the stopped helper's route when its checkout starts locally during recovery", async () => {
+  const controller = { pid: process.pid, birthSignature: (await processBirthSignature(process.pid))!, startedAt: date };
+  receipt.remote!.controller = controller;
+  await recordMachineClaim(stateDir, receipt);
+  const file = path.join(stateDir, "proxy-routes.json");
+  const local = { id: "local", instanceId, hostname: "local.localhost", tls: "off",
+    targetPort: 4100, targetHost: "127.0.0.1", updatedAt: date };
+  const remote = { ...local, id: "remote", hostname: "remote.localhost", tls: "internal",
+    remotePreview: true, serviceProcess: controller };
+  await writeFile(file, JSON.stringify({ version: 1, routes: [remote] }));
+  mocks.stopByOperation.mockImplementationOnce(async () => {
+    await mkdir(receipt.root);
+    await writeFile(file, JSON.stringify({ version: 1, routes: [remote, local] }));
+  });
+  const { CaddyProxyController: RealProxy } = await vi.importActual<typeof import("../../src/proxy/index.js")>("../../src/proxy/index.js");
+  const proxy = new RealProxy(stateDir);
+  Object.assign(proxy, {
+    apply: async (next: unknown) => { await writeFile(file, JSON.stringify(next)); },
+  });
+  mocks.removeInstance.mockImplementation(proxy.removeInstance.bind(proxy));
+
+  await expect(recoverRemote(stateDir, instanceId, announce)).resolves.toMatchObject({ ok: true });
+  expect(JSON.parse(await readFile(file, "utf8")).routes).toEqual([local]);
+});
+
 it("keeps naming the last helper's invocation until its replacement is recorded", async () => {
   const controller = { pid: 123, birthSignature: "test-helper", startedAt: date };
   const claimed = async (invocationId: string, next?: typeof controller) => {
@@ -389,6 +483,7 @@ it.each(["runtime", "instance", "machine claim"])("ends the %s lock wait when st
 });
 
 it("announces checkout-loss recovery before it stops anything and keeps the claim until retry succeeds", async () => {
+  receipt.remote!.controller = { pid: 123, birthSignature: "test-helper", startedAt: date };
   await recordMachineClaim(stateDir, receipt, "Test project");
   const stderr = vi.fn();
   const cli = () => runCli(["machine", "recover", instanceId, "--state-dir", stateDir, "--json"],
@@ -405,7 +500,7 @@ it("announces checkout-loss recovery before it stops anything and keeps the clai
   expect(await cli()).toBe(0);
   expect(mocks.stopByOperation).toHaveBeenCalledWith(reservation, { keepFiles: true });
   expect(stderr).toHaveBeenCalledWith(expect.stringContaining(`rm -r -- '${retained}'`));
-  expect(mocks.removeInstance).toHaveBeenCalledWith(instanceId);
+  expect(mocks.removeInstance).toHaveBeenCalledWith(instanceId, receipt.remote!.controller);
   expect(await machineInUse(stateDir, machine)).toBe(false);
   expect(await cli()).toBe(1);
   expect(mocks.stopByOperation).toHaveBeenCalledTimes(2);

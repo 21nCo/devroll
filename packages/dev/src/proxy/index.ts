@@ -580,7 +580,7 @@ export class CaddyProxyController implements SupervisorController {
   }
 
   /** Check Caddy's executable, configuration and physical listeners before a replacement is stopped. */
-  public async assertActivationReady(routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId: string): Promise<void> {
+  public async assertActivationReady(routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId: string, signal?: AbortSignal): Promise<void> {
     if (!routes.length) return;
     await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, async () => {
       if (!await this.available()) throw new ProxyError("DEVFN_PROXY_UNAVAILABLE", "Caddy is required for this profile but is unavailable.");
@@ -666,7 +666,7 @@ export class CaddyProxyController implements SupervisorController {
         throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", "Caddy rejected the proposed route configuration before replacement.",
           { cause: error instanceof Error ? error.message : String(error) });
       } finally { await rm(candidate, { force: true }); }
-    }));
+    }, { signal }), { signal });
   }
 
   private async servesSocketFile(settings: ProxySettings): Promise<boolean> {
@@ -735,8 +735,12 @@ export class CaddyProxyController implements SupervisorController {
 
   /** Lock-free: whether committed or pending route state names this instance. */
   public async hasInstanceRoutes(instanceId: string): Promise<boolean> {
+    return this.hasRoutesMatching((route) => route.instanceId === instanceId);
+  }
+
+  private async hasRoutesMatching(matches: (route: ProxyRoute) => boolean): Promise<boolean> {
     for (const file of [this.statePath, this.pendingPath]) {
-      if ((await this.readState(file))?.routes.some((route) => route.instanceId === instanceId)) return true;
+      if ((await this.readState(file))?.routes.some(matches)) return true;
     }
     return false;
   }
@@ -1364,13 +1368,16 @@ export class CaddyProxyController implements SupervisorController {
    * on Caddy. Every call that changes routes, and routes(), first recovers or
    * rolls back a pending journal, and fails while Caddy cannot confirm it.
    */
-  public async removeInstance(instanceId: string): Promise<void> {
+  public async removeInstance(instanceId: string, remoteHelper?: NonNullable<ProxyRoute["serviceProcess"]>): Promise<void> {
+    const matches = (route: ProxyRoute) => route.instanceId === instanceId && (!remoteHelper ||
+      (route.remotePreview === true && route.serviceProcess?.pid === remoteHelper.pid &&
+        route.serviceProcess.birthSignature === remoteHelper.birthSignature));
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
     await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, async () => {
-      if (!await this.hasInstanceRoutes(instanceId)) { await this.pruneWithoutJournal(); return; }
+      if (!await this.hasRoutesMatching(matches)) { await this.pruneWithoutJournal(); return; }
       await this.assertProxyShareable();
       const state = await this.read();
-      const remaining = state.routes.filter((route) => route.instanceId !== instanceId);
+      const remaining = state.routes.filter((route) => !matches(route));
       if (remaining.length === state.routes.length) return;
       await this.apply({ version: 1, routes: await withoutExitedServices(remaining) }, false, state.routes);
     }, { timeoutMs: PROXY_LOCK_TIMEOUT_MS }));
