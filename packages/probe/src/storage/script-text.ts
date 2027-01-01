@@ -11,6 +11,8 @@ export interface ScriptText {
 }
 
 const WORD = /[\w$\u0080-\uffff]+/y;
+/** The same signs as in `WORD`, for one character. */
+const startsWord = (code: number) => (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57) || code === 95 || code === 36 || code >= 0x80;
 const CLOSING: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
 /** Words after which a statement goes on, and a slash starts a regular expression. */
 const OPERATOR_WORD = /^(?:return|typeof|case|in|of|instanceof|delete|void|throw|new|else|do|await|yield|extends)$/;
@@ -25,7 +27,7 @@ const CONTROL_WORD = /^(?:if|while|for|with)$/;
 const SEARCHED_LENGTH = 1_000;
 
 /** Whether a text has a word of letters and digits, or a longer number. */
-export const looksLikeValue = (text: string) => WITH_DIGIT.test(text) || /\d{4}/.test(text);
+export const looksLikeValue = (text: string) => /\d/.test(text) && (WITH_DIGIT.test(text) || /\d{4}/.test(text));
 
 /** The names of encodings and digests. Code around a value uses them to encode or sign it. */
 export const ENCODING = '(?:base-?\\d\\d(?:-?url)?|utf-?\\d{1,2}(?:-?[lb]e)?|latin-?\\d|iso-?8859-?\\d{1,2}|windows-?125\\d|(?:(?:rsa|ecdsa|hmac)-?)?(?:sha-?\\d{1,3}(?:-\\d{3})?|md5))';
@@ -148,7 +150,7 @@ export function readScript(text: string): ScriptText {
       position++;
       continue;
     }
-    if (/\s/.test(sign)) {
+    if (sign === ' ' || /\s/.test(sign)) {
       position++;
       continue;
     }
@@ -164,6 +166,20 @@ export function readScript(text: string): ScriptText {
     next(sign);
     const before = last;
     last = sign;
+    if (startsWord(text.charCodeAt(position))) {
+      WORD.lastIndex = position;
+      WORD.test(text);
+      DECIMAL.lastIndex = position;
+      const decimal = before !== '.' && sign >= '0' && sign <= '9' && DECIMAL.test(text);
+      const end = decimal ? DECIMAL.lastIndex : WORD.lastIndex;
+      const word = text.slice(position, Math.min(end, position + SEARCHED_LENGTH));
+      if (/\d/.test(word) && (WITH_DIGIT.test(word) || LONG_NUMBER.test(word) || (decimal && looksLikeValue(word))) && before !== '.' && !/[.(]/.test(text.charAt(end))) addValue(`in ${bracket()}`, position);
+      last = 'a';
+      lastWord = end - position <= 16 ? word : '';
+      property = before === '.';
+      position = end;
+      continue;
+    }
     if (sign === '"' || sign === "'") {
       let end = position + 1;
       while (end < text.length && text[end] !== sign && text[end] !== '\n') end += text[end] === '\\' ? 2 : 1;
@@ -197,24 +213,7 @@ export function readScript(text: string): ScriptText {
     } else if (sign === ',' || sign === ';') {
       addSign(position);
       position++;
-    } else {
-      WORD.lastIndex = position;
-      if (!WORD.test(text)) {
-        position++;
-        lastWord = '';
-        continue;
-      }
-      DECIMAL.lastIndex = position;
-      const decimal = before !== '.' && DECIMAL.test(text);
-      const end = decimal ? DECIMAL.lastIndex : WORD.lastIndex;
-      const word = text.slice(position, Math.min(end, position + SEARCHED_LENGTH));
-      if ((WITH_DIGIT.test(word) || LONG_NUMBER.test(word) || (decimal && looksLikeValue(word))) && before !== '.' && !/[.(]/.test(text.charAt(end))) addValue(`in ${bracket()}`, position);
-      last = 'a';
-      lastWord = end - position <= 16 ? word : '';
-      property = before === '.';
-      position = end;
-      continue;
-    }
+    } else position++;
     lastWord = '';
   }
 

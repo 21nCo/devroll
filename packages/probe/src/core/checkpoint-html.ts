@@ -40,6 +40,11 @@ const keepsLineBreaks = /^(?:listing|plaintext|pre|script|style|textarea|xmp)$/;
 // Controls that cannot hold the value of the name before them.
 const WITHOUT_TEXT = /^(?:button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/;
 const normalizeLabel = (value: string) => value.trim().replace(/\s+/g, ' ');
+/** The length of `normalizeLabel(value)`, which most values have without it. */
+const labelLength = (value: string) => {
+  const label = value.trim();
+  return /\s\s/.test(label) ? normalizeLabel(label).length : label.length;
+};
 type FormValueRanges = (value: string, allowShort: boolean) => RedactionRange[];
 const MAX_SHORT_COPY_LENGTH = 64;
 // Sensitive attribute names also hold flags and counts, so only longer values are treated as secrets.
@@ -408,6 +413,22 @@ function decodeQuotedEscapes(value: string): string {
     });
 }
 
+/**
+ * A text and what its escapes, percent signs and plus signs can stand for, each form once. `quoted` is the text of a
+ * string, whose escapes are read as those of code too.
+ */
+function decodedForms(text: string, quoted: boolean): Iterable<string> {
+  const escaped = text.includes('\\');
+  const spaced = text.includes('+') ? text.replaceAll('+', ' ') : undefined;
+  if (!escaped && spaced === undefined && !text.includes('%')) return [text];
+  const forms = new Set([text]);
+  if (escaped) forms.add(text.replace(/\\(.)/g, '$1'));
+  if (escaped && quoted) forms.add(decodeQuotedEscapes(text));
+  forms.add(decodePercent(text));
+  if (spaced !== undefined) forms.add(decodePercent(spaced));
+  return forms;
+}
+
 interface ValueDelimiters {
   delimited?: boolean;
   quoted?: boolean;
@@ -415,6 +436,9 @@ interface ValueDelimiters {
   // The quotes of an attribute end the value.
   enclosed?: boolean;
 }
+
+// Without one of these, no form of a value holds a scheme whose credential counts.
+const SCHEME_OR_ESCAPE = /basic|bearer|[\\%]/i;
 
 /** The part of a match that quotes, a URL parameter or an attribute delimit. */
 function delimitedValue(match: string, { delimited, quoted, query, enclosed }: ValueDelimiters): string | undefined {
@@ -441,21 +465,21 @@ function plainForms(match: string, delimited = false): Set<string> {
       const index = value.search(end);
       bases.push(index < 0 ? value : value.slice(0, index));
     }
-    for (const base of [...bases]) {
+    for (const base of new Set(bases)) {
       let end = base.length;
       while (end > 0 && /[!-/:-@[-`{-~]/.test(base[end - 1]!)) end--;
       bases.push(base.slice(0, end));
     }
   }
+  const mayNameScheme = SCHEME_OR_ESCAPE.test(match);
   for (const base of new Set(bases)) {
     for (const text of [base, inQuotes(base)]) {
       if (!text) continue;
-      const spaced = text.includes('+') ? decodePercent(text.replaceAll('+', ' ')) : text;
-      for (const decoded of [text, text.replace(/\\(.)/g, '$1'), decodePercent(text), spaced]) {
+      for (const decoded of decodedForms(text, false)) {
         for (const form of [decoded, inQuotes(decoded)]) {
           if (!form) continue;
           forms.add(form);
-          const header = /(?:^|[\s:])(?:Basic|Bearer)\s+(([^\s,;]+)[^]*)$/i.exec(form);
+          const header = mayNameScheme && /(?:^|[\s:])(?:Basic|Bearer)\s+(([^\s,;]+)[^]*)$/i.exec(form);
           if (header) forms.add(header[1]!).add(header[2]!);
         }
       }
@@ -465,15 +489,32 @@ function plainForms(match: string, delimited = false): Set<string> {
   return new Set([...forms].filter(form => !REDACTED.includes(form) && (form === match || form.length <= MAX_DERIVED_FORM_LENGTH)));
 }
 
+/** The forms of values that were read already. The header rule and the assignment rule often read the same value. */
+interface KnownForms { plain: Map<string, Set<string>>; derived: Map<string, Map<string, CredentialMatching>> }
+const knownForms = (): KnownForms => ({ plain: new Map(), derived: new Map() });
+
 /**
  * The plain forms of a value, and then those that only its delimiters, escapes or Basic pair give.
  * With `added`, a long plain form is compared like the others, because the shared scan does not find the value.
  */
-function credentialForms(match: string, delimiters: ValueDelimiters, added = false): Array<[string, CredentialMatching]> {
-  const { delimited, quoted } = delimiters;
-  const plain = added ? new Set<string>() : plainForms(match, delimited);
-  const whole = unquote(match);
+function credentialForms(match: string, delimiters: ValueDelimiters, added = false, known = knownForms()): Array<[string, CredentialMatching]> {
   const exact = delimitedValue(match, delimiters);
+  // For one value, the length of its delimited part tells which part that is.
+  const key = `${Number(delimiters.delimited ?? false)}${Number(delimiters.quoted ?? false)}${exact?.length ?? ''} ${match}`;
+  let forms = known.derived.get(key);
+  if (!forms) known.derived.set(key, forms = derivedForms(match, delimiters, exact));
+  if (added) return [...forms];
+  let plain = known.plain.get(key);
+  if (!plain) known.plain.set(key, plain = plainForms(match, delimiters.delimited));
+  const all: Array<[string, CredentialMatching]> = [];
+  for (const form of plain) all.push([form, undefined]);
+  for (const entry of forms) if (entry[1] === 'anywhere' || !plain.has(entry[0])) all.push(entry);
+  return all;
+}
+
+/** The forms that the delimiters of a value, its escapes and its Basic pair give, next to the plain ones. */
+function derivedForms(match: string, { delimited, quoted }: ValueDelimiters, exact: string | undefined): Map<string, CredentialMatching> {
+  const whole = unquote(match);
   const forms = new Map<string, CredentialMatching>();
   const add = (form: string, pair = false) => {
     if (REDACTED.includes(form)) return; // Part of a mask is not a credential.
@@ -489,13 +530,13 @@ function credentialForms(match: string, delimiters: ValueDelimiters, added = fal
   if (bases.length && !delimited && (whole === undefined || !/^["'`]/.test(match))) {
     // Inside quotes an escape at the start can also belong to the value, as can an equals sign or a typographic quote.
     const opened = [ASSIGNED_VALUE_OPENING, PLAIN_VALUE_OPENING].map(opening => withoutOpening(match, opening));
-    for (const value of quoted ? [match, ...opened] : opened) {
+    for (const value of new Set(quoted ? [match, ...opened] : opened)) {
       for (const end of ASSIGNED_VALUE_ENDS) {
         const index = value.search(end);
         bases.push(index < 0 ? value : value.slice(0, index));
       }
     }
-    for (const base of [...bases]) {
+    for (const base of new Set(bases)) {
       for (const trailing of [/[!-/:-@[-`{-~]/, /[!-/:-@[-`{-~“”‘’…]/]) {
         let end = base.length;
         while (end > 0 && trailing.test(base[end - 1]!)) end--;
@@ -503,17 +544,16 @@ function credentialForms(match: string, delimiters: ValueDelimiters, added = fal
       }
     }
   }
+  const mayNameScheme = SCHEME_OR_ESCAPE.test(match);
   for (const base of new Set(bases)) {
     const unquoted = base === match ? whole : unquote(base);
     for (const text of [base, unquoted]) {
       if (!text) continue;
-      const spaced = text.includes('+') ? decodePercent(text.replaceAll('+', ' ')) : text;
-      const unescaped = inner || text === unquoted ? [decodeQuotedEscapes(text)] : [];
-      for (const decoded of [text, text.replace(/\\(.)/g, '$1'), ...unescaped, decodePercent(text), spaced]) {
+      for (const decoded of decodedForms(text, Boolean(inner) || text === unquoted)) {
         for (const form of [decoded, unquote(decoded)]) {
           if (!form || (text !== exact && form.length > MAX_DERIVED_FORM_LENGTH)) continue;
           add(form);
-          const header = /(?:^|[\s:])(Basic|Bearer)\s+(([^\s,;]+)[^]*)$/i.exec(form);
+          const header = mayNameScheme && /(?:^|[\s:])(Basic|Bearer)\s+(([^\s,;]+)[^]*)$/i.exec(form);
           if (!header) continue;
           add(header[2]!);
           add(header[3]!);
@@ -528,8 +568,7 @@ function credentialForms(match: string, delimiters: ValueDelimiters, added = fal
       }
     }
   }
-  const others = [...forms].filter(([form, matching]) => matching === 'anywhere' || !plain.has(form));
-  return [...[...plain].map((form): [string, CredentialMatching] => [form, undefined]), ...others];
+  return forms;
 }
 
 const PLAIN_PARAMETER = /(?<![\w-])[\w-]+\*?\s*=\s*([^\s,;"']+)/g;
@@ -554,14 +593,16 @@ const LOOKUP = /((?:\b(?:get\w{0,32}|env)\(|[\w$)\]](?:\?\.)?\[)\s{0,8}\\{0,4}["
 const REFERENCE = /^\s*(?:(?:await|new)\s+)?[a-z_$]+(?:\??\.[a-z_$]+|\([a-z_$.,\s]*\))*\s*(?:([;)}\]])\s*)?$/i;
 
 /** Whether a text is a mask or a part of one. */
-const isMask = (text: string) => !/[\p{L}\p{N}]/u.test(text.replace(/\[?REDACTED\]?/g, ''));
+const isMask = (text: string) => !/[\p{L}\p{N}]/u.test(text.includes('REDACTED') ? text.replace(/\[?REDACTED\]?/g, '') : text);
 
 const NEXT_PROPERTY = /^,\s*["'`]?[\w$-]+["'`]?\s*:/;
 const NEXT_STATEMENT = /^;?\s*(?:[\w$.]+\(|(?:const|let|var|if|for|return|function)\b)|^;[^\S\n]*\n\s*(?![\w-]+\*?=\S)/;
 // A header that a script holds as text, such as `Authorization: Digest a="x", b="y"`.
 const HEADER_TEXT = /^\s*[\w-]+\s+[\w-]+\*?\s*=/;
 const JOINED_BRACKET = /^\)\s*(?:[+&~]|\.(?!\w)|\|\||<<)/;
-const VALUE_NAME = /[\w-]{0,256}$/;
+const MAX_VALUE_NAME_LENGTH = 256;
+// Without one of these signs, a text is one expression.
+const EXPRESSION_SIGN = /["'`,;()[\]{}\n]/;
 const QUOTE_ENTITY = /&(?:(quot|#34|#x22)|(apos|#39|#x27)|#96|#x60);/gi;
 
 /** Where the first word outside the strings stands. A quote that does not close is read as any other sign. */
@@ -587,7 +628,8 @@ function wordOutsideStrings(source: string): number {
  */
 function headerExpressionEnd(match: string, quote: string, inCode: boolean): number {
   // Quotes that are written as entities are read as quotes, at the same place.
-  const source = quote + match.replace(QUOTE_ENTITY, (entity, double, single) => (double ? '"' : single ? "'" : '`').padStart(entity.length));
+  const source = quote + (match.includes('&') ? match.replace(QUOTE_ENTITY, (entity, double, single) => (double ? '"' : single ? "'" : '`').padStart(entity.length)) : match);
+  if (!EXPRESSION_SIGN.test(source)) return match.length;
   const script = readScript(source);
   const string = /^\s*["'`]/.test(source);
   // A string that goes on in the next line, or a quote before a word inside the header: the text is no code.
@@ -614,8 +656,11 @@ function headerExpressionEnd(match: string, quote: string, inCode: boolean): num
 /** The quote that opens the string with the name at this position, when the string goes on behind the name. */
 function quoteBefore(text: string, name: number, prefix: string): string {
   if (/["'`]/.test(prefix)) return '';
-  const before = text.slice(Math.max(0, name - 256), name);
-  return /["'`]/.exec(before.charAt(VALUE_NAME.exec(before)!.index - 1))?.[0] ?? '';
+  const first = Math.max(0, name - MAX_VALUE_NAME_LENGTH);
+  let start = name;
+  while (start > first && /[\w-]/.test(text[start - 1]!)) start--;
+  const before = start > first ? text[start - 1]! : '';
+  return /["'`]/.test(before) ? before : '';
 }
 
 /**
@@ -624,10 +669,16 @@ function quoteBefore(text: string, name: number, prefix: string): string {
  */
 function rememberHeader(
   context: CredentialSink, prefix: string, match: string, delimiters: ValueDelimiters,
-  fragments?: CheckpointTextCredential['fragments'], joined?: boolean, quote = '', inCode = false,
+  fragments?: CheckpointTextCredential['fragments'], joined?: boolean, quote = '', inCode = false, known = knownForms(),
 ) {
   // Masks alone are not a value.
   if (!context.textCredentials || !match.replaceAll(REDACTED, '').trim()) return;
+  const isCredential = (text: string) => !KNOWN_SCHEME.test(text.trim()) && !NAME_ALONE.test(text) && !isMask(text);
+  const rememberWhole = () => {
+    if (joined && isCredential(match)) rememberCredential(context, prefix, match, fragments?.filter(({ value }) => isCredential(value)), 'apart');
+  };
+  // No form is longer than the value.
+  if (match.length < ASSIGNED_COPY_LENGTH) return rememberWhole();
   const forms = new Set<string>();
   // The value can run on into other headers.
   const headers = [match];
@@ -667,7 +718,7 @@ function rememberHeader(
   });
   for (const header of headers) {
     if (references.has(header)) continue;
-    for (const [form] of credentialForms(header, delimiters)) {
+    for (const [form] of credentialForms(header, delimiters, false, known)) {
       forms.add(form);
       const [, scheme = '', credentials] = /^\s*([^\s,;=:"']+)\s+(\S[^]*)$/.exec(form) ?? [];
       // The forms of these two schemes are complete.
@@ -676,16 +727,17 @@ function rememberHeader(
       if (!SCHEME.test(scheme)) forms.add(scheme);
     }
   }
-  const isCredential = (text: string) => !KNOWN_SCHEME.test(text.trim()) && !NAME_ALONE.test(text) && !isMask(text);
-  if (joined && isCredential(match)) rememberCredential(context, prefix, match, fragments?.filter(({ value }) => isCredential(value)), 'apart');
-  for (const form of forms) if (isCredential(form) && normalizeLabel(form).length >= ASSIGNED_COPY_LENGTH) rememberCredential(context, prefix, form, undefined, 'apart');
+  rememberWhole();
+  for (const form of forms) if (labelLength(form) >= ASSIGNED_COPY_LENGTH && isCredential(form)) rememberCredential(context, prefix, form, undefined, 'apart');
   const texts = [...values, ...parts].flatMap(header => header.includes('\\') ? [header, header.replace(/\\(.)/g, '$1')] : [header]);
-  for (const parameter of texts.flatMap(text => [
-    ...STRING_ENDS.flatMap(ends => text.split(ends)).filter(part => !BETWEEN_STRINGS.test(part)), ...Array.from(text.matchAll(PLAIN_PARAMETER), found => found[1]!),
-  ])) {
+  const parameters = new Set(texts.flatMap(text => [
+    ...(/["'`“”‘’&]/.test(text) ? STRING_ENDS.flatMap(ends => text.split(ends)) : [text]).filter(part => !BETWEEN_STRINGS.test(part)),
+    ...text.includes('=') ? Array.from(text.matchAll(PLAIN_PARAMETER), found => found[1]!) : [],
+  ]));
+  for (const parameter of parameters) {
     // A string can also hold a scheme and one word, or start with a separator.
     for (const value of [parameter, parameter.split(/[&#<>()[\]{}|`\\\n]/, 1)[0]!, /^\s*(?:[\w-]+\s+|[,;:.])(\S+)\s*$/.exec(parameter)?.[1] ?? '']) {
-      if ((normalizeLabel(value).length >= DISTINCTIVE_ATTRIBUTE_LENGTH || SHORT_CODE.test(value.trim())) && isCredential(value) && !ENCODING_ALONE.test(value)) rememberCredential(context, prefix, value, undefined, 'apart');
+      if ((labelLength(value) >= DISTINCTIVE_ATTRIBUTE_LENGTH || SHORT_CODE.test(value.trim())) && isCredential(value) && !ENCODING_ALONE.test(value)) rememberCredential(context, prefix, value, undefined, 'apart');
     }
   }
 }
@@ -706,8 +758,9 @@ function recordCredential(
   const match = text.slice(start, end);
   const name = authorizationNameIndex(prefix);
   const script = name >= 0 ? login?.script?.(prefixStart + name) : undefined;
+  const known = knownForms();
   const inCode = script !== undefined && !script.text.partAt(prefixStart + name - script.start)?.comment;
-  if (name >= 0 && (header || !inTag?.(prefixStart + name))) rememberHeader(context, prefix, match, { quoted: AFTER_OPENING_QUOTE.test(prefix) }, fragments, joined, quoteBefore(text, prefixStart, prefix), inCode);
+  if (name >= 0 && (header || !inTag?.(prefixStart + name))) rememberHeader(context, prefix, match, { quoted: AFTER_OPENING_QUOTE.test(prefix) }, fragments, joined, quoteBefore(text, prefixStart, prefix), inCode, known);
   if (header) return;
   // After a colon, a value of ordinary words or the name itself is hidden in its place only. Its copies are words of the page.
   const colon = !prefix.includes('=') && /:\W*$/.test(prefix);
@@ -729,10 +782,11 @@ function recordCredential(
     return;
   }
   const rememberForms = (name: string, value: string, before: string, valueDelimiters: ValueDelimiters) => {
+    if (value.length < ASSIGNED_COPY_LENGTH) return;
     // A short URL parameter is usually a page, tab or count that the page also shows as a label.
     const shortest = /[?&#;]/.test(before) ? DISTINCTIVE_ATTRIBUTE_LENGTH : ASSIGNED_COPY_LENGTH;
-    for (const [form, matching] of credentialForms(value, valueDelimiters, added)) {
-      if (matching || normalizeLabel(form).length >= shortest) rememberCredential(context, name, form, undefined, matching);
+    for (const [form, matching] of credentialForms(value, valueDelimiters, added, known)) {
+      if (matching || labelLength(form) >= shortest) rememberCredential(context, name, form, undefined, matching);
     }
   };
   rememberForms(prefix, match, text.charAt(prefixStart - 1), delimiters);
@@ -748,7 +802,7 @@ function recordCredential(
       const nextDelimiters = delimitersAt(match, name, span.prefixStart, end === text.length && span.end === match.length);
       if (span.header) {
         const header = match.slice(span.start, span.end);
-        if (!headers.has(header) && !inTag?.(start + span.prefixStart)) rememberHeader(context, name, header, nextDelimiters, undefined, undefined, quoteBefore(match, span.prefixStart, name), inCode);
+        if (!headers.has(header) && !inTag?.(start + span.prefixStart)) rememberHeader(context, name, header, nextDelimiters, undefined, undefined, quoteBefore(match, span.prefixStart, name), inCode, known);
         headers.add(header);
       } else rememberForms(name, match.slice(span.start, span.end), match.charAt(span.prefixStart - 1), nextDelimiters);
     }
@@ -848,9 +902,13 @@ function basicPayloadSpans(
   return spans;
 }
 
+// Every rule for a credential needs one of these. Most texts and tags of a page have none.
+const CREDENTIAL_SIGN = /[:=?]|basic\s|bearer|sk_|ghp_|xox|authorization/i;
+
 function scanCheckpointCredentials(
   value: string, existing: readonly RedactionRange[] = [], edges?: ReadonlySet<number>, collector?: CredentialCollector,
 ): RedactionRange[] {
+  if (!existing.length && !CREDENTIAL_SIGN.test(value)) return [];
   const credentials = collector?.ranges;
   // The shared scan with its own limits always counts. Everything below only adds to what it finds.
   const shared = snapshotTextRedactions(value, existing, edges, collector && {
@@ -909,6 +967,7 @@ const attributeScope = (name: string, value: string) => name === 'style' ? STYLE
 function scanMarkupCredentials(
   value: string, context: CredentialSink, enclosed = false, inTag?: (position: number) => boolean, login?: LoginValueScope,
 ): RedactionRange[] {
+  if (!CREDENTIAL_SIGN.test(value)) return [];
   const line = (position: number) => inTag?.(position) ? undefined : { end: value.length, node: { start: 0, end: value.length }, wraps: false };
   const credentials: CredentialSpan[] | undefined = context.textCredentials && [];
   const ranges = scanCheckpointCredentials(value, [], undefined, { ranges: credentials, line, login });
@@ -1106,7 +1165,7 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
     if (/authorization/i.test(name) && !inTag) rememberHeader(context, '', value, { delimited: true });
     for (const [form, matching] of credentialForms(value, { delimited: true })) {
       if (matching) rememberCredential(context, '', form, undefined, matching);
-      else if (normalizeLabel(form).length >= DISTINCTIVE_ATTRIBUTE_LENGTH) context.unrenderedValues.add(form);
+      else if (labelLength(form) >= DISTINCTIVE_ATTRIBUTE_LENGTH) context.unrenderedValues.add(form);
     }
   }
 
@@ -1261,8 +1320,13 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       local.length = 0;
       // A node-local match can end where the joined text has no word boundary.
       const copied = propagate ? shortCopyRanges(value, propagate) ?? [] : [];
+      const known = mergeRedactions(joined, copied);
+      if (!known.length && !CREDENTIAL_SIGN.test(value)) {
+        addTextEdits(span, known);
+        continue;
+      }
       const own = textScope(span.scope?.tag, value);
-      const spanMatches = scanCheckpointCredentials(value, mergeRedactions(joined, copied), undefined, { ranges: textCredentials && local, line: position => inTag(joinedStart + position) ? undefined : ({ end: value.length, node: { start: 0, end: value.length }, wraps: !span.scope?.lineBreaks }), login: own });
+      const spanMatches = scanCheckpointCredentials(value, known, undefined, { ranges: textCredentials && local, line: position => inTag(joinedStart + position) ? undefined : ({ end: value.length, node: { start: 0, end: value.length }, wraps: !span.scope?.lineBreaks }), login: own });
       for (const credential of local) recordCredential(value, credential, context, { joined: true, inTag: position => inTag(joinedStart + position), login: own });
       addTextEdits(span, spanMatches);
     }

@@ -284,7 +284,7 @@ const SHOWN_SEPARATOR = /(?:\\*["'`“”‘’]?|&(?:quot|apos|#(?:3[49]|96|x2[
 // A name that goes on with what it describes, such as `authorization_endpoint` or `authorizationStatus`, is not the header.
 const DESCRIBING_NAME = /(?:_|authorization)(?:endpoints?|ur[il]s?|servers?|metadata|status|pending|supported|required|enabled|types?|modes?|scopes?|grants?|policy|policies|schema|name)$/;
 const LONGEST_ENDING = 32;
-const describes = (name: string) => DESCRIBING_NAME.test(wordsOfName(name.slice(-LONGEST_ENDING)));
+const describes = (name: string) => name.length > 'authorization'.length && DESCRIBING_NAME.test(wordsOfName(name.slice(-LONGEST_ENDING)));
 
 // `case 'authorization_code':` is a label, with statements behind it.
 const QUOTED_LABEL = /\bcase\s{0,8}["'`][\w-]*$/;
@@ -439,6 +439,10 @@ function* authorizationValueRanges(
 // The words that end a name which means a login value itself. `keyboard`, `tokens` or `token_type` do not.
 const LOGIN_NAME = /(?:password|passwd|passphrase|passcode|pwd|secret|token|(?:^|_)(?:jwt|otp|sid)|csrf|xsrf|(?:api|access|secret|private|auth|signing|encryption|client|master)_?key|sess(?:ion)?_?id)$/;
 const COOKIE_NAME = /(?:^|_)cookies?$/;
+// How each name ends that `loginNameKind` knows, in any spelling. Most names before a colon do not.
+const LOGIN_NAME_END = /(?:pass(?:word|wd|phrase|code)|pwd|secret|token|jwt|otp|[cx]srf|key|id|session|cookies?)$/;
+const LONGEST_NAME_END = 16;
+const mayBeLoginName = (name: string) => LOGIN_NAME_END.test(name.slice(-LONGEST_NAME_END).toLowerCase());
 // A name in quotes can have a blank before its separator. Two colons are part of an address or a selector.
 const NAME_END = /(\\*["'`”’]|&(?:quot|apos|#(?:3[49]|x2[27]));)?\]?\s{0,8}(=>|:=|:(?!:)|=(?![=>~]))/.source;
 const LOGIN_SEPARATOR = new RegExp(`(?<![\\w-])([\\w-]+)${NAME_END}[^\\S\\n]{0,64}(?:\\n[^\\S\\n]{0,64}(?=\\\\*["'\`]))?`, 'gi');
@@ -474,12 +478,13 @@ const PLAIN_WORD = /^["'“‘(]*(?:\p{L}+(?:['’-]\p{L}+)*|\d{1,3}%?|\*+|\[RED
 const FUNCTION_WORD = /^\W*(?:an?|the|is|are|was|be|been|has|have|had|must|should|can|cannot|will|may|to|of|for|from|in|on|at|by|with|or|and|not|it|its|this|that|your|you|we|our|if|when|as)\b/i;
 
 function wordsOfName(name: string): string {
+  if (/^[a-z\d_]*$/.test(name)) return name;
   return name.replace(/([a-z\d])([A-Z])/g, '$1_$2').replace(/[\s-]+/g, '_').toLowerCase();
 }
 
 /** Whether a name means a login value itself, such as `api_key`, `csrf-token` or `dbPassword`. */
 export function isLoginValueName(name: string): boolean {
-  return LOGIN_NAME.test(wordsOfName(name));
+  return mayBeLoginName(name) && LOGIN_NAME.test(wordsOfName(name));
 }
 
 /** Whether a value is the name that stands before it, as in `ACCESS_TOKEN: "access_token"`. */
@@ -788,8 +793,8 @@ function scriptPlace(value: string, { text, start: from }: { text: ScriptText; s
   }
   const nameStart = part && name.quote ? part.start : name.start - from;
   const before = value.slice(from + Math.max(0, nameStart - 64), from + nameStart);
-  if (CASE_LABEL.test(before)) return undefined;
-  const condition = CONDITION.test(before);
+  if (before.includes('case') && CASE_LABEL.test(before)) return undefined;
+  const condition = before.includes('?') && CONDITION.test(before);
   if (startsAt(OPENING_QUOTE, value, start)) return condition ? { counts: looksLikeValue } : {};
   // A word after a spaced equals sign is read as in other text. At the start of a line, a name can also belong to a text
   // that is no code.
@@ -806,23 +811,24 @@ const TAGS_BEFORE_VALUE = new RegExp(`(?:(?:<|&lt;)(?:${WORD_TAG}(?:\\s[^<>\\n]{
 function* loginValueRanges(value: string, scope?: LoginValueScope, spacedWord = false): Iterable<CredentialRange> {
   const separators = new RegExp(LOGIN_SEPARATOR);
   const unclosed = new Set<string>();
-  const enclosedAt = enclosingEnds(value);
-  const reader = wordReader(value);
+  let enclosedAt: ReturnType<typeof enclosingEnds> | undefined;
+  let reader: ReturnType<typeof wordReader> | undefined;
   let newline = -1;
   let covered = 0;
   let nestedLength = MAX_NESTED_LENGTH;
   for (let match = separators.exec(value); match; match = separators.exec(value)) {
     const nameEnd = match.index + match[1]!.length;
+    const afterSeparator = separators.lastIndex;
+    separators.lastIndex = nameEnd;
+    if (!mayBeLoginName(match[1]!)) continue;
     const nameQuoted = match[2] !== undefined;
     const separator = match[3]!;
-    const afterSeparator = separators.lastIndex;
     const start = separator !== '=' && startsAt(TAGS_BEFORE_VALUE, value, afterSeparator) ? TAGS_BEFORE_VALUE.lastIndex : afterSeparator;
-    separators.lastIndex = nameEnd;
     NO_VALUE.lastIndex = start;
     if (start >= value.length || NO_VALUE.test(value)) continue;
     // The assignment rule reads a value that directly follows the name and the equals sign.
     if (separator === '=' && !nameQuoted && value[nameEnd] === '=' && start === nameEnd + 1) continue;
-    if (separator === ':' && isStyleRule(reader, value, match.index, start, scope?.style?.(match.index) === true)) continue;
+    if (separator === ':' && isStyleRule(reader ??= wordReader(value), value, match.index, start, scope?.style?.(match.index) === true)) continue;
     const between = scope?.between(nameEnd - 1, start);
     if (between === 'control') continue;
     const script = scope?.script?.(match.index);
@@ -830,7 +836,7 @@ function* loginValueRanges(value: string, scope?: LoginValueScope, spacedWord = 
     if (script && !code) continue;
     const numberEnd = objectNumberEnd(value, match.index, nameQuoted, separator, start) ?? Infinity;
     // The quotes around a name alone do not hold its value.
-    const enclosing = enclosedAt(nameQuoted ? start : nameEnd - 1);
+    const enclosing = (enclosedAt ??= enclosingEnds(value))(nameQuoted ? start : nameEnd - 1);
     // The arrow of `name => value` does not end a tag.
     const tagEnd = separator === '=>' && enclosing.tag < start ? Infinity : enclosing.tag;
     // The search goes on from the last line break, so that a text without one is read once.
@@ -849,7 +855,7 @@ function* loginValueRanges(value: string, scope?: LoginValueScope, spacedWord = 
       const openBound = Math.min(bound, tagEnd, code?.stringEnd ?? Infinity, numberEnd);
       const found = code?.end !== undefined ? trimmedRange(value, start, bound) : loginValueAt(value, {
         kind, separator, spacedWord, nameQuoted, prefixStart, from: scope?.start?.(prefixStart) ?? 0, start, bound, openBound, lineEnd: Math.min(openBound, newline), wordsBound: Math.min(start < hidden ? bound : limit, newline, numberEnd), sameBlock: !between || numberEnd !== Infinity,
-      }, unclosed, reader);
+      }, unclosed, reader ??= wordReader(value));
       if (!found || code?.counts?.(value.slice(found.start, Math.min(found.end, found.start + COPIED_LENGTH))) === false) continue;
       covered = Math.max(covered, found.close);
       if (found.end > found.start) yield { start: found.start, end: found.end, prefixStart };
@@ -897,6 +903,8 @@ function* namedValueRanges(value: string): Iterable<CredentialRange> {
 }
 
 function loginRanges(value: string, scope?: LoginValueScope, spacedWord = false): CredentialRange[] {
+  // Every separator between a name and its value has one of these.
+  if (!/[:=]/.test(value)) return [];
   return [...loginValueRanges(value, scope, spacedWord), ...namedValueRanges(value)].sort((left, right) => left.start - right.start);
 }
 
@@ -1244,11 +1252,13 @@ export function snapshotTextRedactions(
   }
   // Last, so that a known form that starts at the same place is recorded first.
   if (hasCredentialPrefix) {
-    const authorizations = [...assignmentRanges(value, true, collector?.limit, AUTHORIZATION_KEY)];
-    const assigned = [...assignments, ...authorizations].sort((left, right) => left.start - right.start);
-    sources.push(authorizations, authorizationValueRanges(value, assigned, collector),
-      quotedInsideRanges(value, assignments, KNOWN_ASSIGNMENT_KEY, collector?.limit),
-      quotedInsideRanges(value, authorizations, AUTHORIZATION_KEY, collector?.limit));
+    const quotedInside = quotedInsideRanges(value, assignments, KNOWN_ASSIGNMENT_KEY, collector?.limit);
+    if (AUTHORIZATION_KEY.test(value)) {
+      const authorizations = [...assignmentRanges(value, true, collector?.limit, AUTHORIZATION_KEY)];
+      const assigned = [...assignments, ...authorizations].sort((left, right) => left.start - right.start);
+      sources.push(authorizations, authorizationValueRanges(value, assigned, collector), quotedInside,
+        quotedInsideRanges(value, authorizations, AUTHORIZATION_KEY, collector?.limit));
+    } else sources.push(quotedInside);
   }
   const ranges = sources.map(source => source[Symbol.iterator]());
   const next = ranges.map(range => range.next().value as CredentialRange | undefined);
