@@ -151,15 +151,16 @@ function* credentialWordRanges(value: string, pairs: Map<string, boolean>): Iter
     if (pair === undefined) pairs.set(word, pair = startsWithPair(word));
     return pair;
   };
-  const matches = [...value.matchAll(BEARER_WORD), ...[...value.matchAll(BASIC_WORD)].filter(match => isPair(match[1]!))];
-  for (const match of matches) {
+  const wordAfter = (match: RegExpExecArray): RedactionRange => {
     const start = match.index + match[0].length;
     REST_OF_WORD.lastIndex = start;
     let end = start + REST_OF_WORD.exec(value)![0].length;
     // A backslash before a quote belongs to the quote.
     if (/["'`]/.test(value.charAt(end))) while (value[end - 1] === '\\') end--;
-    yield { start, end };
-  }
+    return { start, end };
+  };
+  for (const match of value.matchAll(BEARER_WORD)) yield wordAfter(match);
+  for (const match of value.matchAll(BASIC_WORD)) if (isPair(match[1]!)) yield wordAfter(match);
 }
 
 const AUTHORIZATION_NAME = /authorization[\w-]*/gi;
@@ -947,30 +948,31 @@ const fillRanges = (value: string, ranges: Iterable<RedactionRange>) => replaceR
 
 function mergeRanges(ranges: RedactionRange[]): RedactionRange[] {
   const merged: RedactionRange[] = [];
+  let previous: RedactionRange | undefined;
   for (const { start, end } of ranges.sort((left, right) => left.start - right.start)) {
-    const previous = merged.at(-1);
     if (previous && start <= previous.end) previous.end = Math.max(previous.end, end);
-    else merged.push({ start, end });
+    else merged.push(previous = { start, end });
   }
   return merged;
 }
 
 function redactString(input: string): string {
   const value = input.replace(BEARER_WORD, 'Bearer ');
-  const known = knownCredentialRanges(value);
-  const withQuotes = ({ start, end }: RedactionRange) => (
-    /^["']$/.test(value.charAt(start - 1)) && value[start - 1] === value[end] ? { start: start - 1, end: end + 1 } : { start, end });
-  const others = mergeRanges(known.map(withQuotes));
+  const found = knownCredentialRanges(value);
+  const inQuotes = found.filter(({ start, end }) => isQuote(value[start - 1]) && value[start - 1] === value[end]);
+  const withQuotes = ({ start, end }: RedactionRange) => ({ start: start - 1, end: end + 1 });
+  const known = mergeRanges(found);
+  const others = inQuotes.length ? mergeRanges([...known, ...inQuotes.map(withQuotes)]) : known;
   // Plain names are also read on their own: the quotes after a longer name can hide where the value of a plain one ends.
   const lines = [PLAIN_NAME, WHOLE_NAME].flatMap(kind => [...authorizationRanges(value, others, kind)]);
   // A pair can end where the mask of a known form begins.
   const pairs = new Map<string, boolean>();
-  const words = [...new Set([value, fillRanges(value, mergeRanges([...known]))])].flatMap(text => [...credentialWordRanges(text, pairs)]);
-  const merged = mergeRanges([...known, ...words, ...lines]);
-  const ends = new Map(merged.map(({ start, end }) => [start, end]));
+  const words = [...new Set([value, fillRanges(value, known)])].flatMap(text => [...credentialWordRanges(text, pairs)]);
+  const merged = words.length || lines.length ? mergeRanges([...known, ...words, ...lines]) : known;
   // A mask that goes past one quote of a quoted value takes both in, so that a second pass reads the same text.
-  const quoted = known.filter(({ start, end }) => ends.get(start) !== end).map(withQuotes);
-  return applyRedactions(value, mergeRanges([...merged, ...quoted])).value;
+  const ends = new Map(inQuotes.length ? merged.map(({ start, end }) => [start, end]) : []);
+  const quoted = inQuotes.filter(({ start, end }) => ends.get(start) !== end).map(withQuotes);
+  return applyRedactions(value, quoted.length ? mergeRanges([...merged, ...quoted]) : merged).value;
 }
 
 export interface RedactionRange {
@@ -1329,7 +1331,7 @@ function replaceRanges(value: string, ranges: Iterable<RedactionRange>, replacem
   let offset = 0;
   for (const range of ranges) {
     const { start, end } = range;
-    if (start === end || value.slice(start, end) === REDACTED) continue;
+    if (start === end || (end - start === REDACTED.length && value.startsWith(REDACTED, start))) continue;
     if (start < offset) throw new Error('Redaction ranges overlap');
     chunks.push(value.slice(offset, start), replacement(range));
     offset = end;
