@@ -461,7 +461,7 @@ test("the wheel zooms a long chart only with Ctrl, and a short one never", async
   }
 });
 
-test("marks with a link open it with the main button, the middle button and Ctrl", async ({ page, context, reviewUrl }) => {
+test("marks with a link open it with the main button, the middle button and Ctrl or Command", async ({ page, context, reviewUrl }) => {
   test.setTimeout(120_000);
   await watch(context, page);
   /** Marks with a link, each found by the colour of an entry. */
@@ -487,10 +487,11 @@ test("marks with a link open it with the main button, the middle button and Ctrl
     const click = async (options: Parameters<Page["mouse"]["click"]>[2] = {}) => page.mouse.click(...await point(), options);
     expect(await opened(context, () => click({ button: "middle" })), `${mark.id}, middle button`).toBe(mark.to);
     expect(await opened(context, async () => {
-      await page.keyboard.down("Control");
+      // On a Mac, Ctrl with the main button is a click with the right one.
+      await page.keyboard.down("ControlOrMeta");
       await click();
-      await page.keyboard.up("Control");
-    }), `${mark.id}, Ctrl`).toBe(mark.to);
+      await page.keyboard.up("ControlOrMeta");
+    }), `${mark.id}, Ctrl or Command`).toBe(mark.to);
     await expect(page).toHaveURL(here);
     if (mark.to.startsWith("https://example.com")) {
       expect(await opened(context, click), `${mark.id}, main button`).toBe(mark.to);
