@@ -281,6 +281,20 @@ it.skipIf(process.platform === "win32").each([
   },
 );
 
+it.each(["stopped", "changed registration"])("does not inherit another profile's names after %s", async (status) => {
+  const inputs = await prepareFailedPreview();
+  receipt.profile = "removed";
+  receipt.localNames = { web: "old-review" };
+  receipt.remote!.createRequested = false;
+  if (status === "stopped") receipt.state = "stopped";
+  else mocks.registration.mockResolvedValue({ name: machine, revision: "test-corrected-registration" });
+  await writeReceipt(receipt);
+  mocks.spawnRemote.mockImplementationOnce(() => { throw new Error("Reached replacement helper launch"); });
+
+  await expect(startRemote({ ...inputs, profile: "default" })).rejects.toThrow("Reached replacement helper launch");
+  expect((await readStableRemoteReceipt(receipt.root, "default"))?.localNames).toEqual({});
+});
+
 it.each(["first start", "reconnect"])("refuses a foreign holder of port 8445 on %s", async (mode) => {
   const inputs = await prepareFailedPreview();
   if (mode === "reconnect") {
@@ -370,6 +384,43 @@ it("launches another helper when the recorded helper exits during the source sca
   expect(mocks.stopGroup).not.toHaveBeenCalled();
   await expect(readFile(path.join(receipt.runtimeDir, "remote-refresh.json"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+it.each(["running", "exited", "unverified"] as const)(
+  "rechecks an unreadable helper that is %s after the source scan", async (afterScan) => {
+    const inputs = await prepareFailedPreview();
+    const controller = { pid: 2_147_483_647, birthSignature: "test-helper", startedAt: date };
+    receipt.remote!.controller = controller;
+    await writeReceipt(receipt);
+    let status: typeof afterScan = "unverified";
+    mocks.processStatus.mockImplementation((pid) => pid === controller.pid ? Promise.resolve(status) : undefined);
+    mocks.readSource.mockImplementation(async () => { status = afterScan; });
+    mocks.spawnRemote.mockImplementation(() => { throw new Error("Reached replacement helper launch"); });
+
+    const start = startRemote({ ...inputs, signal: AbortSignal.timeout(3_000) });
+    if (afterScan === "running") {
+      const acknowledge = async () => {
+        const refresh = path.join(receipt.runtimeDir, "remote-refresh.json");
+        await expect.poll(() => readFile(refresh, "utf8").catch(() => undefined), { timeout: 2_000 }).toBeTypeOf("string");
+        receipt.remote!.lastRefreshId = JSON.parse(await readFile(refresh, "utf8")).operationId;
+        await writeReceipt(receipt);
+      };
+      await Promise.all([
+        expect(start).resolves.toMatchObject({ ok: false, state: "failed", remote: { controller } }),
+        acknowledge(),
+      ]);
+    } else if (afterScan === "exited") {
+      await expect(start).rejects.toThrow("Reached replacement helper launch");
+    } else {
+      await expect(start).rejects.toThrow("Retry devroll up");
+      expect((await readStableRemoteReceipt(receipt.root, "default"))?.remote?.controller).toEqual(controller);
+    }
+    expect(mocks.activationReady).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Array), receipt.instanceId, expect.any(AbortSignal), { reuseProxySettings: false });
+    expect(mocks.activationReady.mock.invocationCallOrder[0]).toBeLessThan(mocks.readSource.mock.invocationCallOrder[0]!);
+    expect(mocks.spawnRemote).toHaveBeenCalledTimes(afterScan === "exited" ? 1 : 0);
+    expect(mocks.stopGroup).not.toHaveBeenCalled();
+  },
+);
 
 /** A live helper whose private route is recorded, and the start that waits for it. */
 async function startWithPrivateRoute(signal: AbortSignal) {

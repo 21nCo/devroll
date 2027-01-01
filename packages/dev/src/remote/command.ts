@@ -67,9 +67,13 @@ export async function remoteProvider(machine: RegisteredMachine) {
   }
 }
 
-async function controllerLive(receipt: LifecycleReceipt) {
+async function controllerStatus(receipt: LifecycleReceipt) {
   const identity = receipt.remote?.controller;
-  return identity && await processIdentityStatus(identity.pid, identity.birthSignature, identity.startedAt) === "running";
+  return identity && await processIdentityStatus(identity.pid, identity.birthSignature, identity.startedAt);
+}
+
+async function controllerLive(receipt: LifecycleReceipt) {
+  return await controllerStatus(receipt) === "running";
 }
 
 /** Only NOT_FOUND from the allocation lookup confirms the machine is absent. */
@@ -123,6 +127,7 @@ export async function startRemote(options: StartOptions) {
     }
     let previous = await readReceipt(config, root, instanceId, selectRuntime(runtime));
     const recordedNames = previous?.remote ? previous.localNames : undefined;
+    const recordedProfile = previous?.profile;
     if (previous?.state === "stopped") {
       signal?.throwIfAborted();
       if (previous.remote) await clearPreviousRemote(previous);
@@ -165,7 +170,7 @@ export async function startRemote(options: StartOptions) {
     }
     const manifest = existing?.remote?.manifest ?? await realpath(requestedManifest);
     const selectedProfile = profile ?? existing?.profile ?? config.defaultProfile ?? "default";
-    const names = !Object.keys(options.localNames).length && (!restart || previous?.profile === selectedProfile)
+    const names = !Object.keys(options.localNames).length && recordedProfile === selectedProfile
       ? recordedNames ?? {} : options.localNames;
     const preview = await remoteProfile(config, root, manifest, selectedProfile, names, identity);
     const authorization = randomUUID();
@@ -173,11 +178,11 @@ export async function startRemote(options: StartOptions) {
     const proxy = new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env: options.env });
     const registry = new FilePortRegistry(path.join(stateDir, "registry.json"));
     const liveController = existing && await controllerLive(existing);
-    const refresh = !!liveController && !existing?.routes.some((route) => route.remotePreview &&
+    const canRefresh = !existing?.routes.some((route) => route.remotePreview &&
       (!route.remoteSocket || route.targetPort !== REMOTE_LEGACY_TARGET_PORT));
     await withRoutingLock(stateDir, async () => {
       await assertRemoteRouteOwnership(proxy, registry, stateDir, routes, instanceId, authorization);
-      await proxy.assertActivationReady(routes, instanceId, signal, { reuseProxySettings: refresh });
+      await proxy.assertActivationReady(routes, instanceId, signal, { reuseProxySettings: !!liveController && canRefresh });
     }, { signal });
     if (restart && previous) {
       signal?.throwIfAborted();
@@ -193,9 +198,13 @@ export async function startRemote(options: StartOptions) {
     const { readRemoteSource } = await import("./source.js");
     await readRemoteSource(root, { runtimeDir: config.runtimeDir, stateDir, signal, incremental: !!previous?.remote?.ref });
     signal?.throwIfAborted();
-    if (previous?.remote && liveController && await controllerLive(previous)) {
-      signal?.throwIfAborted();
-      if (refresh) {
+    const currentController = previous && await controllerStatus(previous);
+    signal?.throwIfAborted();
+    if (currentController === "unverified") {
+      throw new DevFnError("DEVFN_REMOTE_UNAVAILABLE", "Could not verify the existing remote preview helper. Retry devroll up, or run devroll down to stop the preview first.");
+    }
+    if (previous?.remote && currentController === "running") {
+      if (canRefresh) {
         await writeRemoteInput(path.join(previous.runtimeDir, "remote-refresh.json"), { operationId: authorization });
         return waitForRemote(config, previous, authorization, proxy, signal);
       }
