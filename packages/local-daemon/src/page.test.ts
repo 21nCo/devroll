@@ -1,10 +1,13 @@
-import { mkdir, symlink, writeFile } from "node:fs/promises";
+import * as files from "node:fs/promises";
+import { mkdir, rename, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   composeRoutes, defineRoutes, sendJson, sendPage, serveStaticDirectory,
 } from "./index.js";
 import { send, startTestDaemon, stopTestDaemons, temporaryDirectory, type TestDaemon } from "./test-support.js";
+
+vi.mock("node:fs/promises", async (importOriginal) => ({ ...await importOriginal<typeof files>() }));
 
 const CSP = "default-src 'self'; frame-src http://127.0.0.1:5173; img-src 'self' blob:";
 
@@ -118,6 +121,25 @@ describe("serveStaticDirectory", () => {
   it("never follows a link out of the folder", async () => {
     expect((await send(daemon, "/assets/linked.js")).status).toBe(404);
     expect((await send(daemon, "/linked/private.js")).status).toBe(404);
+  });
+
+  it.skipIf(process.platform === "win32")("answers 404 when an asset's folder becomes a link after the check", async () => {
+    const assets = join(web, "assets");
+    const replacement = join(web, "replacement");
+    await mkdir(replacement);
+    await writeFile(join(replacement, "app-1a2b.js"), "console.log('replacement');");
+    const { open } = files;
+    const openFile = vi.spyOn(files, "open").mockImplementationOnce(async (...args) => {
+      await rename(assets, join(web, "previous-assets"));
+      await symlink(replacement, assets);
+      return open(...args);
+    });
+    try {
+      expect((await send(daemon, "/assets/app-1a2b.js")).status).toBe(404);
+      expect(openFile).toHaveBeenCalledOnce();
+    } finally {
+      openFile.mockRestore();
+    }
   });
 
   it("answers only GET", async () => {

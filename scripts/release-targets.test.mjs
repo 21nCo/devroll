@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { load } from "js-yaml";
 
 const root = new URL("../", import.meta.url);
 const readJson = async (path) => JSON.parse(await readFile(new URL(path, root), "utf8"));
@@ -113,6 +117,32 @@ test("a release target depends only on workspace packages released before it, pi
         assert.equal(range, expected, `${target.name} must name ${name} as ${expected}`);
       }
     }
+  }
+});
+
+test("the Designplane release waits for the packages its project templates install", async (t) => {
+  const path = "products/designplane/bare";
+  const manifest = await readJson(`${path}/package.json`);
+  const { version } = manifest;
+  manifest.dependencies["@designplane/core"] = version;
+  manifest.peerDependencies["@designplane/cli"] = `^${version}`;
+  const directory = await mkdtemp(join(tmpdir(), "designplane-release-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await mkdir(join(directory, "package"));
+  await writeFile(join(directory, "package/package.json"), JSON.stringify(manifest));
+  const archive = join(directory, "designplane.tgz");
+  execFileSync("tar", ["-czf", archive, "-C", directory, "package/package.json"]);
+
+  const workflow = load(await readFile(new URL(".github/workflows/publish-tag.yml", root), "utf8"));
+  const step = workflow.jobs.build.steps.find(({ name }) => name === "Verify release family and published workspace dependencies");
+  const script = /<<'JS'\n([\s\S]+?)\nJS\n/.exec(step?.run)?.[1];
+  assert(script, "the release dependency step must produce the npm lookup list");
+  const dependencies = execFileSync(process.execPath, ["--input-type=module", "-", path], {
+    cwd: root, input: script, encoding: "utf8", env: { ...process.env, PACKED_TARBALL: archive },
+  }).trim().split("\n");
+  assert(dependencies.includes(`@designplane/vite ${version} designplane-vite`));
+  for (const name of ["vite", "react", "svelte"]) {
+    assert(dependencies.includes(`@iterbar/${name} 0.6.0 iterbar-${name}`));
   }
 });
 

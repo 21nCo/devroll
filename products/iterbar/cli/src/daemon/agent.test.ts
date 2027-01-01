@@ -430,9 +430,12 @@ describe("the daemon with its built-in agent", () => {
     expect(feedbackEvents(answered).map((event) => event.kind)).toEqual(["created"]);
 
     // The probes come first (version, sign-in); the session is the start that carries the system prompt.
-    const argv = fake.invocations().map((started) => started.argv.join(" ")).find((line) => line.includes("--append-system-prompt")) ?? "";
+    const args = fake.invocations().find(({ argv }) => argv.some((arg) => arg.includes("--append-system-prompt")))?.argv ?? [];
+    const argv = args.join(" ");
+    const mcpConfig = args.indexOf("--mcp-config");
     expect(argv).toContain(`feedback item ${item.id}`);
-    expect(await readFile(/--mcp-config (\S+)/.exec(argv)?.[1] ?? "", "utf8")).toContain(JSON.stringify(["mcp", "--root", root]).slice(1, -1));
+    expect(mcpConfig).toBeGreaterThanOrEqual(0);
+    expect(await readFile(args[mcpConfig + 1] ?? "", "utf8")).toContain(JSON.stringify(["mcp", "--root", root]).slice(1, -1));
     expect(argv).not.toContain(JSON.stringify(["mcp", "--root", root]).slice(1, -1));
     expect(argv).not.toMatch(/dangerously|bypassPermissions/);
     expect(JSON.stringify(fake.inputs())).toContain("Make it 40px");

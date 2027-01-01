@@ -1,4 +1,5 @@
 export { DAEMON_HOST, MAX_ALLOWED_ORIGINS, OriginAllowList } from "./access.js";
+export { readCheckedFile } from "./checked-file.js";
 export { syncDirectory, writeNewFile } from "./daemon-file.js";
 export {
   startOwnedLocalDaemon,

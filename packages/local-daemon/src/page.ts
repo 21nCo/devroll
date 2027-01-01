@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { open, realpath } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import type { OutgoingHttpHeaders } from "node:http";
 import { extname, join, sep } from "node:path";
+import { readCheckedFile } from "./checked-file.js";
 import type { LocalDaemonInfo, LocalRouteContext } from "./daemon.js";
 import { notFound, sendEmpty, sendPage } from "./http.js";
 import type { RouteParams } from "./routes.js";
@@ -42,9 +42,6 @@ const VARY = "Origin, Authorization, Sec-Fetch-Site";
 const IMMUTABLE = "private, max-age=31536000, immutable";
 const REVALIDATE = "private, no-cache";
 
-// One descriptor is checked and read, so a link put in the file's place meanwhile is not followed. Non-blocking,
-// because opening a pipe would otherwise wait for a writer that never comes.
-const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 const MISSING = new Set(["ENOENT", "ENOTDIR", "EISDIR", "ELOOP", "ENAMETOOLONG"]);
 
 export interface StaticDirectoryOptions {
@@ -73,12 +70,7 @@ async function readInside(root: string, segments: readonly string[]): Promise<Bu
     const file = await realpath(join(root, ...segments));
     // Both paths are real, so a link that leads out of the folder shows here.
     if (!file.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)) return null;
-    const handle = await open(file, READ_FLAGS);
-    try {
-      return (await handle.stat()).isFile() ? await handle.readFile() : null;
-    } finally {
-      await handle.close();
-    }
+    return await readCheckedFile(file);
   } catch (error) {
     if (MISSING.has((error as NodeJS.ErrnoException).code ?? "")) return null;
     throw error;
