@@ -40,7 +40,7 @@
       <h3 class="title">{plan.frame.name}</h3>
     {:else if plan.screen}
       <h3 class="title">Whole screen</h3>
-      <span class="note">{plan.screen.frameCount} frames, top to bottom</span>
+      <span class="note tabular-nums">{plan.screen.frameCount} frames, top to bottom</span>
     {:else if plan.route}
       <h3 class="title" class:mono={!plan.route.title || plan.route.title === plan.route.urlPath}>{plan.route.title || plan.route.urlPath}</h3>
       {#if plan.route.title && plan.route.title !== plan.route.urlPath}<span class="path">{plan.route.urlPath}</span>{/if}
@@ -54,7 +54,7 @@
 
     {#if warnings.length > 0}
       <Tip class="dp-plain-trigger" aria-label="{warnings.length} {warnings.length === 1 ? 'warning' : 'warnings'} for this frame">
-        <span class="chip warning"><Icon name="warning" size={12} /> {warnings.length}</span>
+        <span class="chip warning tabular-nums"><Icon name="warning" size={12} /> {warnings.length}</span>
         {#snippet tip()}
           {#each warnings as warning, index (index)}
             <p class="m-0">{warning}</p>

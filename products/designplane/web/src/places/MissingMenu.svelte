@@ -19,7 +19,7 @@
 
 {#if items.length > 0}
   <Menu {items} size="sm" variant="ghost" aria-label="Assets that are not made yet" onSelect={ask}>
-    {#snippet trigger()}<Icon name="plus" /><span>{items.length} not made yet</span><Icon name="caret" size={12} />{/snippet}
+    {#snippet trigger()}<Icon name="plus" /><span class="tabular-nums">{items.length} not made yet</span><Icon name="caret" size={12} />{/snippet}
     {#snippet item(entry: MissingItem)}
       <span class="flex-1 pe-6">Ask for the {entry.label}</span><span class="text-xs text-muted tabular-nums">{entry.size}</span>
     {/snippet}

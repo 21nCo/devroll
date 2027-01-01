@@ -26,6 +26,8 @@
   // The check says some of what is wrong with assets.json too.
   const placeProblems = $derived(ws.project.places.problems.filter(({ message }) => !result?.problems.some((problem) => problem.message === message)));
   const count = $derived(result === null ? null : result.problems.length + placeProblems.length);
+  /* Room beside a button for the digit its number does not have yet, so the tools next to it stay where they are. One digit is 0.6em wide. */
+  const zoom = $derived(Math.round(ws.canvas.view.zoom * 100));
   const label = $derived(count === null ? "Check" : count === 0 ? "Nothing to fix" : `${count} to fix`);
 
   async function refresh() {
@@ -76,11 +78,11 @@
       {#if ws.fullVisit === null && !strip}
         <span class="rule" aria-hidden="true"></span>
         {#if !compact}<Button.Root size="sm" variant="ghost" aria-label="Zoom out" onclick={() => ws.zoomStep(-1)}><Button.Label>−</Button.Label></Button.Root>{/if}
-        <Button.Root size="sm" variant="ghost" class="tabular-nums" aria-label="Zoom" title="Zoom to 100% (Shift 0)" onclick={() => ws.actualSize()}><Button.Label>{Math.round(ws.canvas.view.zoom * 100)}%</Button.Label></Button.Root>
+        <Button.Root size="sm" variant="ghost" class="tabular-nums {zoom < 100 ? 'mx-[0.3em]' : ''}" aria-label="Zoom" title="Zoom to 100% (Shift 0)" onclick={() => ws.actualSize()}><Button.Label>{zoom}%</Button.Label></Button.Root>
         {#if !compact}<Button.Root size="sm" variant="ghost" aria-label="Zoom in" onclick={() => ws.zoomStep(1)}><Button.Label>+</Button.Label></Button.Root>{/if}
         <Button.Root size="sm" variant="ghost" title="Fit every tile (Shift 1)" onclick={() => ws.fitAll()}><Button.Label>Fit</Button.Label></Button.Root>
         <span class="rule" aria-hidden="true"></span>
-        <Button.Root size="sm" variant={open ? "secondary" : "ghost"} aria-pressed={open} aria-label={label} onclick={toggleProblems}>
+        <Button.Root size="sm" variant={open ? "secondary" : "ghost"} class="tabular-nums {count && count < 10 ? 'me-[0.6em]' : ''}" aria-pressed={open} aria-label={label} onclick={toggleProblems}>
           <Button.Icon><span class={["inline-flex", count === null ? "" : count > 0 ? "text-warning" : "text-success"]}><Icon name={count === null ? "checks" : count > 0 ? "warning" : "check"} /></span></Button.Icon>
           {#if !compact || count}<Button.Label>{compact ? count : label}</Button.Label>{/if}
         </Button.Root>

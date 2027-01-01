@@ -48,7 +48,7 @@
 {#if slot}
   <section bind:this={stage} tabindex="-1" class="stage" class:full={ws.fullView} aria-label="Compare the variants of {plan.frame?.name ?? plan.sourceId}">
     <header class="flex shrink-0 flex-wrap items-center gap-3">
-      <h2 class="m-0 text-sm font-semibold text-fg">{plan.frame?.name}: {slot.variants.length} variants</h2>
+      <h2 class="m-0 text-sm font-semibold text-fg">{plan.frame?.name}: <span class="tabular-nums">{slot.variants.length}</span> variants</h2>
       <div class="ms-auto flex flex-wrap items-center gap-1" role="group" aria-label="Width to compare at">
         {#each widths as each (each)}
           <Button.Root size="sm" variant={width === each ? "secondary" : "ghost"} aria-pressed={each === width} onclick={() => { picked = each; }}>

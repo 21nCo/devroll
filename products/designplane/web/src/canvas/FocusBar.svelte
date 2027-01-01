@@ -10,6 +10,7 @@
   let { ws }: { ws: Workspace } = $props();
 
   const visit = $derived(ws.fullVisit);
+  const width = $derived(ws.layout.tiles[0]?.spec.width ?? 0);
   const screen = $derived(visit && ws.fullScreen(visit));
   const frame = $derived(visit && ws.plan.flatMap(({ frames }) => frames).find(({ sourceId }) => sourceId === visit.sourceId));
   const back = $derived(ws.fullNeighbor(-1));
@@ -34,7 +35,7 @@
       {:else if frame?.variantSlot}
         <SwitchHeader {ws} plan={frame} />
       {/if}
-      <span class="width">{ws.layout.tiles[0]?.spec.width ?? 0} px</span>
+      <span class="width" class:short={width < 1000}>{width} px</span>
     </div>
   </div>
 {/if}
@@ -78,6 +79,15 @@
     color: var(--uifn-color-text-muted);
     font-size: var(--uifn-typography-size-xs);
     font-weight: normal;
+  }
+
+  .width {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Room at the end of the bar for a fourth digit (one digit is 0.6em wide), so what stands before the number stays where it is. */
+  .width.short {
+    margin-inline-end: 0.6em;
   }
 
   code {

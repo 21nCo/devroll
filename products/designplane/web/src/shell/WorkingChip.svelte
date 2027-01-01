@@ -16,7 +16,8 @@
 </script>
 
 {#if items.length > 0}
-  <div role="status">
+  <!-- Room after the chip for a second digit (one digit is 0.6em wide), so the chip starts at the same place with 9 and with 10. -->
+  <div role="status" class={["text-sm", items.length < 10 && "me-[0.6em]"]}>
     <Menu {items} size="sm" variant="secondary" aria-label="Threads an agent is working on" onSelect={(threadId: string) => ws.openThread(threadId)}>
       {#snippet trigger()}
         <Icon name="spinner" spin />

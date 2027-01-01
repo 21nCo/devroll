@@ -50,7 +50,7 @@
   {/if}
   <section bind:clientHeight={listHeight} class="list pointer-events-auto" aria-label="What the check found" aria-busy={busy}>
     <header class="flex items-center gap-1 ps-2">
-      <h2 class="m-0 me-auto text-sm font-semibold text-fg">
+      <h2 class="m-0 me-auto text-sm font-semibold tabular-nums text-fg">
         {result ? count === 0 ? "Nothing to fix" : `${count} to fix` : error ? "The check could not run" : "Checking the project"}
       </h2>
       <IconButton label="Check again" icon="reload" disabled={busy} onclick={() => void refresh()} />

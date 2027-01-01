@@ -133,8 +133,8 @@
                       <span>Stopped</span>
                     {/if}
                   </span>
-                  {#if summary}<span aria-hidden="true">·</span><span>{summary}</span>{/if}
-                  {#if timeAgo(project.lastOpenedAt)}<span aria-hidden="true">·</span><span>Opened {timeAgo(project.lastOpenedAt)}</span>{/if}
+                  {#if summary}<span aria-hidden="true">·</span><span class="tabular-nums">{summary}</span>{/if}
+                  {#if timeAgo(project.lastOpenedAt)}<span aria-hidden="true">·</span><span class="tabular-nums">Opened {timeAgo(project.lastOpenedAt)}</span>{/if}
                 </p>
               </div>
 
