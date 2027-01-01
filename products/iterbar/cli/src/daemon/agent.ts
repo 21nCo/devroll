@@ -185,6 +185,17 @@ export function createTurnRecords(file: string, tmpDirectory: string): TurnRecor
 
 const ENDED: ReadonlySet<TurnState["status"]> = new Set(["completed", "cancelled", "failed"]);
 
+/** Takes comments back from the bar's agent while the daemon holds the feedback store lock. */
+export async function releaseBarFeedback(store: FeedbackStore): Promise<void> {
+  const records = createTurnRecords(join(store.paths.directory, AGENT_TURNS_FILE), store.paths.tmpDirectory);
+  const turns = [...await records.all()];
+  for (const { id, status } of (await store.list()).filter(handledInBar)) {
+    if (status === "working") await store.setStatus(id, turns.find(([, turn]) => turn.feedbackId === id)?.[1].before ?? "open");
+    await store.setBarAgent(id, false);
+  }
+  await records.forget(turns.map(([turnId]) => turnId));
+}
+
 /**
  * Keeps a feedback item in step with the built-in agent turns of the thread started from it, so the item's own
  * thread stays the record and no other agent takes it meanwhile: handed to the bar's agent (`barAgent`) from the

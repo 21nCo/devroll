@@ -14,7 +14,7 @@ import {
 } from "@iterbar/core";
 import { removeFile, syncDirectory, temporaryPath, writeNewFile } from "../store/files.js";
 import { openFeedbackStore } from "../store/index.js";
-import { createDaemonAgent, type AgentOptions, type DaemonAgent } from "./agent.js";
+import { createDaemonAgent, releaseBarFeedback, type AgentOptions, type DaemonAgent } from "./agent.js";
 import { UpdateAnnouncement } from "./announcement.js";
 import { ControlPages, ControlRunLog } from "./controls.js";
 import { EventHub } from "./events.js";
@@ -83,6 +83,7 @@ export function startDaemon(options: StartDaemonOptions): Promise<RunningDaemon>
 /** {@link startDaemon}, with the built-in agent's parts replaceable; `false` starts the daemon without one. */
 export async function startDaemonWithAgent(options: StartDaemonOptions, agentOptions: AgentOptions | false): Promise<RunningDaemon> {
   const store = await openFeedbackStore(options.projectRoot, options.now ? { now: options.now } : {});
+  if (agentOptions === false) await releaseBarFeedback(store).catch(async (error: unknown) => { await store.close(); throw error; });
   const slots = new SlotRegistry();
   const statusChanges = new KeyedSerializer();
   const controls = new ControlPages(options.controlTimeoutMs === undefined ? {} : { timeoutMs: options.controlTimeoutMs });
@@ -139,7 +140,7 @@ export async function startDaemonWithAgent(options: StartDaemonOptions, agentOpt
     routes: {
       // Iterbar's own routes first; the agent's are all under their own prefix.
       match(method, pathname) {
-        const own = matchRoute(method, pathname);
+        const own = matchRoute(method, pathname, agent !== null);
         return own.kind === "not_found" && agentRoutes ? agentRoutes.match(method, pathname) : own;
       },
       handle: (name, context) => (typeof name === "string"

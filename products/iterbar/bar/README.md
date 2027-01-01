@@ -36,10 +36,9 @@ when the toolbar is under it). Variants opens as a fixed-height popover above
 the toolbar, as wide as the toolbar, which widens to fit it while it is open.
 Counts are neutral (foreground on a muted fill), never the accent colour.
 
-**Agent chat.** When the daemon can run a coding agent (Claude Code or Codex,
-installed and signed in on this machine), the bar can talk to it. It is
-optional: without one the bar works as before and the controls below say what
-is missing.
+**Agent chat.** Run `iterbar dev --agent-chat` before starting the dev server
+to show the agent buttons. The buttons are hidden by default. Chat uses Claude
+Code or Codex installed and signed in on your machine.
 
 - Every thread in the inbox has an **Ask agent** button after its actions.
   Pressed, the thread shows a chat in place of its reply list: your messages,

@@ -78,6 +78,12 @@ describe.skipIf(process.platform === "win32")("iterbar dev", { timeout: 30_000 }
       expect(registered.status).toBe(200);
       const headers = { ...token, origin };
       expect((await send(dev.info, { path: "/feedback", headers })).status).toBe(200);
+      const handoff = await send(dev.info, {
+        method: "POST", path: "/feedback/fb_test00000000/bar-agent", headers: { ...headers, ...json },
+        body: JSON.stringify({ schemaVersion: SCHEMA_VERSION, on: true }),
+      });
+      expect.soft(handoff.status).toBe(404);
+      expect.soft(JSON.parse(handoff.text)).toMatchObject({ error: { code: "not_found", message: "Not found" } });
       for (const entry of Object.values(iterationEndpoints)) {
         const path = AGENT_PREFIX + entry.path.replace(/:[A-Za-z]+/g, "test-id");
         const answer = await send(dev.info, { ...entry, path, headers });

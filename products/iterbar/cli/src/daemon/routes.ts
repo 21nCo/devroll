@@ -152,9 +152,10 @@ const routes: readonly CompiledRoute[] = Object.entries(daemonEndpoints).map(([n
  * Finds the endpoint for a method and path. Every path parameter must be a safe id: anything else names no
  * resource, so it is `not_found`, never another route.
  */
-export function matchRoute(method: string, pathname: string): RouteMatch<DaemonEndpointName> {
+export function matchRoute(method: string, pathname: string, agent: boolean): RouteMatch<DaemonEndpointName> {
   const allow: string[] = [];
   for (const route of routes) {
+    if (!agent && route.name === "setBarAgent") continue;
     const match = route.pattern.exec(pathname);
     if (!match) continue;
     const values = match.slice(1);
