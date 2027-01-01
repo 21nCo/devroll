@@ -560,12 +560,12 @@ export function createCheckpoints(options: CheckpointOptions): Checkpoints {
     return hash.digest("hex");
   }
 
-  /** `Entry.raw` of the files a turn left, for those whose bytes are not what Git stores. */
+  /** `Entry.raw` of the files a turn left, for those whose bytes are not what Git stores. A file that cannot be read gets an id no file has. */
   async function rawIds(top: string, changes: readonly Pick<Change, "path" | "now">[], batchSize = 1): Promise<Array<[string, string]>> {
     const found: Array<[string, string]> = [];
     for (let offset = 0; offset < changes.length; offset += batchSize) {
       const batch = changes.slice(offset, offset + batchSize).filter(({ now }) => now.mode.startsWith("100"));
-      const ids = await Promise.all(batch.map(({ path, now }) => rawId(resolve(top, path), now.object).catch(() => now.object)));
+      const ids = await Promise.all(batch.map(({ path, now }) => rawId(resolve(top, path), now.object).catch(() => "unread")));
       for (const [index, { path, now }] of batch.entries()) if (ids[index] !== now.object) found.push([path, ids[index]!]);
     }
     return found;

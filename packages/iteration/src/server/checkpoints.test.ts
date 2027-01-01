@@ -114,7 +114,7 @@ describe("undo of a turn", () => {
     const [, , body = ""] = git(repository, "log", "-1", "--format=%B", AFTER).split("\n");
     const meta: unknown = JSON.parse(body);
     expect(meta).toMatchObject({ raw: paths.map((path) => [path, last!.split(":")[1]]) });
-    expect(meta).not.toHaveProperty("ambiguous");
+    expect(meta).toHaveProperty("ambiguous", [unreadable, vanished]);
   });
 
   it.each(["last link", "linked folder with a pipe"])("takes and finishes a checkpoint past a %s", async (kind) => {
@@ -717,6 +717,49 @@ describe("undo of a turn", () => {
     expect(await checkpoints.restore(TURN)).toEqual({ ...undid("windows.txt"), skipped: ["made.txt", "src/changed.txt"] });
     expect(await read("src/changed.txt")).toBe("one\r\ntwo\r\n");
     expect(await read("made.txt")).toBe("one\r\ntwo\r\n");
+  });
+
+  /** Runs `run` while every read of the file at `path` fails, and expects that one was tried. */
+  async function whileUnreadable<T>(path: string, run: () => Promise<T>): Promise<T> {
+    const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+    let failed = 0;
+    vi.mocked(createReadStream).mockImplementation((file, options) => {
+      const stream = actual.createReadStream(file, options);
+      if (file === join(repository, path)) {
+        failed += 1;
+        stream.destroy(Object.assign(new Error("Access denied"), { code: "EACCES" }));
+      }
+      return stream;
+    });
+    try {
+      return await run();
+    } finally {
+      vi.mocked(createReadStream).mockImplementation(actual.createReadStream);
+      expect(failed).toBe(1);
+    }
+  }
+
+  it("asks about a file that could not be read when the turn began and was saved with other line endings since", async () => {
+    await write(".gitattributes", "*.txt text\n");
+    await write("src/changed.txt", "one\r\ntwo\r\n");
+    expect(await whileUnreadable("src/changed.txt", () => checkpoints.take(TURN))).toBe(true);
+    await write("src/changed.txt", "one\ntwo\n");
+    const first = (await checkpoints.look("src/changed.txt"))!.object;
+    await write("src/changed.txt", "one\ntwo\nthree\n");
+    const last = (await checkpoints.look("src/changed.txt"))!.object;
+    expect(await checkpoints.finish(TURN, [], undefined, [{ path: "src/changed.txt", first, last, written: true, steady: true }])).toBe(true);
+    expect(await checkpoints.restore(TURN)).toEqual({ ...undid(), ambiguous: ["src/changed.txt"] });
+    expect(await read("src/changed.txt")).toBe("one\ntwo\nthree\n");
+  });
+
+  it("leaves a file alone that could not be read when the turn ended and was saved with other line endings since", async () => {
+    await write(".gitattributes", "*.txt text\n");
+    await checkpoints.take(TURN);
+    await write("src/changed.txt", "one\r\ntwo\r\n");
+    expect(await whileUnreadable("src/changed.txt", () => checkpoints.finish(TURN))).toBe(true);
+    await write("src/changed.txt", "one\ntwo\n");
+    expect(await checkpoints.restore(TURN)).toEqual({ ...undid(), skipped: ["src/changed.txt"] });
+    expect(await read("src/changed.txt")).toBe("one\ntwo\n");
   });
 
   it("leaves a file alone when the record of its line endings is missing", async () => {
