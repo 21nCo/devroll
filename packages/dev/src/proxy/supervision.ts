@@ -26,6 +26,7 @@ export const RESTART_LIMIT = 5;
 const RESTART_WINDOW_MS = 10 * 60_000;
 const BACKOFF_BASE_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
+const logCleanupWarnings = new Set<string>();
 
 export interface ProxyExitEvent {
   /** When the supervisor saw Caddy gone. */
@@ -129,30 +130,47 @@ const QUOTED_ANSWER = /((?:malformed (?:MIME|HTTP)|bad Content-Length|multiple C
 
 /** A log line without its header fields, the parts of an answer that a message quotes and the query of its address; undefined for a broken piece of a JSON line, where they cannot be told apart. */
 function withoutHeaders(line: string): string | undefined {
-  try { return JSON.stringify(JSON.parse(line, (key, value: unknown) => HEADER_FIELD.test(key) ? undefined
-    : typeof value !== "string" ? value : ADDRESS_FIELD.test(key) ? value.replace(/\?.*/s, "") : value.replace(QUOTED_ANSWER, "$1").replace(ADMIN_ORIGIN_QUERY, "$1$2"))); }
-  catch { return /[{,]"|":|"\]/.test(line) ? undefined : line.replace(QUOTED_ANSWER, "$1"); }
+  try {
+    const entry = JSON.parse(line) as { logger?: string; exit?: { caddyLines?: string[] } } | null;
+    const copies = entry?.logger === "devfn.supervisor" ? entry.exit?.caddyLines : undefined;
+    return JSON.stringify(entry, function (this: unknown, key, value: unknown) {
+      if (Array.isArray(copies) && this === copies && typeof value === "string") return value;
+      return HEADER_FIELD.test(key) ? undefined
+        : typeof value !== "string" ? value : ADDRESS_FIELD.test(key) ? value.replace(/\?.*/s, "") : value.replace(QUOTED_ANSWER, "$1").replace(ADMIN_ORIGIN_QUERY, "$1$2");
+    });
+  } catch { return /[{,]"|":|"\]/.test(line) ? undefined : line.replace(QUOTED_ANSWER, "$1"); }
 }
 
 /**
  * Write the lines of both logs again without header fields and queries. A log without any is
  * left alone, so each line is cleared once. Written in place, because a running Caddy may hold the log; an interruption loses log lines only.
- * Returns whether it wrote one.
+ * Returns whether another check is needed at the same size.
  */
 function clearLoggedHeaders(stateDir: string): boolean {
-  let written = false;
+  let recheck = false;
   for (const file of [`${caddyLogPath(stateDir)}.1`, caddyLogPath(stateDir)]) {
     try {
       const text = readFileSync(file, "utf8");
-      if (!CLEARED_TEXT.test(text) && !QUOTED_ANSWER.test(text)) continue;
-      const lines = text.split("\n").map(withoutHeaders).filter((line) => line !== undefined).join("\n");
-      if (lines === text) continue;
-      written = true;
-      truncateSync(file, 0);
-      appendFileSync(file, lines);
-    } catch { /* no such log; the log is best effort */ }
+      const lines = CLEARED_TEXT.test(text) || QUOTED_ANSWER.test(text)
+        ? text.split("\n").map(withoutHeaders).filter((line) => line !== undefined).join("\n") : text;
+      if (lines !== text) {
+        recheck = true;
+        truncateSync(file, 0);
+        appendFileSync(file, lines);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        recheck = true;
+        if (!logCleanupWarnings.has(file)) {
+          try { appendFileSync(2, `warning: Older entries in ${JSON.stringify(file)} could not be cleaned. Stop the proxy, delete this file, then start it again.\n`); } catch { /* warning output is best effort */ }
+        }
+        logCleanupWarnings.add(file);
+        continue;
+      }
+    }
+    logCleanupWarnings.delete(file);
   }
-  return written;
+  return recheck;
 }
 
 /**
@@ -176,6 +194,10 @@ export function logSupervisorLineSync(stateDir: string, message: string, fields:
 async function logLine(stateDir: string, message: string, fields: Record<string, unknown> = {}): Promise<void> {
   const line = `${JSON.stringify({ level: "info", ts: Date.now() / 1000, logger: "devfn.supervisor", msg: message, ...fields })}\n`;
   await writeFile(caddyLogPath(stateDir), line, { flag: "a", mode: 0o600 }).catch(() => undefined);
+}
+
+function exitForLog({ lastLog: caddyLines, ...event }: ProxyExitEvent) {
+  return { ...event, caddyLines };
 }
 
 /** Caddy's own non-empty lines in the last 64 KiB of one log file, without headers and queries whatever its configuration; synchronous, so a stop published from a signal handler can quote them. */
@@ -267,7 +289,8 @@ export async function clearStoppedSupervisorRecord(stateDir: string): Promise<vo
   const text = readFileSync(file, "utf8");
   const record = parseSupervisorRecord(text, true);
   if (!record || record.omitsHeaders || !record.events.some((event) => Object.hasOwn(event, "lastLog"))) return;
-  if (await supervisorAlive(record) || (!record.birthSignature && processExists(record.pid))) return;
+  const terminal = record.protocol === 2 && supervisionEnded(record);
+  if (!terminal && (await supervisorAlive(record) || (!record.birthSignature && processExists(record.pid)))) return;
   if (readFileSync(file, "utf8") === text) writeSupervisorRecord(stateDir, parseSupervisorRecord(text)!, false);
 }
 
@@ -576,7 +599,7 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
     // Within an outage the stop updates its event, which keeps the exit that started it.
     const event = outage && failedAttempt ? readOwnSupervisorRecord(stateDir, selfBirth)?.events.at(-1) : undefined;
     const exit = event ? { ...event, error: failedAttempt } : pendingExit && { ...pendingExit, lastLog: lastCaddyLines(stateDir) };
-    if (update({ state: "stopped", reason }, exit)) logSupervisorLineSync(stateDir, "supervision stopped", { reason, ...(exit ? { exit } : {}) });
+    if (update({ state: "stopped", reason }, exit)) logSupervisorLineSync(stateDir, "supervision stopped", { reason, ...(exit ? { exit: exitForLog(exit) } : {}) });
   };
   const onAbort = (): void => {
     try { stopForAbort(); } catch { /* recorded again when supervision ends */ }
@@ -676,7 +699,6 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
         const rotated = await rotateLog(stateDir, true).catch(() => true);
         // A request that began under another configuration is logged the way that one says, also after a reload.
         const size = await stat(caddyLogPath(stateDir)).then((item) => item.size, () => 0);
-        // After a clearing the log is checked once more, whatever its size: a line may have been added meanwhile.
         if (rotated || size !== checkedSize) checkedSize = clearLoggedHeaders(stateDir) ? undefined : size;
         await sleep(pollMs);
         continue;
@@ -716,14 +738,14 @@ export async function runProxySupervisor(stateDir: string, options: SupervisorOp
           return true;
         });
         if (!gaveUp) continue;
-        await logLine(stateDir, bySignal ? "supervision stopped by a signal at the restart limit" : "restart limit reached; supervision stopped", { exit: event });
+        await logLine(stateDir, bySignal ? "supervision stopped by a signal at the restart limit" : "restart limit reached; supervision stopped", { exit: exitForLog(event) });
         return;
       }
       const delay = Math.min(BACKOFF_MAX_MS, backoffBase * 2 ** restarts.length);
       if (!update({ state: "restarting", reason: `Restarting Caddy in ${Math.round(delay / 100) / 10}s.` }, event)) return;
       outage = true;
       lastSpawned = undefined;
-      await logLine(stateDir, "Caddy is down; restarting", { exit: event, delayMs: delay });
+      await logLine(stateDir, "Caddy is down; restarting", { exit: exitForLog(event), delayMs: delay });
       await sleep(delay);
       if (options.signal?.aborted) return;
       if (!await own()) return;

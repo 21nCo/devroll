@@ -13,6 +13,9 @@ import { route, stopChild, supervisionFixture, waitFor, writeRoutes } from "./su
 const { cleanups, stateDirectory, spawnFixture, startSupervisor, fakeController } = supervisionFixture();
 
 const logIO = vi.hoisted(() => ({
+  beforeRead: undefined as ((file: unknown) => void) | undefined,
+  beforeTruncate: undefined as ((file: unknown) => void) | undefined,
+  onAppend: undefined as ((file: unknown, data: unknown) => boolean) | undefined,
   afterRead: undefined as ((file: unknown) => void) | undefined,
   afterTruncate: undefined as ((file: unknown) => void) | undefined,
 }));
@@ -20,12 +23,17 @@ vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
   return {
     ...fs,
+    appendFileSync(...args: Parameters<typeof fs.appendFileSync>) {
+      if (!logIO.onAppend?.(args[0], args[1])) fs.appendFileSync(...args);
+    },
     readFileSync(...args: Parameters<typeof fs.readFileSync>) {
+      logIO.beforeRead?.(args[0]);
       const data = fs.readFileSync(...args);
       logIO.afterRead?.(args[0]);
       return data;
     },
     truncateSync(...args: Parameters<typeof fs.truncateSync>) {
+      logIO.beforeTruncate?.(args[0]);
       fs.truncateSync(...args);
       logIO.afterTruncate?.(args[0]);
     },
@@ -68,6 +76,28 @@ describe("local proxy: request details in its own output", () => {
     expect(await copiedLines(`${failed(VALUE.repeat(60))}\n${broken}\nError: plain words of Caddy\n`)).toEqual([cleared, "Error: plain words of Caddy"]);
   });
 
+  it("opens the log when its cleanup warning cannot be delivered", async () => {
+    const stateDir = await stateDirectory();
+    const file = path.join(stateDir, "caddy.log");
+    await writeFile(file, `${failed()}\n`);
+    const failWarning = vi.fn(() => { throw Object.assign(new Error("fixture output unavailable"), { code: "EPIPE" }); });
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(failWarning);
+    logIO.beforeRead = (name) => {
+      if (name === file) throw Object.assign(new Error("fixture log unavailable"), { code: "EACCES" });
+    };
+    logIO.onAppend = (name) => {
+      if (name === 2) failWarning();
+      return false;
+    };
+    try {
+      closeSync(await openCaddyLog(stateDir));
+      expect(failWarning).toHaveBeenCalledOnce();
+    } finally {
+      logIO.beforeRead = logIO.onAppend = undefined;
+      stderr.mockRestore();
+    }
+  });
+
   it("copies an address without its query", async () => {
     expect(await copiedLines(`${line(`/callback${query}`)}\n`)).toEqual([line("/callback")]);
   });
@@ -88,6 +118,58 @@ describe("local proxy: request details in its own output", () => {
     await writeFile(path.join(stateDir, "caddy.log"), own);
     closeSync(await openCaddyLog(stateDir));
     expect(await log(stateDir)).toBe(own);
+  });
+
+  it("keeps a supervisor log line intact when rewriting other lines", async () => {
+    const stateDir = await stateDirectory();
+    const file = path.join(stateDir, "caddy.log");
+    await writeRoutes(stateDir, [route]);
+    const copiedEntries = [cleared, JSON.stringify({ msg: "malformed HTTP " })];
+    await writeFile(file, `${copiedEntries.join("\n")}\n`);
+    const supervisor = startSupervisor(stateDir, { createController: fakeController(stateDir), pollMs: 20, backoffBaseMs: 10 });
+    await waitFor(async () => (await readSupervisorRecord(stateDir))?.events.at(-1)?.restartedPid !== undefined);
+    supervisor.abort.abort();
+    await supervisor.running;
+    const own = (await log(stateDir)).split("\n").find((entry) => entry.includes('"msg":"Caddy is down; restarting"'))!;
+    await writeFile(file, `${own}\n${olderLine}\n${failed()}\n`);
+    closeSync(await openCaddyLog(stateDir));
+    expect(await log(stateDir)).toBe(`${own}\n${JSON.stringify({ ...JSON.parse(olderLine), exit })}\n${cleared}\n`);
+    expect(JSON.parse(own).exit).toMatchObject({ caddyLines: copiedEntries });
+    expect((await readSupervisorRecord(stateDir))?.events.at(-1)?.lastLog).toEqual(copiedEntries);
+  });
+
+  it.each(["read", "truncate"] as const)("retries an unavailable log without repeating the warning (%s)", async (operation) => {
+    const stateDir = await stateDirectory();
+    const file = path.join(stateDir, "caddy.log");
+    const caddy = spawnFixture();
+    await writeRoutes(stateDir, [route]);
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid: caddy.pid, birthSignature: await processBirthSignature(caddy.pid!), startedAt: new Date().toISOString() }));
+    await writeFile(file, `${failed()}\n`);
+    const messages: unknown[] = [];
+    logIO.onAppend = (name, data) => {
+      if (name !== 2) return false;
+      messages.push(data);
+      return true;
+    };
+    let attempts = 0;
+    const fail = (name: unknown) => {
+      if (name !== file) return;
+      attempts += 1;
+      throw Object.assign(new Error("fixture log unavailable"), { code: "EACCES" });
+    };
+    if (operation === "read") logIO.beforeRead = fail;
+    else logIO.beforeTruncate = fail;
+    try {
+      startSupervisor(stateDir, { createController: fakeController(stateDir), pollMs: 20 });
+      await waitFor(async () => attempts >= 2, 1500);
+      expect((await log(stateDir)).includes(VALUE)).toBe(true);
+      expect(messages).toEqual([`warning: Older entries in ${JSON.stringify(file)} could not be cleaned. Stop the proxy, delete this file, then start it again.\n`]);
+      logIO.beforeRead = logIO.beforeTruncate = undefined;
+      await waitFor(async () => !(await log(stateDir)).includes(VALUE));
+    } finally {
+      logIO.beforeRead = logIO.beforeTruncate = undefined;
+      logIO.onAppend = undefined;
+    }
   });
 
   it.each(adminQueries)("keeps an admin error message without the origin query (%s)", async (_label, originQuery) => {

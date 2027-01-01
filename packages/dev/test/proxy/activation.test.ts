@@ -1,14 +1,25 @@
 import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { execFileSync } from "node:child_process";
 import dgram from "node:dgram";
-import { access, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 
 const scan = vi.hoisted(() => ({ unattributable: false }));
-const faults = vi.hoisted(() => ({ ownerWrite: false }));
+const faults = vi.hoisted(() => ({ ownerWrite: false, warnings: undefined as string[] | undefined }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const appendFileSync: typeof actual.appendFileSync = (file, data, options) => {
+    if (file === 2 && faults.warnings) {
+      faults.warnings.push(String(data));
+      return;
+    }
+    actual.appendFileSync(file, data, options);
+  };
+  return { ...actual, appendFileSync };
+});
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const writeFile: typeof actual.writeFile = async (file, ...rest) => {
@@ -187,14 +198,17 @@ adminTest("commits a confirmed Caddy start whose pingback connection stays open"
   await stopOwner();
 });
 
-for (const kind of ["stopped", "running", "unverified", "clean", "unreadable"] as const) {
+for (const kind of ["stopped", "terminal", "legacy terminal", "running", "unverified", "clean", "unreadable"] as const) {
   adminTest(`keeps the expected supervisor record after activation with supervision off (${kind})`, async () => {
     const file = path.join(stateDir, "proxy-supervisor.json");
     const running = kind === "running" || kind === "unverified";
+    const terminal = kind === "terminal" || kind === "legacy terminal";
+    const live = running || terminal;
     const event = { at: new Date().toISOString(), code: 1, signal: null, detail: "fixture exit" };
     const record = {
-      pid: running ? process.pid : 2_147_483_647,
-      birthSignature: kind === "running" ? await processBirthSignature(process.pid) : "fixture:identity",
+      pid: live ? process.pid : 2_147_483_647,
+      birthSignature: live && kind !== "unverified" ? await processBirthSignature(process.pid) : "fixture:identity",
+      ...(kind === "terminal" ? { protocol: 2 } : {}),
       startedAt: event.at, updatedAt: event.at, state: running ? "watching" : "stopped",
       events: Array.from({ length: 21 }, () => kind === "clean" ? event : { ...event, lastLog: ["fixture line"] }),
       extra: { source: "fixture" },
@@ -204,7 +218,7 @@ for (const kind of ["stopped", "running", "unverified", "clean", "unreadable"] a
     await utimes(file, 1, 1);
     await new CaddyProxyController(stateDir, undefined, undefined, async () => true, undefined, { supervise: false })
       .upsert([route("fixture")]);
-    if (kind === "stopped") {
+    if (kind === "stopped" || kind === "terminal") {
       expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ ...record, events: record.events.map(() => event) });
     } else {
       expect(await readFile(file, "utf8")).toBe(original);
@@ -212,6 +226,21 @@ for (const kind of ["stopped", "running", "unverified", "clean", "unreadable"] a
     }
   });
 }
+
+adminTest("warns about an unavailable log and still starts Caddy", async () => {
+  const file = path.join(stateDir, "caddy.log");
+  await mkdir(file);
+  const warnings: string[] = [];
+  faults.warnings = warnings;
+  try {
+    const proxy = new CaddyProxyController(stateDir, undefined, undefined, async () => true, undefined, { supervise: false });
+    expect(await proxy.upsert([route("fixture")])).toHaveLength(1);
+    expect(warnings)
+      .toEqual([`warning: Older entries in ${JSON.stringify(file)} could not be cleaned. Stop the proxy, delete this file, then start it again.\n`]);
+  } finally {
+    faults.warnings = undefined;
+  }
+});
 
 adminTest("waits for a sibling's proxy transition before judging an instance's routes live", async () => {
   process.env.DEVFN_TEST_RUN_MODE = "pingback";
