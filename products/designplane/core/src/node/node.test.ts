@@ -80,14 +80,14 @@ describe("discoverFrames", () => {
 
   it("has no frames when the directory is missing, and reports badly named files", async () => {
     expect(await discoverFrames(root)).toEqual([]);
-    await put("src/design/landing/Hero.frame.svelte");
+    await put("src/design/landing/Footer.frame.svelte");
     await put("src/design/a/b/deep.frame.svelte");
     await put("src/design/landing/hero.frame.svelte");
     await put("src/design/landing/hero.frame.tsx");
     const scan = await scanFrames(root);
     expect(scan.frames.map((frame) => frame.id)).toEqual(["landing/hero"]);
     expect(scan.invalid.map((entry) => entry.filePath).sort()).toEqual([
-      "src/design/a/b/deep.frame.svelte", "src/design/landing/Hero.frame.svelte", "src/design/landing/hero.frame.tsx",
+      "src/design/a/b/deep.frame.svelte", "src/design/landing/Footer.frame.svelte", "src/design/landing/hero.frame.tsx",
     ]);
   });
 
