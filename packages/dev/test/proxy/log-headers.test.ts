@@ -21,6 +21,7 @@ const query = "?code=test-query-value&next=/a?b";
 const adminQueries = [["ordinary query", query], ["line separator", `${query}\u2028next`]] as const;
 /** A supervisor's own line of an earlier release, with a copied line that was cut within the value. */
 const copied = `${failed().slice(0, failed().indexOf(VALUE) + 12)}…`;
+const NO_MESSAGE = "Caddy gave no message that Devroll may show. Look whether the ports it uses are free, then start again.";
 const exit = { at: "2026-01-01T00:00:00.000Z", pid: 1, code: 1, signal: null, detail: "earlier" };
 const olderExit = { ...exit, lastLog: [copied, failed()] };
 
@@ -50,10 +51,10 @@ describe("local proxy: request details in its own output", () => {
     await checkLogWarningPipe(mode, await stateDirectory());
   }, 10_000);
 
-  it("adds the command that shows the reason when no line names an error or a signal", async () => {
+  it("says that Caddy gave no message when no line names an error or a signal", async () => {
     const info = '{"level":"info","msg":"serving initial configuration"}', stop = '{"level":"info","msg":"shutting down apps, then terminating","signal":"SIGTERM"}';
-    expect(await copiedLines(`${info}\n`)).toEqual([info, expect.stringMatching(/^Caddy ended without a message\. .*caddy run --config .*Caddyfile/)]);
-    expect(await copiedLines("")).toEqual([expect.stringContaining("Caddy ended without a message.")]);
+    expect(await copiedLines(`${info}\n`)).toEqual([info, NO_MESSAGE]);
+    expect(await copiedLines("")).toEqual([NO_MESSAGE]);
     expect(await copiedLines(`${info}\n${stop}\n`)).toEqual([info, stop]);
   });
 

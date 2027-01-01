@@ -1,16 +1,16 @@
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync } from "node:fs";
-import { lstat, mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
+import { closeSync, existsSync } from "node:fs";
+import { lstat, mkdir, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { matchesProcessIdentity } from "../../src/processes/index.js";
-import { ensureProxySupervisor } from "../../src/proxy/index.js";
+import { CADDY_LOG_MAX_BYTES, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord } from "../../src/proxy/index.js";
 import { openCaddyLog } from "../../src/proxy/supervision.js";
 import { fixtureProcess } from "../../test-support/child-processes.mjs";
-import { stopChild, supervisionFixture } from "./supervision-fixture.js";
+import { route, stopChild, supervisionFixture, waitFor, writeRoutes } from "./supervision-fixture.js";
 
-const { cleanups, stateDirectory } = supervisionFixture();
+const { cleanups, stateDirectory, spawnFixture, startSupervisor, fakeController } = supervisionFixture();
 const faults = vi.hoisted(() => ({ unlink: "", beforeUnlink: undefined as (() => Promise<void>) | undefined, otherAuthority: false }));
 vi.mock("../../src/proxy/settings-access.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/proxy/settings-access.js")>();
@@ -39,6 +39,15 @@ async function olderSupervisor(stateDir: string, extra: object = {}) {
   return { child, alive: async () => await matchesProcessIdentity(pid, birthSignature) };
 }
 
+/** A running stand-in for Caddy with its owner record; one of this release has the name of its log in it. */
+async function recordedCaddy(stateDir: string, extra: object = {}) {
+  const child = spawnFixture();
+  const { pid, birthSignature } = (await fixtureProcess(child))!;
+  await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid, birthSignature, startedAt: new Date().toISOString(), ...extra }));
+  return child;
+}
+const REASON = '{"level":"error","msg":"made-up last reason"}';
+
 describe("local proxy: the log files of earlier releases", () => {
   let warnings: unknown[] = [];
   const stderr = () => {
@@ -53,7 +62,8 @@ describe("local proxy: the log files of earlier releases", () => {
     stderr();
     await start(stateDir);
     expect(await old(stateDir)).toEqual(["caddy.log.2"]);
-    for (const name of ["caddy.log.2", "notes.txt", "proxy.log"]) expect(await readFile(path.join(stateDir, name), "utf8")).toBe(`${name}\n`);
+    expect((await readFile(path.join(stateDir, "proxy.log"), "utf8")).startsWith("proxy.log\n")).toBe(true);
+    for (const name of ["caddy.log.2", "notes.txt"]) expect(await readFile(path.join(stateDir, name), "utf8")).toBe(`${name}\n`);
     expect(warnings).toEqual([]);
   });
 
@@ -149,5 +159,55 @@ describe("local proxy: the log files of earlier releases", () => {
     expect(await ensureProxySupervisor(stateDir, { command: process.execPath, args: ["-e", ""] })).toBe(record.pid);
     expect(await supervisor.alive()).toBe(true);
     expect(await old(stateDir)).toEqual(names);
+  });
+
+  it("rotates and reads the log of a Caddy that an earlier release started, until the next start", async () => {
+    const stateDir = await stateDirectory();
+    const file = path.join(stateDir, "caddy.log"), next = path.join(stateDir, "proxy.log");
+    await writeRoutes(stateDir, [route]);
+    const caddy = await recordedCaddy(stateDir);
+    await writeFile(file, Buffer.alloc(CADDY_LOG_MAX_BYTES + 1, 0x61));
+    const supervised = fakeController(stateDir);
+    const { abort, running } = startSupervisor(stateDir, { pollMs: 20, backoffBaseMs: 10, createController: (onSpawned) => {
+      const controller = supervised(onSpawned);
+      // The start of this release opens the log and then records its Caddy with the name of that log.
+      return { ...controller, restartIfStopped: async (options) => {
+        await start(stateDir);
+        const result = await controller.restartIfStopped(options);
+        const owner = path.join(stateDir, "proxy-owner.json");
+        await writeFile(owner, JSON.stringify({ ...JSON.parse(await readFile(owner, "utf8")) as object, log: "proxy.log" }));
+        return result;
+      } };
+    } });
+    await waitFor(async () => (await stat(file)).size === 0);
+    expect((await stat(`${file}.1`)).size).toBe(CADDY_LOG_MAX_BYTES + 1);
+    expect((await proxySupervisionStatus(stateDir)).logPath).toBe(file);
+    // The supervisor's own lines are already in the file that stays.
+    expect(await readFile(next, "utf8")).toContain("supervising Caddy");
+    await writeFile(file, `${REASON}\n`);
+    await stopChild(caddy);
+    await waitFor(async () => (await readSupervisorRecord(stateDir))?.events.at(-1)?.restartedPid !== undefined);
+    await waitFor(async () => (await proxySupervisionStatus(stateDir)).logPath === next);
+    abort.abort();
+    await running;
+    expect((await readSupervisorRecord(stateDir))!.events.at(-1)!.lastLog!.at(-1)).toBe(REASON);
+    expect(await old(stateDir)).toEqual([]);
+  }, 15_000);
+
+  it("keeps the last reason of an old log that it deletes before a supervisor read it, without its headers", async () => {
+    const stateDir = await stateDirectory();
+    await writeFile(path.join(stateDir, "caddy.log"), `${JSON.stringify({ level: "error", msg: "made-up last reason", request: { headers: { "X-Made-Up": ["test-header-value"] } } })}\n`);
+    await start(stateDir);
+    expect(existsSync(path.join(stateDir, "caddy.log"))).toBe(false);
+    const kept = await readFile(path.join(stateDir, "proxy.log"), "utf8");
+    expect(kept).toContain("made-up last reason");
+    expect(kept).not.toContain("test-header-value");
+  });
+
+  it("names the log of this release for a Caddy of this release, also beside an old file", async () => {
+    const stateDir = await stateDirectory();
+    await writeFile(path.join(stateDir, "caddy.log"), "fixture\n");
+    await recordedCaddy(stateDir, { log: "proxy.log" });
+    expect((await proxySupervisionStatus(stateDir)).logPath).toBe(path.join(stateDir, "proxy.log"));
   });
 });

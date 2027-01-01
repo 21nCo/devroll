@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, closeSync, constants as fsConstants, copyFileSync, fstatSync, openSync, readFileSync, readSync, renameSync, truncateSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, constants as fsConstants, copyFileSync, existsSync, fstatSync, openSync, readFileSync, readSync, renameSync, truncateSync, writeFileSync } from "node:fs";
 import { lstat, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -97,14 +97,20 @@ export interface ProxySupervisionStatus {
   logPath: string;
 }
 
-export function caddyLogPath(stateDir: string): string { return path.join(stateDir, CADDY_LOG_FILE); }
+/** The log of the recorded Caddy. One without the mark in its record writes to caddy.log, which the next start of Caddy reads and deletes. */
+export function caddyLogPath(stateDir: string): string {
+  const old = path.join(stateDir, "caddy.log");
+  let marked: string | undefined;
+  try { marked = parseProxyOwner(readFileSync(path.join(stateDir, "proxy-owner.json"), "utf8")).log; } catch { /* no Caddy is recorded */ }
+  return !marked && existsSync(old) ? old : path.join(stateDir, CADDY_LOG_FILE);
+}
 function recordPath(stateDir: string): string { return path.join(stateDir, PROXY_SUPERVISOR_FILE); }
 
 export function supervisionEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return !["off", "0", "false"].includes((env[PROXY_SUPERVISOR_ENV] ?? "").trim().toLowerCase());
 }
 
-/** Rotate the log to proxy.log.1 when it is over the cap: renamed when nothing holds it, else copied and truncated in place. */
+/** Rotate the log, to proxy.log.1 for one of this release, when it is over the cap: renamed when nothing holds it, else copied and truncated in place. */
 async function rotateLog(stateDir: string, inUse: boolean): Promise<boolean> {
   const file = caddyLogPath(stateDir);
   const size = await stat(file).then((item) => item.size, () => 0);
@@ -143,6 +149,7 @@ async function deleteOldLogs(stateDir: string): Promise<void> {
       const entry = await lstat(file);
       if (!entry.isFile() && !entry.isSymbolicLink()) continue;
       if (!ended) throw new Error("An earlier supervisor may still write this file.");
+      if (entry.isFile() && file === caddyLogPath(stateDir)) logSupervisorLineSync(stateDir, "deleting the log of an earlier release", { lastLog: caddyLinesOf(file).slice(-5).map((line) => line.slice(0, 500)) });
       await unlink(file);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
@@ -160,20 +167,20 @@ async function deleteOldLogs(stateDir: string): Promise<void> {
  * The caller closes it once the child holds its own copy.
  */
 export async function openCaddyLog(stateDir: string, rotate = true): Promise<number> {
-  if (rotate) await rotateLog(stateDir, false).catch(() => undefined);
   if (rotate) await deleteOldLogs(stateDir);
-  return openSync(caddyLogPath(stateDir), fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT, 0o600);
+  if (rotate) await rotateLog(stateDir, false).catch(() => undefined);
+  return openSync(path.join(stateDir, CADDY_LOG_FILE), fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT, 0o600);
 }
 
 /** One supervisor line, synchronously: for a process 'exit' handler, where nothing asynchronous runs. */
 export function logSupervisorLineSync(stateDir: string, message: string, fields: Record<string, unknown> = {}): void {
-  try { appendFileSync(caddyLogPath(stateDir), `${JSON.stringify({ level: "info", ts: Date.now() / 1000, logger: "devfn.supervisor", msg: message, ...fields })}\n`, { mode: 0o600 }); } catch { /* the log is best effort */ }
+  try { appendFileSync(path.join(stateDir, CADDY_LOG_FILE), `${JSON.stringify({ level: "info", ts: Date.now() / 1000, logger: "devfn.supervisor", msg: message, ...fields })}\n`, { mode: 0o600 }); } catch { /* the log is best effort */ }
 }
 
 /** Append one supervisor line to the Caddy log, so the log alone tells the whole story. */
 async function logLine(stateDir: string, message: string, fields: Record<string, unknown> = {}): Promise<void> {
   const line = `${JSON.stringify({ level: "info", ts: Date.now() / 1000, logger: "devfn.supervisor", msg: message, ...fields })}\n`;
-  await writeFile(caddyLogPath(stateDir), line, { flag: "a", mode: 0o600 }).catch(() => undefined);
+  await writeFile(path.join(stateDir, CADDY_LOG_FILE), line, { flag: "a", mode: 0o600 }).catch(() => undefined);
 }
 
 /** Caddy's own non-empty lines in the last 64 KiB of one log file, from a position on, without headers and queries whatever its configuration; synchronous, so a stop published from a signal handler can quote them. */
@@ -193,16 +200,16 @@ export function caddyLinesOf(file: string, from = 0): string[] {
   } catch { return []; }
 }
 
-/** Why Caddy ended: the last of its lines with an error or a signal, else the command that shows the reason. */
-export function endReason(lines: string[], stateDir: string, caddy = "caddy"): string {
-  return lines.filter((line) => !/"level":"(?:debug|info|warn)"(?!.*"signal":)/.test(line)).at(-1) ?? `Caddy ended without a message. To see why, run it by hand: ${caddy} run --config ${JSON.stringify(path.join(stateDir, "Caddyfile"))} --adapter caddyfile`;
+/** Why Caddy ended: the last of its lines with an error or a signal, else what to look at, with the ports when they are known. */
+export function endReason(lines: string[], ports: number[] = []): string {
+  return lines.filter((line) => !/"level":"(?:debug|info|warn)"(?!.*"signal":)/.test(line)).at(-1) ?? `Caddy gave no message that Devroll may show. Look whether the ports it uses ${ports.length ? `(${ports.join(", ")}) ` : ""}are free, then start again.`;
 }
 
 /** The last few lines Caddy itself logged and why it ended, each cut to 500 characters; a rotation just before the exit is read through proxy.log.1. */
 function lastCaddyLines(stateDir: string, count = 5): string[] {
   let lines = caddyLinesOf(caddyLogPath(stateDir));
   if (lines.length < count) lines = [...caddyLinesOf(`${caddyLogPath(stateDir)}.1`), ...lines];
-  const last = lines.slice(-count), reason = endReason(last, stateDir);
+  const last = lines.slice(-count), reason = endReason(last);
   return (last.includes(reason) ? last : [...last, reason]).map((line) => line.length > 500 ? `${line.slice(0, 500)}…` : line);
 }
 

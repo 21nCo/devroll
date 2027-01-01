@@ -61,6 +61,10 @@ http.createServer((_request, response) => response.end(readFileSync(process.env.
 if (process.env.DEVFN_TEST_RUN_MODE === "exit-before-pingback") setTimeout(() => process.exit(1), 600);
 else {
   const chunks = [];
+  if (process.env.DEVFN_TEST_RUN_MODE === "unconfirmed") {
+    console.log('{"level":"error","msg":"made-up earlier error"}');
+    process.on("SIGTERM", () => { console.log('{"level":"info","msg":"shutting down","signal":"SIGTERM"}'); process.exit(0); });
+  }
   process.stdin.on("data", (chunk) => chunks.push(chunk));
   process.stdin.on("end", () => { const socket = connect(Number(pingback.split(":").pop()), "127.0.0.1", () => process.env.DEVFN_TEST_RUN_MODE === "pingback-open" ? socket.write(Buffer.concat(chunks)) : socket.end(Buffer.concat(chunks))); });
   setInterval(() => undefined, 1000);
@@ -189,6 +193,16 @@ adminTest("commits a confirmed Caddy start whose pingback connection stays open"
   expect(Date.now() - started).toBeLessThan(8_000);
   expect(await proxy.instanceRoutesLive("fixture", activated)).toBe(true);
   await stopOwner();
+});
+
+adminTest("names the error before the stop of a Caddy that did not confirm its listeners, and records the log of one that did", async () => {
+  process.env.DEVFN_TEST_RUN_MODE = "unconfirmed";
+  const start = async (accepts: boolean) => await new CaddyProxyController(stateDir, undefined, undefined, async () => accepts).upsert([route("fixture")]);
+  await expect(start(false)).rejects.toThrow(/ \{"level":"error","msg":"made-up earlier error"\}$/);
+  process.env.DEVFN_TEST_RUN_MODE = "pingback";
+  await expect(start(false)).rejects.toThrow(new RegExp(` Caddy gave no message that Devroll may show\\. Look whether the ports it uses \\(${proxyListenerPorts().httpPort}\\) are free, then start again\\.$`));
+  await start(true);
+  expect(JSON.parse(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8"))).toMatchObject({ log: "proxy.log" });
 });
 
 for (const kind of ["stopped", "terminal", "legacy terminal", "running", "unverified", "clean", "unreadable"] as const) {

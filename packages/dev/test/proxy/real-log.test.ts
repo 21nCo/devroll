@@ -119,7 +119,7 @@ describe.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("local proxy: its log with
       // Caddy 2.11 writes the reason to its log, earlier ones only outside it.
       for (const supervised of [true, false]) {
         await expect(controller(supervised).upsert(routes())).rejects.toMatchObject({ code: "DEVFN_PROXY_RELOAD_FAILED",
-          message: expect.stringMatching(NEWER ? /address already in use/ : /Caddy ended without a message\..*caddy.* run --config .*Caddyfile/) });
+          message: expect.stringMatching(NEWER ? /address already in use/ : new RegExp(`Caddy gave no message that Devroll may show\\. Look whether the ports it uses \\(${requestedProxySettings().httpPort}\\) are free, then start again\\.$`)) });
       }
     } finally { await new Promise<void>((resolve) => blocker.close(() => resolve())); }
   }, 60_000);
@@ -145,7 +145,7 @@ describe.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("local proxy: its log with
     expect(await everything()).not.toContain("test-query-value");
   }, 30_000);
 
-  it("says that Caddy ended without a message after a signal", async () => {
+  it("says that Caddy gave no message after a signal", async () => {
     answer = `${OK}Content-Length: 2\r\n\r\nok`;
     await controller(true).upsert(routes());
     supervise(50);
@@ -155,7 +155,7 @@ describe.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("local proxy: its log with
     await waitFor(async () => (await readSupervisorRecord(stateDir))?.events.at(-1)?.restartedPid !== undefined, 20_000);
     const event = (await readSupervisorRecord(stateDir))!.events.at(-1)!;
     expect(event.pid).toBe(first.pid);
-    expect(event.lastLog!.at(-1)).toMatch(/^Caddy ended without a message\. .*caddy.* run --config .*Caddyfile/);
+    expect(event.lastLog!.at(-1)).toMatch(/^Caddy gave no message that Devroll may show\. Look whether the ports it uses are free, then start again\.$/);
     expect(await get("plain.localhost", "/")).toBe(200);
   }, 60_000);
 });

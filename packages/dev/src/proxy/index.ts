@@ -13,7 +13,7 @@ import { domainContains, DomainError, ipv6LoopbackAvailable, readRegisteredDomai
 import { currentProxyBuild, describeProtocolMismatch, unsupportedProxy, type ProxyBuild } from "./bundled/compat.js";
 import { findCaddy } from "./bundled/provision.js";
 import { prepareSocketFolder, PROXY_RESTART_COMMAND, restrictSocketFile, restrictStateDirectory, usesOtherAuthority } from "./settings-access.js";
-import { ADMIN_ORIGIN_QUERY, QUOTED_ANSWER, caddyLinesOf, caddyLogPath, clearStoppedSupervisorRecord, endReason, ensureProxySupervisor, openCaddyLog, stopProxySupervisor, supervisionEnabled, type ProxyRestartOutcome, type SupervisorController } from "./supervision.js";
+import { ADMIN_ORIGIN_QUERY, QUOTED_ANSWER, CADDY_LOG_FILE, caddyLinesOf, clearStoppedSupervisorRecord, endReason, ensureProxySupervisor, openCaddyLog, stopProxySupervisor, supervisionEnabled, type ProxyRestartOutcome, type SupervisorController } from "./supervision.js";
 export { CADDY_LOG_FILE, CADDY_LOG_MAX_BYTES, PROXY_SUPERVISOR_ENV, PROXY_SUPERVISOR_FILE, RESTART_LIMIT, caddyLogPath, describeSupervisorLauncher, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor, supervisionEnabled, type ProxyExitEvent, type SupervisorLauncher, type ProxySupervisionStatus, type ProxySupervisorRecord, type ProxyRestartOutcome, type SupervisorController, type SupervisorOptions } from "./supervision.js";
 export { PROXY_RESTART_COMMAND, proxySettingsAccess, trustedProxyRoot, type SettingsAccess } from "./settings-access.js";
 export { DomainError, domainContains, normalizeDomain, readRegisteredDomains, registerDomain, unregisterDomain, verifyCertificate, verifyLocalDns, type RegisteredDomain } from "./domains.js";
@@ -1112,7 +1112,7 @@ export class CaddyProxyController implements SupervisorController {
         if (child.pid && birthSignature) {
           const build = this.options.build ?? currentProxyBuild();
           try {
-            await this.writeOwner({ pid: child.pid, birthSignature, startedAt: new Date().toISOString(), ports: settings, protocol: settings.adminSocket === undefined ? 1 : build.protocol, authority: caddyRootCertificatePath(this.caddyEnv), ...(build.version ? { version: build.version } : {}) });
+            await this.writeOwner({ pid: child.pid, birthSignature, startedAt: new Date().toISOString(), ports: settings, protocol: settings.adminSocket === undefined ? 1 : build.protocol, authority: caddyRootCertificatePath(this.caddyEnv), log: CADDY_LOG_FILE, ...(build.version ? { version: build.version } : {}) });
           } catch (error) {
             // Caddy goes first: a record that cannot be removed either must not leave it running.
             const stopped = await stopSpawnedChild();
@@ -1139,6 +1139,8 @@ export class CaddyProxyController implements SupervisorController {
           break;
         }
         if (!ready || !child.pid || !birthSignature) {
+          // Before the stop, which Caddy logs too.
+          const reason = endReason(caddyLinesOf(path.join(this.stateDir, CADDY_LOG_FILE), logged), [...proxyListenerPortsFor(next.routes, settings), ...(settings.adminSocket === undefined ? [settings.adminPort] : [])]);
           const stopped = await stopSpawnedChild();
           // The record of a failed restart names the ports for the next one.
           if (stopped && !restarted) await rm(this.ownerPath, { force: true });
@@ -1149,7 +1151,7 @@ export class CaddyProxyController implements SupervisorController {
           throw new ProxyError("DEVFN_PROXY_RELOAD_FAILED", `Unable to start the DevFn-owned Caddy proxy and confirm its listeners.${process.platform === "linux" && privileged.length
             ? ` Binding ports ${privileged.join(" and ")} needs net.ipv4.ip_unprivileged_port_start at or below ${Math.min(...privileged)} or cap_net_bind_service on the Caddy binary; devroll dev setup can give it to DevFn's own copy.`
             : process.platform === "darwin" && privileged.length
-              ? ` macOS does not let an unprivileged process bind loopback ports ${privileged.join(" and ")}; choose ports of 1024 or above with ${HTTP_PORT_ENV} and ${HTTPS_PORT_ENV}.` : ""} ${endReason(caddyLinesOf(caddyLogPath(this.stateDir), logged), this.stateDir, caddy).slice(0, 500)}`);
+              ? ` macOS does not let an unprivileged process bind loopback ports ${privileged.join(" and ")}; choose ports of 1024 or above with ${HTTP_PORT_ENV} and ${HTTPS_PORT_ENV}.` : ""} ${reason.slice(0, 500)}`);
         }
         child.unref();
       } finally { await closePingback(); }
