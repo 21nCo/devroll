@@ -2,8 +2,9 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { TINY_PNGS } from "../src/testing/tiny-pngs";
+import { openExportFile } from "./export-file.js";
 
 // Opens each HTML export from disk with the network blocked, as it would open from a mail attachment or a backup.
 type Input = { request: { reviewId: string }; decisions: unknown; reportId?: string; exportedAt: string; screenshots?: unknown };
@@ -29,16 +30,10 @@ test.afterAll(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-async function openExport(page: import("@playwright/test").Page, input: Input) {
+async function openExport(page: Page, input: Input) {
   const { html, files } = renderExport(input);
   const file = join(directory, files.html);
-  await writeFile(file, html);
-  const requests: string[] = [];
-  page.on("request", (request) => {
-    if (!/^(file|data):/.test(request.url())) requests.push(request.url());
-  });
-  await page.route(/^https?:/, (route) => route.abort());
-  expect((await page.goto(pathToFileURL(file).href))?.ok()).toBe(true);
+  const requests = await openExportFile(page, file, html);
   return { requests, file };
 }
 
