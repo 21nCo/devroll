@@ -579,11 +579,12 @@ export class CaddyProxyController implements SupervisorController {
     }));
   }
 
-  /** Check Caddy's executable, configuration and physical listeners before a replacement is stopped. */
-  public async assertActivationReady(routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId: string): Promise<void> {
+  /** Check ownership and listeners, and validate Caddy's configuration when preparing to activate routes. */
+  public async assertActivationReady(routes: readonly Omit<ProxyRoute, "updatedAt">[], instanceId: string, signal?: AbortSignal,
+    { reuseProxySettings = false } = {}): Promise<void> {
     if (!routes.length) return;
     await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, async () => {
-      if (!await this.available()) throw new ProxyError("DEVFN_PROXY_UNAVAILABLE", "Caddy is required for this profile but is unavailable.");
+      if (!reuseProxySettings && !await this.available()) throw new ProxyError("DEVFN_PROXY_UNAVAILABLE", "Caddy is required for this profile but is unavailable.");
       await this.assertProxyShareable();
       await this.settleMarkedJournal();
       const committed = await this.readState(this.statePath);
@@ -591,13 +592,6 @@ export class CaddyProxyController implements SupervisorController {
       const { kept, selected } = await survivingRoutes((pending ?? committed)?.routes.filter((route) => route.instanceId !== instanceId) ?? [],
         routes.map((route) => ({ ...route, updatedAt: "preflight" })), "A selected proxy route ID is already owned by another instance.");
       const candidateRoutes = [...kept, ...selected];
-      // Render exactly as activation does: activated siblings use their
-      // private certificate snapshots, not sources that may since be gone.
-      const effective = await effectiveProxySettings(this.stateDir, this.options.env);
-      if (effective.running && effective.requested === undefined) requestedProxySettings(this.options.env);
-      if (effective.running && effective.requested && !sameProxySettings(effective.settings, effective.requested)) throw proxySettingsConflict(effective.settings, effective.requested, effective.owner?.pid);
-      const settings = effective.settings;
-      const config = this.renderState({ version: 1, routes: candidateRoutes }, await ipv6LoopbackAvailable(), settings);
       let owner: ProxyOwner | null = null;
       try { owner = parseProxyOwner(await readFile(this.ownerPath, "utf8")); }
       catch (error) {
@@ -609,6 +603,21 @@ export class CaddyProxyController implements SupervisorController {
       if (ownerStatus === "unverified") {
         throw new ProxyError("DEVFN_PROXY_OWNERSHIP_CONFLICT", "The recorded DevFn Caddy identity cannot be verified for activation.");
       }
+      const reuseRunningProxy = reuseProxySettings && ownerStatus === "active";
+      if (reuseProxySettings && !reuseRunningProxy && !await this.available()) {
+        throw new ProxyError("DEVFN_PROXY_UNAVAILABLE", "Caddy is required for this profile but is unavailable.");
+      }
+      let settings = reuseRunningProxy ? owner?.ports ?? defaultProxySettings()
+        : reuseProxySettings && owner?.ports ? this.startSettings(owner.ports) : undefined;
+      if (!settings) {
+        const effective = await effectiveProxySettings(this.stateDir, this.options.env);
+        if (effective.running && effective.requested === undefined) requestedProxySettings(this.options.env);
+        if (effective.running && effective.requested && !sameProxySettings(effective.settings, effective.requested)) throw proxySettingsConflict(effective.settings, effective.requested, effective.owner?.pid);
+        settings = effective.settings;
+      }
+      // Activated siblings use their private certificate snapshots during validation.
+      const config = reuseRunningProxy ? undefined
+        : this.renderState({ version: 1, routes: candidateRoutes }, await ipv6LoopbackAvailable(), settings);
       const adminResponds = await adminAnswers(settings);
       const scan = await scanListenerState(false);
       // A reused PID proves nothing about the old Caddy: the admin endpoint it recorded must be free too.
@@ -658,6 +667,7 @@ export class CaddyProxyController implements SupervisorController {
           }
         }
       }
+      if (config === undefined) return;
       const candidate = `${this.configPath}.preflight.${process.pid}.${randomUUID()}`;
       try {
         await writeFile(candidate, config, { mode: 0o600, flag: "wx" });
@@ -666,7 +676,7 @@ export class CaddyProxyController implements SupervisorController {
         throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", "Caddy rejected the proposed route configuration before replacement.",
           { cause: error instanceof Error ? error.message : String(error) });
       } finally { await rm(candidate, { force: true }); }
-    }));
+    }, { signal }), { signal });
   }
 
   private async servesSocketFile(settings: ProxySettings): Promise<boolean> {
@@ -735,8 +745,12 @@ export class CaddyProxyController implements SupervisorController {
 
   /** Lock-free: whether committed or pending route state names this instance. */
   public async hasInstanceRoutes(instanceId: string): Promise<boolean> {
+    return this.hasRoutesMatching((route) => route.instanceId === instanceId);
+  }
+
+  private async hasRoutesMatching(matches: (route: ProxyRoute) => boolean): Promise<boolean> {
     for (const file of [this.statePath, this.pendingPath]) {
-      if ((await this.readState(file))?.routes.some((route) => route.instanceId === instanceId)) return true;
+      if ((await this.readState(file))?.routes.some(matches)) return true;
     }
     return false;
   }
@@ -1364,13 +1378,14 @@ export class CaddyProxyController implements SupervisorController {
    * on Caddy. Every call that changes routes, and routes(), first recovers or
    * rolls back a pending journal, and fails while Caddy cannot confirm it.
    */
-  public async removeInstance(instanceId: string): Promise<void> {
+  public async removeInstance(instanceId: string, { remoteOnly = false } = {}): Promise<void> {
+    const matches = (route: ProxyRoute) => route.instanceId === instanceId && (!remoteOnly || route.remotePreview === true);
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
     await withRoutingLock(this.stateDir, async () => await withFileLock(this.lockPath, async () => {
-      if (!await this.hasInstanceRoutes(instanceId)) { await this.pruneWithoutJournal(); return; }
+      if (!await this.hasRoutesMatching(matches)) { await this.pruneWithoutJournal(); return; }
       await this.assertProxyShareable();
       const state = await this.read();
-      const remaining = state.routes.filter((route) => route.instanceId !== instanceId);
+      const remaining = state.routes.filter((route) => !matches(route));
       if (remaining.length === state.routes.length) return;
       await this.apply({ version: 1, routes: await withoutExitedServices(remaining) }, false, state.routes);
     }, { timeoutMs: PROXY_LOCK_TIMEOUT_MS }));
