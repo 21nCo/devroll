@@ -235,7 +235,7 @@ export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = fa
     // The forward target listener serves the same TLS sites, so the port 443 forward never needs the HTTPS port itself.
     const site = tls.tls === "off" ? plainHttpSite(hostname) : forwardPort === undefined ? hostname : `${hostname}, https://${hostname}:${forwardPort}`;
     if (hostRoutes.length === 1 && (tls.path ?? "/") === "/" && (tls.match ?? "prefix") === "prefix") {
-      // The page comes first: the error route ends the handling of every error that reaches it.
+      // Caddy 2.11.7 tries the page for 502 before the general error route, in whichever order they stand here.
       lines.push(`${site} {`, ...stoppedPreview(tls), ...ERROR_ROUTE, ...reverseProxy(tls, "  "), ...tlsLine, "}", "");
       if (tls.tls !== "off") lines.push(...redirect(hostname));
       continue;
