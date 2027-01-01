@@ -173,8 +173,8 @@ export async function proxyPreflight(stateDir: string, options: { tls?: boolean;
   return diagnostics;
 }
 
-/** Caddy's one log, without header fields, the query of an address and the part of an answer that a message quotes. */
-const LOG_OPTIONS = ["  log {", "    output stdout", "    format filter {", "      wrap json", "      fields {", ...["request>headers delete", 'request>uri regexp [?].* ""', 'uri regexp [?].* ""', "resp_headers delete", "headers delete", ...["msg", "error"].map((field) => `${field} regexp \`(?s)${QUOTED_ANSWER.source}|${ADMIN_ORIGIN_QUERY.source}\` $1$2$3`)].map((field) => `        ${field}`), "      }", "    }", "  }"];
+/** Caddy's one log, without header fields, the address of a request and the part of an answer that a message quotes. */
+const LOG_OPTIONS = ["  log {", "    output stdout", "    format filter {", "      wrap json", "      fields {", ...["request>headers delete", "request>uri delete", "uri delete", "resp_headers delete", "headers delete", ...["msg", "error"].map((field) => `${field} regexp \`(?s)${QUOTED_ANSWER.source}|${ADMIN_ORIGIN_QUERY.source}\` $1$2$3`)].map((field) => `        ${field}`), "      }", "    }", "  }"];
 /** In each site with a proxy: an error keeps its status, and its message becomes a field that the log options reach. */
 const ERROR_ROUTE = ["  handle_errors {", "    @failed expression {err.status_code} >= 500", '    error @failed "upstream" {err.status_code}', "  }"];
 

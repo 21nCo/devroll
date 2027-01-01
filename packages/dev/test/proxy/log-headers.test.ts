@@ -13,10 +13,10 @@ const { cleanups, stateDirectory, startSupervisor, fakeController } = supervisio
 
 const VALUE = "test-header-value";
 /** A line as Caddy writes it for a failed request without a filter. */
-const failed = (value = VALUE, extra: object = {}) => JSON.stringify({ level: "error", ts: 1.5, logger: "http.log.error", msg: "dial tcp: connection refused", request: { method: "GET", uri: "/state", headers: { "X-Made-Up": [value], Accept: ["*/*"] } }, resp_headers: { "X-Answer": [value] }, status: 502, ...extra });
-const cleared = '{"level":"error","ts":1.5,"logger":"http.log.error","msg":"dial tcp: connection refused","request":{"method":"GET","uri":"/state"},"status":502}';
-/** A line without headers; only its address can hold a query. */
-const line = (uri: string) => JSON.stringify({ msg: "incomplete response? plain words", request: { method: "GET", uri }, status: 200 });
+const failed = (value = VALUE, extra: object = {}) => JSON.stringify({ level: "error", ts: 1.5, logger: "http.log.error", msg: "dial tcp: connection refused", request: { method: "GET", host: "app.localhost", remote_ip: "127.0.0.1", uri: "/state", headers: { "X-Made-Up": [value], Accept: ["*/*"] } }, resp_headers: { "X-Answer": [value] }, status: 502, ...extra });
+const cleared = '{"level":"error","ts":1.5,"logger":"http.log.error","msg":"dial tcp: connection refused","request":{"method":"GET","host":"app.localhost","remote_ip":"127.0.0.1"},"status":502}';
+/** A line without headers, with the addresses of a site's request and of an admin request when they are given. */
+const line = (uri?: string) => JSON.stringify({ msg: "incomplete response? plain words", uri, request: { method: "GET", host: "app.localhost", uri }, status: 200 });
 const query = "?code=test-query-value&next=/a?b";
 const adminQueries = [["ordinary query", query], ["line separator", `${query}\u2028next`]] as const;
 /** A supervisor's own line of an earlier release, with a copied line that was cut within the value. */
@@ -58,8 +58,8 @@ describe("local proxy: request details in its own output", () => {
     expect(await copiedLines(`${info}\n${stop}\n`)).toEqual([info, stop]);
   });
 
-  it("copies an address without its query", async () => {
-    expect(await copiedLines(`${line(`/callback${query}`)}\n`)).toEqual([line("/callback")]);
+  it("copies a line without the path and the query of its request", async () => {
+    expect(await copiedLines(`${line(`/callback${query}`)}\n`)).toEqual([line()]);
   });
 
   it.each(adminQueries)("copies an admin error message without the origin query (%s)", async (_label, originQuery) => {

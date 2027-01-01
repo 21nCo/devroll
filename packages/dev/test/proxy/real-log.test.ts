@@ -89,9 +89,11 @@ describe.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("local proxy: its log with
     await Promise.all(answers.flatMap(([message, text], index) => ([["plain.localhost", `/answer-${index}`], ["path.localhost", `/api/answer-${index}`]] as const).map(async ([host, address]) => {
       // The error in the trailer comes after the answer began; Caddy 2.10 closes the connection before it sends a status.
       expect(text.includes("Trailer") ? [200, undefined] : [502], message).toContain(await get(host, `${address}?code=test-query-value`));
-      await waitFor(async () => (await file("proxy.log")).split("\n").some((line) => line.includes(`"${address}"`) && line.includes(`${message}"`)));
     })));
-    expect(await everything()).not.toMatch(/test-(?:answer|query|request)-value/);
+    // A line names the host and the client, and not the path: each message stands once for each answer with it, at each host.
+    for (const host of ["plain.localhost", "path.localhost"]) for (const [message] of answers) await waitFor(async () => (await file("proxy.log")).split("\n")
+      .filter((line) => line.includes(`"host":"${host}`) && line.includes('"client_ip":"127.0.0.1"') && line.includes(`${message}"`)).length >= answers.filter(([other]) => other === message).length);
+    expect(await everything()).not.toMatch(/test-(?:answer|query|request)-value|answer-\d/);
   }, 40_000);
 
   it.each(["on", "off"])("keeps nothing of 500 answers with unexpected further bytes (supervision %s)", async (supervision) => {
@@ -132,7 +134,7 @@ describe.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("local proxy: its log with
     } finally { await new Promise<void>((resolve) => blocker.close(() => resolve())); }
   }, 60_000);
 
-  it.skipIf(process.platform === "win32")("writes an admin error without the origin query", async () => {
+  it.skipIf(process.platform === "win32")("writes an admin error without the address and the origin query", async () => {
     await controller(false).upsert(routes());
     const socketPath = (await owner()).ports!.adminSocket!;
     await new Promise<void>((resolve, reject) => http.get({ socketPath, path: "/config/", agent: false, headers: { origin: "https://other.example/callback?code=test-query-value" } },
@@ -140,6 +142,7 @@ describe.skipIf(process.env.DEVFN_REAL_PROXY !== "1")("local proxy: its log with
     // Caddy before 2.11 does not check the origin of a request on its socket file.
     if (NEWER) await waitFor(async () => (await file("proxy.log")).includes("client is not allowed to access from origin 'https://other.example/callback'"));
     expect(await everything()).not.toContain("test-query-value");
+    expect(await file("proxy.log")).not.toContain("\"/config/\"");
   }, 30_000);
 
   it("says that Caddy gave no message after a signal", async () => {

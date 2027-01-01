@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync, existsSync } from "node:fs";
+import { closeSync, constants, existsSync, openSync } from "node:fs";
 import { lstat, mkdir, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -161,7 +161,31 @@ describe("local proxy: the log files of earlier releases", () => {
     expect(await old(stateDir)).toEqual(names);
   });
 
-  it("rotates and reads the log of a Caddy that an earlier release started, until the next start", async () => {
+  it("empties the log that a Caddy of an earlier release still writes, and keeps no copy", async () => {
+    const stateDir = await stateDirectory();
+    const file = path.join(stateDir, "caddy.log");
+    await writeRoutes(stateDir, [route]);
+    await writeFile(file, Buffer.alloc(CADDY_LOG_MAX_BYTES + 1, 0x61));
+    // The earlier release opens the log with these flags and gives it to Caddy as its output.
+    const output = openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT, 0o600);
+    const writer = spawn(process.execPath, ["-e", "let n = 0; setInterval(() => process.stdout.write(`line ${n += 1}\\n`), 10)"], { stdio: ["ignore", output, "ignore"] });
+    closeSync(output);
+    cleanups.push(async () => { await stopChild(writer); });
+    const { pid, birthSignature } = (await fixtureProcess(writer))!;
+    await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({ pid, birthSignature, startedAt: new Date().toISOString() }));
+    const { abort, running } = startSupervisor(stateDir, { pollMs: 20, createController: fakeController(stateDir) });
+    await waitFor(async () => (await stat(file)).size < CADDY_LOG_MAX_BYTES);
+    const emptied = (await stat(file)).size;
+    await waitFor(async () => (await stat(file)).size > emptied + 50);
+    abort.abort();
+    await running;
+    await stopChild(writer);
+    // Every later line stands from the start of the file on, without a hole before it.
+    expect(await readFile(file, "utf8")).toMatch(/^(?:line \d+\n)+$/);
+    expect(await old(stateDir)).toEqual(["caddy.log"]);
+  }, 15_000);
+
+  it("empties and reads the log of a Caddy that an earlier release started, until the next start", async () => {
     const stateDir = await stateDirectory();
     const file = path.join(stateDir, "caddy.log"), next = path.join(stateDir, "proxy.log");
     await writeRoutes(stateDir, [route]);
@@ -180,7 +204,7 @@ describe("local proxy: the log files of earlier releases", () => {
       } };
     } });
     await waitFor(async () => (await stat(file)).size === 0);
-    expect((await stat(`${file}.1`)).size).toBe(CADDY_LOG_MAX_BYTES + 1);
+    expect(await old(stateDir)).toEqual(["caddy.log"]);
     expect((await proxySupervisionStatus(stateDir)).logPath).toBe(file);
     // The supervisor's own lines are already in the file that stays.
     expect(await readFile(next, "utf8")).toContain("supervising Caddy");

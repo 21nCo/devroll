@@ -110,7 +110,7 @@ export function supervisionEnabled(env: NodeJS.ProcessEnv = process.env): boolea
   return !["off", "0", "false"].includes((env[PROXY_SUPERVISOR_ENV] ?? "").trim().toLowerCase());
 }
 
-/** Rotate the log, to proxy.log.1 for one of this release, when it is over the cap: renamed when nothing holds it, else copied and truncated in place. */
+/** Rotate the log, to proxy.log.1 for one of this release, when it is over the cap: renamed when nothing holds it, else copied and truncated in place. The log of an earlier release in use is only truncated. */
 async function rotateLog(stateDir: string, inUse: boolean): Promise<boolean> {
   const file = caddyLogPath(stateDir);
   const size = await stat(file).then((item) => item.size, () => 0);
@@ -118,25 +118,23 @@ async function rotateLog(stateDir: string, inUse: boolean): Promise<boolean> {
   if (!inUse) { await rename(file, `${file}.1`); return true; }
   // Keep supervisor exit and signal callbacks outside the copy/truncate window.
   // Caddy's append descriptor continues writing to the active file after truncation.
-  copyFileSync(file, `${file}.1`);
+  if (file.endsWith(CADDY_LOG_FILE)) copyFileSync(file, `${file}.1`);
   truncateSync(file, 0);
   return true;
 }
 
-/** JSON fields left out of a line: headers of any kind. */
-const HEADER_FIELD = /headers?$/i;
-/** A JSON field with an address, which stays without its query. */
-const ADDRESS_FIELD = /uri$/i;
+/** JSON fields left out of a line: headers of any kind and the address of a request. */
+const HEADER_FIELD = /(?:headers?|uri)$/i;
 const ADMIN_ORIGIN = "client is not allowed to access from origin '";
 export const ADMIN_ORIGIN_QUERY = new RegExp(`(${ADMIN_ORIGIN}[^?]*)[?].*(')$`, "s");
 /** A message of Caddy about an answer that it cannot read, up to the part of the answer that it quotes. */
 export const QUOTED_ANSWER = /((?:malformed (?:MIME|HTTP)|bad Content-Length|multiple Content-Length|transfer encoding|idle HTTP channel)[a-z ]*?)(?::|;| \\*").*/s;
 
-/** A log line without its header fields, the parts of an answer that a message quotes and the query of its address; undefined for a broken piece of a JSON line, where they cannot be told apart. */
+/** A log line without its header fields, the parts of an answer that a message quotes and the address of its request; undefined for a broken piece of a JSON line, where they cannot be told apart. */
 function withoutHeaders(line: string): string | undefined {
   try {
     return JSON.stringify(JSON.parse(line), (key, value: unknown) => HEADER_FIELD.test(key) ? undefined
-      : typeof value !== "string" ? value : ADDRESS_FIELD.test(key) ? value.replace(/\?.*/s, "") : value.replace(QUOTED_ANSWER, "$1").replace(ADMIN_ORIGIN_QUERY, "$1$2"));
+      : typeof value !== "string" ? value : value.replace(QUOTED_ANSWER, "$1").replace(ADMIN_ORIGIN_QUERY, "$1$2"));
   } catch { return /[{,]"|":|"\]/.test(line) ? undefined : line.replace(QUOTED_ANSWER, "$1"); }
 }
 
@@ -183,7 +181,7 @@ async function logLine(stateDir: string, message: string, fields: Record<string,
   await writeFile(path.join(stateDir, CADDY_LOG_FILE), line, { flag: "a", mode: 0o600 }).catch(() => undefined);
 }
 
-/** Caddy's own non-empty lines in the last 64 KiB of one log file, from a position on, without headers and queries whatever its configuration; synchronous, so a stop published from a signal handler can quote them. */
+/** Caddy's own non-empty lines in the last 64 KiB of one log file, from a position on, without headers and addresses whatever its configuration; synchronous, so a stop published from a signal handler can quote them. */
 export function caddyLinesOf(file: string, from = 0): string[] {
   try {
     const descriptor = openSync(file, "r");

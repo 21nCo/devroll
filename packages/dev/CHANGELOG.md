@@ -6,7 +6,7 @@
 
 ### Fixed
 
-- The log file of the local proxy no longer holds request details and no longer grows without limit.
+- The log file of the local proxy no longer holds headers, paths or queries of requests, and no longer grows without limit. While the watching of the proxy is switched off, the file is shortened only when the proxy starts. A refused request to the proxy's admin endpoint leaves the origin it named, without a query. A proxy that an earlier release started keeps writing to its old log until its next start.
 - A failed start of the local proxy says why.
 
 ## @devroll/dev 0.2.0
