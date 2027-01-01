@@ -1,0 +1,107 @@
+// Numbers that change while someone looks at them: their digits are equally wide, and what stands beside them keeps its place.
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { startDesignplaneDaemon } from "@designplane/cli/daemon";
+import { expect, test, type Locator } from "@playwright/test";
+import { writingAgent } from "./support/agent.js";
+import { copyExample, type ProjectCopy, type RunningServer } from "./support/project.js";
+
+const FILE = "src/design/landing/block.frame.svelte";
+const PAGE = `<p style="margin: 0; height: 400px">A page</p>\n`;
+const AGENT = "writing-agent";
+
+let project: ProjectCopy;
+let server: RunningServer;
+let daemon: Awaited<ReturnType<typeof startDesignplaneDaemon>> | undefined;
+/** Starts the agent's tenth tool. */
+let tenth: () => void;
+/** Ends the agent's turn. */
+let finish: () => void;
+
+test.beforeAll(async () => {
+  test.setTimeout(120_000);
+  project = await copyExample("svelte", []);
+  await writeFile(join(project.root, FILE), PAGE);
+  const own = join(project.root, ".designplane");
+  const ready = new Promise<void>((resolve) => { finish = resolve; });
+  const last = new Promise<void>((resolve) => { tenth = resolve; });
+  const more = [...Array.from({ length: 8 }, () => Promise.resolve()), last];
+  const options = {
+    projectRoot: project.root,
+    adapters: { [AGENT]: writingAgent({ kind: AGENT, file: FILE, contents: PAGE, ready, more }) },
+    projectsFile: join(own, "projects-test.json"),
+    // Not in the public types: without it the daemon would use the list of agent homes of whoever runs the test.
+    iteration: { homesFile: join(own, "homes-test.json") },
+  };
+  daemon = await startDesignplaneDaemon(options);
+  server = await project.start();
+});
+
+test.afterAll(async () => {
+  tenth?.();
+  finish?.();
+  await daemon?.close();
+  await project?.remove();
+});
+
+/** The left edge of each element, and its width. */
+const places = (elements: readonly Locator[]) => Promise.all(elements.map((each) => each.evaluate((element) => {
+  const { left, width } = element.getBoundingClientRect();
+  return { left: Math.round(left * 100) / 100, width: Math.round(width * 100) / 100 };
+})));
+
+/** The width of the text in an element, without the room around it. */
+const textWidth = (element: Locator) => element.evaluate((node) => {
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  return Math.round(range.getBoundingClientRect().width * 100) / 100;
+});
+
+test("the tools at the bottom stand still while the zoom goes from 10% to 200%", async ({ page }) => {
+  await page.goto(server.openUrl);
+  const bar = page.getByRole("toolbar", { name: "Canvas tools" });
+  const zoom = bar.getByRole("button", { name: "Zoom", exact: true });
+  const number = zoom.locator('[data-uifn-part="label"]');
+  const buttons = ["Comment", "Zoom out", "Zoom in", "Fit", "Full view"].map((name) => bar.getByRole("button", { name, exact: true }));
+  // The check has run: its words do not change any more.
+  await expect(bar.getByRole("button", { name: /fix$/ })).toBeVisible();
+
+  for (let step = 0; step < 20 && await number.innerText() !== "10%"; step += 1) await bar.getByRole("button", { name: "Zoom out" }).click();
+  await expect(number).toHaveText("10%");
+  const before = await places([zoom, ...buttons]);
+  const widths = new Map<number, Set<number>>();
+  for (let step = 0; step < 20; step += 1) {
+    const text = await number.innerText();
+    widths.set(text.length, (widths.get(text.length) ?? new Set()).add(await textWidth(number)));
+    expect(await places([zoom, ...buttons]), `at ${text}`).toEqual(before);
+    if (text === "200%") break;
+    await bar.getByRole("button", { name: "Zoom in" }).click();
+    await expect(number).not.toHaveText(text);
+  }
+  await expect(number).toHaveText("200%");
+  expect([...widths].map(([length, each]) => [length, each.size])).toEqual([[3, 1], [4, 1]]);
+});
+
+test("the arrow beside the number of tools stands still from 9 to 10", async ({ page }) => {
+  await page.goto(server.openUrl);
+  await page.evaluate(async (agent) => {
+    const answer = await fetch("/iteration/defaults", {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${sessionStorage.getItem("devroll:page-key")}` },
+      body: JSON.stringify({ agent: { agent, homeId: null, model: null, permission: "edit" }, recipient: "built-in" }),
+    });
+    if (!answer.ok) throw new Error(`${answer.status} ${await answer.text()}`);
+  }, AGENT);
+  await page.getByRole("button", { name: "New chat" }).first().click();
+  const chat = page.locator("devroll-chat");
+  await chat.getByRole("textbox").fill("Change the page");
+  await chat.getByRole("textbox").press("Enter");
+
+  const line = chat.locator('[data-role="tools-used"] > summary');
+  const number = line.locator(".count");
+  const besides = [number, line.locator(".icon").last()];
+  await expect(number).toHaveText("9");
+  const before = await places(besides);
+  tenth();
+  await expect(number).toHaveText("10");
+  expect(await places(besides)).toEqual(before);
+});
