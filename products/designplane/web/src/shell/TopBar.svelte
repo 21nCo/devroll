@@ -28,7 +28,7 @@
   const fixedSizes = $derived(ws.pages.some(({ brand }) => brand) && !ws.pages.some(({ brand, frames }) => !brand && frames.length > 0));
 </script>
 
-<header class="z-chrome flex h-11 shrink-0 items-center gap-3 border-b border-line bg-surface px-3">
+<header class="z-chrome flex h-11 shrink-0 items-center gap-3 border-b border-line bg-surface px-3 max-[460px]:gap-1">
   <div class="flex min-w-0 items-center gap-2 max-[460px]:max-w-1/4">
     <Logo />
     <span class="text-sm font-semibold text-fg max-lg:sr-only">Designplane</span>
