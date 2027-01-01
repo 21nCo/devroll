@@ -114,6 +114,9 @@ const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /** The user name and password in a Basic payload, or undefined when the text is not one. */
 export function decodeBasicPair(payload: string): string | undefined {
+  // Whole groups of four characters, or a last group of two or three without the characters that fill it up.
+  const rest = payload.length % 4;
+  if (rest !== 0 && (rest === 1 || payload.endsWith('='))) return undefined;
   if (!/^[\da-z+/]+={0,2}$/i.test(payload)) return undefined;
   const bytes = Buffer.from(payload, 'base64');
   const canonical = bytes.toString('base64');
@@ -134,10 +137,20 @@ const BEARER_WORD = /\bBearer\s+(?=[A-Za-z0-9._~+/=-]+\b)/gi;
 const BASIC_WORD = /\bBasic\s+(?=([\w+/-]+={0,2}))/gi;
 const REST_OF_WORD = /[^\s"'`]*/y;
 
-/** Find each word after `Bearer`, and each word after `Basic` that starts with an encoded user name and password. */
-function* credentialWordRanges(value: string): Iterable<RedactionRange> {
-  const isPair = (word: string) => decodeBasicPair(word.replace(/-/g, '+').replace(/_/g, '/'))
-    ?? decodeBasicPair(/^[\da-z+/]*={0,2}/i.exec(word)![0]);
+/**
+ * Find each word after `Bearer`, and each word after `Basic` that starts with an encoded user name and password.
+ * `pairs` keeps what is known about a word, for the next text with the same words.
+ */
+function* credentialWordRanges(value: string, pairs: Map<string, boolean>): Iterable<RedactionRange> {
+  const startsWithPair = (word: string): boolean => {
+    if (!/[-_]/.test(word)) return decodeBasicPair(word) !== undefined;
+    return (decodeBasicPair(word.replace(/-/g, '+').replace(/_/g, '/')) ?? decodeBasicPair(/^[\da-z+/]*/i.exec(word)![0])) !== undefined;
+  };
+  const isPair = (word: string): boolean => {
+    let pair = pairs.get(word);
+    if (pair === undefined) pairs.set(word, pair = startsWithPair(word));
+    return pair;
+  };
   const matches = [...value.matchAll(BEARER_WORD), ...[...value.matchAll(BASIC_WORD)].filter(match => isPair(match[1]!))];
   for (const match of matches) {
     const start = match.index + match[0].length;
@@ -951,7 +964,8 @@ function redactString(input: string): string {
   // Plain names are also read on their own: the quotes after a longer name can hide where the value of a plain one ends.
   const lines = [PLAIN_NAME, WHOLE_NAME].flatMap(kind => [...authorizationRanges(value, others, kind)]);
   // A pair can end where the mask of a known form begins.
-  const words = [value, fillRanges(value, mergeRanges([...known]))].flatMap(text => [...credentialWordRanges(text)]);
+  const pairs = new Map<string, boolean>();
+  const words = [...new Set([value, fillRanges(value, mergeRanges([...known]))])].flatMap(text => [...credentialWordRanges(text, pairs)]);
   const merged = mergeRanges([...known, ...words, ...lines]);
   const ends = new Map(merged.map(({ start, end }) => [start, end]));
   // A mask that goes past one quote of a quoted value takes both in, so that a second pass reads the same text.
