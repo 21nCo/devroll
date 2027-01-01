@@ -84,7 +84,7 @@ export interface CheckpointOptions {
 export interface CheckpointRestore {
   /** Paths that were put back as they were before the turn: rewritten, made again or removed. */
   readonly restored: string[];
-  /** Paths the turn changed that were left as they are, because they are no longer as the turn left them. */
+  /** Paths the turn changed that could not be verified or safely restored. */
   readonly skipped: string[];
   /**
    * Paths left as they are because somebody else may have changed them while the turn ran: another agent's turn, or
@@ -159,6 +159,7 @@ const checkpointMetaSchema = z.object({
   takenAt: z.number().optional().catch(undefined),
   // `Entry.raw` of files in the "after" record.
   raw: z.array(z.tuple([z.string(), z.string()])).optional().catch(undefined),
+  rawDropped: z.literal(true).optional().catch(undefined),
   ambiguous: z.union([z.literal("all"), z.array(z.string())]).optional().catch("all"),
 });
 type CheckpointMeta = z.infer<typeof checkpointMetaSchema>;
@@ -782,7 +783,8 @@ export function createCheckpoints(options: CheckpointOptions): Checkpoints {
 
   /** Puts back the paths that differ between `before` and `after`, each only while it is still as in `after`. */
   async function restoreTurn(
-    tree: WorkTree, before: string, after: string, { ignored, modes, takenAt }: Partial<CheckpointMeta>, raw: CheckpointMeta["raw"], unsure: Unsure, running: readonly string[], scratch: string,
+    tree: WorkTree, before: string, after: string, { ignored, modes, takenAt }: Partial<CheckpointMeta>,
+    { raw, rawDropped }: Pick<CheckpointMeta, "raw" | "rawDropped">, unsure: Unsure, running: readonly string[], scratch: string,
   ): Promise<CheckpointRestore> {
     const { top } = tree;
     const restored: string[] = [];
@@ -806,7 +808,8 @@ export function createCheckpoints(options: CheckpointOptions): Checkpoints {
         if (!managed(path)) continue;
         // Somebody already put it back as it was.
         if (!notAsBefore.has(path)) continue;
-        if (changedSince.has(path) || nested(path) || (was.mode === ABSENT_MODE && wasThere(path))) skipped.push(path);
+        const unverified = left.raw === "unread" || (rawDropped && now.mode.startsWith("100") && left.raw === undefined);
+        if (unverified || changedSince.has(path) || nested(path) || (was.mode === ABSENT_MODE && wasThere(path))) skipped.push(path);
         else if (asks(path)) ambiguous.push(path);
         else if (was.mode === ABSENT_MODE) made.push(left);
         else lost.push({ was, left });
@@ -912,7 +915,8 @@ export function createCheckpoints(options: CheckpointOptions): Checkpoints {
             const unreported = reported ? unreportedPaths(changes, reported, start, raw) : [];
             const listed = shared === "all" ? shared : [...new Set([...shared, ...unreported])].sort();
             const ambiguous = JSON.stringify(listed).length > MAX_LISTED_CHARACTERS ? "all" : listed;
-            const meta = { raw: listable(raw), ...(ambiguous.length > 0 ? { ambiguous } : {}) };
+            const listedRaw = listable(raw);
+            const meta = { ...(listedRaw === undefined ? { rawDropped: true as const } : { raw: listedRaw }), ...(ambiguous.length > 0 ? { ambiguous } : {}) };
             await commit(tree.top, afterRef, after, commitMessage(`Checkpoint after turn ${turnId}`, meta));
           });
           // Newer turns may have pushed this one out of the kept checkpoints meanwhile.
@@ -951,7 +955,7 @@ export function createCheckpoints(options: CheckpointOptions): Checkpoints {
             // All that changed since goes back. Nothing says what was ignored then, so no file is removed.
             const now = await snapshot(tree, scratch);
             const raw = await rawIds(tree.top, await changesBetween(tree, before, now));
-            return { ...await restoreTurn(tree, before, now, {}, raw, [], [], scratch), wholeFolder: true };
+            return { ...await restoreTurn(tree, before, now, {}, { raw }, [], [], scratch), wholeFolder: true };
           });
         }
         const end = await metaOf(tree.top, afterRef);
@@ -960,7 +964,7 @@ export function createCheckpoints(options: CheckpointOptions): Checkpoints {
           : confirmed.ambiguous ? { agreed: confirmed.ambiguous }
           : end?.raw ? end.ambiguous ?? [] : "all";
         const start = await metaOf(tree.top, ref) ?? {};
-        return withScratch((scratch) => restoreTurn(tree, before, after, start, end?.raw, unsure, running, scratch));
+        return withScratch((scratch) => restoreTurn(tree, before, after, start, end ?? {}, unsure, running, scratch));
       });
     },
 

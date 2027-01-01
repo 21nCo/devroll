@@ -739,6 +739,53 @@ describe("undo of a turn", () => {
     }
   }
 
+  it("leaves regular files alone after confirmation when the raw ids were dropped", async () => {
+    const edited = "src/changed.txt";
+    const removed = "src/removed.txt";
+    await write(".gitattributes", "*.txt text\n");
+    await checkpoints.take(TURN);
+    const beforeEdit = (await checkpoints.look(edited))!.object;
+    const beforeRemoval = (await checkpoints.look(removed))!.object;
+    await write(edited, "agent edit after the checkpoint\r\n");
+    await rm(join(repository, removed));
+    const afterEdit = (await checkpoints.look(edited))!.object;
+    const afterRemoval = (await checkpoints.look(removed))!.object;
+    const reported = [
+      { path: edited, first: beforeEdit, last: afterEdit, written: true, steady: true },
+      { path: removed, first: beforeRemoval, last: afterRemoval, written: true, steady: true },
+    ];
+
+    const stringify = JSON.stringify;
+    const shortBudget = vi.spyOn(JSON, "stringify").mockImplementation((value, ...args) => {
+      const json = Reflect.apply(stringify, JSON, [value, ...args]) as string;
+      // Apply a small budget just to the list of raw ids, without allocating a large string.
+      return Array.isArray(value) && value[0]?.[0] === edited && json.length > 32
+        ? { length: Infinity } as unknown as string : json;
+    });
+    try {
+      expect(await checkpoints.finish(TURN, [], undefined, reported)).toBe(true);
+    } finally {
+      shortBudget.mockRestore();
+    }
+    await write(edited, "agent edit after the checkpoint\n");
+    expect(await checkpoints.restore(TURN, [], { ambiguous: [edited, removed] })).toEqual({
+      ...undid(removed), skipped: [edited],
+    });
+    expect(await read(edited)).toBe("agent edit after the checkpoint\n");
+  });
+
+  it("lists an unreadable end-of-turn file as skipped before offering confirmation", async () => {
+    const path = "src/changed.txt";
+    await checkpoints.take(TURN);
+    const first = (await checkpoints.look(path))!.object;
+    await write(path, "after\n");
+    const last = (await checkpoints.look(path))!.object;
+    const reported = [{ path, first, last, written: true, steady: true }];
+    expect(await whileUnreadable(path, () => checkpoints.finish(TURN, [], undefined, reported))).toBe(true);
+    expect(await checkpoints.restore(TURN)).toEqual({ ...undid(), skipped: [path] });
+    expect(await read(path)).toBe("after\n");
+  });
+
   it("asks about a file that could not be read when the turn began and was saved with other line endings since", async () => {
     await write(".gitattributes", "*.txt text\n");
     await write("src/changed.txt", "one\r\ntwo\r\n");
