@@ -281,6 +281,20 @@ export function quotedTextReader(text: string) {
 // In a page the name can also stand in typographic quotes, or in quotes that are written as entities.
 const SHOWN_SEPARATOR = /(?:\\*["'`“”‘’]?|&(?:quot|apos|#(?:3[49]|96|x2[27]|x60));)\]?\s*(?:=>|(?:[:+.]|\|\||&&|\?\?)?=|:)\s*/iy;
 
+// A name that goes on with what it describes, such as `authorization_endpoint` or `authorizationStatus`, is not the header.
+const DESCRIBING_NAME = /(?:_|authorization)(?:endpoints?|ur[il]s?|servers?|metadata|status|pending|supported|required|enabled|types?|modes?|scopes?|grants?|policy|policies|schema|name)$/;
+const LONGEST_ENDING = 32;
+const describes = (name: string) => DESCRIBING_NAME.test(wordsOfName(name.slice(-LONGEST_ENDING)));
+
+// `case 'authorization_code':` is a label, with statements behind it.
+const QUOTED_LABEL = /\bcase\s{0,8}["'`][\w-]*$/;
+
+/** Where the first name with "authorization" stands that can be the header, or -1. */
+export function authorizationNameIndex(text: string): number {
+  for (const { index, 0: name } of text.matchAll(AUTHORIZATION_NAME)) if (!describes(name)) return index;
+  return -1;
+}
+
 /**
  * Each name with "authorization" that has a `:` or `=`, and where its value starts. Of names without a gap, the last one
  * counts. A name is `quoted` when a quote closes right after it.
@@ -288,11 +302,13 @@ const SHOWN_SEPARATOR = /(?:\\*["'`“”‘’]?|&(?:quot|apos|#(?:3[49]|96|x2[
 export function* authorizationValueStarts(value: string): Iterable<{ index: number; start: number; quoted: boolean }> {
   for (const { index, 0: name } of value.matchAll(AUTHORIZATION_NAME)) {
     SHOWN_SEPARATOR.lastIndex = index + name.length;
-    if (!SHOWN_SEPARATOR.test(value)) continue;
+    if (!SHOWN_SEPARATOR.test(value) || describes(name)) continue;
     const start = SHOWN_SEPARATOR.lastIndex;
+    const quoted = /^(?:\\*["'`“”‘’]|&)/.test(value.slice(index + name.length, start));
+    if (quoted && value.slice(index + name.length, start).trimEnd().endsWith(':') && QUOTED_LABEL.test(value.slice(Math.max(0, index - 64), index))) continue;
     yield {
       index: index + name.toLowerCase().lastIndexOf('authorization'), start,
-      quoted: /^(?:\\*["'`“”‘’]|&)/.test(value.slice(index + name.length, start)),
+      quoted,
     };
   }
 }
@@ -464,6 +480,12 @@ function wordsOfName(name: string): string {
 /** Whether a name means a login value itself, such as `api_key`, `csrf-token` or `dbPassword`. */
 export function isLoginValueName(name: string): boolean {
   return LOGIN_NAME.test(wordsOfName(name));
+}
+
+/** Whether a value is the name that stands before it, as in `ACCESS_TOKEN: "access_token"`. */
+export function repeatsName(prefix: string, value: string): boolean {
+  const name = /[\w-]{1,64}(?=\W{0,16}$)/.exec(prefix.slice(-80))?.[0];
+  return name !== undefined && value.length <= 64 && wordsOfName(name) === wordsOfName(value);
 }
 
 /** Whether a text holds ordinary words only, so that hiding its copies would hide the words everywhere. */

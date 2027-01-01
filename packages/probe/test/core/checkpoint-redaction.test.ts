@@ -1886,6 +1886,76 @@ describe('checkpoint redaction', () => {
     expect(createCheckpointValueRedactor(new Set(), credentials, { literalMarkers: true })('Copy test-value-1 ready').value).toBe('Copy [REDACTED] ready');
   });
 
+  it.each([
+    [`<script>h = {Authorization: 'Basic ' + Buffer.from(u + ':' + p).toString('base64')}</script>`], [`<script>headers['Authorization'] = 'Basic ' + Buffer.from(u + ':' + p).toString('base64');</script>`],
+    [`<pre>headers: { Authorization: 'Basic ' + Buffer.from('user:pass').toString('base64') }</pre>`], [`<pre>req.headers.authorization = 'Basic ' + Buffer.from('user:pass').toString('base64')</pre>`],
+    ["<pre>Authorization: `Basic ${Buffer.from('user:pass').toString('base64')}`</pre>"], [`<pre><b>Authorization</b>: <i>'Basic '</i> + Buffer.from(<i>'user:pass'</i>).toString(<i>'base64'</i>)</pre>`],
+    [`<script>h = {Authorization: 'HMAC ' + createHmac('sha256', key).update(body, 'latin1').digest('base64')}</script>`],
+  ])('keeps the name of an encoding readable beside the header in %j', page => {
+    const rest = '<img src="data:image/png;base64,iVBORw0KGgo="><p>Sent as base64 text, sha256 and latin1</p>';
+    const { value } = redactCheckpointHtml(page + rest, new Set(), undefined, [], (values, texts) => createCheckpointValueRanges(values, texts, { literalMarkers: true }));
+    expect(value.slice(-rest.length)).toBe(rest);
+  });
+
+  it.each([
+    '{"authorization_endpoint":"https://login.example.test/common/","issuer":"login.example.test"}', '{authorizationUrl:"https://login.example.test/common/"}', '{"authorizationStatus":"Sign in"}', '{authorizationURL: "https://login.example.test/common/"}',
+    '{"authorization_servers":["https://login.example.test/common/"]}', '{"token_endpoint":"https://login.example.test/common/","tokenUrl":"https://login.example.test/common/","cookiePolicy":"Sign in"}',
+  ])('reads a name that goes on with what it describes as no header in %j', code => {
+    const link = '<a href="https://login.example.test/common/">Sign in</a>';
+    for (const page of [`<script>c = ${code}</script>`, `<script type="application/json">${code}</script>`, `<pre>${code}</pre>`, `<p>${code.replace(/[{}"[\]]/g, '').replace(':', ': ')}</p>`]) {
+      const { value } = redactCheckpointHtml(page + link, new Set(), undefined, [], (values, texts) => createCheckpointValueRanges(values, texts, { literalMarkers: true }));
+      expect(value).toBe(page + link);
+    }
+  });
+
+  it('keeps the strings of later statements readable behind a name that goes on with what it describes', () => {
+    const link = '<a href="https://login.example.test/common/">Sign in</a>';
+    const { value } = redactCheckpointHtml(`<script>const p = "test?authorization_endpoint="; const domain = "login.example.test";</script>${link}`, new Set(), undefined, [], (values, texts) => createCheckpointValueRanges(values, texts, { literalMarkers: true }));
+    expect(value.slice(-link.length)).toBe(link);
+  });
+
+  it.each([
+    'authorizationToken', 'authorizationHeader', 'authorization_header_value', 'authorizationKey', 'authorization_code', 'authorizationCredentials', 'authorizationPassword', 'authorization2', 'X-Authorization-Secret', 'urlAuthorization', 'endpoint_authorization',
+  ])('masks the value of a name that goes on and holds a secret: %s', name => {
+    for (const page of [`<script>c = {"${name}":"test-value-1"}</script>`, `<p>${name}: test-value-1</p>`, `<p>${name}=test-value-1</p>`]) {
+      const { value } = redactCheckpointHtml(`${page}<i>Copy test-value-1</i>`, new Set(), undefined, [], (values, texts) => createCheckpointValueRanges(values, texts, { literalMarkers: true }));
+      expect(value).not.toContain('test-value-1');
+    }
+  });
+
+  it('masks a credential inside the value of a name that goes on with what it describes', () => {
+    const page = '<script>c = {authorizationUrl:"https://login.example.test/?access_token=test-value-1", authorizationStatus: "Bearer test-value-2", authorization_endpoint: f, Authorization: "ApiKey test-value-3"}</script><p>authorization_endpoint=test-value-4</p>';
+    expect(redactCheckpointHtml(page, new Set(), undefined, []).value).not.toContain('test-value-');
+  });
+
+  it.each([
+    [`h = {Authorization: 'Bearer ' + localStorage.getItem('access_token')}`, 'access_token'], ['h = {Authorization: `Bearer ${getCookie("session-id")}`}', 'session-id'], [`h.Authorization = 'Bearer ' + tokens['access_token'];`, 'access_token'],
+    ['h = {Authorization: `Bearer ${process.env["API_TOKEN"]}`}', 'API_TOKEN'], ['h.Authorization = opts.token;', 'opts.token'], ['h = {Authorization: authHeader}', 'authHeader'], ['h = {Authorization: await getHeader(user), ok: 1}', 'getHeader'],
+    [`switch (g) { case 'authorization_code': { f('code_verifier does not match'); } }`, 'code_verifier does not match'], ['c = {ACCESS_TOKEN: "access_token", MSI_SECRET: "MSI_SECRET"}', 'access_token or MSI_SECRET'], [`const jwt = require('jsonwebtoken');`, 'jsonwebtoken'],
+    ['c = {token: crypto.randomBytes(32).toString("base64url")}', 'crypto.randomBytes'], ['c = {secret: createHash("sha256").update(x)}', 'createHash'],
+  ])('keeps a word of the code readable in the text beside %j', (code, word) => {
+    for (const page of [`<script>${code}</script>`, `<pre>${code}</pre>`]) {
+      const rest = `<p>Set ${word} first</p>`;
+      const { value } = redactCheckpointHtml(page + rest, new Set(), undefined, [], (values, texts) => createCheckpointValueRanges(values, texts, { literalMarkers: true }));
+      expect(value.slice(-rest.length)).toBe(rest);
+    }
+  });
+
+  it.each([
+    ['<script>c = {token: f("base64", "test-value-1")}</script>'], ['<script>c = {token: f("test-value-1").toString("base64")}</script>'], ['<pre>c = {token: f("test-value-1").toString("base64")}</pre>'], [`<p>csrf = require('x') || 'test-value-1'</p>`], [`<p>csrf = require('test-value-1')</p>`], [`<script>switch (h) { case 'Authorization: test-value-1': f(); }</script>`],
+  ])('masks a value beside the name of an encoding or a module in its place in %j', page => {
+    expect(redactCheckpointHtml(page, new Set(), undefined, []).value).not.toContain('test-value-1');
+  });
+
+  it.each([
+    [`<script>h = {Authorization: 'Bearer ' + getItem('test-value-1')}</script>`], [`<script>h = {Authorization: 'Token ' + sign(key, 'test-value-1')}</script>`], ['<script>h = {Authorization: f(x, test1value)}; "test-value-1"; g = {token: "test-value-1"}</script>'],
+    ['<pre>{Authorization: test-value-1}</pre>'], ['<p>Authorization: test-value-1;</p>'], ['<script>c = {ACCESS_TOKEN: "test-value-1"}</script>'],
+  ])('masks the copy of a value between words of the code in %j', page => {
+    const credentials: CheckpointTextCredential[] = [];
+    redactCheckpointHtml(page, new Set(), undefined, credentials);
+    expect(createCheckpointValueRedactor(new Set(), credentials, { literalMarkers: true })('Copy test-value-1 ready').value).toBe('Copy [REDACTED] ready');
+  });
+
   it.each([['strings', `<script>x("Authorization="+"a"${',"b"'.repeat(60_000)})</script>`], ['commas', `<pre>x "Authorization: a"${','.repeat(200_000)}</pre>`]])('reads a header before a long list of %s in linear time', (_name, page) => {
     const started = process.cpuUsage();
     redactCheckpointHtml(page, new Set(), undefined, []);

@@ -1,9 +1,9 @@
 import { ErrorCodes, foreignContent, html as htmlNames, Token, Tokenizer, TokenizerMode } from 'parse5';
 import {
-  appendRedaction, applyRedactions, decodeBasicPair, isLoginValueName, isPlainText, isSensitiveAttributeName, authorizationValueStarts, quotedText, quotedTextReader, hasKnownAssignmentName, snapshotAttributeRedactions, snapshotTextRedactions,
+  appendRedaction, applyRedactions, authorizationNameIndex, decodeBasicPair, isLoginValueName, isPlainText, isSensitiveAttributeName, authorizationValueStarts, quotedText, quotedTextReader, repeatsName, hasKnownAssignmentName, snapshotAttributeRedactions, snapshotTextRedactions,
   spanKey, type LoginValueScope, type RedactionRange, type ShownLine, type SnapshotCredentialSpan, KNOWN_SCHEME,
 } from '../storage/index.js';
-import { looksLikeValue, readScript, type ScriptText } from '../storage/script-text.js';
+import { ENCODING, looksLikeValue, readScript, type ScriptText } from '../storage/script-text.js';
 
 const REDACTED = '[REDACTED]';
 const FIELD_HINTS = [
@@ -532,7 +532,6 @@ function credentialForms(match: string, delimiters: ValueDelimiters, added = fal
   return [...[...plain].map((form): [string, CredentialMatching] => [form, undefined]), ...others];
 }
 
-const AUTHORIZATION_NAME = /authorization/i;
 const PLAIN_PARAMETER = /(?<![\w-])[\w-]+\*?\s*=\s*([^\s,;"']+)/g;
 // The first word of a value is its scheme or, when it does not read like a word, the credential.
 const SCHEME = /^[A-Z]?[a-z]+$/;
@@ -545,6 +544,14 @@ const STRING_ENDS = [/(?<!\\)\\*["'`]|[“”‘’]|&(?:quot|apos|#(?:3[49]|96|
 const BETWEEN_STRINGS = /^\s*(?:\n|[,;:)\]}?+&|.](?![\w/])|\.\w+\()/;
 // A short parameter is recorded when it has letters and digits.
 const SHORT_CODE = /^(?=.*[a-z])(?=.*\d)[\w-]{6,}$/i;
+
+const ENCODING_ALONE = new RegExp(`^\\s*${ENCODING}\\s*$`, 'i');
+// Digits of the code around a value: the name of an encoding, or the size that a call takes.
+const CODE_DIGITS = new RegExp(`(["'\`])${ENCODING}\\1|\\(\\d{1,3}\\)`, 'gi');
+// The name with which code looks a value up: `getItem('access_token')`, `process.env['API_TOKEN']`.
+const LOOKUP = /((?:\b(?:get\w{0,32}|env)\(|[\w$)\]](?:\?\.)?\[)\s{0,8}\\{0,4}["'`])([a-z_.:$-]{1,64})(?=\\{0,4}["'`]\s{0,8}[\])])/gi;
+// Names and calls without a string or a digit, such as `opts.token` or `await getHeader(user)`, and a sign that closes the code.
+const REFERENCE = /^\s*(?:(?:await|new)\s+)?[a-z_$]+(?:\??\.[a-z_$]+|\([a-z_$.,\s]*\))*\s*(?:([;)}\]])\s*)?$/i;
 
 /** Whether a text is a mask or a part of one. */
 const isMask = (text: string) => !/[\p{L}\p{N}]/u.test(text.replace(/\[?REDACTED\]?/g, ''));
@@ -627,25 +634,39 @@ function rememberHeader(
   const whole = delimiters.quoted || delimiters.delimited;
   // The strings of a value, as far as its own expression goes.
   const values: string[] = [];
+  const references = new Set<string>();
   let headerStart = 0;
   let opening = quote;
-  const addHeader = (header: string) => values.push(whole && !headerStart ? header : header.slice(0, headerExpressionEnd(header, opening, inCode)));
+  const addHeader = (header: string) => {
+    const value = whole && !headerStart ? header : header.slice(0, headerExpressionEnd(header, opening, inCode));
+    // The name of a value in code is no value. Outside a script, the sign behind it tells that it is code.
+    const code = whole || opening ? undefined : REFERENCE.exec(value);
+    const reference = code && (inCode || code[1] || /^[;,)}\]]/.test(header.charAt(value.length)));
+    if (reference) references.add(header);
+    values.push(reference ? '' : value.replace(LOOKUP, (_text, before: string, name: string) => before + ' '.repeat(name.length)));
+    return value.length;
+  };
   for (const { index, start } of authorizationValueStarts(match)) {
     headers.push(match.slice(headerStart, index));
     addHeader(match.slice(headerStart, index));
     headerStart = start;
     opening = quoteBefore(match, index, match.slice(index, start));
   }
-  addHeader(match.slice(headerStart));
+  const lastLength = addHeader(match.slice(headerStart));
   if (headerStart) headers.push(match.slice(headerStart));
   // The first value ends in the text of the page at the same place as in the whole match.
-  let rest = headers.length > 1 ? match.length : values[0]!.length;
+  let rest = headers.length > 1 ? match.length : lastLength;
+  let at = 0;
   const parts = (fragments ?? []).map(({ value }) => {
-    const part = value.slice(0, rest);
-    rest = Math.max(0, rest - value.length);
+    const length = Math.min(value.length, rest);
+    // With one header, its value has the same places as the match.
+    const part = headers.length === 1 && match.startsWith(value, at) ? values[0]!.slice(at, at + length) : value.slice(0, length);
+    at += value.length;
+    rest -= length;
     return part;
   });
   for (const header of headers) {
+    if (references.has(header)) continue;
     for (const [form] of credentialForms(header, delimiters)) {
       forms.add(form);
       const [, scheme = '', credentials] = /^\s*([^\s,;=:"']+)\s+(\S[^]*)$/.exec(form) ?? [];
@@ -664,7 +685,7 @@ function rememberHeader(
   ])) {
     // A string can also hold a scheme and one word, or start with a separator.
     for (const value of [parameter, parameter.split(/[&#<>()[\]{}|`\\\n]/, 1)[0]!, /^\s*(?:[\w-]+\s+|[,;:.])(\S+)\s*$/.exec(parameter)?.[1] ?? '']) {
-      if ((normalizeLabel(value).length >= DISTINCTIVE_ATTRIBUTE_LENGTH || SHORT_CODE.test(value.trim())) && isCredential(value)) rememberCredential(context, prefix, value, undefined, 'apart');
+      if ((normalizeLabel(value).length >= DISTINCTIVE_ATTRIBUTE_LENGTH || SHORT_CODE.test(value.trim())) && isCredential(value) && !ENCODING_ALONE.test(value)) rememberCredential(context, prefix, value, undefined, 'apart');
     }
   }
 }
@@ -683,15 +704,15 @@ function recordCredential(
 ) {
   const prefix = text.slice(prefixStart, start).trimEnd();
   const match = text.slice(start, end);
-  const name = prefix.search(AUTHORIZATION_NAME);
+  const name = authorizationNameIndex(prefix);
   const script = name >= 0 ? login?.script?.(prefixStart + name) : undefined;
   const inCode = script !== undefined && !script.text.partAt(prefixStart + name - script.start)?.comment;
   if (name >= 0 && (header || !inTag?.(prefixStart + name))) rememberHeader(context, prefix, match, { quoted: AFTER_OPENING_QUOTE.test(prefix) }, fragments, joined, quoteBefore(text, prefixStart, prefix), inCode);
   if (header) return;
-  // After a colon, a value of ordinary words is hidden in its place only. Its copies are words of the page.
+  // After a colon, a value of ordinary words or the name itself is hidden in its place only. Its copies are words of the page.
   const colon = !prefix.includes('=') && /:\W*$/.test(prefix);
-  if (colon && isPlainText(match)) return;
-  const assigned = prefix.includes('=') || AFTER_OPENING_QUOTE.test(prefix) || (colon && /\d/.test(match));
+  if (colon && (isPlainText(match) || repeatsName(prefix, match))) return;
+  const assigned = prefix.includes('=') || AFTER_OPENING_QUOTE.test(prefix) || (colon && /\d/.test(match.replace(CODE_DIGITS, '')));
   const delimitersAt = (source: string, name: string, nameStart: number, last: boolean): ValueDelimiters => ({
     enclosed: enclosed === true && last,
     quoted: AFTER_OPENING_QUOTE.test(name),
@@ -782,7 +803,10 @@ function assignedValueSpans(value: string, collector: CredentialCollector | unde
       if (quoted.end === undefined && end - quoted.start > MAX_DERIVED_FORM_LENGTH) break;
       // The shared scan reads complete values in plain quotes that follow the equals sign.
       const shared = quoted.end !== undefined && opening === prefixStart + operator[1]!.length + 1 && /["']/.test(value[opening]!);
-      if (!shared && value.slice(quoted.start, end).trim()) spans.push({ prefixStart, start: quoted.start, end });
+      // The name of a module is no value.
+      const module = quoted.end !== undefined && /\b(?:require|import)\($/.test(value.slice(Math.max(0, opening - 16), opening)) && !hasKnownAssignmentName(operator[1]!)
+        && !looksLikeValue(value.slice(quoted.start, end));
+      if (!shared && !module && value.slice(quoted.start, end).trim()) spans.push({ prefixStart, start: quoted.start, end });
       const close = quoted.close ?? end;
       operators.lastIndex = close;
       const inside = hasKnownAssignmentName(operator[1]!) ? end : nameInside(quoted.start, end);

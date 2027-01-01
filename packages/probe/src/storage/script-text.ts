@@ -27,6 +27,10 @@ const SEARCHED_LENGTH = 1_000;
 /** Whether a text has a word of letters and digits, or a longer number. */
 export const looksLikeValue = (text: string) => WITH_DIGIT.test(text) || /\d{4}/.test(text);
 
+/** The names of encodings and digests. Code around a value uses them to encode or sign it. */
+export const ENCODING = '(?:base-?\\d\\d(?:-?url)?|utf-?\\d{1,2}(?:-?[lb]e)?|latin-?\\d|iso-?8859-?\\d{1,2}|windows-?125\\d|(?:(?:rsa|ecdsa|hmac)-?)?(?:sha-?\\d{1,3}(?:-\\d{3})?|md5))';
+const QUOTED_ENCODING = new RegExp(`^["'\`]${ENCODING}["'\`]$`, 'i');
+
 /** The first index of an ascending list whose number is not below `value`. */
 function firstFrom(list: readonly number[], value: number): number {
   let low = 0;
@@ -106,7 +110,7 @@ export function readScript(text: string): ScriptText {
     addPart(start, end);
     const string = text.slice(start, Math.min(end, start + SEARCHED_LENGTH));
     if (/[\p{L}\p{N}]{3}/u.test(string)) addValue(`in ${bracket()}`, start);
-    if (looksLikeValue(string)) addValue(`under ${brace}`, start);
+    if (looksLikeValue(string) && !QUOTED_ENCODING.test(string)) addValue(`under ${brace}`, start);
   };
   /** Read the text of a template up to its end or its next `${`. */
   const template = (start: number, from: number) => {
