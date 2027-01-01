@@ -46,7 +46,7 @@
     "@devroll/probe": "workspace:*",
     "@devroll/review": "workspace:*",
     "@devroll/tools": "workspace:*",
-    "@clifn/core": "0.13.2",
+    "@clifn/core": "0.15.0",
     "@mcpfn/core": "0.4.1",
     "typescript": "^5.8.3",
     "zod": "^4.6.7"

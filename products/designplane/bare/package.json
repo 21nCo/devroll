@@ -1,0 +1,60 @@
+{
+  "name": "designplane",
+  "version": "0.0.1",
+  "description": "Designplane: `npx designplane` runs the Designplane command line (@designplane/cli, fetched on demand), and `import ... from \"designplane\"` gives the Designplane contracts (@designplane/core).",
+  "type": "module",
+  "license": "MIT",
+  "sideEffects": false,
+  "files": [
+    "bin",
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "bin": {
+    "designplane": "./bin/designplane.mjs"
+  },
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/devroll.git",
+    "directory": "products/designplane/bare"
+  },
+  "scripts": {
+    "build": "tsup src/index.ts src/launcher.ts --format esm --sourcemap --clean && tsc -p tsconfig.build.json",
+    "clean": "rm -rf dist coverage",
+    "lint": "eslint src bin",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@designplane/core": "workspace:*"
+  },
+  "peerDependencies": {
+    "@designplane/cli": "workspace:^"
+  },
+  "peerDependenciesMeta": {
+    "@designplane/cli": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@designplane/cli": "workspace:*",
+    "@devroll/front-door-launcher": "workspace:*",
+    "@types/node": "^22.15.30",
+    "tsup": "^8.5.0",
+    "typescript": "^5.8.3",
+    "vitest": "^4.1.11"
+  }
+}

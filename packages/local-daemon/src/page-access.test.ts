@@ -2,13 +2,12 @@ import { createHmac } from "node:crypto";
 import { readdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createPageAccess, daemonOrigin, OPEN_PATH, PROOF_PATH, readOpenAddress, sendJson, type PageAccess, type RouteMatch } from "./index.js";
+import { composeRoutes, createPageAccess, daemonOrigin, defineRoutes, OPEN_PATH, PROOF_PATH, readOpenAddress, sendJson, type PageAccess } from "./index.js";
 import { daemonHoldsKey, takePageKey } from "./page-key.js";
 import { send, startTestDaemon, stopTestDaemons, temporaryDirectory, type TestDaemon } from "./test-support.js";
 
 const NAVIGATION = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", "sec-fetch-site": "cross-site" };
 const SAME_ORIGIN = { "sec-fetch-site": "same-origin" };
-type PageRoute = "open" | "prove" | "ping" | "save" | "web";
 
 let directory: string;
 let openFile: string;
@@ -19,28 +18,25 @@ async function start(): Promise<void> {
   access = createPageAccess({ openFile, isPage: (pathname) => pathname === "/", isAsset: (pathname) => pathname.startsWith("/assets/") });
   const own = access;
   daemon = await startTestDaemon({
+    allowOwnOrigin: true,
     readToken: (request) => own.readToken(request),
     onClose: () => own.close(),
-    routes: {
-      match(method, path): RouteMatch<PageRoute> {
-        const proof = method === "GET" && path.startsWith(`${PROOF_PATH}/`) && path.slice(PROOF_PATH.length + 1);
-        if (proof) return { kind: "found", name: "prove", params: { value: decodeURIComponent(proof) } };
-        if (method === "GET") return { kind: "found", name: path === "/api/ping" ? "ping" : "web", params: {} };
-        if (method === "POST" && path === OPEN_PATH) return { kind: "found", name: "open", params: {} };
-        if (method === "POST" && path === "/api/save") return { kind: "found", name: "save", params: {} };
-        return { kind: "not_found" };
+    routes: composeRoutes([defineRoutes({
+      endpoints: {
+        open: { method: "POST", path: OPEN_PATH },
+        prove: { method: "GET", path: `${PROOF_PATH}/:value` },
+        ping: { method: "GET", path: "/api/ping" },
+        save: { method: "POST", path: "/api/save" },
+        web: { method: "GET", path: "/*path" },
       },
-      handle(route, context) {
-        const { response, headers, params } = context;
-        switch (route) {
-          case "open": return own.open(context);
-          case "prove": return own.prove(context, params);
-          case "ping": return sendJson(response, 200, { ok: true }, headers);
-          case "save": return sendJson(response, 200, { saved: true }, headers);
-          case "web": return sendJson(response, 200, { page: true }, headers);
-        }
+      handlers: {
+        open: (context) => own.open(context),
+        prove: (context, params) => own.prove(context, params),
+        ping: ({ response, headers }) => sendJson(response, 200, { ok: true }, headers),
+        save: ({ response, headers }) => sendJson(response, 200, { saved: true }, headers),
+        web: ({ response, headers }) => sendJson(response, 200, { page: true }, headers),
       },
-    },
+    })]),
   });
   own.listening(daemon.info);
   await own.publish();

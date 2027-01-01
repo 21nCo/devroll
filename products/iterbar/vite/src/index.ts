@@ -167,7 +167,13 @@ function devServer(about) {
 }
 
 ${reloadHold(base)}
-if (typeof document !== "undefined") {
+// A page the Designplane canvas shows as a tile gets no bar: the canvas has its own tools for it.
+function framedByDesignplane() {
+  return window.parent !== window
+    && (/[?&]designplane=1(&|$)/.test(location.search ?? "") || /(^#|&)dp=/.test(location.hash ?? ""));
+}
+
+if (typeof document !== "undefined" && !framedByDesignplane()) {
   // Before the config request, so listeners the page adds while it runs come after this one.
   if (import.meta.hot) hideHeldReloads();
   // Not awaited at the top level, so an app that imports this module never waits on it to start.

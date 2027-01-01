@@ -9,7 +9,9 @@ import { tempDir } from "./attach-fixture.js";
 import { createHome, createReleaseServer, installSystemCaddy, RELEASE_PATH } from "./bundled-fixture.js";
 
 describe("the pinned Caddy download", () => {
-  it("installs the archive's Caddy when both digests match, and reuses it", async () => {
+  it("installs the archive's Caddy when both digests match, and reuses it", async ({ onTestFinished }) => {
+    const previousUmask = process.umask(0o022);
+    onTestFinished(() => { process.umask(previousUmask); });
     const { env } = await createHome();
     const { releaseUrl, pin, binary, requests } = await createReleaseServer();
     const file = await provisionCaddy({ env, releaseUrl, pin });

@@ -111,7 +111,8 @@ describe("tunnel bindings", () => {
     await mkdir(dir);
     const credentials = path.join(dir, "credentials.json");
     const binding = fixtureBinding(dir, credentials);
-    await writeFile(credentials, "{}", { mode: 0o644 });
+    await writeFile(credentials, "{}", { mode: 0o600 });
+    await chmod(credentials, 0o644);
     await expect(registerTunnelBinding(dir, binding)).rejects.toThrow("mode 0600");
     await chmod(credentials, 0o600);
     await expect(registerTunnelBinding(dir, { ...binding, nonproduction: false as unknown as true })).rejects.toThrow("nonproduction");

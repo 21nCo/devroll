@@ -62,6 +62,11 @@ export interface StartLocalDaemonOptions<Route, Info extends LocalDaemonInfo> {
     accept(request: IncomingMessage, url: URL, socket: Duplex, head: Buffer): boolean;
     close(): Promise<void>;
   };
+  /**
+   * Adds the daemon's own origin to the allow-list once the port is known, for a daemon that serves its own web
+   * app: a same-origin WebSocket and a same-origin POST still send `Origin`.
+   */
+  readonly allowOwnOrigin?: boolean;
   readonly schemaVersion?: number;
   /**
    * Exact `Host` values to accept besides `127.0.0.1:<port>`, each with its own `https://` origin. Read on every
@@ -234,6 +239,7 @@ export async function startOwnedLocalDaemon<Route, Info extends LocalDaemonInfo>
     await listen(server, options.port ?? 0);
     server.on("error", onError);
     policy.port = (server.address() as AddressInfo).port;
+    if (options.allowOwnOrigin) origins.add([`http://${DAEMON_HOST}:${policy.port}`]);
     const baseInfo = { host: DAEMON_HOST, port: policy.port, token, pid: process.pid, startedAt: new Date().toISOString() } as const;
     info = { ...(await options.describe(baseInfo)), ...baseInfo };
     publishing = true;

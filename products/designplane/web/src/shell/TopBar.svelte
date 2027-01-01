@@ -1,0 +1,62 @@
+<script lang="ts">
+  import { Button } from "@uifn/components-svelte/button";
+  import { Menu, type ComposedItem } from "@uifn/components-svelte/composed";
+  import { Badge } from "@uifn/components-svelte/badge";
+  import Widths from "./Widths.svelte";
+  import type { AppearanceState } from "../state/appearance.svelte";
+  import type { ProjectsState } from "../state/projects.svelte";
+  import type { Workspace } from "../state/workspace.svelte";
+  import { parseAppearance } from "../theme/appearance";
+  import Icon from "../ui/Icon.svelte";
+  import IconButton from "../ui/IconButton.svelte";
+  import type { IconName } from "../ui/icons";
+  import Logo from "../ui/Logo.svelte";
+  import ProjectSwitcher from "./ProjectSwitcher.svelte";
+  import WorkingChip from "./WorkingChip.svelte";
+
+  // The project and its settings; what is done on the canvas is in the dock at its bottom.
+  let { ws, appearance, projects }: { ws: Workspace; appearance: AppearanceState; projects: ProjectsState } = $props();
+
+  interface ThemeItem extends ComposedItem { glyph: IconName }
+  const themeItems: ThemeItem[] = [
+    { value: "system", label: "Match the system", glyph: "monitor" },
+    { value: "light", label: "Light", glyph: "sun" },
+    { value: "dark", label: "Dark", glyph: "moon" },
+  ];
+  const themeIcon: IconName = $derived(appearance.choice === "system" ? "monitor" : appearance.choice === "dark" ? "moon" : "sun");
+</script>
+
+<header class="z-chrome flex h-11 shrink-0 items-center gap-3 border-b border-line bg-surface px-3">
+  <div class="flex min-w-0 items-center gap-2">
+    <Logo />
+    <span class="text-sm font-semibold text-fg max-lg:sr-only">Designplane</span>
+    <h1 class="m-0 flex min-w-0 text-sm"><ProjectSwitcher name={ws.project.info?.name ?? "Project"} {projects} /></h1>
+    {#if ws.socket === "reconnecting"}
+      <Badge.Root variant="outline" role="status">Daemon not answering, retrying</Badge.Root>
+    {:else if ws.socket === "refused"}
+      <Badge.Root variant="outline" role="status">Stopped: open it again with designplane dev</Badge.Root>
+    {:else if ws.project.info && !ws.project.info.devServerOrigin}
+      <Badge.Root variant="outline" role="status">Waiting for the dev server</Badge.Root>
+    {/if}
+  </div>
+  <div class="ms-auto flex flex-none items-center gap-1">
+    {#if ws.updateReady}<Button.Root size="sm" variant="secondary" title="This tab runs an older version of the canvas" onclick={() => ws.reloadForUpdate()}><Button.Label>Update ready, reload</Button.Label></Button.Root>{/if}
+    <WorkingChip {ws} />
+    {#if ws.focusId === null && ws.fullVisit === null && ws.comparedFrame === null}
+      <Widths {ws} />
+      <span class="mx-1 h-4 w-px bg-line" aria-hidden="true"></span>
+    {/if}
+    <Button.Root size="sm" variant="ghost" aria-label="Agents" onclick={() => { ws.agentsOpen = true; }}><Button.Icon><Icon name="robot" /></Button.Icon><Button.Label class="max-lg:hidden">Agents</Button.Label></Button.Root>
+    <Menu items={themeItems} size="sm" variant="ghost" aria-label="Colour scheme" onSelect={(value: string) => appearance.choose(parseAppearance(value))}>
+      {#snippet trigger()}<Icon name={themeIcon} /><Icon name="caret" size={12} />{/snippet}
+      {#snippet item(entry: ThemeItem)}
+        <Icon name={entry.glyph} /><span class="flex-1">{entry.label}</span>
+        <span class="inline-flex w-4 justify-center">{#if entry.value === appearance.choice}<Icon name="check" size={14} />{/if}</span>
+      {/snippet}
+    </Menu>
+    <IconButton label="Keyboard shortcuts" icon="keyboard" onclick={() => { ws.shortcutsOpen = true; }} />
+    {#if ws.comparedFrame === null}
+      <IconButton label={ws.panelOpen ? "Hide the panel" : "Show the panel"} icon="panel" pressed={ws.panelOpen} onclick={() => ws.togglePanel()} />
+    {/if}
+  </div>
+</header>
