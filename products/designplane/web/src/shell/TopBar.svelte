@@ -41,7 +41,7 @@
       <Badge.Root variant="outline" role="status">Waiting for the dev server</Badge.Root>
     {/if}
   </div>
-  <div class="ms-auto flex min-w-0 items-center gap-1 max-[460px]:[&>*:not([role=group])]:shrink-0 max-[460px]:[&>[role=group]]:max-w-[12vw]">
+  <div class="ms-auto flex min-w-0 items-center gap-1 max-[460px]:gap-0.5 max-[460px]:[&>*:not([role=group])]:shrink-0 max-[460px]:[&>[role=group]]:max-w-[12vw]">
     {#if ws.updateReady}<Button.Root size="sm" variant="secondary" title="This tab runs an older version of the canvas" onclick={() => ws.reloadForUpdate()}><Button.Label>Update ready, reload</Button.Label></Button.Root>{/if}
     <WorkingChip {ws} />
     {#if !fixedSizes && ws.viewer === null && ws.focusId === null && ws.fullVisit === null && ws.comparedFrame === null}
