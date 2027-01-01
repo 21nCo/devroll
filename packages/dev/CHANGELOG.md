@@ -2,6 +2,13 @@
 
 `@devroll/dev` and, below it, the `@devfn/*` packages it replaces.
 
+## @devroll/dev 0.2.1
+
+### Fixed
+
+- The log file of the local proxy no longer holds request details and no longer grows without limit.
+- A failed start of the local proxy says why.
+
 ## @devroll/dev 0.2.0
 
 ### Added

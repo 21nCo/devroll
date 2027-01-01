@@ -12,7 +12,7 @@ devroll --help
 devroll --version
 ```
 
-To try a command without a global install, use `npx devroll list`. In a folder you do not trust, use the global install. To pin it for a project, use `npm install --save-dev --save-exact devroll@0.2.0`. The bare package runs the `@devroll/cli` of its own version. If that is not installed next to it, the first command has npm fetch it once into `~/.local/share/devroll/cli` (`$XDG_DATA_HOME/devroll/cli` if set, `%LOCALAPPDATA%\devroll\cli` on Windows). It never uses a copy or npm settings from the folder you run it in. When `npx` or another npm command starts it, npm passes the project's settings on as lower-case `npm_config_*` variables, so those do not count. Set a registry of your own in `~/.npmrc` or, except on Windows, as `NPM_CONFIG_REGISTRY`.
+To try a command without a global install, use `npx devroll list`. In a folder you do not trust, use the global install. To pin it for a project, use `npm install --save-dev --save-exact devroll@0.2.1`. The bare package runs the `@devroll/cli` of its own version. If that is not installed next to it, the first command has npm fetch it once into `~/.local/share/devroll/cli` (`$XDG_DATA_HOME/devroll/cli` if set, `%LOCALAPPDATA%\devroll\cli` on Windows). It never uses a copy or npm settings from the folder you run it in. When `npx` or another npm command starts it, npm passes the project's settings on as lower-case `npm_config_*` variables, so those do not count. Set a registry of your own in `~/.npmrc` or, except on Windows, as `NPM_CONFIG_REGISTRY`.
 
 ## First-time setup
 
@@ -167,7 +167,7 @@ jobs:
         id: devroll
         uses: 21nCo/devroll/packages/review/action@REPLACE_WITH_TRUSTED_DEVROLL_SHA
         with:
-          version: '0.2.0'
+          version: '0.2.1'
           base: ${{ github.event.pull_request.base.sha }}
           head: ${{ github.event.pull_request.head.sha }}
           pull-request: ${{ github.event.pull_request.number }}

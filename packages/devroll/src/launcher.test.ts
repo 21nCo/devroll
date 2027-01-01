@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-const version = "0.2.0";
+const version = "0.2.1";
 const aliasNotice = "devfn is deprecated. Use devroll instead. This alias will be removed in the next release.\n";
 const argv = ["attach", "shop", "--port", "4173", "--", "test-command", "--help", "--version", "--json", "literal space", ""];
 let temporary: string;
