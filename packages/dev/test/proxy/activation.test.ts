@@ -1,14 +1,24 @@
 import { signalFixtureProcess } from "../../test-support/child-processes.mjs";
 import { execFileSync } from "node:child_process";
 import dgram from "node:dgram";
-import { access, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 
 const scan = vi.hoisted(() => ({ unattributable: false }));
-const faults = vi.hoisted(() => ({ ownerWrite: false }));
+const faults = vi.hoisted(() => ({ ownerWrite: false, logRead: "" }));
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    readFileSync(...args: Parameters<typeof fs.readFileSync>) {
+      if (args[0] === faults.logRead) throw Object.assign(new Error("fixture log unavailable"), { code: "EACCES" });
+      return fs.readFileSync(...args);
+    },
+  };
+});
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const writeFile: typeof actual.writeFile = async (file, ...rest) => {
@@ -218,7 +228,8 @@ for (const kind of ["stopped", "terminal", "legacy terminal", "running", "unveri
 
 adminTest("warns about an unavailable log and still starts Caddy", async () => {
   const file = path.join(stateDir, "caddy.log");
-  await mkdir(file);
+  await writeFile(file, "fixture\n");
+  faults.logRead = file;
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation((_message, callback) => {
     if (typeof callback === "function") callback();
     return true;
@@ -229,6 +240,7 @@ adminTest("warns about an unavailable log and still starts Caddy", async () => {
     expect(stderr.mock.calls.map(([message]) => message))
       .toEqual([`warning: Older entries in ${JSON.stringify(file)} could not be cleaned. Stop the proxy, delete this file, then start it again.\n`]);
   } finally {
+    faults.logRead = "";
     stderr.mockRestore();
   }
 });
@@ -239,12 +251,14 @@ adminTest("cleans current and rotated logs after reloading without supervision",
   await proxy.upsert([original]);
   const owner = await readFile(path.join(stateDir, "proxy-owner.json"), "utf8");
   const logs = [path.join(stateDir, "caddy.log"), path.join(stateDir, "caddy.log.1")];
-  for (const file of logs) await writeFile(file, '{"uri":"/old?test=value","headers":{"X-Test":["fixture"]}}\n{"msg":"later fixture"}\n');
+  const first = '{"uri":"/old?test=value","headers":{"X-Test":["fixture"]}}';
+  const later = '{"msg":"later fixture"}';
+  for (const file of logs) await writeFile(file, `${first}\n${later}\n`);
 
   const changed = await proxy.upsert([{ ...original, targetPort: 4101 }]);
   expect(changed[0]?.targetPort).toBe(4101);
   expect(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")).toBe(owner);
-  for (const file of logs) expect(await readFile(file, "utf8")).toBe('{"uri":"/old"}\n{"msg":"later fixture"}\n');
+  for (const file of logs) expect(await readFile(file, "utf8")).toBe(`${'{"uri":"/old"}'.padEnd(first.length)}\n${later}\n`);
 });
 
 adminTest("waits for a sibling's proxy transition before judging an instance's routes live", async () => {

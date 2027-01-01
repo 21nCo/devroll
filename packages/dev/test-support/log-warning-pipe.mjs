@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir } from "node:fs/promises";
+import { symlink } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -41,8 +41,7 @@ const openLog = `
 `;
 
 export async function checkLogWarningPipe(mode, stateDir) {
-  // The rotated log is unreadable as a file, while the active log can be opened.
-  await mkdir(path.join(stateDir, "caddy.log.1"));
+  await symlink("caddy.log.1", path.join(stateDir, "caddy.log.1"));
   const full = mode === "full";
   // Use a shell pipeline for a real OS pipe and keep its reader gated on the parent's stdin.
   const pipeline = full

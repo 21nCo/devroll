@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, closeSync, constants as fsConstants, copyFileSync, fstatSync, openSync, readFileSync, readSync, renameSync, truncateSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, constants as fsConstants, copyFileSync, fstatSync, openSync, readFileSync, readSync, renameSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -142,21 +142,29 @@ function withoutHeaders(line: string): string | undefined {
 }
 
 /**
- * Write the lines of both logs again without header fields and queries. A log without any is
- * left alone, so each line is cleared once. Written in place, because a running Caddy may hold the log; an interruption loses log lines only.
+ * Clear both logs in place. Padding keeps each line's byte range and the file size fixed.
+ * Entries appended during cleanup stay in the log.
  * Returns whether another check is needed at the same size.
  */
 export function clearLoggedHeaders(stateDir: string): boolean {
   let recheck = false;
   for (const file of [`${caddyLogPath(stateDir)}.1`, caddyLogPath(stateDir)]) {
     try {
-      const text = readFileSync(file, "utf8");
-      const lines = CLEARED_TEXT.test(text) || QUOTED_ANSWER.test(text)
-        ? text.split("\n").map(withoutHeaders).filter((line) => line !== undefined).join("\n") : text;
-      if (lines !== text) {
+      if (!statSync(file).isFile()) { logCleanupWarnings.delete(file); continue; }
+      const bytes = readFileSync(file), text = bytes.toString();
+      const lines = CLEARED_TEXT.test(text) || QUOTED_ANSWER.test(text) ? Buffer.from(bytes) : bytes;
+      for (let start = 0, end: number; lines !== bytes && start < bytes.length; start = end + 1) {
+        end = bytes.indexOf(0x0a, start);
+        if (end === -1) end = bytes.length;
+        const original = bytes.toString("utf8", start, end), line = withoutHeaders(original);
+        if (line === original) continue;
+        lines.fill(0x20, start, end);
+        if (line !== undefined && Buffer.byteLength(line) <= end - start) lines.write(line, start, end - start);
+      }
+      if (!lines.equals(bytes)) {
         recheck = true;
-        truncateSync(file, 0);
-        appendFileSync(file, lines);
+        const descriptor = openSync(file, fsConstants.O_WRONLY | fsConstants.O_NONBLOCK);
+        try { writeFileSync(descriptor, lines); } finally { closeSync(descriptor); }
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
