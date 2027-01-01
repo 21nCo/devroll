@@ -65,7 +65,7 @@
   }
 
   h2 {
-    flex: 1;
+    flex: 1 1 8rem;
     min-width: 0;
     overflow: hidden;
     margin: 0;

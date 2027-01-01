@@ -1,5 +1,5 @@
 // Numbers that change while someone looks at them: their digits are equally wide, and what stands beside them keeps its place.
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { startDesignplaneDaemon } from "@designplane/cli/daemon";
 import { expect, test, type Locator, type Page } from "@playwright/test";
@@ -23,6 +23,8 @@ let finishTopBarTurn: () => void;
 test.beforeAll(async () => {
   test.setTimeout(120_000);
   project = await copyExample("svelte", []);
+  const manifest = join(project.root, "package.json");
+  await writeFile(manifest, JSON.stringify({ ...JSON.parse(await readFile(manifest, "utf8")) as object, name: "pebble-shelf" }));
   await writeFile(join(project.root, FILE), PAGE);
   const own = join(project.root, ".designplane");
   const ready = new Promise<void>((resolve) => { finish = resolve; });
@@ -51,15 +53,14 @@ test.afterAll(async () => {
   await project?.remove();
 });
 
-/** The left edge of each element, and its width. */
-const places = (elements: readonly Locator[]) => Promise.all(elements.map((each) => each.evaluate((element) => {
-  const { left, width } = element.getBoundingClientRect();
-  return { left: Math.round(left * 100) / 100, width: Math.round(width * 100) / 100 };
-})));
+/** The left edge of each element. */
+const places = (elements: readonly Locator[]) => Promise.all(elements.map((each) => each.evaluate((element) =>
+  Math.round(element.getBoundingClientRect().left * 100) / 100,
+)));
 
 /** A digit beside the % sign may sit a third of a pixel closer; nobody sees less than half a pixel. */
 function expectStill(now: Awaited<ReturnType<typeof places>>, before: typeof now, when = "") {
-  for (const [index, { left }] of now.entries()) expect(Math.abs(left - (before[index]?.left ?? NaN)), `${when} element ${index}`).toBeLessThan(0.5);
+  for (const [index, left] of now.entries()) expect(Math.abs(left - (before[index] ?? NaN)), `${when} element ${index}`).toBeLessThan(0.5);
 }
 
 /** The width of the text in an element, without the room around it. */
@@ -96,6 +97,8 @@ test("the tools at the bottom stand still while the zoom goes from 10% to 200%",
 
 async function startWorkingChat(page: Page, agent: string) {
   await page.goto(server.openUrl);
+  const newChat = page.getByRole("button", { name: "New chat" }).first();
+  await expect(newChat).toBeVisible();
   await page.evaluate(async (agent) => {
     const answer = await fetch("/iteration/defaults", {
       method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${sessionStorage.getItem("devroll:page-key")}` },
@@ -103,7 +106,7 @@ async function startWorkingChat(page: Page, agent: string) {
     });
     if (!answer.ok) throw new Error(`${answer.status} ${await answer.text()}`);
   }, agent);
-  await page.getByRole("button", { name: "New chat" }).first().click();
+  await newChat.click();
   const chat = page.locator("devroll-chat");
   await chat.getByRole("textbox").fill("Change the page");
   await chat.getByRole("textbox").press("Enter");
@@ -128,6 +131,16 @@ test("one working agent leaves room for the panel button on narrow windows", asy
     finishTopBarTurn();
     await expect(page.getByRole("button", { name: "Threads an agent is working on" })).toHaveCount(0);
   }
+});
+
+test("the full project name fits in the top bar in full width at 390 px", async ({ page }) => {
+  await page.goto(server.openUrl);
+  await page.getByRole("button", { name: "Full width · /", exact: true }).click();
+  await expect(page.getByRole("group", { name: "Full width", exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 800 });
+  const name = page.getByRole("banner").getByText("pebble-shelf", { exact: true });
+  await expect(name).toBeVisible();
+  await expect.poll(() => name.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
 });
 
 test("the arrow beside the number of tools stands still from 9 to 10", async ({ page }) => {
