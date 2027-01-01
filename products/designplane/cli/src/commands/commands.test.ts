@@ -2,6 +2,7 @@ import { chmod, lstat, mkdir, readFile, rm, stat, symlink, writeFile } from "nod
 import { createServer } from "node:http";
 import { delimiter, join } from "node:path";
 import { openFileUrl } from "@designplane/core/node";
+import { ProcessSupervisor } from "@devfn/processes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanUp, startTestDaemon, temporaryDirectory, temporaryProject } from "../test-support.js";
 import { runAgents } from "./agents.js";
@@ -66,6 +67,27 @@ describe("opening the canvas", () => {
       vi.unstubAllEnvs();
     }
   });
+});
+
+it("passes the projects registry location to the dev server it starts", async () => {
+  const { projectRoot } = await startTestDaemon();
+  await writeFile(join(projectRoot, "package.json"), JSON.stringify({ scripts: { dev: "vite" } }));
+  const projects = join(projectRoot, "home/projects.json");
+  vi.stubEnv("DESIGNPLANE_PROJECTS_FILE", projects);
+  const controller = new AbortController();
+  const start = vi.spyOn(ProcessSupervisor.prototype, "start").mockImplementation(async () => {
+    controller.abort();
+    throw new Error("test stopped the dev launch");
+  });
+  try {
+    await expect(runDev({ projectRoot, report: () => {}, signal: controller.signal })).rejects.toThrow("test stopped the dev launch");
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ spec: expect.objectContaining({
+      env: expect.objectContaining({ DESIGNPLANE_PROJECTS_FILE: projects }),
+    }) }));
+  } finally {
+    start.mockRestore();
+    vi.unstubAllEnvs();
+  }
 });
 
 describe("adding the plugin to a Vite config", () => {

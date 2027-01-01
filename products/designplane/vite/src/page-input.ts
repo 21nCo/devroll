@@ -8,7 +8,7 @@ import type { FullPageViewport, PageInputMessage } from "@designplane/core";
 import { readTileFragment, TILE_PARAMETER, type TileFragment } from "@devroll/capture";
 
 /** `PAGE_INPUT_LIMITS` of the contract, which a test compares: the contract's checks are not loaded into the page. */
-export const LIMITS = Object.freeze({ x: 16_384, y: 1_000_000, delta: 10_000, path: 2048 });
+export const LIMITS = Object.freeze({ x: 16_384, y: 1_000_000, delta: 10_000, path: 2048, parts: 100 });
 const LINE_HEIGHT = 16;
 const SCROLLS = /^(auto|scroll|overlay)$/;
 

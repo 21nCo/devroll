@@ -438,6 +438,9 @@ importers:
       '@designplane/cli':
         specifier: workspace:*
         version: link:../cli
+      '@designplane/core':
+        specifier: workspace:*
+        version: link:../core
       '@designplane/vite':
         specifier: workspace:*
         version: link:../vite
@@ -462,6 +465,9 @@ importers:
       typescript:
         specifier: ^5.8.3
         version: 5.9.3
+      vite:
+        specifier: ^7.3.7
+        version: 7.3.8(@types/node@22.20.1)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.11)(yaml@2.9.1)
 
   products/designplane/examples/react:
     dependencies:
@@ -615,6 +621,9 @@ importers:
       '@uifn/theme-tailwind':
         specifier: 0.0.17
         version: 0.0.17(tailwindcss@4.3.5)
+      fflate:
+        specifier: 0.8.4
+        version: 0.8.4
       jsdom:
         specifier: ^29.1.1
         version: 29.1.1(@noble/hashes@1.8.0)

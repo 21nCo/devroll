@@ -32,8 +32,9 @@ export function sameOriginRefusal(request: IncomingMessage, allowedOrigins: read
   return sent === undefined || origins.includes(sent) ? null : forbidden;
 }
 
-function send(response: ServerResponse, status: number, type: string, text: string): void {
+function send(response: ServerResponse, status: number, type: string, text: string, headers: Readonly<Record<string, string>> = {}): void {
   response.writeHead(status, {
+    ...headers,
     "content-type": `${type}; charset=utf-8`,
     "cache-control": "no-store",
     "x-content-type-options": "nosniff",
@@ -46,6 +47,6 @@ export function sendJson(response: ServerResponse, status: number, body: unknown
   send(response, status, "application/json", JSON.stringify(body));
 }
 
-export function sendHtml(response: ServerResponse, status: number, html: string): void {
-  send(response, status, "text/html", html);
+export function sendHtml(response: ServerResponse, status: number, html: string, headers?: Readonly<Record<string, string>>): void {
+  send(response, status, "text/html", html, headers);
 }

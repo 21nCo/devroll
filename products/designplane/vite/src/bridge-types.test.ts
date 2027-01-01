@@ -28,6 +28,7 @@ const childMessages: ContractChildMessage[] = [
   { type: "hover", target },
   { type: "hover", target: null },
   { type: "picked", target: { ...target, sourceLocation: null }, pageUrl: "http://localhost:5173/pricing" },
+  { type: "picked", target, pageUrl: "http://localhost:5173/", about: "card" },
   { type: "pick-cancelled" },
   { type: "escape" },
   { type: "captured", requestId: "capture-1", pngBase64: "AQID", reason: null },

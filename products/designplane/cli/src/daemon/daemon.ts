@@ -1,7 +1,8 @@
+import { unwatchFile, watchFile } from "node:fs";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { WS_PROTOCOL, WS_TOKEN_PROTOCOL_PREFIX, type DesignplaneEvent } from "@designplane/core";
-import { dataDirectoryPath, loadProjectConfig, openFilePath, projectsRegistryFile, registerProject, resolveFramesDirectory, type DesignplaneDaemonInfo } from "@designplane/core/node";
+import { ASSETS_FILE_NAME, START_COMMAND_META, WS_PROTOCOL, WS_TOKEN_PROTOCOL_PREFIX, type DesignplaneEvent } from "@designplane/core";
+import { dataDirectoryPath, loadProjectConfig, openFilePath, pluginsRegistryFile, PROJECTS_FILE_ENV, projectsRegistryFile, registerProject, resolveFramesDirectory, type DesignplaneDaemonInfo } from "@designplane/core/node";
 import type { IterationEvent } from "@devroll/iteration";
 import { createIterationService, daemonAdapters, type IterationServiceOptions } from "@devroll/iteration/server";
 import {
@@ -16,12 +17,13 @@ import {
 } from "@devroll/local-daemon";
 import { createEventHub } from "@devroll/local-daemon/events";
 import type { AgentAdapter } from "@devroll/harness";
+import { agentsFile } from "../environment.js";
 import { cliFile as ownCliFile, packageVersion, webDirectory as ownWebDirectory } from "../paths.js";
 import { agentSystemPrompt, homeRegistration, MCP_SERVER_NAME, mcpServerCommand, ownToolAllowed } from "./agents.js";
 import { projectsRoutes } from "./projects.js";
 import { designplaneRoutes, ProjectState, toHttpError } from "./routes.js";
 import { createPlaywrightProvider, type ScreenshotProvider } from "./screenshots.js";
-import { watchDirectory } from "./watcher.js";
+import { FolderSet, watchDirectory } from "./watcher.js";
 
 export const CHECKPOINT_REF_PREFIX = "refs/designplane/checkpoints/";
 export const MAX_AGENT_SESSIONS = 3;
@@ -54,7 +56,15 @@ export interface StartDesignplaneDaemonOptions {
   readonly codexExecutable?: string;
   /** The per-user list of projects the daemon adds its project to. Defaults to the user's own. */
   readonly projectsFile?: string;
+  /** The command a person started this with, for the page to name. The page names `designplane dev` without it. */
+  readonly startCommand?: string;
   readonly fetch?: typeof fetch;
+}
+
+/** Writes the start command into the page's document, where the page finds it also when it has no key. */
+function withStartCommand(command: string): (html: string) => string {
+  const content = command.replace(/[&<>"]/g, (char) => `&#${char.charCodeAt(0)};`);
+  return (html) => html.replace("</head>", () => `<meta name="${START_COMMAND_META}" content="${content}" /></head>`);
 }
 
 /** What only this package's own tests set. It names a private package, so it is no part of the published types. */
@@ -140,14 +150,21 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDesign
     tokenProtocolPrefix: WS_TOKEN_PROTOCOL_PREFIX,
   });
   const screenshots = options.screenshots ?? createPlaywrightProvider();
-  const state = new ProjectState({
+  // A plugin or a picture that cannot be read stops neither the canvas nor the frames.
+  const refreshPlaces = () => void state.refreshPlaces().catch(onError);
+  const folders = new FolderSet(refreshPlaces);
+  const state: ProjectState = new ProjectState({
     projectRoot, framesDirectory, config, version, screenshots,
+    pluginsFile: pluginsRegistryFile({ [PROJECTS_FILE_ENV]: projectsFile }),
+    watchFolders: (next) => folders.set(next),
     publish: (event) => hub.publish(event),
     ...(options.fetch ? { fetch: options.fetch } : {}),
   });
   await state.prime();
+  await state.refreshPlaces().catch(onError);
 
-  const adapters = await daemonAdapters({ given: options.adapters, builtIn: defaultAdapters, file: options.adaptersFile });
+  const agentChat = config.agentChat === true;
+  const adapters = agentChat ? await daemonAdapters({ given: options.adapters, builtIn: defaultAdapters, file: options.adaptersFile }) : {};
   const registration = homeRegistration(cliFile, adapters, options.codexExecutable);
   let lockTaken: (held: boolean) => void = () => undefined;
   const holdsLock = new Promise<boolean>((resolve) => { lockTaken = resolve; });
@@ -162,26 +179,38 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDesign
     isMcpRegistered: registration.isMcpRegistered,
     systemPrompt: () => agentSystemPrompt(framesDirectory),
     autoApprove: ownToolAllowed,
+    ...(agentChat ? { homesFile: agentsFile() } : {}),
     passOnUnread: true,
     prefix: ITERATION_PREFIX,
     onError,
     checkpointRefPrefix: CHECKPOINT_REF_PREFIX,
     maxSessions: MAX_AGENT_SESSIONS,
     ...options.iteration,
+    agentChat,
   });
 
   const page = serveStaticDirectory({
     directory: options.webDirectory ?? ownWebDirectory,
     indexFallback: "index.html",
     immutablePrefix: "assets/",
+    ...(options.startCommand ? { document: withStartCommand(options.startCommand) } : {}),
     csp: () => canvasCsp(address?.port ?? 0, state.devOrigins()),
   });
-  const watcher = watchDirectory(join(projectRoot, framesDirectory), () => void state.refresh().catch(onError));
+  const framesRoot = join(projectRoot, framesDirectory);
+  const watcher = watchDirectory(framesRoot, () => {
+    void state.refresh().catch(onError);
+    refreshPlaces();
+  });
+  // Linux's recursive watcher can keep watching the old inode after a file is replaced.
+  const assetsFile = join(framesRoot, ASSETS_FILE_NAME);
+  watchFile(assetsFile, { interval: 2000, persistent: false }, refreshPlaces);
 
   const cleanUp = async (): Promise<void> => {
     // A start that failed took no lock; closing the service waits for that answer.
     lockTaken(false);
     watcher.close();
+    unwatchFile(assetsFile, refreshPlaces);
+    folders.close();
     await Promise.allSettled([iteration.close(), screenshots.close(), access.close()]);
   };
   const daemon = await startLocalDaemon({

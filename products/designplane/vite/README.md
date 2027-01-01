@@ -46,6 +46,14 @@ The plugin serves:
 
 All five are below Vite's `base`.
 
+### Places of plugins
+
+The plugin interface is **experimental** and may change without notice. A place of a plugin that is on for the project
+is at `/__designplane/place/<plugin>/<place>?brand=<id>&asset=<type>&theme=<light|dark>&size=<whole|close>`. The answer
+is a small page of Designplane's own; the plugin's page is in a frame inside it. That page runs no script and loads
+nothing: the rule it is sent with and the sandbox of its frame each see to it. Links, hover effects and text selection
+do not work inside a place.
+
 ### Links between screens
 
 A screen can have the path it will get in the app: `"path": "/pricing"` on its entry in the layout file, set from

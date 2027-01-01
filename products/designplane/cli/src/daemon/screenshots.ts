@@ -9,6 +9,8 @@ export interface ScreenshotInput {
   readonly variants: Readonly<Record<string, string>>;
   readonly widths: readonly number[];
   readonly fullPage: boolean;
+  /** A place or an asset: it is drawn at exactly this size, with the plugin's note under it when there is one. */
+  readonly exact?: { readonly width: number; readonly height: number; readonly note: string | null };
 }
 
 export interface ScreenshotResult {
@@ -75,6 +77,26 @@ export const PREPARE_PAGE = `(async () => {
   const frame = document.getElementById("designplane-frame");
   return frame ? Math.ceil(frame.getBoundingClientRect().height) : null;
 })()`;
+/**
+ * The same for a place or an asset: waits for the page inside, whose pictures are part of it, and puts the note under it. Answers
+ * with what is wrong instead of the page, or null, and with the height of the note.
+ */
+export const preparePlace = (note: string | null): string => `(async () => {
+  const mount = document.getElementById("designplane-frame");
+  const page = () => mount?.querySelector("iframe")?.contentDocument;
+  const ready = () => page()?.readyState === "complete" && page().URL !== "about:blank";
+  for (let wait = 0; wait < 100 && !ready() && page(); wait += 1) await new Promise((done) => setTimeout(done, 50));
+  if (!ready()) return { problem: mount?.querySelector(".problem")?.textContent ?? "The page did not load.", noteHeight: 0 };
+  // The page shows the note itself where it is opened alone. Here it stands only when it is asked for, and once.
+  document.querySelector("[data-designplane-note]")?.remove();
+  const text = ${JSON.stringify(note)};
+  if (text === null) return { problem: null, noteHeight: 0 };
+  const line = document.createElement("p");
+  line.textContent = text;
+  line.style.cssText = "box-sizing:border-box;margin:0;padding:12px 16px;font:13px/1.4 system-ui,sans-serif;overflow-wrap:anywhere;background:Canvas;color:CanvasText";
+  mount.after(line);
+  return { problem: null, noteHeight: Math.ceil(line.getBoundingClientRect().height) };
+})()`;
 const DRIVER = "playwright-core";
 
 async function loadDriver(): Promise<BrowserDriver> {
@@ -124,18 +146,24 @@ export function createPlaywrightProvider(options: PlaywrightProviderOptions = {}
   }
 
   async function shot(instance: Browser, input: ScreenshotInput, width: number): Promise<string> {
-    const context = await instance.newContext({ viewport: { width, height: VIEWPORT_HEIGHT }, deviceScaleFactor: 1 });
+    const context = await instance.newContext({ viewport: { width, height: input.exact?.height ?? VIEWPORT_HEIGHT }, deviceScaleFactor: 1 });
     try {
       const page = await context.newPage();
       await page.goto(tileUrl(input.origin, input.urlPath, input.variants), { waitUntil: "networkidle", timeout: navigationTimeoutMs });
-      const frameHeight = await page.evaluate(PREPARE_PAGE);
+      const prepared = await page.evaluate(input.exact ? preparePlace(input.exact.note) : PREPARE_PAGE);
       const stayed = () => {
         if (new URL(page.url()).origin !== new URL(input.origin).origin) throw new Error("The page led away from the dev server");
       };
       stayed();
+      let frameHeight = prepared;
+      if (input.exact) {
+        const { problem, noteHeight } = prepared as { problem: string | null; noteHeight: number };
+        if (problem !== null) throw new Error(problem);
+        frameHeight = input.exact.height + noteHeight;
+      }
       // A frame is drawn at the height of its own content, not padded to the height of the window.
       const clip = input.fullPage && typeof frameHeight === "number" && frameHeight > 0
-        ? { clip: { x: 0, y: 0, width, height: Math.min(frameHeight, MAX_FRAME_HEIGHT) } }
+        ? { clip: { x: 0, y: 0, width, height: input.exact ? frameHeight : Math.min(frameHeight, MAX_FRAME_HEIGHT) } }
         : {};
       const png = await page.screenshot({ fullPage: input.fullPage, type: "png", ...clip });
       // It may have left while the picture was taken.

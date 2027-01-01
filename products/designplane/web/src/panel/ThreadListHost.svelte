@@ -8,7 +8,7 @@
   let element = $state<HTMLElement>();
 
   $effect(() => {
-    setProperties(element, { agentRouting: true, client: ws.client, selectedThreadId: ws.threadId });
+    setProperties(element, { agentRouting: true, filter: ws.agentChat ? {} : { kinds: ["comment"] }, client: ws.client, selectedThreadId: ws.threadId });
   });
 
   $effect(() => {

@@ -73,7 +73,44 @@ export default {
 };
 ```
 
+## Brands and their places
+
+A plugin adds places: pages in which a project's pictures are shown as other apps show them. The plugin interface is
+experimental. Only a person can add a plugin or switch one on, with `designplane plugin add <folder>` in a terminal; see
+"Plugins" in the README of `@designplane/cli`. The agent's tools have no way to do it.
+
+While a plugin is on, the canvas shows every brand that `assets.json` in the frames directory names, in each place:
+
+```json
+{
+  "brands": [
+    {
+      "id": "cove",
+      "name": "Cove",
+      "domain": "cove.example",
+      "color": "#1f5f78",
+      "assets": {
+        "<type>": "brand/cove-one.svg",
+        "<another type>": { "light": "brand/cove-light.svg", "dark": "brand/cove-dark.svg" },
+        "<a third type>": { "versions": { "Calm": "brand/cove-calm.svg", "Bold": "brand/cove-bold.svg" } }
+      }
+    }
+  ]
+}
+```
+
+- `id`, `name`, `color` and `assets` are needed. `handle`, `domain`, `title`, `description`, `about`, `language`, `owner`
+  and `repository` are texts that places show when they are there.
+- The asset types and their sizes come from the plugin that is on: `list_frames` gives them. A file is a path from the
+  project's root.
+- An asset is one file, one for light and one for dark, or several versions by name. The first version is shown until you
+  choose another. To keep a winner, put its file in place of `versions`.
+- Links, hover effects and text selection do not work inside a place.
+- "Copy a screenshot" on a place copies the whole window as a picture, with the plugin's note under it.
+
 ## Chat and agent homes
+
+Agent chat is off by default. Set `agentChat: true` in the project’s `designplane.config.*` and restart its daemon to enable it. A project that enables chat lets scripts in the canvas use the local agent and answer its approval questions. Comments with their pins and pictures are available in either mode, and with chat off they go to the external agents listening through MCP.
 
 The chat beside the canvas runs an agent CLI that is already installed on your machine: Claude Code or Codex. It
 runs in your project folder, under the account that CLI is signed in to. Designplane holds no API keys and sends
@@ -100,12 +137,12 @@ agent to "wait for Designplane threads" and it answers what you write on the can
 
 | Tool | What it does |
 | --- | --- |
-| `list_frames` | Frames, their URLs, the frames directory and the layout |
+| `list_frames` | Frames, their URLs, the frames directory and the layout; with a plugin on also its asset types, the assets and their places |
 | `list_projects` | Every Designplane project on this machine, whether it runs and its canvas address |
 | `read_frame` | A frame's source and its sha256 |
 | `write_frame` | Create or replace a frame; returns diagnostics and a 1440 px screenshot |
 | `delete_frame` | Delete a rejected draft |
-| `screenshot_frame` | Images of a frame, a whole screen (`screen:<name>`), route tile or app path at chosen widths and variants |
+| `screenshot_frame` | Images of a frame, a whole screen (`screen:<name>`), route tile or app path at chosen widths and variants; or of a place or an asset at its own size, light or dark |
 | `get_selection` | The element selected on the canvas now |
 | `set_layout` | Widths, order of screens and frames (also the order of a whole-screen page), route tiles, hidden tiles |
 | `promote_frame` | Move a finished frame into the app and rewrite its relative imports |
@@ -136,8 +173,8 @@ Exit codes: 0, 1 for a failure, 2 for a mistake in how the command was called.
 - `dev` starts the daemon, waits a moment for a dev server to register and otherwise starts the project's own
   (`devCommand`, or the `dev` script), writing its output to `.designplane/logs/`. `--no-server` never starts one.
 - `check` exits with 1 while a `Variants` slot still has more than one variant, app code imports from the frames
-  directory, a frame imports something that cannot work in a frame, a frame file is misnamed, or the layout file is
-  invalid. Run it in CI.
+  directory, a frame imports something that cannot work in a frame, a frame file is misnamed, or the layout file is invalid.
+  While a plugin is on it also checks `assets.json` and reports missing pictures, unknown asset types and size mismatches. Run it in CI.
 - `screenshot` needs headless Chromium, which is optional: `npm install -D playwright-core`, then
   `npx playwright-core install chromium`. Without it the command and the tools say so and everything else works.
 

@@ -9,14 +9,15 @@
 
   const WIDTH = 300;
   const GAP = 12;
-  const DOCK = 72;
+  /** The tools lie over the canvas; in the viewer they have a row of their own. */
+  const DOCK = $derived(ws.viewerStage ? 0 : 72);
   let box = $state<HTMLElement>();
   let height = $state(126);
-  const viewport = $derived(ws.canvas.viewport);
+  const viewport = $derived(ws.viewerStage?.size ?? ws.canvas.viewport);
   const available = $derived(ws.fullView && ws.fullPanelOpen ? Math.max(0, viewport.width - ws.panelWidth - GAP) : viewport.width);
   const width = $derived(Math.min(WIDTH, Math.max(0, available - GAP * 2)));
-  const outside = $derived(ws.threads.recipient === "outside");
-  const recipient = $derived(outside ? ws.threads.listening[0]?.name ?? "Outside agent" : ws.threads.builtInName);
+  const outside = $derived(!ws.agentChat || ws.threads.recipient === "outside");
+  const recipient = $derived(outside ? ws.threads.listening[0]?.name ?? "Outside agent" : ws.threads.newMessageName);
 
   const target = $derived.by(() => {
     const id = draft.surface?.tileId;
@@ -24,7 +25,7 @@
     const box = draft.target?.boundingBox;
     if (!tile || !box) return null;
     const full = ws.fullVisit !== null;
-    const view = full ? { x: 0, y: 0, zoom: 1 } : ws.canvas.view;
+    const view = full ? { x: 0, y: 0, zoom: 1 } : ws.viewerStage ? { x: -ws.viewerStage.scroll.x, y: -ws.viewerStage.scroll.y, zoom: 1 } : ws.canvas.view;
     const scroll = full ? ws.fullScroll[tile.spec.id] : undefined;
     return {
       left: view.x + (tile.x + box.x - (scroll?.x ?? 0)) * view.zoom,

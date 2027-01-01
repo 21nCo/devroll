@@ -56,6 +56,8 @@ export interface StaticDirectoryOptions {
   readonly csp: string | (() => string);
   /** Paths under this prefix (such as `assets/`) have content-hashed names and may be kept by the browser forever. */
   readonly immutablePrefix?: string;
+  /** Changes the document of `indexFallback` before it is sent. Anyone who can reach the port can read that document. */
+  readonly document?: (html: string) => string;
 }
 
 /** Splits a request path into safe segments, or `null` for one that could name something outside the folder. */
@@ -117,6 +119,8 @@ export function serveStaticDirectory(
       data = await readInside(directory, fallback);
       if (!data) throw notFound();
     }
+
+    if (options.document && path === indexFallback) data = Buffer.from(options.document(data.toString("utf8")));
 
     // The policy is part of what the validator stands for: a browser keeps the headers of the response it has
     // stored when it is told 304, so a page whose policy changed must be sent again.

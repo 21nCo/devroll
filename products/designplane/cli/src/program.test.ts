@@ -28,7 +28,7 @@ describe("the designplane command", () => {
     expect(await run(["--version"])).toMatchObject({ code: 0, stdout: `${packageVersion()}\n` });
     const help = await run(["--help"]);
     expect(help.code).toBe(0);
-    for (const command of ["dev", "new", "init", "projects", "agents", "mcp", "check", "tool", "frames", "screenshot", "promote"]) expect(help.stdout, command).toMatch(new RegExp(`^  ${command}\\b`, "m"));
+    for (const command of ["dev", "new", "init", "projects", "plugin", "agents", "mcp", "check", "tool", "frames", "screenshot", "promote"]) expect(help.stdout, command).toMatch(new RegExp(`^  ${command}\\b`, "m"));
     const tools = await run(["tool", "--help"]);
     for (const tool of ["list-frames", "write-frame", "screenshot-frame", "wait-for-thread"]) expect(tools.stdout, tool).toContain(tool);
   });

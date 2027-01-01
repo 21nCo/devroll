@@ -142,6 +142,22 @@ describe("serveStaticDirectory", () => {
     }
   });
 
+  it("sends the document as the option changes it, and leaves the assets alone", async () => {
+    const own = await startTestDaemon({
+      allowOwnOrigin: true,
+      routes: composeRoutes([defineRoutes({
+        endpoints: { app: { method: "GET", path: "/*path" } },
+        handlers: { app: serveStaticDirectory({ directory: web, indexFallback: "index.html", csp: CSP, document: (html) => html.replace("App", "Changed") }) },
+      })]),
+    });
+    for (const path of ["/", "/index.html", "/threads/a1"]) {
+      const page = await send(own, path);
+      expect(page.body.toString()).toBe("<!doctype html><title>Changed</title>");
+      expect(page.headers.etag).not.toBe((await send(daemon, path)).headers.etag);
+    }
+    expect((await send(own, "/assets/app-1a2b.js")).body.toString()).toBe("console.log('app');");
+  });
+
   it("answers only GET", async () => {
     const refused = await send(daemon, "/assets/app-1a2b.js", { method: "POST" });
     expect(refused.status).toBe(405);

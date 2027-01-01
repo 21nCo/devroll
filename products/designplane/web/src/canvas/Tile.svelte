@@ -1,19 +1,24 @@
 <script lang="ts">
-  import type { CaptureChildMessage, FullPageViewport, PageInputMessage } from "@designplane/core";
+  import type { CaptureChildMessage, FullPageViewport, PageInputMessage, PagePart, PinsWanted } from "@designplane/core";
   import { untrack } from "svelte";
   import { connectTile, TILE_SANDBOX, tileAddress, type TileConnection } from "../lib/capture";
   import type { Workspace } from "../state/workspace.svelte";
   import Icon from "../ui/Icon.svelte";
   import IconButton from "../ui/IconButton.svelte";
-  import type { TileBox } from "./layout";
+  import { isPhone, type TileBox } from "./layout";
   import { followScreenLinks } from "./navigate";
   import { screenOfLive } from "./pages";
   import { ownerIsIn } from "./pick";
   import { followPageInput } from "./page-input";
   import { createTileController } from "./tile-machine";
+  import { PLACE_ICONS } from "../ui/icons";
+  import { assetType } from "../places/ask";
+  import BoardMarks from "../places/BoardMarks.svelte";
+  import PageMarks from "../places/PageMarks.svelte";
+  import VersionMenu from "../places/VersionMenu.svelte";
   import { wheelZoom } from "./view";
 
-  let { ws, box, origin, live, full = false }: {
+  let { ws, box, origin, live, full = false, viewer = false }: {
     ws: Workspace;
     box: TileBox;
     /** Origin of the project's dev server. */
@@ -21,12 +26,17 @@
     /** Whether this tile keeps a loaded iframe. */
     live: boolean;
     full?: boolean;
+    /** In the viewer the page lies still at its real size: wheel, keys and clicks belong to what is around it, but while something is picked. */
+    viewer?: boolean;
   } = $props();
 
   // The box is a new object after every layout pass, so everything long-lived hangs off plain values.
   const spec = $derived(box.spec);
   const id = $derived(spec.id);
   const frameId = $derived(spec.frameId);
+  const place = $derived(spec.place);
+  const asset = $derived(spec.asset);
+  const pluginTile = $derived(place ?? asset);
   const runtime = $derived(ws.tiles.runtime(id));
   const status = $derived(runtime.status);
   const pins = $derived(ws.pins.get(id) ?? []);
@@ -35,7 +45,7 @@
   const flashed = $derived(ws.flashTileId === id);
   // A page takes the pointer by itself, so the first click already works in it. One that has not answered waits for a
   // click: the canvas could not tell that it was pressed, nor scroll over it.
-  const takesInput = $derived(full || (active || ws.commentMode || status === "ready") && !ws.canvas.moving && !ws.spaceInPage);
+  const takesInput = $derived((viewer ? ws.commentMode && status === "ready" : full || (pluginTile ? status === "ready" : active || ws.commentMode || status === "ready") && !ws.canvas.moving && !ws.spaceInPage));
   /** The element picked here that waits for its message. */
   const context = $derived(ws.commentDraft?.context ?? ws.pendingContext);
   const picked = $derived(context?.surface?.tileId === id ? context.target?.boundingBox ?? null : null);
@@ -46,10 +56,15 @@
 
   let reloads = $state(0);
   // A new address, with a new nonce, only when the page, its variants or the reload count changes.
-  const addressKey = $derived(live ? JSON.stringify([origin, spec.urlPath, spec.variants, reloads, full ? ws.fullEpoch : null]) : null);
+  const addressKey = $derived(live ? JSON.stringify([origin, spec.urlPath, spec.variants, pluginTile?.revision, reloads, full ? ws.fullEpoch : null]) : null);
   const address = $derived.by(() => (addressKey === null ? null : untrack(() => tileAddress(spec, origin))));
 
   let iframe = $state<HTMLIFrameElement>();
+  /** What the page of a place measured on itself. */
+  let parts = $state.raw<readonly PagePart[]>([]);
+  /** Where the page of a place has the elements of its comments. */
+  let found = $state.raw<ReadonlyMap<string, { x: number; y: number }>>(new Map());
+  const wanted = $derived(JSON.stringify([...new Set(pins.flatMap(({ selector }) => selector ?? []))].slice(0, 100)));
 
   function received(message: CaptureChildMessage) {
     if (message.type === "escape") {
@@ -67,8 +82,19 @@
   }
 
   function pageInput(input: PageInputMessage) {
+    // Nothing in a place leads anywhere.
+    if (pluginTile && (input.type === "link" || input.type === "location")) return;
     switch (input.type) {
-      case "press": return ws.useTile(id);
+      case "marks":
+        parts = place ? input.parts : [];
+        return;
+      case "pins":
+        found = new Map(input.pins.map(({ selector, x, y }) => [selector, { x, y }]));
+        return;
+      case "press":
+        // Nothing in a place takes a key, so the canvas keeps them all.
+        if (pluginTile) iframe?.closest("main")?.focus({ preventScroll: true });
+        return ws.useTile(id);
       case "scroll":
         if (full) ws.recordFullScroll(id, { x: input.x, y: input.y });
         return;
@@ -92,6 +118,10 @@
         return ws.followPath(spec, input.path);
       case "wheel": {
         if (full) return;
+        if (viewer) {
+          if (!input.zoom) iframe?.closest("main")?.scrollBy(input.deltaX, input.deltaY);
+          return;
+        }
         if (!input.zoom) return ws.canvas.pan(-input.deltaX, -input.deltaY);
         const { x, y, zoom } = ws.canvas.view;
         ws.zoomAt({ x: x + (box.x + input.x) * zoom, y: y + (box.y + box.headerHeight + input.y) * zoom }, wheelZoom(zoom, input.deltaY));
@@ -109,6 +139,8 @@
       let connection: TileConnection | null = null;
       let restored = false;
       let answered = false;
+      parts = [];
+      found = new Map();
       const controller = createTileController({
         initial: ws.tiles.runtime(tile),
         onChange: (state) => {
@@ -160,6 +192,13 @@
   $effect(() => {
     if (status === "ready") ws.tiles.send(id, { type: ws.commentMode ? "pick-start" : "pick-stop" });
   });
+
+  // The page of a place is asked where the elements of its comments are: in the viewer it can be narrower than in its scene.
+  $effect(() => {
+    if (status !== "ready" || !address || wanted === "[]") return;
+    const message: PinsWanted = { type: "pins-wanted", selectors: JSON.parse(wanted) as string[] };
+    iframe?.contentWindow?.postMessage({ dp: 1, nonce: address.nonce, ...message }, origin);
+  });
 </script>
 
 <article
@@ -168,6 +207,8 @@
   class:active
   class:full
   class:flashed
+  class:plugin-window={!!pluginTile}
+  class:phone={isPhone(spec)}
   style:left="{box.x}px"
   style:top="{box.y}px"
   style:width="{box.width}px"
@@ -178,14 +219,22 @@
   {#if box.headerHeight > 0}
     <header class="bar" style:height="{box.headerHeight}px">
       <div class="bar-inner" data-tile={id}>
-        {#if !full}
+        {#if asset}
+          <span class="asset-title">{asset.title}</span>
+          {#if spec.name !== asset.title}<span class="size">For {asset.theme}</span>{/if}
+          <span class="size">{spec.width} × {asset.height}</span>
+          <VersionMenu {ws} brand={asset.brand} type={asset.type} plugin={asset.plugin} />
+        {:else if place}
+          {#if place.icon}<span class="place-icon"><Icon name={PLACE_ICONS[place.icon]} size={14} /></span>{/if}
+          <span class="place-title">{viewer ? spec.variantLabel : place.title}</span>
+        {:else if !full}
           <span class="meta">{spec.width}</span>
         {/if}
         {#if liveScreen !== null}<span class="variant">Live</span>{:else if spec.paired}<span class="kind">Design</span>{/if}
         {#if working}
           <span class="working" role="status" aria-label="An agent is working on this frame"></span>
         {/if}
-        {#if !full}
+        {#if !full && !asset}
           <span class="actions">
             {#if address}
               <a class="dp-icon-button" href={address.href} target="_blank" rel="noreferrer" aria-label="Open {title} in a new tab">
@@ -200,7 +249,7 @@
     </header>
   {/if}
 
-  <div class="page" style:height="{box.pageHeight}px">
+  <div class="page" style:height="{box.pageHeight}px" style:border-radius={place?.corners ? `${place.corners}px` : undefined}>
     {#if address}
       {#key address.src}
         <iframe
@@ -216,6 +265,10 @@
       {/key}
     {/if}
 
+    {#if ws.placeMarks && status === "ready" && parts.length > 0}
+      <PageMarks {parts} width={spec.width} height={box.pageHeight} fileSize={(type) => assetType(ws.project.places, type, spec.place?.pluginName)} />
+    {/if}
+
     {#if !takesInput}
       <div class="shield" data-tile={id}></div>
     {/if}
@@ -226,6 +279,10 @@
       <div class="banner danger" role="alert"><p>This tile's address is not valid: check the path and the variant names.</p></div>
     {:else if status === "loading"}
       <p class="state" role="status"><Icon name="spinner" spin /> Loading</p>
+    {:else if status === "disconnected" && place}
+      <div class="banner" role="status">
+        <p><strong>This place of {place.plugin} did not answer.</strong> Reload the tile. If that does not help, add the plugin again: <code>npx designplane plugin add</code> with its folder.</p>
+      </div>
     {:else if status === "disconnected"}
       <div class="banner" role="status">
         <p><strong>This page did not connect.</strong> In SvelteKit add <code>import '@designplane/vite/client'</code> to <code>src/hooks.client.ts</code>.</p>
@@ -240,7 +297,9 @@
     {/if}
 
     {#each pins as pin (pin.threadId)}
-      {@const y = pin.y - (scroll?.y ?? 0)}
+      {@const at = (pin.selector === undefined ? undefined : found.get(pin.selector)) ?? pin}
+      {@const x = Math.min(Math.max(0, at.x), box.width) - (scroll?.x ?? 0)}
+      {@const y = Math.min(Math.max(0, at.y), pin.selector === undefined ? Infinity : box.pageHeight) - (scroll?.y ?? 0)}
       {@const screenY = y * (full ? 1 : ws.canvas.view.zoom)}
       <button
         type="button"
@@ -248,13 +307,15 @@
         class:nearTop={screenY >= 0 && screenY < 24}
         class:done={pin.done}
         class:highlighted={ws.highlightedThreadId === pin.threadId}
-        style:left="{pin.x - (scroll?.x ?? 0)}px"
+        style:left="{x}px"
         style:top="{y}px"
         aria-label="Open comment {pin.number}"
         onclick={() => ws.openThread(pin.threadId)}
       >{pin.number}</button>
     {/each}
   </div>
+  {#if asset?.marks}<BoardMarks marks={asset.marks} width={spec.width} height={asset.height} />{/if}
+  {#if place?.finding && !viewer}<p class="finding"><Icon name="warning" size={14} /><span>{place.finding}</span></p>{/if}
 </article>
 
 <style>
@@ -288,11 +349,17 @@
   }
 
   .meta,
+  .asset-title,
   .kind,
   .variant,
   .working {
     flex: none;
   }
+
+  .asset-title,
+  .place-title { color: var(--uifn-color-text-primary); }
+
+  .place-icon { display: inline-flex; }
 
   .meta {
     font-variant-numeric: tabular-nums;
@@ -331,6 +398,27 @@
     .actions {
       display: none;
     }
+
+    .plugin-window .actions {
+      position: absolute;
+      inset-inline-end: 0;
+      display: flex;
+      border-radius: var(--uifn-radius-sm);
+      background: var(--uifn-color-surface-raised);
+    }
+  }
+
+  /* A phone's name wraps between its words, upwards: the layout keeps the room for its lines. */
+  .phone .bar-inner { height: auto; min-height: 1.75rem; }
+  .phone .place-title { line-height: 1.1; white-space: normal; }
+
+  /* The size of a small asset gives way to its name. */
+  @container (max-width: 9rem) {
+    .size { display: none; }
+  }
+
+  @container (max-width: 6rem) {
+    .phone .place-icon { display: none; }
   }
 
   @container (max-width: 96px) {
@@ -348,6 +436,18 @@
     /* The outline is one pixel on screen at every zoom; a canvas-unit line would be drawn in part when zoomed out. */
     box-shadow: 0 0 0 calc(1px * var(--inv-zoom)) var(--uifn-color-border-default);
   }
+
+  .plugin-window .state,
+  .plugin-window .banner {
+    inset-inline-end: auto;
+    box-sizing: border-box;
+    width: calc(100% * var(--zoom, 1));
+    font-size: var(--uifn-typography-size-xs);
+    transform: scale(var(--inv-zoom, 1));
+    transform-origin: 0 0;
+  }
+
+  .plugin-window .state { inset-block-start: calc(var(--uifn-space-4) * var(--inv-zoom, 1)); }
 
   .full .page {
     overflow: clip;
@@ -431,6 +531,34 @@
 
   .banner code {
     font-size: 0.92em;
+  }
+
+  /* Under the window, at the size of a label. The layout keeps its lines free, and room beside it for its longest word. */
+  .finding {
+    position: absolute;
+    top: calc(100% + var(--uifn-space-1) * var(--inv-zoom));
+    left: 0;
+    display: flex;
+    width: calc(var(--tile-width) * var(--zoom) * 1px);
+    min-width: min-content;
+    align-items: flex-start;
+    gap: var(--uifn-space-1);
+    margin: 0;
+    color: var(--uifn-color-text-primary);
+    font-size: var(--uifn-typography-size-xs);
+    line-height: 18px;
+    transform: scale(var(--inv-zoom));
+    transform-origin: 0 0;
+  }
+
+  .finding span {
+    text-wrap: balance;
+  }
+
+  .finding :global(svg) {
+    flex: none;
+    margin-block-start: 2px;
+    color: var(--uifn-color-warning-solid);
   }
 
   /* Two pixels on screen at every zoom, just outside the element. */

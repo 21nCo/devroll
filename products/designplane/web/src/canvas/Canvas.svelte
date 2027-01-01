@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from "@uifn/components-svelte/button";
   import type { Workspace } from "../state/workspace.svelte";
   import CanvasEmpty from "./CanvasEmpty.svelte";
   import CanvasHud from "./CanvasHud.svelte";
@@ -11,6 +12,12 @@
   import ResultOnCanvas from "./ResultOnCanvas.svelte";
   import ScreenPath from "./ScreenPath.svelte";
   import Tile from "./Tile.svelte";
+  import BrandHeader from "../places/BrandHeader.svelte";
+  import ExportMenu from "../places/ExportMenu.svelte";
+  import MarksButton from "../places/MarksButton.svelte";
+  import MissingMenu from "../places/MissingMenu.svelte";
+  import { viewerStart } from "../places/viewer";
+  import Icon from "../ui/Icon.svelte";
 
   let { ws, surface = $bindable() }: { ws: Workspace; surface?: HTMLElement } = $props();
 
@@ -22,8 +29,8 @@
   const layout = $derived(ws.layout);
   const compactHeaders = $derived(ws.canvas.viewport.width <= 460);
   const empty: "loading" | "error" | "waiting" | "no-frames" | null = $derived(
-    ws.project.status === "loading" ? "loading"
-      : ws.project.status === "error" ? "error"
+    ws.project.status === "error" ? "error"
+      : ws.project.status === "loading" || !ws.project.placesReady ? "loading"
       : origin === null ? "waiting"
       : layout.tiles.length === 0 && ws.focusId === null ? "no-frames"
       : null,
@@ -102,17 +109,36 @@
           <div class="screen-line" style:left="{-view.x / view.zoom}px" style:top="{group.lineY}px" style:width="{ws.canvas.viewport.width / view.zoom}px"></div>
         {/if}
         <div class="group" style:top="{group.y}px" style:height="{group.titleHeight}px" style:left={compactHeaders ? `${(8 - view.x) / view.zoom}px` : undefined}>
-          <div class="group-inner" class:compact={compactHeaders} style:width={compactHeaders ? `${ws.canvas.viewport.width - 16}px` : undefined}>
-            <h2 class:route={liveOnly}>{group.title}</h2>
-            {#if liveOnly}
-              <span class="live-only">Live only</span>
-            {:else if group.id !== ROUTES_GROUP && ws.focusId === null}
-              <ScreenPath {ws} screen={group.id} title={group.title} compact={compactHeaders} />
-              {#if screenPathOf(ws.project.layout, group.id) !== null}
-                <PageSwitch view={ws.pageViews[group.id] ?? "design"} select={(view) => ws.setPageView(group.id, view)} />
+          {#if group.brand}
+            {@const brandId = group.brand.id}
+            <div class="brand-heading" style:max-width={compactHeaders ? `${ws.canvas.viewport.width - 16}px` : undefined}>
+              <div class="brand-controls">
+                <BrandHeader name={group.title} theme={ws.placeTheme} change={(theme) => ws.setPlaceTheme(theme, group.id)}>
+                  {#snippet actions()}
+                    {#if viewerStart(ws.project.places, brandId)}
+                      <Button.Root size="sm" variant="secondary" onclick={() => ws.openViewer(brandId)}><Button.Icon><Icon name="expand" /></Button.Icon><Button.Label>Open viewer</Button.Label></Button.Root>
+                    {/if}
+                    <MarksButton {ws} />
+                    <ExportMenu {ws} brand={brandId} />
+                    {#if ws.agentChat}<MissingMenu {ws} brand={brandId} />{/if}
+                  {/snippet}
+                </BrandHeader>
+              </div>
+              {#each group.brand.notices as notice (notice)}<p>{notice}</p>{/each}
+            </div>
+          {:else}
+            <div class="group-inner" class:compact={compactHeaders} style:width={compactHeaders ? `${ws.canvas.viewport.width - 16}px` : undefined}>
+              <h2 class:route={liveOnly}>{group.title}</h2>
+              {#if liveOnly}
+                <span class="live-only">Live only</span>
+              {:else if group.id !== ROUTES_GROUP && ws.focusId === null}
+                <ScreenPath {ws} screen={group.id} title={group.title} compact={compactHeaders} />
+                {#if screenPathOf(ws.project.layout, group.id) !== null}
+                  <PageSwitch view={ws.pageViews[group.id] ?? "design"} select={(view) => ws.setPageView(group.id, view)} />
+                {/if}
               {/if}
-            {/if}
-          </div>
+            </div>
+          {/if}
         </div>
       {/each}
       {#each layout.frames as frame (frame.plan.sourceId)}
@@ -192,6 +218,29 @@
   }
 
   .group-inner.compact h2 { overflow: hidden; text-overflow: ellipsis; }
+
+  .brand-heading {
+    position: absolute;
+    inset-inline-start: 0;
+    inset-block-end: var(--uifn-space-2);
+    width: max-content;
+    transform: scale(var(--inv-zoom));
+    transform-origin: 0 100%;
+  }
+
+  .brand-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--uifn-space-2);
+  }
+
+  .brand-heading p {
+    margin: var(--uifn-space-1) 0 0;
+    color: var(--uifn-color-text-muted);
+    font-size: var(--uifn-typography-size-xs);
+    line-height: 16px;
+  }
 
   h2 {
     margin: 0;

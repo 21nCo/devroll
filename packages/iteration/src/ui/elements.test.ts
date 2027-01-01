@@ -5,7 +5,7 @@ import type { AgentChoice, AgentDescription } from "../protocol.js";
 import { signInCommand } from "./agent-homes.js";
 import { contextLabel, relativeTime } from "./dom.js";
 import { formatCost, formatTokens, NEW_SESSION_NOTE, sessionSummary, startsNewSession } from "./agent-picker.js";
-import { defineIterationElements, firstUsableChoice, MODEL_SUGGESTIONS, renderAgentText, threadTitle } from "./index.js";
+import { agentForNewMessage, defineIterationElements, firstUsableChoice, MODEL_SUGGESTIONS, renderAgentText, threadTitle } from "./index.js";
 import { enter, has, loadedClient, mount, part, parts, recordEvents, submit } from "./test-dom.js";
 
 const WORK = fakeHome({
@@ -94,6 +94,12 @@ describe("helpers", () => {
     expect(firstUsableChoice([CODEX, WORK, CODEX_WORK])).toEqual({ agent: "codex", homeId: "home-codex-work", model: null, permission: "edit" });
     expect(firstUsableChoice([fakeHome()])).toEqual(DEFAULT_CLAUDE);
     expect(firstUsableChoice([CODEX, WORK])).toBeNull();
+    // A new message goes to the saved default, else to that first home.
+    const saved = { agent: "line-agent", homeId: null, model: null, permission: "edit" as const };
+    expect(agentForNewMessage({ defaults: { agent: saved }, homes: [fakeHome()] })).toEqual(saved);
+    expect(agentForNewMessage({ defaults: { agent: null }, homes: [WORK, fakeHome()] })).toEqual(firstUsableChoice([fakeHome()]));
+    expect(agentForNewMessage({ defaults: null, homes: [WORK] })).toBeNull();
+    expect(agentForNewMessage(null)).toBeNull();
   });
 });
 

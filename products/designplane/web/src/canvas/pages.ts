@@ -1,6 +1,6 @@
 import { normaliseScreenPath, screenTileId, type LayoutFile } from "@designplane/core";
 import type { Thread } from "@devroll/iteration";
-import { anchorFrameId, anchorTileId } from "./comment";
+import { anchorAsset, anchorFrameId, anchorTileId } from "./comment";
 import { ROUTES_GROUP, screenPathOf, tileId, type CanvasLayout, type GroupPlan, type TileSpec } from "./layout";
 
 export const PAGE_VIEWS = [
@@ -26,7 +26,7 @@ export function chatPlaceOf(sourceId: string): string {
 export function threadPlace(thread: Pick<Thread, "anchor">): string | null {
   const tile = anchorTileId(thread);
   const separator = tile?.lastIndexOf("@") ?? -1;
-  return anchorFrameId(thread) ?? (tile !== null && separator > 0 ? chatPlaceOf(tile.slice(0, separator)) : null);
+  return anchorAsset(thread) ?? anchorFrameId(thread) ?? (tile !== null && separator > 0 ? chatPlaceOf(tile.slice(0, separator)) : null);
 }
 
 export function liveTile(group: GroupPlan, path: string, width: number): TileSpec {

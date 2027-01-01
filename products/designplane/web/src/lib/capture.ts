@@ -23,7 +23,7 @@ export interface TileAddress {
 }
 
 /** Null when the path or a variant name cannot be put in a tile URL. */
-export function tileAddress(spec: TileSpec, devServerOrigin: string, parentOrigin: string = location.origin): TileAddress | null {
+export function tileAddress(spec: Pick<TileSpec, "urlPath" | "variants">, devServerOrigin: string, parentOrigin: string = location.origin): TileAddress | null {
   const nonce = crypto.randomUUID();
   try {
     // The page answers only the origin named here, so it is always the canvas's own.

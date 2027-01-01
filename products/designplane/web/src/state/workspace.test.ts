@@ -9,6 +9,7 @@ import type { DesignplaneApi } from "../lib/api";
 import type { EventStream, EventStreamStatus } from "../lib/events";
 import type { UpdateCheck } from "../lib/update";
 import type { CaptureResult, TileBridge } from "./tiles.svelte";
+import { pebble } from "../places/test-support";
 import Tile from "../canvas/Tile.svelte";
 import { HANDSHAKE_TIMEOUT_MS } from "../canvas/tile-machine";
 import { clampPanelWidth, PANEL_WIDTH_KEY, Workspace } from "./workspace.svelte";
@@ -22,10 +23,11 @@ const png = new Blob(["png"], { type: "image/png" });
 
 function fakeApi(overrides: Partial<DesignplaneApi> = {}): DesignplaneApi {
   return {
-    info: vi.fn(async () => ({ schemaVersion: 1 as const, name: "shop", root: "/projects/shop", framesDirectory: "src/design", devServerOrigin: "http://localhost:5173", frameworks: ["svelte" as const], version: "0.0.1" })),
+    info: vi.fn(async () => ({ schemaVersion: 1 as const, name: "shop", root: "/projects/shop", framesDirectory: "src/design", devServerOrigin: "http://localhost:5173", frameworks: ["svelte" as const], version: "0.0.1", agentChat: true })),
     frames: vi.fn(async () => [frame("landing/hero")]),
     layout: vi.fn(async () => layoutFile()),
     setLayout: vi.fn(async (layout: LayoutFile) => layout),
+    places: vi.fn(async () => ({ plugins: [], brands: [], problems: [] })),
     check: vi.fn(async () => ({ ok: true, problems: [] })),
     screenshot: vi.fn(async () => ({ shots: [{ width: 1440, pngBase64: btoa("png") }], unavailableReason: null })),
     selection: vi.fn(async () => null),
@@ -71,6 +73,25 @@ async function loaded(options: Parameters<typeof workspace>[0] = {}) {
 
 const specOf = (ws: Workspace, id: string) => ws.tile(id)!.spec;
 
+describe("the panel at the start", () => {
+  it("is closed in a narrow window, and stays open once a person opened it", async () => {
+    const width = window.innerWidth;
+    try {
+      window.innerWidth = 1440;
+      expect(workspace().ws.panelOpen).toBe(true);
+      window.innerWidth = 820;
+      const { ws } = workspace();
+      expect(ws.panelOpen).toBe(false);
+      ws.togglePanel();
+      await ws.reload();
+      window.dispatchEvent(new Event("resize"));
+      expect(ws.panelOpen).toBe(true);
+    } finally {
+      window.innerWidth = width;
+    }
+  });
+});
+
 describe("comment flow", () => {
   it("opens a comment beside the picked element with a capture of it", async () => {
     const { ws, api } = await loaded();
@@ -93,7 +114,7 @@ describe("comment flow", () => {
       viewportWidth: 768,
       surface: { tileId: "landing/hero@768", frameId: "landing/hero", filePath: "src/design/landing/hero.frame.svelte" },
     });
-    expect(await ws.commentDraft?.screenshot).toBe(png);
+    expect(await ws.commentDraft?.screenshot).toEqual({ png });
     expect(api.setSelection).toHaveBeenCalledWith({
       tileId: "landing/hero@768", frameId: "landing/hero", filePath: "src/design/landing/hero.frame.svelte", pageUrl: picked.pageUrl,
       viewportWidth: 768, activeVariants: { cta: "b" }, target: picked.target, at: "2026-03-04T05:06:07.000Z",
@@ -214,7 +235,7 @@ describe("comment flow", () => {
     let told: (state: IterationState) => void = () => undefined;
     const client = fakeClient();
     const full = { ...client.getState(), ...state };
-    const { ws } = workspace({ client: { ...client, getState: () => ({ ...full }), subscribe: (listener: typeof told) => { told = listener; return () => undefined; } } as IterationClient });
+    const { ws } = await loaded({ client: { ...client, getState: () => ({ ...full }), subscribe: (listener: typeof told) => { told = listener; return () => undefined; } } as IterationClient });
     const stop = ws.threads.follow();
     ws.openThread("thread-new");
     ws.leaveDeletedThread();
@@ -735,6 +756,17 @@ describe("modes and layout", () => {
     expect(ws.notice?.tone).toBe("info");
   });
 
+  it("copies the whole window of a place with the plugin's note, although no element is picked", async () => {
+    const { ws, api, copyImage } = await loaded({ api: fakeApi({ places: vi.fn(async () => pebble()) }) });
+    const spec = specOf(ws, "place:pebble/post/tern@1200~light");
+    const { getByRole } = render(Tile, { ws, box: ws.tile(spec.id)!, origin: "http://localhost:5173", live: false });
+    getByRole("button", { name: "Copy a screenshot" }).click();
+    await vi.waitFor(() => expect(copyImage).toHaveBeenCalledTimes(1));
+    expect(api.screenshot).toHaveBeenCalledWith({ id: "place:pebble/post/tern", theme: "light", size: "whole", asset: "card", note: true });
+    expect(ws.pendingContext).toBeNull();
+    expect(ws.notice).toEqual({ text: "Tern · Pebble Post, light, copied as a picture.", tone: "info" });
+  });
+
   it("explains when no screenshot can be made", async () => {
     const api = fakeApi({ screenshot: vi.fn(async () => ({ shots: [], unavailableReason: "No browser is installed. Run npx playwright install chromium." })) });
     const { ws, copyImage } = await loaded({ api });
@@ -859,6 +891,92 @@ describe("variants beside the live page", () => {
   });
 });
 
+describe("which agent gets a new message", () => {
+  const home = { id: "home-1", agent: "first-agent", label: "First", directory: null, installed: true, version: "9.9.9", meetsVersionFloor: true, signedIn: true, account: null, mcpRegistered: true, error: null };
+  const FIRST = { agent: "first-agent", homeId: null, model: null, permission: "edit" as const };
+  const SAVED = { agent: "saved-agent", homeId: "home-2", model: null, permission: "edit" as const };
+  const NONE = "No agent is set yet. Pick one in the chat and send a message to start.";
+
+  async function commented(client: IterationClient) {
+    const made = await loaded({ client });
+    made.ws.threads.follow();
+    made.ws.tiles.attach("landing/hero@390", bridge());
+    made.ws.setPicking("comment");
+    await made.ws.picked(specOf(made.ws, "landing/hero@390"), picked);
+    made.ws.commentText = "Lighter";
+    return made;
+  }
+  const askWinner = (ws: Workspace) => {
+    ws.tiles.update("landing/hero@1440", "landing/hero", { status: "ready", slots: [slot("cta", ["a", "b"])], documentHeight: 800, title: "Hero", error: null });
+    ws.askChoice(ws.plan[0]!.frames[0]!, "b");
+  };
+
+  it("runs a comment on the first usable agent when no default is saved, and names that agent", async () => {
+    const client = fakeClient({ homes: [{ ...home, id: "home-0", agent: "saved-agent", signedIn: false }, home], defaults: { agent: null } });
+    const { ws } = await commented(client);
+    await ws.sendComment();
+    expect(client.createThread).toHaveBeenCalledWith(expect.objectContaining({ kind: "comment", agent: FIRST, recipient: "built-in" }));
+    expect(client.postMessage).toHaveBeenCalledExactlyOnceWith("thread-new", expect.objectContaining({ text: "Lighter", runAgent: true }));
+    expect(ws.notice).toBeNull();
+    expect(ws.threads.newMessageName).toBe("first-agent");
+  });
+
+  it("runs a winner on the first usable agent too", async () => {
+    const client = fakeClient({ homes: [home], defaults: { agent: null } });
+    const { ws } = await loaded({ client });
+    askWinner(ws);
+    await ws.confirmChoice();
+    expect(client.createThread).toHaveBeenCalledWith(expect.objectContaining({ agent: FIRST }));
+    expect(client.postMessage).toHaveBeenCalledWith("thread-new", expect.objectContaining({ runAgent: true }));
+  });
+
+  it("prefers the saved default", async () => {
+    const client = fakeClient({ homes: [home], defaults: { agent: SAVED } });
+    const { ws } = await commented(client);
+    await ws.sendComment();
+    expect(client.createThread).toHaveBeenCalledWith(expect.objectContaining({ agent: SAVED }));
+    expect(client.postMessage).toHaveBeenCalledWith("thread-new", expect.objectContaining({ runAgent: true }));
+    expect(ws.threads.newMessageName).toBe("saved-agent");
+  });
+
+  it("keeps the comment and says what to do when no agent can be used", async () => {
+    const client = fakeClient({ homes: [{ ...home, signedIn: false }], defaults: { agent: null } });
+    const { ws } = await commented(client);
+    await ws.sendComment();
+    expect(client.postMessage).toHaveBeenCalledExactlyOnceWith("thread-new", expect.objectContaining({ text: "Lighter", runAgent: false }));
+    expect(ws.threadId).toBe("thread-new");
+    expect(ws.notice?.text).toBe(NONE);
+  });
+
+  it("runs nothing and says nothing while an agent from outside gets the messages, also before the agents are listed", async () => {
+    const client = fakeClient({ homes: [home], defaults: { agent: SAVED, recipient: "outside" }, connection: "loading" });
+    const { ws } = await commented(client);
+    await ws.sendComment();
+    expect(client.createThread).toHaveBeenCalledWith(expect.objectContaining({ agent: null, recipient: "outside" }));
+    expect(client.postMessage).toHaveBeenCalledWith("thread-new", expect.objectContaining({ runAgent: false }));
+    expect(ws.notice).toBeNull();
+  });
+
+  it.each([["comment"], ["winner"]])("holds a %s until the agents are listed", async (what) => {
+    let state: IterationState = { threads: [], turns: new Map(), homes: [], defaults: null, connection: "loading" };
+    const listeners = new Set<(state: IterationState) => void>();
+    const client = fakeClient({}, { getState: () => state, subscribe: (listener) => { listeners.add(listener); return () => void listeners.delete(listener); } });
+    const { ws } = what === "comment" ? await commented(client) : await loaded({ client });
+    if (what === "winner") askWinner(ws);
+    const before = listeners.size;
+    const sent = what === "comment" ? ws.sendComment() : ws.confirmChoice();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(client.createThread).not.toHaveBeenCalled();
+
+    state = { ...state, homes: [home], defaults: { agent: null }, connection: "ready" };
+    for (const listener of [...listeners]) listener(state);
+    await sent;
+    expect(client.createThread).toHaveBeenCalledWith(expect.objectContaining({ agent: FIRST }));
+    expect(client.postMessage).toHaveBeenCalledWith("thread-new", expect.objectContaining({ runAgent: true }));
+    expect(listeners.size).toBe(before);
+  });
+});
+
 describe("who gets the messages", () => {
   const AGENT = { agent: "claude-code", homeId: null, model: null, permission: "edit" as const };
 
@@ -874,7 +992,7 @@ describe("who gets the messages", () => {
   it("knows the recipient, who listens, who has a thread and whether a message still waits", async () => {
     const setRecipient = vi.fn(async () => ({ agent: null, recipient: "outside" as const }));
     const listening = [{ name: "Codex", lastSeenAt: "2026-03-04T05:06:07.000Z" }];
-    const { ws } = workspace({ client: fakeClient({ defaults: { agent: AGENT, recipient: "outside" }, outsideAgents: listening }, { setRecipient }) });
+    const { ws } = await loaded({ client: fakeClient({ defaults: { agent: AGENT, recipient: "outside" }, outsideAgents: listening }, { setRecipient }) });
     const stop = ws.threads.follow();
     expect(ws.threads.recipient).toBe("outside");
     expect(ws.threads.listening).toEqual(listening);

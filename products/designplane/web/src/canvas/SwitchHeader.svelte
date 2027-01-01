@@ -20,12 +20,12 @@
     {/each}
   </span>
   <IconButton label="Compare the {slot.variants.length} variants side by side" icon="columns" onclick={() => { ws.comparing = plan.sourceId; }} />
-  <IconButton
+  {#if ws.agentChat}<IconButton
     label={working ? "Pick the winner when the agent is done with this frame" : `Pick ${shown} as winner`}
     icon="trophy"
     disabled={working}
     onclick={() => ws.askChoice(plan, shown)}
-  />
+  />{/if}
 {/if}
 
 <style>

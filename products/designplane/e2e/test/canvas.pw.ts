@@ -663,7 +663,7 @@ for (const example of EXAMPLES) {
       stranger.on("upgrade", (request, socket) => { heard.push(`UPGRADE ${request.url}`); socket.destroy(); });
       await new Promise<void>((done) => stranger.listen(Number(new URL(before.canvasOrigin).port), "127.0.0.1", done));
       try {
-        await expect(page.getByText("Stopped: open it again with designplane dev")).toBeVisible(SLOW);
+        await expect(page.getByText("This window is old")).toBeVisible(SLOW);
         await page.evaluate(() => window.dispatchEvent(new Event("focus")));
         await page.keyboard.press("n");
         await page.waitForTimeout(500);
@@ -679,7 +679,7 @@ for (const example of EXAMPLES) {
       expect(server.canvasOrigin).not.toBe(before.canvasOrigin);
       expect(server.devOrigin).toBe(before.devOrigin);
       // The daemon has a new key and address: the open tab keeps what is in it, and the printed address opens it again.
-      await expect(page.getByText("Stopped: open it again with designplane dev")).toBeVisible();
+      await expect(page.getByText("This window is old")).toBeVisible();
       await openCanvas(page);
       await expectConnected(heroTile, example.hero.headline);
     });
@@ -924,6 +924,8 @@ for (const example of EXAMPLES) {
         const part = outline.getByRole("group", { name, exact: true }).locator("button.outline-frame");
         const marked = outline.locator("button[data-here]");
         const heading = page.getByRole("complementary", { name: "Threads and chat" }).getByRole("heading", { name, exact: true });
+        // In the narrow window the panel starts closed.
+        if (width === 820) await page.getByRole("button", { name: "Show the panel" }).click();
         await part.click();
         await expect(heading).toBeVisible();
         await expect(marked).toHaveCount(1);

@@ -4,7 +4,12 @@ import type { CheckResult } from "../contract.js";
 import { errnoCode } from "./errors.js";
 import { scanFrames } from "./frames.js";
 import { scanImports } from "./imports.js";
+import { printable } from "../plugins/messages.js";
+import { assetFilePaths, ASSETS_FILE_NAME, type Brand } from "../plugins/schema.js";
 import { readLayoutFile } from "./layout.js";
+import { measureProjectPicture } from "./pictures.js";
+import { readAssetsFile } from "./plugin-files.js";
+import { pluginsOfProject, pluginsRegistryFile } from "./plugins.js";
 import { isInside, normaliseFramesDirectory, toPosix } from "./paths.js";
 
 type Problem = CheckResult["problems"][number];
@@ -151,18 +156,51 @@ function resolveSpecifier(projectRoot: string, file: string, specifier: string):
   return null;
 }
 
+/** What is wrong with the pictures of the brands, once a plugin says which size each type has. */
+async function checkPictures(projectRoot: string, directory: string, brands: readonly Brand[], installed: Awaited<ReturnType<typeof pluginsOfProject>>): Promise<Problem[]> {
+  const types = installed.flatMap(({ read }) => (read.status === "ok" ? read.plugin.assets.map((type) => ({ ...type, plugin: read.plugin.title })) : []));
+  if (types.length === 0) return [];
+  const problems: Problem[] = [];
+  const known = [...new Set(types.map(({ id }) => id))];
+  // A plugin that cannot be read may be the one that knows a type.
+  const complete = installed.every(({ read }) => read.status === "ok");
+  for (const brand of brands) {
+    for (const type of complete ? Object.keys(brand.assets).filter((id) => !known.includes(id)) : []) {
+      problems.push({ code: "asset_type", message: printable(`${ASSETS_FILE_NAME}: ${brand.id}: assets.${type}: no plugin that is on has this asset type. They have: ${known.join(", ")}.`), filePath: `${directory}/${ASSETS_FILE_NAME}` });
+    }
+    for (const { field, path } of assetFilePaths(brand)) {
+      const at = `${ASSETS_FILE_NAME}: ${brand.id}: ${field}`;
+      try {
+        const size = await measureProjectPicture(projectRoot, path);
+        for (const type of types.filter(({ id }) => id === field.split(".")[1])) {
+          if (size === null || (size.vector ? Math.abs(size.width / size.height - type.width / type.height) < 0.01 : size.width === type.width && size.height === type.height)) continue;
+          problems.push({ code: "asset_size", message: printable(`${at}: the picture is ${size.width} × ${size.height}, and ${type.title} of ${type.plugin} is ${type.width} × ${type.height}. It is shown at the size of ${type.title}.`), filePath: path });
+        }
+      } catch (error) {
+        problems.push({ code: "assets_invalid", message: printable(`${at}: ${(error as Error).message}`), filePath: `${directory}/${ASSETS_FILE_NAME}` });
+      }
+    }
+  }
+  return problems;
+}
+
 /**
  * What stands between the project and a clean hand-off:
  * - `open_variants`: a `<Variants>` slot in a frame or under `src/` still has more than one variant;
  * - `frame_imported_by_app`: a file outside the frames directory imports a frame or anything else in that directory;
  * - `frame_only_import`: a frame imports something that does not work in a frame (`$app/*`, private env, server code);
  * - `invalid_frame_name`: a `.frame.` file whose name or place breaks the naming rules;
- * - `layout_invalid`: `designplane.json` does not match its schema.
+ * - `layout_invalid`: `designplane.json` does not match its schema;
+ * - `plugin_invalid`: the manifest of a plugin that is on cannot be read;
+ * - `assets_invalid`: `assets.json` does not match its schema, or names a file outside the project or one that
+ *   cannot be shown;
+ * - `asset_type`: a brand has an asset of a type that no plugin that is on has;
+ * - `asset_size`: a picture has another size than its asset type has in a plugin that is on.
  *
  * Slots and imports are found by a textual scan (see {@link findVariantsSlots}), which is enough for a gate that an
  * agent or CI runs often; it does not build the app.
  */
-export async function checkProject(projectRoot: string, framesDirectory?: string): Promise<CheckResult> {
+export async function checkProject(projectRoot: string, framesDirectory?: string, pluginsFile: string = pluginsRegistryFile()): Promise<CheckResult> {
   const directory = normaliseFramesDirectory(framesDirectory);
   const framesRoot = join(projectRoot, directory);
   const problems: Problem[] = [];
@@ -176,6 +214,21 @@ export async function checkProject(projectRoot: string, framesDirectory?: string
   const layout = await readLayoutFile(projectRoot, directory);
   if (layout.status === "invalid") {
     problems.push({ code: "layout_invalid", message: `${layout.message} Delete the file to rebuild it from the frames on disk.`, filePath: `${directory}/designplane.json` });
+  }
+
+  const installed = await pluginsOfProject(projectRoot, pluginsFile);
+  for (const { name, read } of installed) {
+    if (read.status === "ok") continue;
+    const reason = read.status === "missing" ? "plugin.json is missing. Add the plugin again." : read.message;
+    problems.push({ code: "plugin_invalid", message: `Plugin ${name}: ${reason}`, filePath: null });
+  }
+  if (installed.length > 0) {
+    const assets = await readAssetsFile(projectRoot, directory);
+    if (assets.status === "ok") problems.push(...await checkPictures(projectRoot, directory, assets.assets.brands, installed));
+    else problems.push({
+      code: "assets_invalid", filePath: `${directory}/${ASSETS_FILE_NAME}`,
+      message: assets.status === "invalid" ? assets.message : `There is no ${ASSETS_FILE_NAME} in ${directory}.`,
+    });
   }
 
   const files = new Set([...(await sourceFiles(join(projectRoot, "src"))), ...(await sourceFiles(framesRoot))]);

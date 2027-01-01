@@ -1,4 +1,5 @@
-import { BRIDGE_VERSION, readStampedLocation, readTileFragment, startCaptureChild, type CaptureChild, type SlotState } from "@devroll/capture";
+import { BRIDGE_VERSION, readStampedLocation, readTileFragment, startCaptureChild, type CaptureChild, type CaptureChildOptions, type SlotState, type TileFragment } from "@devroll/capture";
+import type { PageInputMessage } from "@designplane/core";
 import { startPageInput } from "./page-input.js";
 import { startScreenLinks, type LinkPage, type PreviewRoutes, type ScreenLinks } from "./links.js";
 import { FRAME_MOUNT_ID } from "./mount-id.js";
@@ -101,6 +102,10 @@ export interface DesignplaneClientOptions {
   readonly configUrl: string | null;
   /** Where the previews and the list of screens are, so links between screens stay among the previews. */
   readonly links?: { readonly screensUrl: string; readonly routes: PreviewRoutes };
+  /** Called once the canvas is known, with the way to tell it something. */
+  readonly connected?: (send: (message: PageInputMessage) => void, tile: TileFragment) => void;
+  /** On the page around a plugin's page: elements are picked and drawn in the page in this frame, and what each shows. */
+  readonly inner?: Required<Pick<CaptureChildOptions, "pickFrame" | "aboutOf">>;
 }
 
 /** The page as the link handling uses it. `framed` pages keep their URL, which the canvas gave them. */
@@ -147,15 +152,20 @@ export async function startDesignplaneClient(options: DesignplaneClientOptions):
   const child = fragment === null ? Promise.resolve(null) : allowedParents(options.configUrl).then((allowedParentOrigins) => startCaptureChild({
     getSlots: currentSlots,
     subscribeSlots,
-    readSourceLocation: readStampedLocation,
+    // A plugin's page is no source of the project, whatever it says.
+    readSourceLocation: options.inner ? () => null : readStampedLocation,
     // A frame's page holds the frame alone; an app route has no such element and is measured by its document.
     contentRoot: () => document.getElementById(FRAME_MOUNT_ID),
+    ...options.inner,
     ...(allowedParentOrigins ? { allowedParentOrigins } : {}),
     page: { hash: initialHash, parent: window.parent },
   }));
   if (fragment !== null) {
     void child.then((connected) => {
-      if (connected) startPageInput((message) => window.parent.postMessage({ dp: BRIDGE_VERSION, nonce: fragment.nonce, ...message }, fragment.parentOrigin), window, fragment, initialUrl);
+      if (!connected) return;
+      const send = (message: PageInputMessage) => window.parent.postMessage({ dp: BRIDGE_VERSION, nonce: fragment.nonce, ...message }, fragment.parentOrigin);
+      startPageInput(send, window, fragment, initialUrl);
+      options.connected?.(send, fragment);
     });
   }
   if (options.links) {

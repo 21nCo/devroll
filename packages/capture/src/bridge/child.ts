@@ -47,6 +47,13 @@ export interface CaptureChildOptions {
    * `body`: those make the document as tall as the iframe, so a tile sized from the document could never shrink.
    */
   readonly contentRoot?: () => Element | null;
+  /**
+   * For a page that shows another one of its own origin in a frame: that frame. Elements are then picked and drawn in
+   * the page in it, never in this one; none while it gives `null`. The page in it needs no script.
+   */
+  readonly pickFrame?: () => HTMLIFrameElement | null;
+  /** What the page knows of a picked element beside its description, for whoever frames the page; see `picked`. */
+  readonly aboutOf?: (element: Element) => string | null;
   /** Makes the picker. Defaults to an {@link ElementPicker}. */
   readonly createPicker?: (options: PickerOptions) => CapturePicker;
   /** Draws an element, leaving out the child's own overlay. Defaults to {@link captureScreenshot}. */
@@ -173,6 +180,17 @@ export function startCaptureChild(options: CaptureChildOptions): CaptureChild | 
     removeCrosshair = null;
   };
 
+  /** The document people pick in: this page's, or that of the page it shows. */
+  const pickDocument = (): Document | null => (options.pickFrame ? options.pickFrame()?.contentDocument ?? null : document);
+  const elementAt = (event: Event): Element | null => {
+    const frame = options.pickFrame?.();
+    const page = pickDocument();
+    if (!frame || !page || !(event instanceof MouseEvent)) return null;
+    const { left, top } = frame.getBoundingClientRect();
+    const element = page.elementFromPoint(event.clientX - left, event.clientY - top);
+    return element === page.documentElement ? page.body : element;
+  };
+
   const startPicking = (): void => {
     const root = overlay();
     picker ??= (options.createPicker ?? ((each: PickerOptions) => new ElementPicker(each)))({
@@ -185,7 +203,8 @@ export function startCaptureChild(options: CaptureChildOptions): CaptureChild | 
           return false;
         }
         picked = element;
-        post({ type: "picked", target, pageUrl: location.href.split("#", 1)[0]! });
+        const about = options.aboutOf?.(element) ?? null;
+        post({ type: "picked", target, pageUrl: location.href.split("#", 1)[0]!, ...(about === null ? {} : { about }) });
         return true;
       },
       onEscape: () => {
@@ -194,6 +213,7 @@ export function startCaptureChild(options: CaptureChildOptions): CaptureChild | 
         return true;
       },
       onHover: (element) => post({ type: "hover", target: element ? describe(element) : null }),
+      ...(options.pickFrame ? { elementOf: elementAt } : {}),
     });
     picker.start();
     picking = true;
@@ -202,7 +222,7 @@ export function startCaptureChild(options: CaptureChildOptions): CaptureChild | 
 
   const find = (selector: string): Element | null => {
     try {
-      return document.querySelector(selector);
+      return pickDocument()?.querySelector(selector) ?? null;
     } catch {
       return null;
     }
@@ -210,7 +230,7 @@ export function startCaptureChild(options: CaptureChildOptions): CaptureChild | 
 
   const capture = async (requestId: string, selector: string | null): Promise<void> => {
     const failed = (reason: string): void => post({ type: "captured", requestId, pngBase64: null, reason });
-    const element = selector === null ? picked : find(selector);
+    const element = selector !== null ? find(selector) : picked?.ownerDocument === pickDocument() ? picked : null;
     if (!element) return failed(selector === null ? "No element is picked." : "No element matches the selector.");
     try {
       const result = await draw(element, overlay());

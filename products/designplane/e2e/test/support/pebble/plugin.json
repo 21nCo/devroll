@@ -1,0 +1,75 @@
+{
+  "interface": 1,
+  "name": "pebble",
+  "title": "Pebble",
+  "version": "0.1.0",
+  "note": "Made up for tests. Pebble does not exist.",
+  "assets": [
+    {
+      "id": "card", "title": "Card", "width": 1200, "height": 630,
+      "marks": [{ "label": "A small card shows only this square", "kind": "keep", "x": 285, "y": 0, "width": 630, "height": 630 }],
+      "exports": [
+        { "name": "card.png", "width": 1200, "height": 630 },
+        { "name": "card.jpg", "width": 1200, "height": 630 },
+        { "name": "card.svg", "width": 1200, "height": 630 }
+      ]
+    },
+    {
+      "id": "code-card", "title": "Code card", "width": 1280, "height": 640,
+      "standsFor": ["card"],
+      "texts": { "site": "Cove", "address": "https://cove.example/{{owner}}/{{repository}}", "title": "Cove - {{owner}}/{{repository}}: {{about}}" },
+      "color": "#334455",
+      "exports": [{ "name": "code-card.png", "width": 1280, "height": 640 }]
+    },
+    {
+      "id": "badge", "title": "Badge", "width": 48, "height": 48,
+      "exports": [
+        { "name": "badge.ico", "width": 32, "height": 32, "note": "Old browsers" },
+        { "name": "badge.png", "width": 48, "height": 48 }
+      ]
+    },
+    {
+      "id": "sign", "title": "Sign", "width": 512, "height": 512,
+      "standsFor": ["badge"],
+      "exports": [{ "name": "sign.png", "width": 512, "height": 512 }]
+    }
+  ],
+  "scenes": [
+    { "id": "shore" },
+    { "id": "home", "title": "At home", "icon": "phone" }
+  ],
+  "places": [
+    {
+      "id": "post", "title": "Pebble Post", "page": "post.html", "scene": "shore", "icon": "post",
+      "whole": { "width": 1200, "height": 760 }, "close": { "width": 600, "height": 560 },
+      "sentence": "The picture is cut at its sides, and the title lies over it.",
+      "finding": { "text": "Pebble Post cuts 60 px off each side.", "assets": ["card"] },
+      "marks": {
+        "card": [
+          { "label": "Cut in Pebble Post", "kind": "cut", "x": 0, "y": 0, "width": 60, "height": 630 },
+          { "label": "Under the title", "kind": "cover", "x": 80, "y": 540, "width": 700, "height": 60, "radius": 8 }
+        ]
+      },
+      "shows": ["card", "code-card", "badge", "sign"],
+      "viewer": { "card": 1, "code-card": 1, "sign": 1 }
+    },
+    {
+      "id": "notes", "title": "Pebble Notes", "page": "notes.html", "scene": "shore", "icon": "chat",
+      "whole": { "width": 1200, "height": 700 }, "close": { "width": 600, "height": 420 },
+      "start": 60,
+      "sentence": "The picture is shown whole, under the title.",
+      "finding": { "text": "Pebble Notes shows the light badge here too.", "assets": ["badge"], "theme": "dark" },
+      "shows": ["card", "code-card", "badge"],
+      "viewer": { "card": 2, "code-card": 2, "badge": 1 },
+      "light": ["badge"]
+    },
+    {
+      "id": "shelf", "title": "Pebble Shelf", "page": "shelf.html", "scene": "home", "icon": "apps",
+      "whole": { "width": 390, "height": 844 }, "close": { "width": 390, "height": 560 },
+      "start": 100, "corners": 44,
+      "sentence": "The badge stands on a shelf, with rounded corners.",
+      "shows": ["badge", "sign"],
+      "viewer": { "badge": 2, "sign": 2 }
+    }
+  ]
+}

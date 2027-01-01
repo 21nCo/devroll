@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pebble Notes</title>
+<style>
+* { box-sizing: border-box; margin: 0; }
+html { --ground: #ffffff; --ink: #1d2730; --line: #d5dce2; }
+html.dark { --ground: #151b20; --ink: #e8eef2; --line: #35414b; }
+body { padding: 24px; background: var(--ground); color: var(--ink); font: 15px/1.45 sans-serif; }
+aside { border-bottom: 1px solid var(--line); padding-bottom: 12px; margin-bottom: 12px; }
+.close aside { display: none; }
+.note { width: 420px; padding-left: 12px; border-left: 4px solid {{color}}; }
+.site { display: flex; align-items: center; gap: 6px; }
+.site img { width: 16px; height: 16px; }
+.site .none { display: none; }
+[data-missing~="badge"] .site img { display: none; }
+[data-missing~="badge"] .site .none { display: block; }
+.note > img { display: block; width: 360px; height: 189px; object-fit: contain; margin-top: 8px; border-radius: 6px; }
+[data-shown="code-card"] .note > img { height: 180px; }
+[data-missing~="card"] .note > img { display: none; }
+</style>
+</head>
+<body>
+<aside aria-label="{{name}}"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><defs><circle id="dot" r="3"/></defs><use href="#dot" x="8" y="8"/></svg> Notes of the week</aside>
+<div class="note">
+<p class="address">{{address}}</p>
+<p class="site"><img src="{{asset:badge}}" alt=""><b class="none">{{letter}}</b><span>{{site}}</span></p>
+<h1 class="title">{{title}}</h1>
+<p class="description" title="{{about}}">{{description}}</p>
+<img src="{{asset:card}}" alt="{{title}}" data-tag="beside">
+</div>
+</body>
+</html>

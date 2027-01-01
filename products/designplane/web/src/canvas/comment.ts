@@ -14,7 +14,7 @@ export function activeVariantsOf(spec: TileSpec, slots: readonly SlotState[]): R
   return active;
 }
 
-export function buildMessageContext(spec: TileSpec, picked: PickedMessage, slots: readonly SlotState[]): MessageContext {
+export function buildMessageContext(spec: TileSpec, picked: PickedMessage, slots: readonly SlotState[], subject: Readonly<Record<string, unknown>> = {}): MessageContext {
   const { target } = picked;
   const location = target.sourceLocation;
   return {
@@ -30,7 +30,7 @@ export function buildMessageContext(spec: TileSpec, picked: PickedMessage, slots
     },
     activeVariants: activeVariantsOf(spec, slots),
     viewportWidth: spec.width,
-    surface: { tileId: spec.id, frameId: spec.frameId, filePath: spec.filePath },
+    surface: { tileId: spec.id, frameId: spec.frameId, filePath: spec.filePath, ...subject },
   };
 }
 
@@ -76,6 +76,11 @@ function surfaceString(context: MessageContext | null, key: string): string | nu
 /** The frame a thread is anchored to, if any. */
 export function anchorFrameId(thread: Pick<Thread, "anchor">): string | null {
   return surfaceString(thread.anchor, "frameId");
+}
+
+/** The chat of the asset a comment on a place is about. */
+export function anchorAsset(thread: Pick<Thread, "anchor">): string | null {
+  return surfaceString(thread.anchor, "about");
 }
 
 export function anchorTileId(thread: Pick<Thread, "anchor">): string | null {

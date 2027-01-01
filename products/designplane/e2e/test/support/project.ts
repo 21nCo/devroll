@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -28,6 +28,8 @@ export interface RunningServer {
 export interface ProjectCopy {
   /** The copy's root. */
   readonly root: string;
+  /** The home its dev server and daemon see. */
+  readonly home: string;
   /** The frames directory of the copy. */
   readonly framesDirectory: string;
   start(): Promise<RunningServer>;
@@ -106,6 +108,8 @@ export async function copyExample(name: ExampleName, frames: readonly string[]):
         return frame === null || frames.includes(frame[1]!);
       },
     });
+    const config = join(root, "designplane.config.json");
+    await writeFile(config, JSON.stringify({ ...JSON.parse(await readFile(config, "utf8")) as object, agentChat: true }));
     await linkDependencies(example, root);
   } catch (error) {
     await rm(root, { recursive: true, force: true });
@@ -115,6 +119,7 @@ export async function copyExample(name: ExampleName, frames: readonly string[]):
 
   return {
     root,
+    home,
     framesDirectory: join(root, "src", "design"),
     async start() {
       if (child) throw new Error(`The ${basename(root)} dev server is already running`);

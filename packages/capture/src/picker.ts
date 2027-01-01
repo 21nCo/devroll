@@ -17,6 +17,8 @@ export interface PickerOptions {
   readonly onEscape: (event: KeyboardEvent) => boolean;
   /** The element under the pointer changed while picking; `null` when it left the page or is over the host. */
   readonly onHover?: (element: Element | null) => void;
+  /** Finds the element an event is about, for a page that shows another one in a frame. Without it, the event's own target. */
+  readonly elementOf?: (event: Event) => Element | null;
 }
 
 function layerPart(className: string, role: string): HTMLDivElement {
@@ -172,6 +174,7 @@ export class ElementPicker {
   /** The page element an event is for, or `null` for the bar, the document itself or a non-element. */
   #pageElement(event: Event): Element | null {
     if (event.composedPath().includes(this.#options.host)) return null;
+    if (this.#options.elementOf) return this.#options.elementOf(event);
     const target = event.target;
     if (!(target instanceof Element) || target === document.documentElement) return null;
     return target.isConnected ? target : null;
@@ -294,8 +297,10 @@ function place(box: HTMLElement, element: Element | null): void {
     return;
   }
   const rect = element.getBoundingClientRect();
+  // An element of a page in a frame is measured from that frame's corner.
+  const frame = element.ownerDocument === document ? null : element.ownerDocument.defaultView?.frameElement?.getBoundingClientRect();
   box.hidden = false;
-  box.style.transform = `translate(${rect.left}px, ${rect.top}px)`;
+  box.style.transform = `translate(${rect.left + (frame?.left ?? 0)}px, ${rect.top + (frame?.top ?? 0)}px)`;
   box.style.width = `${rect.width}px`;
   box.style.height = `${rect.height}px`;
 }

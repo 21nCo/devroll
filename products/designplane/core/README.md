@@ -32,3 +32,17 @@ const frames = await discoverFrames(projectRoot, resolveFramesDirectory(config))
 variants are not written as an object literal counts as undecided.
 
 A frame id is `<screen>/<name>`. A frame file that sits directly in the frames directory has the screen `_`.
+
+## Plugins
+
+The plugin interface is **experimental**: it may change without notice. Its number is 1, and a plugin written for
+another number is not loaded.
+
+A plugin is files only: one `plugin.json` and one HTML page for each place in which a project's pictures are looked at.
+The project says in `assets.json`, in its frames directory, which brands and pictures it has.
+
+| Helper | What it does |
+| -- | -- |
+| `readPluginFile`, `parsePluginFile` | Read and check a `plugin.json`: right, missing, or wrong with a message that names the field. |
+| `readAssetsFile`, `parseAssetsFile` | The same for `assets.json`. Pictures are paths inside the project; an address or a link out of it is refused. |
+| `pluginScenes` | The scenes that have places, with their names and icons. |

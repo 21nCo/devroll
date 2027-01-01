@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { readFile, realpath, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { designplaneEndpoints, type ProjectInfo } from "@designplane/core";
-import { dataDirectoryPath, loadProjectConfig, openFileUrl, readDaemonInfo, runningDaemonPort } from "@designplane/core/node";
+import { dataDirectoryPath, loadProjectConfig, openFileUrl, PROJECTS_FILE_ENV, projectsRegistryFile, readDaemonInfo, runningDaemonPort } from "@designplane/core/node";
 import { ProcessSupervisor, type ManagedProcess } from "@devfn/processes";
 import { startDesignplaneDaemon, type RunningDesignplaneDaemon } from "../daemon/index.js";
 import { DEV_ENV_ALLOWLIST } from "../environment.js";
@@ -44,6 +44,9 @@ export async function detectDevCommand(projectRoot: string, configured?: readonl
 
 /** Set for the dev server `designplane dev` starts, to the project it is for: that dev server must not start another. */
 export const DEV_MARKER = "DESIGNPLANE_DEV_PROJECT";
+
+/** Names the command that opened Designplane when it was not `designplane dev` itself, such as a script around it. */
+export const START_COMMAND_ENV = "DESIGNPLANE_START_COMMAND";
 
 /** The project's running daemon. A `daemon.json` left by a crash does not count, also when its process id is in use again. */
 export async function findDaemon(projectRoot: string) {
@@ -115,7 +118,8 @@ export async function runDev(options: DevOptions): Promise<number> {
   let address = await findDaemon(projectRoot);
   if (!address) {
     try {
-      daemon = await startDesignplaneDaemon({ projectRoot, ...(options.port === undefined ? {} : { port: options.port }) });
+      const startCommand = process.env[START_COMMAND_ENV]?.trim();
+      daemon = await startDesignplaneDaemon({ projectRoot, ...(startCommand ? { startCommand } : {}), ...(options.port === undefined ? {} : { port: options.port }) });
       address = daemon.info;
     } catch (error) {
       // Another start won the race: use that daemon.
@@ -159,7 +163,7 @@ export async function runDev(options: DevOptions): Promise<number> {
         report(`Starting the dev server: ${command.join(" ")} (log: .designplane/logs/${DEV_SERVER_NAME}.log)`);
         devServer = await supervisor.start({
           name: DEV_SERVER_NAME,
-          spec: { adapter: "command", command, envAllowlist: DEV_ENV_ALLOWLIST, env: { [DEV_MARKER]: await realpath(projectRoot) } },
+          spec: { adapter: "command", command, envAllowlist: DEV_ENV_ALLOWLIST, env: { [DEV_MARKER]: await realpath(projectRoot), [PROJECTS_FILE_ENV]: resolve(projectsRegistryFile()) } },
           root: projectRoot,
           runtimeDir: dataDirectoryPath(projectRoot),
           signal,

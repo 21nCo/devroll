@@ -65,14 +65,14 @@
           <header class="flex flex-wrap items-center gap-x-2 gap-y-1 pb-3">
             <strong class="text-sm font-semibold text-fg">{column.variant}</strong>
             {#if column.standing}<span class="text-xs text-muted">shown by default now</span>{/if}
-            <Button.Root
+            {#if ws.agentChat}<Button.Root
               size="sm"
               variant="secondary"
               class="ms-auto"
               aria-label="Pick {column.variant} as winner"
               disabled={working}
               onclick={() => ws.askChoice(plan, column.variant, column.spec)}
-            ><Button.Label>Pick as winner</Button.Label></Button.Root>
+            ><Button.Label>Pick as winner</Button.Label></Button.Root>{/if}
           </header>
           <div class="page" style:height={height > 0 && scale > 0 ? `${height * scale}px` : "100%"}>
             {#if column.src && scale > 0}
