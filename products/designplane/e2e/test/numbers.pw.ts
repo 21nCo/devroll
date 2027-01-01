@@ -10,6 +10,8 @@ const FILE = "src/design/landing/block.frame.svelte";
 const PAGE = `<p style="margin: 0; height: 400px">A page</p>\n`;
 const AGENT = "writing-agent";
 const TOP_BAR_AGENT = "top-bar-agent";
+const LONG_NAME_AGENT = "long-name-agent";
+const LONG_NAME = "pebble-shelf-with-a-name-that-goes-on-for-about-sixty-letters";
 
 let project: ProjectCopy;
 let server: RunningServer;
@@ -19,6 +21,7 @@ let tenth: () => void;
 /** Ends the agent's turn. */
 let finish: () => void;
 let finishTopBarTurn: () => void;
+let finishLongNameTurn: () => void;
 
 test.beforeAll(async () => {
   test.setTimeout(120_000);
@@ -29,6 +32,7 @@ test.beforeAll(async () => {
   const own = join(project.root, ".designplane");
   const ready = new Promise<void>((resolve) => { finish = resolve; });
   const topBarReady = new Promise<void>((resolve) => { finishTopBarTurn = resolve; });
+  const longNameReady = new Promise<void>((resolve) => { finishLongNameTurn = resolve; });
   const last = new Promise<void>((resolve) => { tenth = resolve; });
   const more = [...Array.from({ length: 8 }, () => Promise.resolve()), last];
   const options = {
@@ -36,6 +40,7 @@ test.beforeAll(async () => {
     adapters: {
       [AGENT]: writingAgent({ kind: AGENT, file: FILE, contents: PAGE, ready, more }),
       [TOP_BAR_AGENT]: writingAgent({ kind: TOP_BAR_AGENT, file: FILE, contents: PAGE, ready: topBarReady }),
+      [LONG_NAME_AGENT]: writingAgent({ kind: LONG_NAME_AGENT, file: FILE, contents: PAGE, ready: longNameReady }),
     },
     projectsFile: join(own, "projects-test.json"),
     // Not in the public types: without it the daemon would use the list of agent homes of whoever runs the test.
@@ -49,6 +54,7 @@ test.afterAll(async () => {
   tenth?.();
   finish?.();
   finishTopBarTurn?.();
+  finishLongNameTurn?.();
   await daemon?.close();
   await project?.remove();
 });
@@ -131,6 +137,36 @@ test("one working agent leaves room for the panel button on narrow windows", asy
     }
   } finally {
     finishTopBarTurn();
+    await expect(page.getByRole("button", { name: "Threads an agent is working on" })).toHaveCount(0);
+  }
+});
+
+test("a long project name shortens and leaves the controls beside it their room", async ({ page }) => {
+  await page.route(/\/info(\?.*)?$/, async (route) => {
+    const response = await route.fetch();
+    const { project } = await response.json() as { project: object };
+    await route.fulfill({ response, json: { project: { ...project, name: LONG_NAME } } });
+  });
+  try {
+    await startWorkingChat(page, LONG_NAME_AGENT);
+    const header = page.getByRole("banner");
+    await expect(header.getByRole("button", { name: "Threads an agent is working on" }).locator(".tabular-nums")).toHaveText("1");
+    await header.getByRole("button", { name: "Hide the panel" }).click();
+    const panel = header.getByRole("button", { name: "Show the panel" });
+    const name = header.getByText(LONG_NAME, { exact: true });
+    // The project's button and every control after it, in order; the widths count as one, because they scroll in their own box.
+    const controls = header.locator('h1 button, [role="group"], button:not([role="group"] *, h1 *)');
+
+    for (const width of [480, 560, 700, 1024]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect.soft(panel, `at ${width}px`).toBeInViewport({ ratio: 1 });
+      const overlaps = await controls.evaluateAll((all) => all.map((each) => each.getBoundingClientRect())
+        .flatMap((box, index, boxes) => index > 0 && box.left < boxes[index - 1]!.right - 0.5 ? [`${index}: ${(boxes[index - 1]!.right - box.left).toFixed(1)}px`] : []));
+      expect.soft(overlaps, `overlaps at ${width}px`).toEqual([]);
+      expect.soft(await name.evaluate((element) => element.scrollWidth - element.clientWidth), `the name at ${width}px`).toBeGreaterThan(0);
+    }
+  } finally {
+    finishLongNameTurn();
     await expect(page.getByRole("button", { name: "Threads an agent is working on" })).toHaveCount(0);
   }
 });
