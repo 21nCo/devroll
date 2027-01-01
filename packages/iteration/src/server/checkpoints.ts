@@ -157,7 +157,7 @@ const checkpointMetaSchema = z.object({
   modes: z.array(z.tuple([z.string(), z.number().int().min(0).max(0o777)])).optional().catch(undefined),
   // When it was taken, in milliseconds: a folder younger than that was made since.
   takenAt: z.number().optional().catch(undefined),
-  // `Entry.raw` of its files. On the "after" record, also the paths somebody else may have changed while the turn ran.
+  // `Entry.raw` of files in the "after" record.
   raw: z.array(z.tuple([z.string(), z.string()])).optional().catch(undefined),
   ambiguous: z.union([z.literal("all"), z.array(z.string())]).optional().catch("all"),
 });
@@ -331,6 +331,7 @@ export function createCheckpoints(options: CheckpointOptions): Checkpoints {
     return `${refPrefix}${turnId}`;
   };
   const afterRefOf = (turnId: string): string => refOf(turnId).replace(refPrefix, `${refPrefix}${AFTER_FOLDER}`);
+  const startIds = new Map<string, Map<string, string>>();
 
   let tail: Promise<unknown> = Promise.resolve();
   /**
@@ -505,9 +506,8 @@ export function createCheckpoints(options: CheckpointOptions): Checkpoints {
   }
 
   /** The paths of a turn whose difference is not all accounted for by what the agent's tools reported. */
-  function unreportedPaths(changes: readonly Change[], reported: readonly ReportedFile[], before: CheckpointMeta["raw"], after: CheckpointMeta["raw"]): string[] {
+  function unreportedPaths(changes: readonly Change[], reported: readonly ReportedFile[], start: ReadonlyMap<string, string> | undefined, after: CheckpointMeta["raw"]): string[] {
     const files = new Map(reported.map((file) => [file.path, file]));
-    const start = before && new Map(before);
     const end = new Map(after);
     const id = ({ mode, object, path }: Entry, raw: ReadonlyMap<string, string>) => mode === ABSENT_MODE ? null : `${object}:${raw.get(path) ?? object}`;
     return changes.filter(({ path, was, now }) => {
@@ -561,7 +561,7 @@ export function createCheckpoints(options: CheckpointOptions): Checkpoints {
   }
 
   /** `Entry.raw` of the files a turn left, for those whose bytes are not what Git stores. */
-  async function rawIds(top: string, changes: readonly Change[]): Promise<Array<[string, string]>> {
+  async function rawIds(top: string, changes: readonly Pick<Change, "path" | "now">[]): Promise<Array<[string, string]>> {
     const found: Array<[string, string]> = [];
     for (const { path, now } of changes) {
       if (!now.mode.startsWith("100")) continue;
@@ -774,6 +774,10 @@ export function createCheckpoints(options: CheckpointOptions): Checkpoints {
     const meta = parseMeta(message);
     const modes = meta?.modes && listable([...meta.modes, ...await modesOf(tree, written.map(({ path }) => path))]);
     await commit(top, ref, (await git(top, ["write-tree"], indexFile)).trim(), meta ? commitMessage(message.split("\n")[0]!, { ...meta, modes }) : message);
+    const raw = startIds.get(turnId);
+    if (!raw) return;
+    for (const path of [...removed, ...written.map(({ path }) => path)]) raw.delete(path);
+    for (const [path, id] of await rawIds(top, written.map((now) => ({ path: now.path, now })))) raw.set(path, id);
   }
 
   /** Puts back the paths that differ between `before` and `after`, each only while it is still as in `after`. */
@@ -854,14 +858,15 @@ export function createCheckpoints(options: CheckpointOptions): Checkpoints {
           if (found === null) return false;
           tree = found;
           const ignored = await ignoredPaths(found);
-          await withScratch(async (scratch) => {
+          startIds.set(turnId, await withScratch(async (scratch) => {
             const before = await snapshot(found, scratch);
             const paths = (await git(found.top, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", before])).split("\0");
             const modes = listable(await modesOf(found, paths.filter(Boolean)));
             const empty = (await git(found.top, ["hash-object", "-t", "tree", "--stdin"], undefined, "")).trim();
-            const raw = listable(await rawIds(found.top, await changesBetween(found, empty, before)));
-            await commit(found.top, ref, before, commitMessage(`Checkpoint before turn ${turnId}`, { project: found.key, ignored, modes, raw, takenAt: Date.now() }));
-          });
+            const raw = new Map(await rawIds(found.top, await changesBetween(found, empty, before)));
+            await commit(found.top, ref, before, commitMessage(`Checkpoint before turn ${turnId}`, { project: found.key, ignored, modes, takenAt: Date.now() }));
+            return raw;
+          }));
         } catch {
           return false;
         }
@@ -890,6 +895,8 @@ export function createCheckpoints(options: CheckpointOptions): Checkpoints {
       const ref = refOf(turnId);
       const afterRef = afterRefOf(turnId);
       return alone(async () => {
+        const start = startIds.get(turnId);
+        startIds.delete(turnId);
         try {
           const tree = await workTree();
           if (tree === null) return false;
@@ -902,7 +909,7 @@ export function createCheckpoints(options: CheckpointOptions): Checkpoints {
             const shared = await ambiguousPaths(tree, before, after, overlapping);
             const changes = await changesBetween(tree, before, after);
             const raw = await rawIds(tree.top, changes);
-            const unreported = reported ? unreportedPaths(changes, reported, (await metaOf(tree.top, ref))?.raw, raw) : [];
+            const unreported = reported ? unreportedPaths(changes, reported, start, raw) : [];
             const listed = shared === "all" ? shared : [...new Set([...shared, ...unreported])].sort();
             const ambiguous = JSON.stringify(listed).length > MAX_LISTED_CHARACTERS ? "all" : listed;
             const meta = { raw: listable(raw), ...(ambiguous.length > 0 ? { ambiguous } : {}) };
@@ -960,6 +967,7 @@ export function createCheckpoints(options: CheckpointOptions): Checkpoints {
     async drop(turnId) {
       refOf(turnId);
       await alone(async () => {
+        startIds.delete(turnId);
         const tree = await workTree();
         if (tree !== null) await remove(tree.top, turnId).catch(() => undefined);
       });

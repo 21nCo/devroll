@@ -817,6 +817,60 @@ describe("undo", () => {
     return { ...test, file, read, begin, undo, refs, asOlderVersion };
   }
 
+  it.each([false, true])("undoes an edit with a long list of converted files (user save: %s)", async (userSave) => {
+    const test = await project();
+    const { api, claude, file, read, begin, undo, projectRoot } = test;
+    await writeFile(file(".gitattributes"), "*.txt text eol=crlf\n");
+    const folder = Array(4).fill("a".repeat(240)).join("/");
+    await mkdir(file(folder), { recursive: true });
+    await Promise.all(Array.from({ length: 1_050 }, (_, i) => writeFile(file(`${folder}/${i}.txt`), "before\r\n")));
+    git(projectRoot, "add", ".gitattributes", folder);
+    git(projectRoot, "commit", "--quiet", "-m", "Add converted files");
+    const path = file("src/changed.txt");
+    await writeFile(path, "before\r\n");
+    const thread = await createThread(api);
+    const { turnId } = await begin(thread);
+    if (userSave) await writeFile(path, "before\n");
+    await edit(test, claude.session(), path, () => writeFile(path, "agent edit after the checkpoint\r\n"));
+    claude.session().reply("Changed.");
+    await idle(test);
+
+    expect((await undo(thread)).body).toMatchObject({
+      ambiguous: userSave ? ["src/changed.txt"] : [], undone: !userSave,
+    });
+    expect(await read("src/changed.txt")).toBe(userSave ? "agent edit after the checkpoint\r\n" : "before\r\n");
+    if (userSave) {
+      const start = git(projectRoot, "show", "-s", "--format=%B", `refs/devroll/checkpoints/${turnId}`);
+      expect(JSON.parse(start.trim().split("\n").at(-1)!)).not.toHaveProperty("raw");
+    }
+  }, GIT_TEST_TIMEOUT_MS);
+
+  it.each([false, true])("undoes an edit after another turn put a converted file back (user save: %s)", async (userSave) => {
+    const test = await project();
+    const { api, claude, codex, file, read, begin, undo } = test;
+    const path = file("src/changed.txt");
+    await writeFile(file(".gitattributes"), "src/changed.txt text eol=crlf\n");
+    await writeFile(path, "before\r\n");
+    const first = await createThread(api);
+    await begin(first);
+    await edit(test, claude.session(), path, () => writeFile(path, "first agent edit\r\n"));
+    claude.session().reply("Changed.");
+    await idle(test);
+
+    const second = await createThread(api, CODEX);
+    await begin(second);
+    expect((await undo(first)).body).toMatchObject({ restored: ["src/changed.txt"], undone: true });
+    if (userSave) await writeFile(path, "before\n");
+    await edit(test, codex.session(), path, () => writeFile(path, "second agent edit\r\n"));
+    codex.session().reply("Changed again.");
+    await idle(test);
+
+    expect((await undo(second)).body).toMatchObject({
+      ambiguous: userSave ? ["src/changed.txt"] : [], undone: !userSave,
+    });
+    expect(await read("src/changed.txt")).toBe(userSave ? "second agent edit\r\n" : "before\r\n");
+  }, GIT_TEST_TIMEOUT_MS);
+
   it("puts the files back as they were before the thread's last turn", async () => {
     const test = await project();
     const { api, claude, file, read, begin, undo, refs } = test;
