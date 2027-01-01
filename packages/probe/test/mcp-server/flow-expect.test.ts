@@ -91,16 +91,49 @@ it('tests the address pattern once for the known address and once for the read o
   }
 });
 
+it('does not test addresses after the flow was cancelled at the last record', async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'devroll-flow-cancelled-')));
+  const flow = new AbortController();
+  const cancelled = new Error('cancelled');
+  const check = flow.signal.throwIfAborted.bind(flow.signal);
+  let checksSinceFlush: number | undefined;
+  // The first check follows the flush and the second one the only record: cancel before its address is tested.
+  flow.signal.throwIfAborted = () => {
+    check();
+    if (checksSinceFlush !== undefined && ++checksSinceFlush === 2) flow.abort(cancelled);
+  };
+  const run = vi.spyOn(Script.prototype, 'runInContext');
+  try {
+    const sinks = { network: 'network.ndjson' };
+    await expect(evaluateFlowCheck({ command: 'expect.network', urlMatches: '/orders$' }, 0, {
+      repoRoot: root, signal: flow.signal, sinks, flowStart: {}, page: samplePage(),
+      flushEvents: async () => {
+        await writeFile(path.join(root, sinks.network), JSON.stringify({ ...network, status: 201 }) + '\n');
+        checksSinceFlush = 0;
+      },
+    })).rejects.toBe(cancelled);
+    expect(run).not.toHaveBeenCalled();
+  } finally {
+    run.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('matches many addresses without counting the cost of each call', async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'devroll-flow-many-')));
+  const run = vi.spyOn(Script.prototype, 'runInContext');
   try {
     const sinks = { network: 'network.ndjson' };
     const result = await evaluateFlowCheck({ command: 'expect.network', urlMatches: '/orders$', min: 20_000 }, 0, {
       repoRoot: root, signal: new AbortController().signal, sinks, flowStart: {}, page: samplePage(),
-      flushEvents: () => writeFile(path.join(root, sinks.network), (JSON.stringify({ ...network, status: 201 }) + '\n').repeat(20_000)),
+      flushEvents: () => writeFile(path.join(root, sinks.network), Array.from({ length: 20_000 }, (_, index) =>
+        `${JSON.stringify({ ...network, url: `https://test.local/api/${index}/orders`, status: 201 })}\n`,
+      ).join('')),
     });
     expect(result).toMatchObject({ actual: 20_000, passed: true });
+    expect(run.mock.calls.length).toBeLessThanOrEqual(100);
   } finally {
+    run.mockRestore();
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000);
@@ -192,6 +225,56 @@ it.each([
   });
   expect(result.passed).toBe(true);
   expect(JSON.stringify([result.expected, result.actual])).not.toContain('orders');
+});
+
+it('uses the newly read address if the deadline ends while its form values are still pending', async () => {
+  const before = 'https://test.local/orders';
+  const after = 'https://test.local/cart';
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+  let frameReads = 0;
+  const page = Object.assign(samplePage(after), {
+    url: () => before,
+    frames: () => {
+      const pending = ++frameReads === 2;
+      if (pending) setImmediate(() => deadline.abort());
+      const frame = { _connection: { toImpl: () => ({ selectors: {
+        callOnSelector: () => pending ? new Promise(() => {}) : Promise.resolve({ result: [] }),
+      } }) } };
+      return [frame, frame];
+    },
+  });
+  try {
+    await expect(evaluateFlowCheck({ command: 'expect.url', equals: before, timeoutMs: 100 }, 0, {
+      page, signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+    })).resolves.toMatchObject({ actual: '[REDACTED]', passed: false });
+    expect(frameReads).toBe(2);
+  } finally { timeout.mockRestore(); }
+});
+
+it('keeps an unchanged address readable when the deadline ends during a later read', async () => {
+  const address = 'https://test.local/cart';
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+  let reads = 0;
+  const page = Object.assign(samplePage(), {
+    url: () => address,
+    mainFrame: () => ({ _connection: { toImpl: () => ({ selectors: {
+      _parseSelector: () => ({ world: 'utility' }),
+      callOnSelector: () => {
+        if (++reads === 1) return Promise.resolve({ result: { value: address, formValues: [] } });
+        setImmediate(() => deadline.abort());
+        return new Promise(() => {});
+      },
+    } }) } }),
+  });
+  try {
+    const equals = 'https://test.local/orders';
+    await expect(evaluateFlowCheck({ command: 'expect.url', equals }, 0, {
+      page, signal: new AbortController().signal, repoRoot: '.', sinks: {}, flowStart: {}, flushEvents: async () => {},
+    })).resolves.toMatchObject({ actual: address, expected: { equals }, passed: false });
+    expect(reads).toBe(2);
+  } finally { timeout.mockRestore(); }
 });
 
 it('keeps the readable result of an earlier try when the last one runs out of time', async () => {

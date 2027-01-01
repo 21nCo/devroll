@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { mkdtemp, mkdir, rm, symlink } from 'node:fs/promises';
+import os from 'node:os';
 import { Writable } from 'node:stream';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,6 +21,30 @@ beforeEach(() => {
 });
 
 describe('persisted Probe reads', () => {
+  it('lists an absolute artifact root through a repository alias and refuses an escaping path', async () => {
+    const parent = await mkdtemp(path.join(os.tmpdir(), 'probe-session-cli-'));
+    const root = path.join(parent, 'project');
+    const alias = path.join(parent, 'alias');
+    try {
+      await mkdir(path.join(root, 'artifacts', 'session-state'), { recursive: true });
+      await symlink(root, alias, 'junction');
+      await symlink(parent, path.join(root, 'outside'), 'junction');
+      await symlink(root, path.join(root, 'again'), 'junction');
+      const actual = await vi.importActual<typeof import('../../src/core/session-reads.js')>('../../src/core/session-reads.js');
+      vi.mocked(listSessions).mockImplementation(actual.listSessions);
+      const args = ['session', 'list', '--json', '--artifact-root'];
+      const listed = await run([...args, path.join(alias, 'artifacts')], root);
+      expect(listed.exitCode).toBe(0);
+      expect(JSON.parse(listed.stdout)).toMatchObject({ ok: true, data: { sessions: [] } });
+      // A link inside the repository is refused, through the alias as well as through the repository itself.
+      for (const refused of [path.join(alias, 'outside'), path.join(root, 'again', 'artifacts'), path.join(alias, 'again', 'artifacts')]) {
+        const result = await run([...args, refused], root);
+        expect(result.exitCode, refused).toBe(1);
+        expect(JSON.parse(result.stderr)).toMatchObject({ ok: false, error: { code: 'E_STORAGE_WRITE_FAILED' } });
+      }
+    } finally { await rm(parent, { recursive: true, force: true }); }
+  });
+
   it('lists sessions with the requested root and keeps the reader envelope', async () => {
     const envelope = createSuccessEnvelope({
       sessions: [{
@@ -147,11 +173,11 @@ describe('persisted Probe reads', () => {
   });
 });
 
-async function run(args: string[]) {
+async function run(args: string[], root = repoRoot) {
   let stdout = '';
   let stderr = '';
   const exitCode = await executeCli(args, {
-    repoRoot,
+    repoRoot: root,
     io: {
       stdout: capture(text => { stdout += text; }),
       stderr: capture(text => { stderr += text; }),
