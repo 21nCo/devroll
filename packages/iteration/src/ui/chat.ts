@@ -916,7 +916,7 @@ export class DevrollChat extends IterationElement {
       if (current && current.tools.length > 0) {
         const count = current.tools.length;
         const used = h("details", { class: "activity", open: this.#toolsOpen, "data-role": "tools-used" },
-          h("summary", { "aria-label": `${activity}. ${count} tool ${count === 1 ? "call" : "calls"}, show them` }, ...line, h("span", { class: "count" }, String(count)), smallIcon("caretRight")),
+          h("summary", { "aria-label": `${activity}. ${count} tool ${count === 1 ? "call" : "calls"}, show them` }, ...line, h("span", { class: count < 10 ? "count one-digit" : "count" }, String(count)), smallIcon("caretRight")),
           h("ul", { class: "tools" }, ...current.tools.map(toolLine)));
         used.addEventListener("toggle", () => {
           this.#toolsOpen = used.open;
