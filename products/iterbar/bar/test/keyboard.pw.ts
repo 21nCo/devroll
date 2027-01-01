@@ -45,7 +45,7 @@ test("is fully operable from the keyboard, with visible focus on every control",
   expect(await focusedControl(page)).toMatchObject({ id: "comment" });
 
   // Every toolbar control is reachable by Tab, in order, and each shows a focus ring.
-  expect(await tabThrough(page)).toEqual(["comment", "chat-toggle", "settings-toggle", "help-toggle", "inbox-toggle", "variants-toggle"]);
+  expect(await tabThrough(page)).toEqual(["comment", "settings-toggle", "help-toggle", "inbox-toggle", "variants-toggle"]);
   // The logo comes before them, at the toolbar's start.
   await inBar(page, "[data-role=comment]").focus();
   await page.keyboard.press("Shift+Tab");

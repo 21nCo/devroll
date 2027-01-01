@@ -103,8 +103,8 @@ export interface ConnectionCallbacks {
    * (not older than the one shown), so that it may take precedence over a listing in flight.
    */
   onFeedback(item: Feedback): boolean;
-  /** Whether the current daemon records delivery, even when its threads do not carry receipts yet. */
-  onDeliverySupport?(supported: boolean): void;
+  /** The features the daemon advertises when the connection opens. */
+  onFeatures?(features: readonly string[]): void;
   /** The daemon deleted an item (from this bar or another tab), so the bar stops showing it. */
   onDeleted?(feedbackId: string): void;
   /** A page (this one or another) reported its slots to the daemon. */
@@ -182,7 +182,7 @@ export class DaemonConnection {
   #attempt = 0;
   /** Requests a fresh listing after incomplete ones, while the socket it was set for stays open. */
   #relistTimer: ReturnType<typeof setTimeout> | null = null;
-  #deliveryRetry: ReturnType<typeof setTimeout> | undefined;
+  #featuresRetry: ReturnType<typeof setTimeout> | undefined;
   /** Resends the latest slot report after a transient failure, independently of the socket. */
   #reportRetryTimer: ReturnType<typeof setTimeout> | null = null;
   #reportAttempt = 0;
@@ -218,7 +218,7 @@ export class DaemonConnection {
     if (this.#retryTimer) clearTimeout(this.#retryTimer);
     this.#retryTimer = null;
     this.#cancelRelist();
-    this.#cancelDeliveryRetry();
+    this.#cancelFeaturesRetry();
     this.#cancelReportRetry();
     const socket = this.#socket;
     this.#socket = null;
@@ -481,7 +481,7 @@ export class DaemonConnection {
       this.#callbacks.onStatus({ kind: "connected" });
       void this.#list(socket);
       void this.#readAnnouncement(socket);
-      if (this.#callbacks.onDeliverySupport) void this.#readDeliverySupport(socket);
+      if (this.#callbacks.onFeatures) void this.#readFeatures(socket);
       this.#flushReport();
     });
     socket.addEventListener("message", (event) => {
@@ -523,7 +523,7 @@ export class DaemonConnection {
       this.#connected = false;
       // The next open lists again.
       this.#cancelRelist();
-      this.#cancelDeliveryRetry();
+      this.#cancelFeaturesRetry();
       if (opened) this.#retry("The connection to the daemon was lost.");
       // A refused upgrade looks like any other failure to a page, so ask over HTTP why.
       else void this.#diagnose();
@@ -531,25 +531,25 @@ export class DaemonConnection {
   }
 
   /** Older daemons answer the same info request without a features list. */
-  async #readDeliverySupport(socket: WebSocket, retry = true): Promise<void> {
+  async #readFeatures(socket: WebSocket, retry = true): Promise<void> {
     try {
       const body = await this.#request("getInfo", undefined, {}, false, { features: "1" });
       const parsed = safeParseMessage(daemonStatusSchema, body, "daemon info");
       if (!parsed.success || this.#socket !== socket) return;
-      this.#callbacks.onDeliverySupport?.(parsed.data.features?.includes("delivery") ?? false);
+      this.#callbacks.onFeatures?.(parsed.data.features ?? []);
     } catch (error) {
       if (!retry || this.#socket !== socket || error instanceof UnauthorizedError) return;
       if (error instanceof DaemonRequestError && error.status !== null && error.status < 500) return;
-      this.#deliveryRetry = setTimeout(() => {
-        this.#deliveryRetry = undefined;
-        if (this.#socket === socket) void this.#readDeliverySupport(socket, false);
+      this.#featuresRetry = setTimeout(() => {
+        this.#featuresRetry = undefined;
+        if (this.#socket === socket) void this.#readFeatures(socket, false);
       }, RETRY_DELAYS_MS[0]);
     }
   }
 
-  #cancelDeliveryRetry(): void {
-    clearTimeout(this.#deliveryRetry);
-    this.#deliveryRetry = undefined;
+  #cancelFeaturesRetry(): void {
+    clearTimeout(this.#featuresRetry);
+    this.#featuresRetry = undefined;
   }
 
   /**

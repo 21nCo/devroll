@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { AGENT_FEATURE, SCHEMA_VERSION, daemonPath } from "@iterbar/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DevrollChat } from "@devroll/iteration/ui";
 import { AGENT_EVENTS_PATH, AGENT_PREFIX, BarAgent, framedByAnotherSite } from "./agent.js";
@@ -40,12 +39,6 @@ beforeEach(() => {
   vi.stubGlobal("fetch", (input: string) => {
     const { pathname } = new URL(input);
     did.push(`request ${pathname}`);
-    if (pathname === daemonPath("getInfo")) {
-      return Promise.resolve(json({
-        schemaVersion: SCHEMA_VERSION, pid: 4555, startedAt: "2026-01-01T00:00:00.000Z", projectRoot: "/fake/project",
-        feedbackDirectory: "/fake/project/.iterbar", features: [AGENT_FEATURE],
-      }));
-    }
     return listing(pathname);
   });
 });
@@ -57,6 +50,7 @@ afterEach(() => {
 async function started(): Promise<BarAgent> {
   const agent = new BarAgent();
   agent.connect(CONFIG);
+  agent.available = true;
   agent.use();
   await vi.waitFor(() => expect(agent.started).toBe(true));
   return agent;
@@ -68,8 +62,7 @@ describe("the bar's event stream of the built-in agent", () => {
     listing = () => new Promise<Response>(() => {});
     const agent = await started();
 
-    expect(did[0]).toBe(`request ${daemonPath("getInfo")}`);
-    expect(did[1]).toBe(`socket ${AGENT_EVENTS_PATH}`);
+    expect(did[0]).toBe(`socket ${AGENT_EVENTS_PATH}`);
     expect(listings().length).toBeGreaterThan(0);
     expect(did.indexOf(`socket ${AGENT_EVENTS_PATH}`)).toBeLessThan(did.indexOf(listings()[0]!));
     agent.stop();
@@ -97,20 +90,12 @@ describe("the bar's event stream of the built-in agent", () => {
     agent.stop();
   });
 
-  it("is not opened for a daemon that runs no agent", async () => {
-    vi.stubGlobal("fetch", (input: string) => {
-      did.push(`request ${new URL(input).pathname}`);
-      return Promise.resolve(json({
-        schemaVersion: SCHEMA_VERSION, pid: 4555, startedAt: "2026-01-01T00:00:00.000Z", projectRoot: "/fake/project",
-        feedbackDirectory: "/fake/project/.iterbar",
-      }));
-    });
+  it("is not opened without an advertised agent", () => {
     const agent = new BarAgent();
     agent.connect(CONFIG);
     agent.use();
-    await vi.waitFor(() => expect(agent.missing).toBe(true));
-
-    expect(did).toEqual([`request ${daemonPath("getInfo")}`]);
+    expect(agent.available).toBe(false);
+    expect(did).toEqual([]);
     expect(sockets).toHaveLength(0);
   });
 });
@@ -142,8 +127,9 @@ describe("the built-in agent on a page another site shows", () => {
     vi.stubGlobal("parent", foreign());
     const agent = new BarAgent();
     agent.connect(CONFIG);
+    agent.available = true;
     agent.use();
-    expect(agent.presence).toBe("absent");
+    expect(agent.available).toBe(false);
     expect(did).toEqual([]);
   });
 });

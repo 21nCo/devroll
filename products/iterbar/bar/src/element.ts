@@ -1,7 +1,7 @@
 import {
   captureScreenshot, ElementPicker, installCrosshair, labelTarget, RenderSlot, type ScreenshotResult, type TargetLabel,
 } from "@devroll/capture";
-import { MAX_ATTACHMENT_BYTES, SCHEMA_VERSION, type ActiveVariant, type DevState, type FeedbackDraft, type FeedbackStatus, type FeedbackTarget, type SlotState } from "@iterbar/core";
+import { AGENT_FEATURE, MAX_ATTACHMENT_BYTES, SCHEMA_VERSION, type ActiveVariant, type DevState, type FeedbackDraft, type FeedbackStatus, type FeedbackTarget, type SlotState } from "@iterbar/core";
 import { batchAnchor, BatchCheckError, planBatch, postedSize, storedCopy, type BatchDraft, type BatchState } from "./batch.js";
 import { chooseVariantDraft } from "./choose.js";
 import { Composer } from "./composer.js";
@@ -367,7 +367,7 @@ export class IterbarBarElement extends ElementBase {
   /** The chat with the built-in agent, after Comment in the toolbar's icon group. */
   readonly #chatButton = h("button", {
     type: "button", class: "tool tool-icon", "data-role": "chat-toggle", "aria-expanded": "false", "aria-controls": "iterbar-panel",
-    "aria-label": "Chat with an agent",
+    "aria-label": "Chat with an agent", hidden: true,
   }, icon("agent"));
   /** The built-in agent: its client, the chat of each feedback thread, and the Chat sheet. */
   readonly #agent = new BarAgent({
@@ -627,7 +627,7 @@ export class IterbarBarElement extends ElementBase {
       announce: (text) => this.#announce(text),
       onNeedListing: () => this.#connection?.refresh(),
       agent: {
-        available: () => this.#agent.presence === "present",
+        available: () => this.#agent.available,
         ready: () => this.#agent.ready,
         chat: (feedback) => this.#agent.chat(feedback),
         answered: (feedbackId, reply) => isAgentAnswer(reply, this.#agent.thread(feedbackId)),
@@ -2293,9 +2293,9 @@ export class IterbarBarElement extends ElementBase {
     if (this.#connection === connection) connection.refresh();
   }
 
-  /** Takes "Chat with an agent" off the toolbar once the daemon says it runs no agent; the open Chat sheet keeps it. */
+  /** Shows "Chat with an agent" only after the daemon advertises it. */
   #syncChatButton(): void {
-    const hidden = this.#agent.missing && this.#shownPanel !== "chat";
+    const hidden = !this.#agent.available;
     if (this.#chatButton.hidden === hidden) return;
     this.#chatButton.hidden = hidden;
     this.#layout();
@@ -2514,12 +2514,12 @@ export class IterbarBarElement extends ElementBase {
   }
 
   /**
-   * The panel to show: the stored one, except a stored Dev sheet before the page has had any dev controls (it was left
-   * open on another page of the project), which shows once the page's controls register. Once shown it stays while a
-   * hot update unregisters and registers the controls again.
+   * The stored panel shows once its controls are available. The Dev sheet stays while a hot update unregisters and
+   * registers the page's controls again.
    */
   get #shownPanel(): PanelName | null {
     const { panel } = this.#state;
+    if (panel === "chat" && !this.#agent.available) return null;
     return panel === "dev" && !this.#devSeen ? null : panel;
   }
 
@@ -2529,6 +2529,7 @@ export class IterbarBarElement extends ElementBase {
   }
 
   #openPanel(panel: PanelName, focus: boolean): void {
+    if (panel === "chat" && !this.#agent.available) return;
     if (panel === "dev") this.#dev.refresh();
     this.#saveState({ ...this.#state, panel });
     if (focus && !this.#panel.hidden) this.#panelClose.focus();
@@ -2658,7 +2659,7 @@ export class IterbarBarElement extends ElementBase {
     }
     this.#connectionKey = key;
     this.#agent.connect(parsed.ok ? parsed.config : null);
-    if (this.#shownPanel === "chat" || this.#shownPanel === "inbox") this.#agent.use();
+    if (this.#state.panel === "chat" && !this.#agent.available) this.#applyState();
     // Drafts waiting to be retried keep their batch: a daemon restarted with another port or token may serve the same
     // store, and the next Send all checks the store's records before continuing the batch there.
     // Whatever the settings showed or were about to do concerned the earlier daemon (also when there is none now).
@@ -2686,8 +2687,16 @@ export class IterbarBarElement extends ElementBase {
         }
       },
       onFeedback: (item): boolean => this.#connection === connection && this.#threads.merge(item),
-      onDeliverySupport: (supported) => {
-        if (this.#connection === connection) this.#threads.supportsDelivery = supported;
+      onFeatures: (features) => {
+        if (this.#connection !== connection) return;
+        this.#threads.supportsDelivery = features.includes("delivery");
+        const chat = features.includes(AGENT_FEATURE);
+        const wasAvailable = this.#agent.available;
+        this.#agent.available = chat;
+        if (this.#state.panel === "chat") {
+          if (!chat) this.#saveState({ ...this.#state, panel: null });
+          else if (!wasAvailable && this.#agent.available) this.#applyState();
+        } else if (this.#state.panel === "inbox") this.#agent.use();
       },
       onDeleted: (feedbackId) => {
         if (this.#connection === connection) this.#threads.remove(feedbackId);

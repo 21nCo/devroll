@@ -2,10 +2,9 @@ import { messageContextSchema } from "@devroll/iteration";
 import { IterationRequestError } from "@devroll/iteration/client";
 import { describe, expect, it } from "vitest";
 import {
-  AgentProbe, AgentProbeError, agentProblem, agentReplied, askState, CONTEXT_REPLY_LIMIT, CONTEXT_TEXT_LENGTH, daemonRunsAgent,
+  agentProblem, agentReplied, askState, CONTEXT_REPLY_LIMIT, CONTEXT_TEXT_LENGTH,
   feedbackAgentContext, feedbackIdOf, isAgentAnswer, otherAgentClaim, otherAgentNote, threadOfFeedback,
 } from "./agent.js";
-import { SCHEMA_VERSION } from "@iterbar/core";
 import { AT, feedback, thread } from "./agent-test-helpers.js";
 import { BAR_CSS } from "./theme.js";
 import { replyText, statusLabel } from "./threads.js";
@@ -154,58 +153,10 @@ describe("who has a feedback item", () => {
   });
 });
 
-describe("whether the daemon runs the built-in agent", () => {
-  const config = { url: "http://127.0.0.1:4100", token: "a".repeat(64) };
-  const info = { schemaVersion: SCHEMA_VERSION, pid: 4242, startedAt: AT, projectRoot: "/work/shop", feedbackDirectory: "/work/shop/.iterbar/feedback" };
-  const answering = (status: number, body: unknown) => {
-    const calls: { url: string; authorization: string | undefined }[] = [];
-    const request = ((url: string, init?: RequestInit) => {
-      calls.push({ url, authorization: (init?.headers as Record<string, string> | undefined)?.authorization });
-      return Promise.resolve(new Response(JSON.stringify(body), { status }));
-    }) as typeof fetch;
-    return { calls, request };
-  };
-
-  it("reads it from the daemon's info, which every daemon answers", async () => {
-    const present = answering(200, { ...info, features: ["expectedStatus", "agent"] });
-    expect(await daemonRunsAgent(config, present.request)).toBe(true);
-    expect(present.calls).toEqual([{ url: "http://127.0.0.1:4100/info?features=1", authorization: `Bearer ${config.token}` }]);
-    expect(await daemonRunsAgent(config, answering(200, { ...info, features: ["expectedStatus"] }).request)).toBe(false);
-    // A daemon from before the feature list, and a test's stand-in.
-    expect(await daemonRunsAgent(config, answering(200, info).request)).toBe(false);
-    await expect(daemonRunsAgent(config, answering(401, {}).request)).rejects.toMatchObject({ status: 401 });
-  });
-
-  it("asks a daemon without an agent once, and never again", async () => {
-    let asked = 0;
-    const probe = new AgentProbe(() => Promise.resolve((asked += 1) < 0));
-    expect(probe.presence).toBe("unknown");
-    const first = probe.ask();
-    expect(probe.presence).toBe("asking");
-    // A second sheet that opens meanwhile shares the question.
-    expect(await Promise.all([first, probe.ask()])).toEqual(["absent", "absent"]);
-    expect(await probe.ask()).toBe("absent");
-    expect(probe.presence).toBe("absent");
-    expect(asked).toBe(1);
-  });
-
-  it("asks again after a question that failed, and keeps a yes", async () => {
-    const answers: (() => Promise<boolean>)[] = [() => Promise.reject(new TypeError("Failed to fetch")), () => Promise.resolve(true)];
-    let asked = 0;
-    const probe = new AgentProbe(() => answers[asked++]!());
-    await expect(probe.ask()).rejects.toThrow("Failed to fetch");
-    expect(probe.presence).toBe("unknown");
-    expect(await probe.ask()).toBe("present");
-    expect(await probe.ask()).toBe("present");
-    expect(asked).toBe(2);
-  });
-});
-
 describe("why the built-in agent cannot be used", () => {
-  it("names an older daemon, a refused token and a daemon that is not there", () => {
-    expect(agentProblem(new IterationRequestError(404, "not_found", "Not found"))).toContain("Restart the dev server");
+  it("describes an unavailable agent, a refused token and a daemon that is not there", () => {
+    expect(agentProblem(new IterationRequestError(404, "not_found", "Not found"))).toBe("The Iterbar daemon has no built-in agent available.");
     expect(agentProblem(new IterationRequestError(401, "unauthorized", "bad token"))).toContain("Reload the page");
-    expect(agentProblem(new AgentProbeError(401))).toContain("Reload the page");
     expect(agentProblem(new TypeError("Failed to fetch"))).toContain("could not be reached");
   });
 });

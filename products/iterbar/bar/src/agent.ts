@@ -2,8 +2,7 @@ import type { MessageContext, Thread } from "@devroll/iteration";
 import type { IterationClient } from "@devroll/iteration/client";
 import type { DevrollChat } from "@devroll/iteration/ui";
 import {
-  AGENT_FEATURE, attachmentFileName, bearerAuthorization, daemonPath, daemonStatusSchema, feedbackDirectorySegments, feedbackEventKey,
-  handledInBar, iterbarLayout, safeParseMessage, webSocketProtocols, type Feedback,
+  attachmentFileName, feedbackDirectorySegments, feedbackEventKey, handledInBar, iterbarLayout, webSocketProtocols, type Feedback,
 } from "@iterbar/core";
 import type { DaemonConfig } from "./connection.js";
 import { h } from "./dom.js";
@@ -81,60 +80,9 @@ export function isAgentAnswer(reply: Feedback["replies"][number], thread: Thread
 export function agentProblem(error: unknown): string {
   // Read by its field, not its class: the client's classes are in the part of the bar that loads on first use.
   const status = (error as { status?: unknown } | null)?.status;
-  if (status === 404) return "The Iterbar daemon that is running has no built-in agent. Restart the dev server to update it.";
+  if (status === 404) return "The Iterbar daemon has no built-in agent available.";
   if (status === 401) return "The Iterbar daemon refused the bar's token. Reload the page.";
   return "The built-in agent could not be reached. Check that the dev server is running.";
-}
-
-/** A daemon's answer to the bar's question that was not `200`. */
-export class AgentProbeError extends Error {
-  constructor(readonly status: number) {
-    super(`The daemon answered ${status}.`);
-    this.name = "AgentProbeError";
-  }
-}
-
-/**
- * Whether the daemon runs the built-in agent: its `GET /info` lists the feature. Every daemon has that route, so
- * one without an agent (an older one, or a test's stand-in) answers like any other and is asked for nothing else.
- */
-export async function daemonRunsAgent(config: DaemonConfig, request: typeof fetch = fetch): Promise<boolean> {
-  const response = await request(`${config.url}${daemonPath("getInfo")}?features=1`, { headers: { authorization: bearerAuthorization(config.token) } });
-  if (!response.ok) throw new AgentProbeError(response.status);
-  const info = safeParseMessage(daemonStatusSchema, await response.json(), "daemon info");
-  return info.success && (info.data.features?.includes(AGENT_FEATURE) ?? false);
-}
-
-/** `unknown` until the daemon was asked, `asking` meanwhile, then for good `present` or `absent`. */
-export type AgentPresence = "unknown" | "asking" | "present" | "absent";
-
-/**
- * Asks once whether a daemon runs the built-in agent. An answer is kept: a daemon without one is never asked again.
- * A question that failed (the daemon did not answer) is asked again by the next {@link ask}.
- */
-export class AgentProbe {
-  #presence: AgentPresence = "unknown";
-  #asking: Promise<AgentPresence> | null = null;
-  readonly #probe: () => Promise<boolean>;
-
-  constructor(probe: () => Promise<boolean>) {
-    this.#probe = probe;
-  }
-
-  get presence(): AgentPresence {
-    return this.#presence;
-  }
-
-  /** Resolves with `present` or `absent`; rejects, and stays `unknown`, when the daemon could not be asked. */
-  ask(): Promise<AgentPresence> {
-    if (this.#presence === "present" || this.#presence === "absent") return Promise.resolve(this.#presence);
-    this.#presence = "asking";
-    this.#asking ??= this.#probe().then((runs) => (this.#presence = runs ? "present" : "absent"), (error: unknown) => {
-      this.#presence = "unknown";
-      throw error;
-    }).finally(() => (this.#asking = null));
-    return this.#asking;
-  }
 }
 
 /**
@@ -281,10 +229,9 @@ export class BarAgent {
   readonly #listeners = new Set<(event: unknown) => void>();
   #problem: string | null = null;
   #loading = false;
-  /** Asks the connected daemon, once, whether it runs the agent. */
-  #probe: AgentProbe | null = null;
-  /** The daemon is being asked, or the agent's part of the bar is being loaded. */
-  #starting = false;
+  #available = false;
+  /** The agent's part of the bar is being loaded for the current connection. */
+  #starting: Promise<AgentUi> | null = null;
   /** The client and the chat elements, loaded on first use: most pages never open a chat. */
   #ui: AgentUi | null = null;
   #theme: BarTheme = "auto";
@@ -327,7 +274,7 @@ export class BarAgent {
     if (config?.url === this.#config?.url && config?.token === this.#config?.token) return;
     this.#stop();
     this.#config = config;
-    this.#probe = config ? new AgentProbe(() => daemonRunsAgent(config)) : null;
+    this.#available = false;
     for (const chat of this.#chats.values()) chat.remove();
     this.#chats.clear();
     this.#general = null;
@@ -341,55 +288,48 @@ export class BarAgent {
     return this.#client !== null;
   }
 
-  /**
-   * What is known of the daemon's agent: `absent` for a daemon that runs none, and without a daemon. The bar shows
-   * no agent controls then. `unknown` until the daemon was asked (see {@link use}).
-   */
-  get presence(): AgentPresence {
-    return this.#probe?.presence ?? "absent";
+  /** Whether the connected daemon advertises the agent and the page can use it. */
+  get available(): boolean {
+    return this.#available;
   }
 
-  /** Whether the connected daemon said that it runs no agent. */
-  get missing(): boolean {
-    return this.#probe?.presence === "absent";
+  set available(supported: boolean) {
+    if (!this.#config || supported === this.#available) return;
+    this.#available = supported;
+    if (!supported) this.#stop();
+    this.#render();
+    this.#options.onChange?.();
   }
 
   /** Why the agent cannot be used right now, or `null`. */
   get problem(): string | null {
     if (this.#config === null) return "The built-in agent needs the Iterbar daemon. Start the dev server with the Iterbar plugin.";
-    if (this.#probe?.presence === "absent") return agentProblem({ status: 404 });
     return this.#problem;
   }
 
   /**
-   * Starts the agent on first use. The daemon is asked once whether it runs one; only then is the agent's part of
-   * the bar loaded and its client started, which lists the threads, turns and agent homes and follows the agent's
-   * events. A daemon without an agent gets that one question and nothing more.
+   * Starts the agent on first use after the daemon has advertised it. The client lists the threads, turns and agent
+   * homes and follows the agent's events.
    */
   use(): void {
     const config = this.#config;
-    const probe = this.#probe;
-    if (!config || !probe || probe.presence === "absent" || probe.presence === "asking" || this.#starting) return;
+    if (!config || !this.#available || this.#starting) return;
     // A listing that failed is asked for again when the user comes back to a sheet that needs it.
     if (this.#client) {
       if (this.#problem !== null && !this.#loading) this.#refresh(this.#client);
       return;
     }
-    this.#starting = true;
-    const current = () => this.#config === config && this.#probe === probe;
-    probe.ask().then(async (presence) => {
-      if (presence !== "present") return null;
-      this.#ui ??= await import("./agent-ui.js");
-      return this.#ui;
-    }).then((ui) => {
-      if (!current()) return;
-      this.#starting = false;
-      if (ui) this.#start(config, ui);
-      else this.#render();
+    const starting = this.#ui ? Promise.resolve(this.#ui) : import("./agent-ui.js");
+    this.#starting = starting;
+    starting.then((ui) => {
+      if (this.#starting !== starting) return;
+      this.#starting = null;
+      this.#ui = ui;
+      this.#start(config, ui);
       this.#options.onChange?.();
     }, (error: unknown) => {
-      if (!current()) return;
-      this.#starting = false;
+      if (this.#starting !== starting) return;
+      this.#starting = null;
       this.#setProblem(agentProblem(error));
     });
   }
@@ -514,7 +454,7 @@ export class BarAgent {
 
   /**
    * Lists the agent's state. The event stream is opened first, so nothing that happens while the listing is read is
-   * missed. Only a daemon that said it runs the agent gets here (see {@link use}), so one without is still asked once.
+   * missed.
    */
   #refresh(client: IterationClient): void {
     if (this.#config && !this.#socket && !this.#retry) this.#open(this.#config);
@@ -586,7 +526,7 @@ export class BarAgent {
     this.#attempt = 0;
     this.#problem = null;
     this.#loading = false;
-    this.#starting = false;
+    this.#starting = null;
     for (const chat of this.#chats.values()) chat.client = null;
     if (this.#general) this.#general.client = null;
   }

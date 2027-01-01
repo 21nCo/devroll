@@ -36,6 +36,52 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
   return (response.status === 204 ? undefined : await response.json()) as T;
 }
 
+test("keeps Chat hidden with chat off, before opening the inbox and after reloading", async ({ page, openFixture, fixtureServer }) => {
+  await call("POST", "/origins", { schemaVersion: SCHEMA_VERSION, origins: [fixtureServer.origin] });
+  const chat = inBar(page, "[data-role=chat-toggle]");
+  for (const load of [1, 2]) {
+    const features = page.waitForResponse(`${daemon.url}/info?features=1`);
+    await openFixture();
+    await mountBar(page, { daemonUrl: daemon.url, token: daemon.info.token });
+    expect((await features).ok()).toBe(true);
+    await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+    await expect.soft(chat, `toolbar on load ${load}`).toBeHidden();
+  }
+  await openPanel(page, "variants");
+  await expect.soft(chat, "Variants open").toBeHidden();
+  await openPanel(page, "settings");
+  await expect.soft(chat, "Settings open").toBeHidden();
+});
+
+test("shows Chat with chat on and does not restore an open Chat sheet after switching off", async ({ page, openFixture, fixtureServer }) => {
+  await daemon.close();
+  daemon = await startDaemon({ projectRoot: root, agentChat: true });
+  await call("POST", "/origins", { schemaVersion: SCHEMA_VERSION, origins: [fixtureServer.origin] });
+  await openFixture();
+  await mountBar(page, { daemonUrl: daemon.url, token: daemon.info.token });
+
+  const chat = inBar(page, "[data-role=chat-toggle]");
+  const sheet = inBar(page, "[data-section=chat]");
+  await expect(chat).toBeVisible();
+  await chat.click();
+  await expect(sheet).toBeVisible();
+  await openFixture();
+  await mountBar(page, { daemonUrl: daemon.url, token: daemon.info.token });
+  await expect(sheet).toBeVisible();
+
+  await daemon.close();
+  daemon = await startDaemon({ projectRoot: root });
+  await call("POST", "/origins", { schemaVersion: SCHEMA_VERSION, origins: [fixtureServer.origin] });
+  const features = page.waitForResponse(`${daemon.url}/info?features=1`);
+  await openFixture();
+  await mountBar(page, { daemonUrl: daemon.url, token: daemon.info.token });
+  expect((await features).ok()).toBe(true);
+  await expect(inBar(page, "[data-role=status]")).toHaveText("Connected");
+  await expect.soft(sheet).toBeHidden();
+  await expect.soft(chat).toBeHidden();
+  await expect.soft(inBar(page, "[data-role=agent-notice]")).not.toContainText("Restart the dev server");
+});
+
 test("connects once its origin is registered, reports slots and follows an agent's work live", async ({ page, openFixture, fixtureServer }) => {
   await openFixture("/shop?iterbar=pricing:v2");
   await registerSlots(page, [PRICING]);
