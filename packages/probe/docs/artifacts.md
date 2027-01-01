@@ -124,8 +124,9 @@ Sensitive values are redacted before persistence/export where required by the co
   `authorizationToken` or `authorization_code`, with any scheme, and its copies on the page with and without the scheme
 - in a checkpoint, a name with `authorization` that ends with a word such as `endpoint`, `url`, `status`, `type` or
   `scope`, for example `authorization_endpoint: value`, is an ordinary field after a colon: its value stays readable
-  unless it holds a secret that Probe recognizes in another way. After `=` the value is masked when the name has no
-  hyphen, as in `authorization_type=value`
+  unless it holds a secret that Probe recognizes in another way. Directly after `=`, the value is masked when the name
+  has no hyphen, as in `authorization_type=value`. With a blank beside the `=`, the rule for a spaced equals sign below
+  holds for a name without a hyphen
 - names that code uses around an authorization value, such as `getItem('access_token')` or `toString('base64')`, stay
   readable where the text of the page repeats them
 - in the findings of an audit and in visual comparisons, the name of an element is masked on its own, so the
