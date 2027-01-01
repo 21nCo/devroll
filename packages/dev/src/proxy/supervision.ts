@@ -146,7 +146,7 @@ function withoutHeaders(line: string): string | undefined {
  * left alone, so each line is cleared once. Written in place, because a running Caddy may hold the log; an interruption loses log lines only.
  * Returns whether another check is needed at the same size.
  */
-function clearLoggedHeaders(stateDir: string): boolean {
+export function clearLoggedHeaders(stateDir: string): boolean {
   let recheck = false;
   for (const file of [`${caddyLogPath(stateDir)}.1`, caddyLogPath(stateDir)]) {
     try {

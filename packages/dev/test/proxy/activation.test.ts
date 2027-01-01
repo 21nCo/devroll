@@ -233,6 +233,20 @@ adminTest("warns about an unavailable log and still starts Caddy", async () => {
   }
 });
 
+adminTest("cleans current and rotated logs after reloading without supervision", async () => {
+  const proxy = new CaddyProxyController(stateDir, undefined, undefined, async () => true, undefined, { supervise: false });
+  const original = route("fixture");
+  await proxy.upsert([original]);
+  const owner = await readFile(path.join(stateDir, "proxy-owner.json"), "utf8");
+  const logs = [path.join(stateDir, "caddy.log"), path.join(stateDir, "caddy.log.1")];
+  for (const file of logs) await writeFile(file, '{"uri":"/old?test=value","headers":{"X-Test":["fixture"]}}\n{"msg":"later fixture"}\n');
+
+  const changed = await proxy.upsert([{ ...original, targetPort: 4101 }]);
+  expect(changed[0]?.targetPort).toBe(4101);
+  expect(await readFile(path.join(stateDir, "proxy-owner.json"), "utf8")).toBe(owner);
+  for (const file of logs) expect(await readFile(file, "utf8")).toBe('{"uri":"/old"}\n{"msg":"later fixture"}\n');
+});
+
 adminTest("waits for a sibling's proxy transition before judging an instance's routes live", async () => {
   process.env.DEVFN_TEST_RUN_MODE = "pingback";
   let liveConfigCommitted = true;

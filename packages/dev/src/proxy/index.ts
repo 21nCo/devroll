@@ -13,7 +13,7 @@ import { domainContains, DomainError, ipv6LoopbackAvailable, readRegisteredDomai
 import { currentProxyBuild, describeProtocolMismatch, unsupportedProxy, type ProxyBuild } from "./bundled/compat.js";
 import { findCaddy } from "./bundled/provision.js";
 import { prepareSocketFolder, PROXY_RESTART_COMMAND, restrictSocketFile, restrictStateDirectory, usesOtherAuthority } from "./settings-access.js";
-import { ADMIN_ORIGIN_QUERY, clearStoppedSupervisorRecord, ensureProxySupervisor, openCaddyLog, stopProxySupervisor, supervisionEnabled, type ProxyRestartOutcome, type SupervisorController } from "./supervision.js";
+import { ADMIN_ORIGIN_QUERY, clearLoggedHeaders, clearStoppedSupervisorRecord, ensureProxySupervisor, openCaddyLog, proxySupervisionStatus, stopProxySupervisor, supervisionEnabled, type ProxyRestartOutcome, type SupervisorController } from "./supervision.js";
 export { CADDY_LOG_FILE, CADDY_LOG_MAX_BYTES, PROXY_SUPERVISOR_ENV, PROXY_SUPERVISOR_FILE, RESTART_LIMIT, caddyLogPath, describeSupervisorLauncher, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor, supervisionEnabled, type ProxyExitEvent, type SupervisorLauncher, type ProxySupervisionStatus, type ProxySupervisorRecord, type ProxyRestartOutcome, type SupervisorController, type SupervisorOptions } from "./supervision.js";
 export { PROXY_RESTART_COMMAND, proxySettingsAccess, trustedProxyRoot, type SettingsAccess } from "./settings-access.js";
 export { DomainError, domainContains, normalizeDomain, readRegisteredDomains, registerDomain, unregisterDomain, verifyCertificate, verifyLocalDns, type RegisteredDomain } from "./domains.js";
@@ -1160,6 +1160,9 @@ export class CaddyProxyController implements SupervisorController {
     else await rename(this.pendingPath, this.statePath);
     await rm(this.uncertainPath, { force: true });
     await this.pruneCertificateSnapshots(next.routes).catch(() => undefined);
+    if (owner && !(this.options.supervise ?? supervisionEnabled(this.env))) {
+      await proxySupervisionStatus(this.stateDir).then(({ supervisorPid }) => supervisorPid === undefined && clearLoggedHeaders(this.stateDir)).catch(() => undefined);
+    }
     // Supervision is best effort: a supervisor that cannot start leaves the routes served, and status shows it not running.
     if (next.routes.length && (this.options.supervise ?? supervisionEnabled(this.env))) {
       await ensureProxySupervisor(this.stateDir, this.options.supervisorCommand, this.env).catch(() => undefined);
