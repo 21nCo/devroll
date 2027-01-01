@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   attach: vi.fn(), stop: vi.fn(),
   proxyHasSocket: vi.fn(), repairRoute: vi.fn(), restartProxy: vi.fn(), spawnRemote: vi.fn(),
   activationReady: vi.fn(), proxyListeners: vi.fn(), proxyAdmin: vi.fn(),
+  processStatus: vi.fn(),
 }));
 vi.mock("../../src/ports/index.js", async (original) => {
   const ports = await original<typeof import("../../src/ports/index.js")>();
@@ -75,10 +76,15 @@ vi.mock("../../src/remote/machines.js", async (original) => ({
   ...await original<typeof import("../../src/remote/machines.js")>(),
   readRegisteredMachine: mocks.registration,
 }));
-vi.mock("../../src/processes/index.js", async (original) => ({
-  ...await original<typeof import("../../src/processes/index.js")>(),
-  stopProcessGroup: mocks.stopGroup,
-}));
+vi.mock("../../src/processes/index.js", async (original) => {
+  const processes = await original<typeof import("../../src/processes/index.js")>();
+  return {
+    ...processes,
+    stopProcessGroup: mocks.stopGroup,
+    processIdentityStatus: (...args: Parameters<typeof processes.processIdentityStatus>) =>
+      mocks.processStatus(...args) ?? processes.processIdentityStatus(...args),
+  };
+});
 
 let directory: string;
 let receipt: LifecycleReceipt;
@@ -257,6 +263,24 @@ it.skipIf(process.platform === "win32").each(["expired", "missing"])(
   },
 );
 
+it.skipIf(process.platform === "win32").each([
+  { status: "expired", oldProfile: "removed", profile: "default", names: {}, expected: {} },
+  { status: "missing", oldProfile: "removed", profile: undefined, names: {}, expected: {} },
+  { status: "expired", oldProfile: "default", profile: undefined, names: {}, expected: { web: "old-review" } },
+  { status: "expired", oldProfile: "removed", profile: "default", names: { web: "new-review" }, expected: { web: "new-review" } },
+])("selects names for a $status preview from $oldProfile with profile $profile and names $names",
+  async ({ status, oldProfile, profile, names, expected }) => {
+    const inputs = await prepareFailedPreview();
+    receipt.localNames = { web: "old-review" };
+    await recordEndedPreview(oldProfile);
+    if (status === "missing") mocks.attach.mockRejectedValue(Object.assign(new Error("Missing"), { code: "NOT_FOUND" }));
+    mocks.spawnRemote.mockImplementationOnce(() => { throw new Error("Reached replacement helper launch"); });
+
+    await expect(startRemote({ ...inputs, profile, localNames: names })).rejects.toThrow("Reached replacement helper launch");
+    expect((await readStableRemoteReceipt(receipt.root, "default"))?.localNames).toEqual(expected);
+  },
+);
+
 it.each(["first start", "reconnect"])("refuses a foreign holder of port 8445 on %s", async (mode) => {
   const inputs = await prepareFailedPreview();
   if (mode === "reconnect") {
@@ -330,6 +354,23 @@ it("reports the original app failure after a second up instead of waiting for it
   ]);
 });
 
+it("launches another helper when the recorded helper exits during the source scan", async () => {
+  const inputs = await prepareFailedPreview();
+  const controller = { pid: 2_147_483_647, birthSignature: "test-helper", startedAt: date };
+  receipt.remote!.controller = controller;
+  await writeReceipt(receipt);
+  let status = "running";
+  mocks.processStatus.mockImplementation((pid) => pid === controller.pid ? Promise.resolve(status) : undefined);
+  mocks.readSource.mockImplementation(async () => { status = "exited"; });
+  mocks.spawnRemote.mockImplementationOnce(() => { throw new Error("Reached replacement helper launch"); });
+
+  await expect(startRemote({ ...inputs, signal: AbortSignal.timeout(1_000) })).rejects.toThrow("Reached replacement helper launch");
+  expect(mocks.activationReady).toHaveBeenCalledExactlyOnceWith(
+    expect.any(Array), receipt.instanceId, expect.any(AbortSignal), { reuseProxySettings: true });
+  expect(mocks.stopGroup).not.toHaveBeenCalled();
+  await expect(readFile(path.join(receipt.runtimeDir, "remote-refresh.json"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 /** A live helper whose private route is recorded, and the start that waits for it. */
 async function startWithPrivateRoute(signal: AbortSignal) {
   const inputs = await prepareFailedPreview();
@@ -362,16 +403,22 @@ it.each(["stopped", "legacy"])("checks the private route before reporting ready 
   expect(mocks.proxyHasSocket).toHaveBeenCalledTimes(2);
 });
 
-it.skipIf(process.platform === "win32").each(["running", "stopped", "stopped with a held port"])(
+it.skipIf(process.platform === "win32").each([
+  "running", "running without Caddy", "running without Caddy with a held port",
+  "running with failed validation", "stopped", "stopped with a held port",
+])(
   "preflights the recorded ports when refreshing (proxy: %s)", async (proxyState) => {
     const { CaddyProxyController: RealProxy } = await vi.importActual<typeof import("../../src/proxy/index.js")>("../../src/proxy/index.js");
     const tools = path.join(directory, "bin");
     await mkdir(tools);
-    await writeFile(path.join(tools, "caddy"), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
-    const env = { PATH: tools, DEVFN_PROXY_HTTP_PORT: "19440", DEVFN_PROXY_HTTPS_PORT: "19441" };
+    if (!proxyState.includes("without Caddy")) {
+      const command = proxyState === "running with failed validation" ? '[ "$1" = version ]' : "exit 0";
+      await writeFile(path.join(tools, "caddy"), `#!/bin/sh\n${command}\n`, { mode: 0o700 });
+    }
+    const env = { PATH: tools, HOME: directory, XDG_DATA_HOME: directory, DEVFN_PROXY_HTTP_PORT: "19440", DEVFN_PROXY_HTTPS_PORT: "19441" };
     const ports = requestedProxySettings({ DEVFN_PROXY_HTTP_PORT: "19442", DEVFN_PROXY_HTTPS_PORT: "19443" });
-    const running = proxyState === "running";
-    const free = proxyState !== "stopped with a held port";
+    const running = proxyState.startsWith("running");
+    const free = !proxyState.endsWith("held port");
     const pid = running ? process.pid : 2_147_483_647;
     await mkdir(stateDir);
     await writeFile(path.join(stateDir, "proxy-owner.json"), JSON.stringify({

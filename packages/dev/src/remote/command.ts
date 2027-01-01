@@ -122,8 +122,7 @@ export async function startRemote(options: StartOptions) {
       throw new DevFnError("DEVFN_RUNTIME_INVALID", "This runtime has an active remote preview under its previous project ID. Run devroll down before starting it again.");
     }
     let previous = await readReceipt(config, root, instanceId, selectRuntime(runtime));
-    const names = Object.keys(options.localNames).length ? options.localNames
-      : previous?.remote ? previous.localNames ?? {} : {};
+    const recordedNames = previous?.remote ? previous.localNames : undefined;
     if (previous?.state === "stopped") {
       signal?.throwIfAborted();
       if (previous.remote) await clearPreviousRemote(previous);
@@ -165,7 +164,10 @@ export async function startRemote(options: StartOptions) {
       throw new DevFnError("DEVFN_RUNTIME_INVALID", "This runtime holds a different machine or has pending cleanup. Run devroll down first.");
     }
     const manifest = existing?.remote?.manifest ?? await realpath(requestedManifest);
-    const preview = await remoteProfile(config, root, manifest, profile ?? existing?.profile, names, identity);
+    const selectedProfile = profile ?? existing?.profile ?? config.defaultProfile ?? "default";
+    const names = !Object.keys(options.localNames).length && (!restart || previous?.profile === selectedProfile)
+      ? recordedNames ?? {} : options.localNames;
+    const preview = await remoteProfile(config, root, manifest, selectedProfile, names, identity);
     const authorization = randomUUID();
     const routes = await selectedProxyRoutes(preview.config, preview.plan, identity, root, { [preview.portName]: 49152 }, ".localhost", stateDir);
     const proxy = new CaddyProxyController(stateDir, undefined, undefined, undefined, undefined, { env: options.env });
@@ -191,7 +193,7 @@ export async function startRemote(options: StartOptions) {
     const { readRemoteSource } = await import("./source.js");
     await readRemoteSource(root, { runtimeDir: config.runtimeDir, stateDir, signal, incremental: !!previous?.remote?.ref });
     signal?.throwIfAborted();
-    if (previous?.remote && liveController) {
+    if (previous?.remote && liveController && await controllerLive(previous)) {
       signal?.throwIfAborted();
       if (refresh) {
         await writeRemoteInput(path.join(previous.runtimeDir, "remote-refresh.json"), { operationId: authorization });
