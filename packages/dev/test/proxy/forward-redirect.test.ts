@@ -1,10 +1,13 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 import type { ProxyRoute } from "../../src/proxy/index.js";
 import { proxyListenerPortsFor, renderCaddyfile } from "../../src/proxy/index.js";
+
+// Nothing listens here, and the tests name the real port.
+vi.unmock("../../src/ports/forward.js");
 
 const ENV = "DEVFN_FORWARD_ANCHOR_FILE";
 const original = process.env[ENV];

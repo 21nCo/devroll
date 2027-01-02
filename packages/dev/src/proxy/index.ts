@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { closeSync } from "node:fs";
+import { closeSync, fstatSync } from "node:fs";
 import { chmod, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
@@ -15,7 +15,7 @@ import { PREVIEW_STOPPED_HEADER } from "../remote/freshness.js";
 import { currentProxyBuild, describeProtocolMismatch, unsupportedProxy, type ProxyBuild } from "./bundled/compat.js";
 import { findCaddy } from "./bundled/provision.js";
 import { prepareSocketFolder, PROXY_RESTART_COMMAND, restrictSocketFile, restrictStateDirectory, usesOtherAuthority } from "./settings-access.js";
-import { ensureProxySupervisor, openCaddyLog, stopProxySupervisor, supervisionEnabled, type ProxyRestartOutcome, type SupervisorController } from "./supervision.js";
+import { ADMIN_ORIGIN_QUERY, QUOTED_ANSWER, CADDY_LOG_FILE, caddyLinesOf, clearStoppedSupervisorRecord, endReason, ensureProxySupervisor, openCaddyLog, stopProxySupervisor, supervisionEnabled, type ProxyRestartOutcome, type SupervisorController } from "./supervision.js";
 export { CADDY_LOG_FILE, CADDY_LOG_MAX_BYTES, PROXY_SUPERVISOR_ENV, PROXY_SUPERVISOR_FILE, RESTART_LIMIT, caddyLogPath, describeSupervisorLauncher, ensureProxySupervisor, proxySupervisionStatus, readSupervisorRecord, runProxySupervisor, supervisionEnabled, type ProxyExitEvent, type SupervisorLauncher, type ProxySupervisionStatus, type ProxySupervisorRecord, type ProxyRestartOutcome, type SupervisorController, type SupervisorOptions } from "./supervision.js";
 export { PROXY_RESTART_COMMAND, proxySettingsAccess, trustedProxyRoot, type SettingsAccess } from "./settings-access.js";
 export { DomainError, domainContains, normalizeDomain, readRegisteredDomains, registerDomain, unregisterDomain, verifyCertificate, verifyLocalDns, type RegisteredDomain } from "./domains.js";
@@ -159,6 +159,11 @@ export async function proxyPreflight(stateDir: string, options: { tls?: boolean;
   return diagnostics;
 }
 
+/** Caddy's one log, without header fields, the address of a request and the part of an answer that a message quotes. */
+const LOG_OPTIONS = ["  log {", "    output stdout", "    format filter {", "      wrap json", "      fields {", ...["request>headers delete", "request>uri delete", "uri delete", "resp_headers delete", "headers delete", ...["msg", "error"].map((field) => `${field} regexp \`(?s)${QUOTED_ANSWER.source}|${ADMIN_ORIGIN_QUERY.source}\` $1$2$3`)].map((field) => `        ${field}`), "      }", "    }", "  }"];
+/** In each site with a proxy: an error keeps its status, and its message becomes a field that the log options reach. */
+const ERROR_ROUTE = ["  handle_errors {", "    @failed expression {err.status_code} >= 500", '    error @failed "upstream" {err.status_code}', "  }"];
+
 export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = false, ports: Pick<ProxySettings, "httpPort" | "httpsPort"> & { adminPort?: number; adminSocket?: string } = defaultProxySettings(), publicPort = PUBLIC_ORIGIN_PORT, forwardPort?: number): string {
   const adminPort = ports.adminPort ?? defaultProxySettings().adminPort;
   if (publicPort === ports.httpPort || publicPort === ports.httpsPort || publicPort === adminPort) throw new ProxyError("DEVFN_PROXY_CONFIG_INVALID", "The public origin port must differ from the local proxy listener and admin ports.");
@@ -166,7 +171,7 @@ export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = fa
   const publicRoutes = routes.filter(isPublic);
   // strict_sni_host keyed by the first bound address applies to every bind of
   // that server; a bare :port key silently matches nothing under default_bind.
-  const lines = ["{", `  admin ${ports.adminSocket === undefined ? `127.0.0.1:${adminPort}` : JSON.stringify(proxyAdminAddress({ adminPort, adminSocket: ports.adminSocket }))}`, `  http_port ${ports.httpPort}`, `  https_port ${ports.httpsPort}`, `  default_bind 127.0.0.1${ipv6Loopback ? " [::1]" : ""}`, "  skip_install_trust", "  auto_https disable_redirects",
+  const lines = ["{", `  admin ${ports.adminSocket === undefined ? `127.0.0.1:${adminPort}` : JSON.stringify(proxyAdminAddress({ adminPort, adminSocket: ports.adminSocket }))}`, `  http_port ${ports.httpPort}`, `  https_port ${ports.httpsPort}`, `  default_bind 127.0.0.1${ipv6Loopback ? " [::1]" : ""}`, "  skip_install_trust", "  auto_https disable_redirects", ...LOG_OPTIONS,
     ...(publicRoutes.length ? [`  servers 127.0.0.1:${publicPort} {`, "    strict_sni_host on", "  }"] : []), "}", ""];
   const hosts = new Map<string, ProxyRoute[]>();
   const publicHosts = new Map<string, ProxyRoute[]>();
@@ -230,12 +235,13 @@ export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = fa
     // The forward target listener serves the same TLS sites, so the port 443 forward never needs the HTTPS port itself.
     const site = tls.tls === "off" ? plainHttpSite(hostname) : forwardPort === undefined ? hostname : `${hostname}, https://${hostname}:${forwardPort}`;
     if (hostRoutes.length === 1 && (tls.path ?? "/") === "/" && (tls.match ?? "prefix") === "prefix") {
-      lines.push(`${site} {`, ...reverseProxy(tls, "  "), ...tlsLine, ...stoppedPreview(tls), "}", "");
+      // Caddy 2.11.7 tries the page for 502 before the general error route, in whichever order they stand here.
+      lines.push(`${site} {`, ...stoppedPreview(tls), ...ERROR_ROUTE, ...reverseProxy(tls, "  "), ...tlsLine, "}", "");
       if (tls.tls !== "off") lines.push(...redirect(hostname));
       continue;
     }
     // Exact routes outrank prefixes; longer paths outrank shorter ones.
-    lines.push(`${site} {`, ...tlsLine);
+    lines.push(`${site} {`, ...ERROR_ROUTE, ...tlsLine);
     lines.push(...pathRoutes(hostRoutes), "}", "");
     if (tls.tls !== "off") lines.push(...redirect(hostname));
   }
@@ -245,7 +251,7 @@ export function renderCaddyfile(routes: readonly ProxyRoute[], ipv6Loopback = fa
   // TLS server name is refused (421), and any other name Caddy holds a
   // certificate for, including every local route, is denied (403).
   for (const [hostname, hostRoutes] of [...publicHosts].sort(([a], [b]) => compareText(a, b))) {
-    lines.push(`https://${hostname}:${publicPort} {`, "  tls internal", ...pathRoutes(hostRoutes, `header ${PUBLIC_ORIGIN_HEADER} fallback`), "}", "");
+    lines.push(`https://${hostname}:${publicPort} {`, ...ERROR_ROUTE, "  tls internal", ...pathRoutes(hostRoutes, `header ${PUBLIC_ORIGIN_HEADER} fallback`), "}", "");
   }
   if (publicHosts.size) lines.push(`https://:${publicPort} {`, "  tls internal", `  header ${PUBLIC_ORIGIN_HEADER} deny`, "  respond 403", "}", "");
   return lines.join("\n");
@@ -733,7 +739,11 @@ export class CaddyProxyController implements SupervisorController {
       const ipv6 = await ipv6LoopbackAvailable();
       const config = await readFile(this.configPath, "utf8");
       const settings = owner.ports ?? defaultProxySettings();
-      if (![committed, pending].some((state) => state && this.renderState(state, ipv6, settings) === config)) return false;
+      // A configuration without the log options and error routes serves the same routes.
+      if (![committed, pending].some((state) => {
+        const rendered = state && this.renderState(state, ipv6, settings);
+        return rendered === config || rendered?.replace(`${LOG_OPTIONS.join("\n")}\n`, "").replaceAll(`${ERROR_ROUTE.join("\n")}\n`, "") === config;
+      })) return false;
       if (!await (this.liveConfigProbe ?? (() => this.ownerConfigMatches(settings)))()) return false;
       const hosts = ipv6 ? ["127.0.0.1", "::1"] : ["127.0.0.1"];
       for (const port of proxyListenerPortsFor(committed?.routes ?? [], settings)) {
@@ -1073,14 +1083,15 @@ export class CaddyProxyController implements SupervisorController {
       // confirmation listener and any connection Caddy opened to it.
       try {
         const pingbackAddress = pingback.address();
-        // Caddy's own output, including why it shut down, goes to the state directory's log.
+        // Caddy's log, including why it shut down, goes to the state directory. What it writes outside its log is not kept.
         const log = await openCaddyLog(this.stateDir).catch(() => undefined);
+        const logged = log === undefined ? 0 : fstatSync(log).size;
         let child: ChildProcess;
         try {
           // Caddy before 2.7 gives its socket file the rights the umask leaves.
           const umask = settings.adminSocket === undefined ? undefined : setUmask(0o077);
           try { child = spawn(caddy, ["run", "--config", candidate, "--adapter", "caddyfile", "--pingback", `127.0.0.1:${typeof pingbackAddress === "object" && pingbackAddress ? pingbackAddress.port : 0}`],
-            { detached: process.platform !== "win32", stdio: ["pipe", log ?? "ignore", log ?? "ignore"], windowsHide: true, env: this.caddyEnv }); }
+            { detached: process.platform !== "win32", stdio: ["pipe", log ?? "ignore", "ignore"], windowsHide: true, env: this.caddyEnv }); }
           finally { if (umask !== undefined) setUmask(umask); }
         } finally { if (log !== undefined) closeSync(log); }
         this.options.onCaddySpawned?.(child);
@@ -1129,7 +1140,7 @@ export class CaddyProxyController implements SupervisorController {
         if (child.pid && birthSignature) {
           const build = this.options.build ?? currentProxyBuild();
           try {
-            await this.writeOwner({ pid: child.pid, birthSignature, startedAt: new Date().toISOString(), ports: settings, protocol: settings.adminSocket === undefined ? 1 : build.protocol, authority: caddyRootCertificatePath(this.caddyEnv), ...(build.version ? { version: build.version } : {}) });
+            await this.writeOwner({ pid: child.pid, birthSignature, startedAt: new Date().toISOString(), ports: settings, protocol: settings.adminSocket === undefined ? 1 : build.protocol, authority: caddyRootCertificatePath(this.caddyEnv), log: CADDY_LOG_FILE, ...(build.version ? { version: build.version } : {}) });
           } catch (error) {
             // Caddy goes first: a record that cannot be removed either must not leave it running.
             const stopped = await stopSpawnedChild();
@@ -1156,6 +1167,8 @@ export class CaddyProxyController implements SupervisorController {
           break;
         }
         if (!ready || !child.pid || !birthSignature) {
+          // Before the stop, which Caddy logs too.
+          const reason = endReason(caddyLinesOf(path.join(this.stateDir, CADDY_LOG_FILE), logged), [...proxyListenerPortsFor(next.routes, settings), ...(settings.adminSocket === undefined ? [settings.adminPort] : [])]);
           const stopped = await stopSpawnedChild();
           // The record of a failed restart names the ports for the next one.
           if (stopped && !restarted) await rm(this.ownerPath, { force: true });
@@ -1166,7 +1179,7 @@ export class CaddyProxyController implements SupervisorController {
           throw new ProxyError("DEVFN_PROXY_RELOAD_FAILED", `Unable to start the DevFn-owned Caddy proxy and confirm its listeners.${process.platform === "linux" && privileged.length
             ? ` Binding ports ${privileged.join(" and ")} needs net.ipv4.ip_unprivileged_port_start at or below ${Math.min(...privileged)} or cap_net_bind_service on the Caddy binary; devroll dev setup can give it to DevFn's own copy.`
             : process.platform === "darwin" && privileged.length
-              ? ` macOS does not let an unprivileged process bind loopback ports ${privileged.join(" and ")}; choose ports of 1024 or above with ${HTTP_PORT_ENV} and ${HTTPS_PORT_ENV}.` : ""}`);
+              ? ` macOS does not let an unprivileged process bind loopback ports ${privileged.join(" and ")}; choose ports of 1024 or above with ${HTTP_PORT_ENV} and ${HTTPS_PORT_ENV}.` : ""} ${reason.slice(0, 500)}`);
         }
         child.unref();
       } finally { await closePingback(); }
@@ -1184,6 +1197,7 @@ export class CaddyProxyController implements SupervisorController {
     if (next.routes.length && (this.options.supervise ?? supervisionEnabled(this.env))) {
       await ensureProxySupervisor(this.stateDir, this.options.supervisorCommand, this.env).catch(() => undefined);
     }
+    await clearStoppedSupervisorRecord(this.stateDir).catch(() => undefined);
   }
 
   /** Run an action under the routing and proxy locks every route change takes. `signal` ends the wait for either lock. */

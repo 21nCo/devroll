@@ -1,6 +1,6 @@
 {
   "name": "devroll",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Devroll developer tools and catalog. Run the Devroll command line with npx devroll.",
   "type": "module",
   "license": "MIT",

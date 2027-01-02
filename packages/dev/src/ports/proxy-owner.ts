@@ -12,7 +12,7 @@ import { isProcessId } from "./proxy-state.js";
  * `protocol` is the shared-proxy protocol of the DevFn that started it (1 when absent), and `version` its package version, for messages.
  * `authority` is where that Caddy keeps the root certificate of its own authority; absent in the records of older versions.
  */
-export interface ProxyOwner { pid: number; birthSignature?: string; startedAt?: string; ports?: ProxySettings; protocol?: number; version?: string; authority?: string }
+export interface ProxyOwner { pid: number; birthSignature?: string; startedAt?: string; ports?: ProxySettings; protocol?: number; version?: string; authority?: string; /** The name of the log it writes to; absent for a Caddy of an earlier release, which writes to caddy.log. */ log?: string }
 
 export function parseProxyOwner(value: string): ProxyOwner {
   const owner: unknown = JSON.parse(value);

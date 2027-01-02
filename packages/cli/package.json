@@ -1,6 +1,6 @@
 {
   "name": "@devroll/cli",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "The Devroll command line for local development, browser probes and change review.",
   "type": "module",
   "license": "MIT",

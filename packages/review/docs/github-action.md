@@ -37,7 +37,7 @@ jobs:
         id: devroll
         uses: 21nCo/devroll/packages/review/action@REPLACE_WITH_TRUSTED_DEVROLL_SHA
         with:
-          version: '0.2.0'
+          version: '0.2.1'
           base: ${{ github.event.pull_request.base.sha }}
           head: ${{ github.event.pull_request.head.sha }}
           pull-request: ${{ github.event.pull_request.number }}

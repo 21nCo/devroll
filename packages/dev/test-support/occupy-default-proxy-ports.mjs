@@ -10,7 +10,8 @@ async function occupy(port) {
 }
 
 export async function setup() {
-  const ports = process.platform === "darwin" ? [2019, 8080, 8443] : [2019];
+  // Not 8443: the proxy of this computer may hold it or come back to it.
+  const ports = process.platform === "darwin" ? [2019, 8080] : [2019];
   const servers = [];
   const close = async () => { await Promise.all(servers.map(closeListener)); };
   try {
