@@ -7,9 +7,9 @@ const CAPABILITIES = { approvals: false, streamingText: true, sessionMcpServers:
 
 /**
  * An agent that starts no program: every message makes it write `contents` to `file`, reported as an edit tool does,
- * once `ready` resolves. `heard` gets each message as the agent does.
+ * once `ready` resolves. `heard` gets each message as the agent does. Another tool starts as each of `more` resolves.
  */
-export function writingAgent({ kind, file, contents, ready, heard }: { kind: string; file: string; contents: string; ready: Promise<void>; heard?: (message: AgentUserMessage) => void }): AgentAdapter {
+export function writingAgent({ kind, file, contents, ready, heard, more = [] }: { kind: string; file: string; contents: string; ready: Promise<void>; heard?: (message: AgentUserMessage) => void; more?: readonly Promise<void>[] }): AgentAdapter {
   return defineAgentAdapter({
     kind,
     capabilities: CAPABILITIES,
@@ -19,6 +19,10 @@ export function writingAgent({ kind, file, contents, ready, heard }: { kind: str
         core.announce(core.id, "test-model", "1.0.0");
         const toolCallId = "write";
         core.emit({ type: "tool.started", turnId, toolCallId, name: "Edit", summary: file });
+        for (const [index, next] of more.entries()) {
+          await next;
+          core.emit({ type: "tool.started", turnId, toolCallId: `more-${index}`, name: "Edit", summary: file });
+        }
         await ready;
         await writeFile(join(options.cwd, file), contents);
         core.emit({ type: "tool.completed", turnId, toolCallId, ok: true, summary: file });

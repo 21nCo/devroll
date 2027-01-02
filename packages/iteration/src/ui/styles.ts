@@ -169,6 +169,8 @@ div.activity, .activity > summary { display: flex; align-items: center; gap: 8px
 .activity[open] > summary > .icon:last-child { transform: rotate(90deg); }
 .activity .icon:first-child:not(:last-child) { color: var(--_accent-fg); animation: spin 0.9s linear infinite; }
 .count { flex: none; padding: 0 6px; border-radius: 999px; background: var(--_surface); font-size: 11px; font-variant-numeric: tabular-nums; }
+/* Room after the pill for a second digit (one digit is 0.6em wide), so the arrow stays where it is from 9 to 10. */
+.count.one-digit { margin-right: 0.6em; }
 .tools { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 0; padding: 0 0 0 10px; border-left: 1px solid var(--_border); list-style: none; font-size: 12px; color: var(--_text-muted); }
 .tools li { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .tools li .icon { width: 14px; height: 14px; }
@@ -304,7 +306,7 @@ export const AGENT_PICKER_CSS = `${BASE_CSS}${String.raw`
 .pill-usage { padding-left: 6px; border-left: 1px solid var(--_border); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .session-box { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; padding-top: 4px; border-top: 1px solid var(--_border); }
 .session { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; font-size: 12px; }
-.session dt { color: var(--_text-muted); }
+.session dt { color: var(--_text-muted); font-variant-numeric: tabular-nums; }
 .session dd { margin: 0; min-width: 0; overflow-wrap: anywhere; text-align: right; font-variant-numeric: tabular-nums; }
 .popover {
   top: calc(100% + 6px); left: 0; width: min(340px, 92vw); max-height: min(80vh, 600px); overflow-y: auto;
@@ -347,7 +349,7 @@ export const AGENT_HOMES_CSS = `${BASE_CSS}${String.raw`
 .groups { display: flex; flex-direction: column; gap: 16px; }
 section { display: flex; flex-direction: column; gap: 8px; }
 section h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; font-weight: 600; }
-.count { font-size: 12px; font-weight: 400; color: var(--_text-muted); }
+.count { font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; color: var(--_text-muted); }
 ul { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
 li {
   display: flex; flex-direction: column; gap: 6px; padding: 10px 12px;

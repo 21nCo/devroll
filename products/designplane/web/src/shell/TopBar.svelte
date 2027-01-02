@@ -28,11 +28,11 @@
   const fixedSizes = $derived(ws.pages.some(({ brand }) => brand) && !ws.pages.some(({ brand, frames }) => !brand && frames.length > 0));
 </script>
 
-<header class="z-chrome flex h-11 shrink-0 items-center gap-3 border-b border-line bg-surface px-3">
+<header class="z-chrome flex h-11 shrink-0 items-center gap-3 border-b border-line bg-surface px-3 max-[460px]:gap-1">
   <div class="flex min-w-0 items-center gap-2">
     <Logo />
     <span class="text-sm font-semibold text-fg max-lg:sr-only">Designplane</span>
-    <h1 class="m-0 flex min-w-0 text-sm"><ProjectSwitcher name={ws.project.info?.name ?? "Project"} {projects} /></h1>
+    <h1 class="m-0 flex min-w-0 text-sm [&>*]:min-w-0 [&_button]:max-w-full [&_svg]:shrink-0"><ProjectSwitcher name={ws.project.info?.name ?? "Project"} {projects} /></h1>
     {#if ws.socket === "reconnecting"}
       <Badge.Root variant="outline" role="status">Daemon not answering, retrying</Badge.Root>
     {:else if ws.socket === "refused"}
@@ -41,7 +41,7 @@
       <Badge.Root variant="outline" role="status">Waiting for the dev server</Badge.Root>
     {/if}
   </div>
-  <div class="ms-auto flex flex-none items-center gap-1">
+  <div class="ms-auto flex flex-none items-center gap-1 max-[460px]:gap-0.5 max-[460px]:[&>*:not([role=group])]:shrink-0 max-[460px]:[&>[role=group]]:max-w-[12vw]">
     {#if ws.updateReady}<Button.Root size="sm" variant="secondary" title="This tab runs an older version of the canvas" onclick={() => ws.reloadForUpdate()}><Button.Label>Update ready, reload</Button.Label></Button.Root>{/if}
     <WorkingChip {ws} />
     {#if !fixedSizes && ws.viewer === null && ws.focusId === null && ws.fullVisit === null && ws.comparedFrame === null}

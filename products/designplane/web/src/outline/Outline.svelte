@@ -123,7 +123,7 @@
               {#if frame.scene}<Icon name={PLACE_ICONS[frame.scene.icon]} size={14} />{/if}
               <span class:truncate={!frame.place} class:whitespace-normal={!!frame.place} class:text-start={!!frame.place}>{name}</span>
               <span class="ms-auto inline-flex items-center gap-2 text-muted">
-                {#if variants > 1}<span class="text-xs max-lg:hidden">{variants} variants</span>{/if}
+                {#if variants > 1}<span class="text-xs tabular-nums max-lg:hidden">{variants} variants</span>{/if}
                 {@render threadCount(frame.sourceId)}
               </span>
             </Button.Root>
