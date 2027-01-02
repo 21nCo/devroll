@@ -197,6 +197,18 @@ describe("forward-443 check", () => {
     expect(wide.problems.join(" ")).toMatch(/Non-loopback listener.*nginx/);
   });
 
+  it("adds the listeners that only lsof sees to the list of netstat", async () => {
+    const netstat = "Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)\ntcp4       0      0  127.0.0.1.443          *.*                    LISTEN\n";
+    const lsof = `${header}server 101 ar 10u IPv4 0xaaaa 0t0 TCP 127.0.0.1:443 (LISTEN)\nother 102 ar 10u IPv4 0xbbbb 0t0 TCP *:443 (LISTEN)\n`;
+    const scan = () => listeners443(async (program) => ({ stdout: program === "lsof" ? lsof : netstat, stderr: "" }));
+    expect(await scan()).toEqual({ listeners: [
+      { command: "server", address: "127.0.0.1", loopback: true }, { command: "other", address: "*", loopback: false },
+    ] });
+    const result = await checkForward("preview.localhost", async (address) => ({ address, ok: true, status: 200 }), scan);
+    expect(result.ok).toBe(false);
+    expect(result.problems.join(" ")).toContain("Non-loopback listener on port 443: other on *.");
+  });
+
   describe("with a netstat that lists nothing", () => {
     const lsof = `${header}server 101 ar 10u IPv4 0xaaaa 0t0 TCP *:443 (LISTEN)\n`;
     const answers = async (address: string) => ({ address, ok: true, status: 200, proven: true });
@@ -247,5 +259,29 @@ describe("forward-443 check", () => {
 
   it("rejects a host that is not a hostname", async () => {
     await expect(checkForward("a b; id")).rejects.toThrow(/hostname/);
+  });
+});
+
+describe("two programs on one address of port 443", () => {
+  const lsof = "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\nfirst 101 me 10u IPv4 0xa 0t0 TCP *:443 (LISTEN)\nsecond 102 me 10u IPv6 0xb 0t0 TCP *:443 (LISTEN)\n";
+  const row = (family: string) => `${family}       0      0  *.443          *.*                    LISTEN\n`;
+  const commands = async (families: string[], names = lsof) => {
+    const netstat = `Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)\n${families.map(row).join("")}`;
+    const { listeners } = await listeners443(async (program) => ({ stderr: "", stdout: program === "netstat" ? netstat : names }));
+    return listeners.map(({ command }) => command);
+  };
+
+  it.each([[["tcp4"]], [["tcp4", "tcp6"]], [["tcp4", "tcp46"]]])("names both with the inventory rows %j", async (families) => {
+    expect(await commands(families)).toEqual(["first", "second"]);
+  });
+
+  it("names both when they have one name, and a name only on the family it listens on", async () => {
+    expect(await commands(["tcp4"], lsof.replace("first", "second"))).toEqual(["second", "second"]);
+    const same = lsof.replace("first", "second").replace("IPv6", "IPv4");
+    expect(await commands(["tcp4"], same)).toEqual(["second", "second"]);
+    expect(await commands(["tcp4"], same.replace("0xb", "0xa"))).toEqual(["second"]);
+    expect(await commands(["tcp4"], lsof.replace("IPv6", "IPv4").replace("0xb", "0xa"))).toEqual(["first"]);
+    expect(await commands(["tcp6", "tcp4"])).toEqual(["second", "first"]);
+    expect(await commands(["tcp4", "tcp6"], lsof.replace(/first.*\n/, ""))).toEqual(["unknown", "second"]);
   });
 });

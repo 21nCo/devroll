@@ -1,4 +1,4 @@
-import { createFinding, type DesignAuditBundle, type DesignFinding } from './shared.js';
+import { createFinding, elementLabel, type DesignAuditBundle, type DesignFinding } from './shared.js';
 
 export function analyzeClippingFallback(
   bundle: DesignAuditBundle,
@@ -19,7 +19,7 @@ export function analyzeClippingFallback(
         findingId: 'df_clip',
         severity: 'medium',
         category: 'clipping',
-        summary: `${element.name || element.text || element.id || element.role} has clipped content in its rendered box.`,
+        summary: `${elementLabel(element)} has clipped content in its rendered box.`,
         // Style rows have no element ID, and masked rows can share a summary.
         evidenceReferences: [`${bundle.checkpointPath}:styles.elements[${index}]`],
         unstable: bundle.unstable,

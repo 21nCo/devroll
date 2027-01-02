@@ -1,6 +1,7 @@
 import {
   approximateContrastRatio,
   createFinding,
+  elementLabel,
   parseRgbChannels,
   type AnalyzerResult,
   type DesignAuditBundle,
@@ -67,7 +68,7 @@ export function analyzeTokenDrift(
         findingId: 'df_contrast',
         severity: contrastRatio < 1.8 ? 'high' : 'medium',
         category: 'contrast-metadata',
-        summary: `${label} has low contrast metadata (${contrastRatio.toFixed(2)}:1).`,
+        summary: `${elementLabel(element)} has low contrast metadata (${contrastRatio.toFixed(2)}:1).`,
         evidenceReferences: [bundle.checkpointPath],
         unstable: bundle.unstable,
       }));

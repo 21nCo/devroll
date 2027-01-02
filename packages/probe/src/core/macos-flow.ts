@@ -7,7 +7,7 @@ import { createProbefnError, isProbefnError, type ProbefnError } from '../contra
 import { parseMacosFlow, persistedMacosTarget, type MacosFlow, type MacosFlowStep } from '../contracts/flow.js';
 import { createRunManifest } from '../contracts/manifests.js';
 import type { JsonObject } from '../contracts/envelopes.js';
-import { ArtifactStore, assertArtifactIdentifier } from '../storage/index.js';
+import { ArtifactStore, assertArtifactIdentifier, isSensitiveDataKey, redactSensitiveData } from '../storage/index.js';
 
 import { MacosHelperClient } from './macos-helper-client.js';
 import { SessionManager } from './session-manager.js';
@@ -288,13 +288,30 @@ async function executeStep(
       const node = result.tree as { role?: unknown; enabled?: unknown; children?: unknown } | null;
       if (typeof node !== 'object' || node === null || Array.isArray(node) || typeof node.role !== 'string' || typeof node.enabled !== 'boolean' || !Array.isArray(node.children)) throw malformedResult('tree', 'tree');
       const artifactPath = path.posix.join(runRoot, 'trees', `${step.name}.json`);
-      await store.writeArtifact(artifactPath, `${JSON.stringify(result.tree, null, 2)}\n`, { runId });
+      await store.writeArtifact(artifactPath, `${JSON.stringify(maskTree(result.tree), null, 2)}\n`, { runId });
       return { artifactPath };
     }
     case 'app.quit':
       await helper.request({ type: 'quit' });
       return {};
   }
+}
+
+/**
+ * The tree as it is stored: credentials in any text are masked, and so is the whole text value of an
+ * element whose identifier or title names a login value. Such an element can repeat its value in a child.
+ */
+function maskTree(tree: unknown): unknown {
+  const named = (name: unknown) => typeof name === 'string' && isSensitiveDataKey(name.replace(/\s+/g, '_'), false);
+  const walk = (value: unknown, inside: boolean): unknown => {
+    if (Array.isArray(value)) return value.map(item => walk(item, inside));
+    if (typeof value !== 'object' || value === null) return value;
+    const node = value as Record<string, unknown>;
+    const text = typeof node.value === 'string' && node.value !== '';
+    const masked = inside || (text && (named(node.identifier) || named(node.title)));
+    return Object.fromEntries(Object.entries(node).map(([key, field]) => [key, key === 'value' && text && masked ? '[REDACTED]' : walk(field, masked)]));
+  };
+  return redactSensitiveData(walk(tree, false), { keepProbefnIds: false }).value;
 }
 
 function stepFields(step: MacosFlowStep): Record<string, unknown> {

@@ -1,12 +1,10 @@
 import { types } from 'node:util';
 import {
-  applyRedactions, isSensitiveDataKey, redactSnapshotText, snapshotTextRedactions, type RedactionRange,
+  applyRedactions, hasKnownAssignmentName, isLoginValueName, isSensitiveDataKey, redactSnapshotText, snapshotTextRedactions, withCredentialsAfter, type RedactionRange,
 } from '../storage/index.js';
 
 import { mergeRedactions, type CheckpointTextCredential, type RedactedText } from './checkpoint-html.js';
-import {
-  compileAnchoredCheckpointPatterns, compileEscapedCheckpointPattern, compileLiteralCheckpointPattern, FORM_ANCHOR_LENGTH,
-} from './checkpoint-long-pattern.js';
+import { compileCheckpointForms, FORM_START_LENGTH } from './checkpoint-long-pattern.js';
 
 const REDACTED = '[REDACTED]';
 const { isRawJSON } = JSON as typeof JSON & { isRawJSON?: (value: unknown) => boolean };
@@ -25,7 +23,7 @@ export const CHECKPOINT_SNAPSHOT_SCHEMA_KEYS: ReadonlySet<string> = new Set([
 type SnapshotRedactor = (
   text: string, key: string, parent: Record<string, unknown>,
 ) => RedactedText & { replaceElementId?: true };
-type ValueRedactor = (text: string, allowShort?: boolean) => RedactedText;
+type ValueRedactor = (text: string, allowShort?: boolean, propertyName?: boolean) => RedactedText;
 
 export function serializeCheckpointSnapshot(
   snapshot: unknown,
@@ -36,19 +34,22 @@ export function serializeCheckpointSnapshot(
   let redactionCount = 0;
   let elementIds = 0;
   const replacedElementIds = new Set<number>();
-  const json = JSON.stringify(snapshot, function (this: Record<string, unknown>, key, value: unknown) {
-    // Fixed schema keys are public even if a captured value happens to match one.
-    const redactKey = CHECKPOINT_SNAPSHOT_SCHEMA_KEYS.has(key) ? redactSnapshotText : redactPropertyName;
-    if (redactKey(key).redactionCount) {
-      throw new Error('Checkpoint snapshot contains a credential in a property name');
-    }
+  const writtenNames = new WeakMap<object, ReadonlyMap<string, string>>();
+  const json = JSON.stringify(snapshot, function (this: Record<string, unknown>, written, value: unknown) {
+    const key = writtenNames.get(this)?.get(written) ?? written;
     if (redactSensitiveKeys && isSensitiveDataKey(key, false)) {
       if (value !== REDACTED) redactionCount += 1;
       return REDACTED;
     }
     if (isRawJSON?.(value)) throw new Error('Checkpoint snapshot contains an opaque JSON value');
     const text = types.isStringObject(value) ? String.prototype.valueOf.call(value) : value;
-    if (typeof text !== 'string') return value;
+    if (typeof text !== 'string') {
+      const renamed = redactPropertyNames(value, redactPropertyName);
+      if (!renamed) return value;
+      redactionCount += renamed.redactionCount;
+      writtenNames.set(renamed.value, renamed.names);
+      return renamed.value;
+    }
     const redacted = redactText(text, key, this);
     redactionCount += redacted.redactionCount;
     if (key === 'elementId') {
@@ -59,6 +60,42 @@ export function serializeCheckpointSnapshot(
   }, 2);
   const contents = replacedElementIds.size ? assignRedactedElementIds(json, replacedElementIds) : json;
   return { contents: `${contents}\n`, redactionCount };
+}
+
+/** The same object with its property names masked, or undefined when no name holds a credential. */
+function redactPropertyNames(
+  value: unknown, redactName: (name: string) => RedactedText,
+): { value: object; names: ReadonlyMap<string, string>; redactionCount: number } | undefined {
+  // The positions of a list and the names of the snapshot format are public, even if a captured value happens to match one.
+  if (!value || typeof value !== 'object' || Array.isArray(value) || types.isBoxedPrimitive(value)) return undefined;
+  const retained = new Set<string>();
+  const masked = new Map<string, RedactedText>();
+  for (const name of Object.keys(value)) {
+    const redacted = CHECKPOINT_SNAPSHOT_SCHEMA_KEYS.has(name) ? undefined : redactName(name);
+    if (redacted?.redactionCount) masked.set(name, redacted);
+    else retained.add(name);
+  }
+  if (!masked.size) return undefined;
+  let redactionCount = 0;
+  let sequence = 1;
+  const names = new Map<string, string>();
+  const entries = Object.keys(value).map((name): [string, unknown] => {
+    const entry = (value as Record<string, unknown>)[name];
+    const redacted = masked.get(name);
+    if (!redacted) return [name, entry];
+    let written = redacted.value;
+    // A second name with the same mask gets a number, and so does a mask that would be read as a credential again.
+    if (retained.has(written) || redactName(written).redactionCount) {
+      do {
+        written = `${REDACTED}_${++sequence}`;
+      } while (retained.has(written));
+    }
+    retained.add(written);
+    names.set(written, name);
+    redactionCount += redacted.redactionCount;
+    return [written, entry];
+  });
+  return { value: Object.fromEntries(entries), names, redactionCount };
 }
 
 function assignRedactedElementIds(json: string, replacements: ReadonlySet<number>): string {
@@ -88,10 +125,23 @@ function assignRedactedElementIds(json: string, replacements: ReadonlySet<number
 // Bounds the matcher's arrays to about 88 MiB, whatever the page puts in its controls.
 const MAX_MATCHER_LENGTH = 4 * 1024 * 1024;
 
+/** The page holds more distinct short values, each with the name in front of it, than the matcher has room for. */
+export class CheckpointMatcherLimitError extends Error {
+  constructor() {
+    super('Checkpoint values exceed the redaction matcher limit');
+  }
+}
+
 function createMatcher() {
   const patterns = new Map<string, number>();
+  const optional = new Map<string, number>();
   let totalLength = 0;
   return {
+    /** Add a pattern that is left out when the matcher has no room for it. */
+    addOptional(pattern: string, length: number) {
+      if (!optional.has(pattern)) totalLength += pattern.length;
+      optional.set(pattern, Math.max(optional.get(pattern) ?? 0, length));
+    },
     add(pattern: string, length: number) {
       if (!patterns.has(pattern)) totalLength += pattern.length;
       patterns.set(pattern, Math.max(patterns.get(pattern) ?? 0, length));
@@ -99,7 +149,7 @@ function createMatcher() {
     /** Whether patterns of this total length can be added without exceeding the limit. */
     fits: (length: number) => totalLength + length <= MAX_MATCHER_LENGTH,
     compile() {
-      if (!patterns.size) return undefined;
+      if (!patterns.size && !optional.size) return undefined;
       // Patterns share the states of a common beginning, so the limit applies to states.
       const capacity = Math.min(totalLength, MAX_MATCHER_LENGTH) + 1;
 
@@ -127,13 +177,18 @@ function createMatcher() {
       };
 
       let size = 1;
-      for (const [pattern, length] of patterns) {
+      for (const [pattern, length, canMiss] of [...[...patterns].map(entry => [...entry, false] as const), ...[...optional].map(entry => [...entry, true] as const)]) {
         let state = 0;
+        let fits = true;
         for (let index = 0; index < pattern.length; index++) {
           const code = pattern.charCodeAt(index);
           let next = child(state, code);
           if (!next) {
-            if (size > MAX_MATCHER_LENGTH) throw new Error('Checkpoint values exceed the redaction matcher limit');
+            if (canMiss && size + pattern.length - index > MAX_MATCHER_LENGTH + 1) {
+              fits = false;
+              break;
+            }
+            if (size > MAX_MATCHER_LENGTH) throw new CheckpointMatcherLimitError();
             next = size++;
             edge[next] = code;
             const first = firstChild[state]!;
@@ -145,7 +200,7 @@ function createMatcher() {
           }
           state = next;
         }
-        lengths[state] = length;
+        if (fits) lengths[state] = Math.max(lengths[state]!, length);
       }
 
       // Build failure links in breadth-first order so each suffix already
@@ -171,7 +226,9 @@ const DISTINCTIVE_VALUE_LENGTH = 8;
 // A copied PIN or one-time code. Shorter values also occur as ordinary counts and labels.
 const FIELD_COPY_LENGTH = 4;
 const LARGE_VALUE_LENGTH = 64 * 1024;
-const MAX_LARGE_VALUES = 4;
+// The end of a longer name is enough to find the short value after it.
+const MAX_CONTEXT_PREFIX_LENGTH = 1024;
+const AFTER_COLON = /(?::=?|=>)\W*$/;
 // eslint-disable-next-line no-control-regex -- JSON escapes every control character
 const NEEDS_JSON_ESCAPE = /["\\\u0000-\u001f\uD800-\uDFFF]/;
 const ARIA_INVISIBLE = /[\u200b\u00ad]/;
@@ -250,6 +307,10 @@ function evenSpacing(text: string): { value: string; starts: Uint32Array } {
   return { value: chunks.join(''), starts };
 }
 
+// A short authorization value with letters and digits is also found as a word of a sentence. Other short values read like words.
+const CODE_WORD = /^(?!(?:oauth|sha-?|utf-?)\d+$)(?=.*[a-z])(?=.*\d)(?=.{4})\w+(?:-\w+)*$/i;
+const WORDS = /\w[\w-]*/g;
+
 function shortFragmentLength(text: string, fragments: ReadonlySet<string>, edge: 'start' | 'end'): number {
   if (!fragments.size) return 0;
   for (let length = Math.min(DISTINCTIVE_VALUE_LENGTH - 1, text.length); length > 0; length--) {
@@ -268,7 +329,7 @@ function shortFragmentLength(text: string, fragments: ReadonlySet<string>, edge:
 export function createCheckpointValueRanges(
   formValues: Set<string>, textCredentials: readonly CheckpointTextCredential[] = [],
   { literalMarkers = false, captureMarker }: { literalMarkers?: boolean; captureMarker?: string } = {},
-): (text: string, allowShort?: boolean) => RedactionRange[] {
+): (text: string, allowShort?: boolean, propertyName?: boolean) => RedactionRange[] {
   const longValues = createMatcher();
   const shortContexts = createMatcher();
   const exactShortValues = new Set<string>();
@@ -276,25 +337,31 @@ export function createCheckpointValueRanges(
   const endFragments = new Set<string>();
   const knownValues = new Set<string>();
   const variants = new Set<string>();
+  const apart = new Set<string>();
+  const shortWords = new Set<string>();
   const knownContexts = new Map<string, Set<string>>();
   let maxShortLength = 0;
 
-  const addLongValue = (raw: string, normalizedAria: string) => {
+  const addLongValue = (raw: string, normalizedAria: string, into = variants) => {
     if (knownValues.has(raw)) return;
     knownValues.add(raw);
     const normalized = ARIA_INVISIBLE.test(raw) ? raw.trim().replace(/\s+/g, ' ') : normalizedAria;
     for (const variant of [raw, normalized, normalizedAria]) {
-      if (variant && variant !== REDACTED) variants.add(variant);
+      if (variant && variant !== REDACTED) into.add(variant);
     }
   };
 
-  const addContext = (prefix: string, payload: string) => {
+  const addContext = (name: string, payload: string) => {
+    const prefix = name.slice(-MAX_CONTEXT_PREFIX_LENGTH);
     let payloads = knownContexts.get(prefix);
     if (payloads?.has(payload)) return;
     if (!payloads) knownContexts.set(prefix, payloads = new Set());
     payloads.add(payload);
-    shortContexts.add(prefix + payload, payload.length);
-    if (prefix) shortContexts.add(prefix + ' ' + payload, payload.length);
+    // The copies of values after a colon, or after a login name that the assignment rules do not know, are looked for as far
+    // as there is room. Each value is masked in its place.
+    const add = AFTER_COLON.test(prefix) || (isLoginValueName(/[\w-]*(?=\W*$)/.exec(prefix)![0]) && !hasKnownAssignmentName(prefix)) ? shortContexts.addOptional : shortContexts.add;
+    add(prefix + payload, payload.length);
+    if (prefix) add(prefix + ' ' + payload, payload.length);
     maxShortLength = Math.max(maxShortLength, payload.length);
   };
 
@@ -304,7 +371,7 @@ export function createCheckpointValueRanges(
     else if (normalized.length >= FIELD_COPY_LENGTH) exactShortValues.add(normalized);
   }
   for (const { prefix, payload, fragments, matching } of textCredentials) {
-    if (matching === 'optional') continue;
+    if (matching === 'long' || matching === 'apart') continue;
     const normalized = normalizeAriaText(payload);
     const distinctive = normalized.length >= DISTINCTIVE_VALUE_LENGTH;
     if (matching === 'anywhere' || distinctive) addLongValue(payload, normalized);
@@ -335,45 +402,47 @@ export function createCheckpointValueRanges(
     }
   }
 
-  // Optional forms come last. They take the room that is left, and one more pass finds all the others.
-  // That pass cannot find a short text, so the short variant of an optional form needs its place in the matcher too.
-  const requiredVariants = variants.size;
   for (const { payload, matching } of textCredentials) {
-    if (matching === 'optional') addLongValue(payload, normalizeAriaText(payload));
+    if (matching === 'long') addLongValue(payload, normalizeAriaText(payload));
   }
 
-  // Cap the independent scans so the number of captured form values does
-  // not multiply scan time. The shared matcher handles the other values.
-  const large: ReturnType<typeof compileLiteralCheckpointPattern>[] = [];
-  const remaining: string[] = [];
-  let largeValues = 0;
-  const required: string[] = [];
-  const optionalVariants: string[] = [];
-  for (const value of variants) {
-    (required.length < requiredVariants || value.length < FORM_ANCHOR_LENGTH ? required : optionalVariants).push(value);
-  }
-  for (const [index, value] of [...required, ...optionalVariants].entries()) {
-    const optional = index >= required.length;
-    const written = NEEDS_JSON_ESCAPE.test(value) ? [value, JSON.stringify(value).slice(1, -1)] : [value];
-    const separate = value.length >= LARGE_VALUE_LENGTH && largeValues < MAX_LARGE_VALUES;
-    if (separate) {
-      largeValues++;
-      large.push(compileLiteralCheckpointPattern(value));
-      const escaped = written.length > 1 ? compileEscapedCheckpointPattern(value) : undefined;
-      if (escaped) large.push(escaped);
-    } else if (optional && !longValues.fits(written.reduce((sum, { length }) => sum + length, 0))) {
-      remaining.push(...written);
-    } else {
-      for (const pattern of written) longValues.add(pattern, pattern.length);
+  // Last, so that a value which is compared in another way keeps its place there.
+  for (const { payload, fragments, matching } of textCredentials) {
+    if (matching !== 'apart') continue;
+    for (const { value, position } of [{ value: payload, position: 'whole' }, ...fragments]) {
+      const normalized = normalizeAriaText(value);
+      if (normalized.length >= DISTINCTIVE_VALUE_LENGTH) addLongValue(value, normalized, apart);
+      else if (normalized) {
+        if (position === 'whole' && CODE_WORD.test(normalized)) shortWords.add(normalized);
+        (position === 'start' ? startFragments : position === 'end' ? endFragments : exactShortValues).add(normalized);
+        maxShortLength = Math.max(maxShortLength, normalized.length);
+      }
     }
   }
-  if (remaining.length) large.push(compileAnchoredCheckpointPatterns(remaining));
+
+  // The matcher takes the short patterns, which only it can find, and then as many others as it has room for.
+  // One more pass finds all the rest by their hashes, however many there are and however long they are.
+  const writtenForms = (values: Iterable<string>) => [...values].flatMap(value => {
+    return NEEDS_JSON_ESCAPE.test(value) ? [value, JSON.stringify(value).slice(1, -1)] : [value];
+  });
+  const patterns = writtenForms(variants).sort((left, right) => left.length - right.length);
+  const others: string[] = [];
+  for (const pattern of patterns) {
+    if (pattern.length < FORM_START_LENGTH || (pattern.length < LARGE_VALUE_LENGTH && longValues.fits(pattern.length))) {
+      longValues.add(pattern, pattern.length);
+    } else others.push(pattern);
+  }
+  const hashed = others.length ? [compileCheckpointForms(others)] : [];
+  const withApart = apart.size ? [...hashed, compileCheckpointForms(writtenForms(apart))] : hashed;
   const long = longValues.compile();
   const short = shortContexts.compile();
   const hasShortValues = Boolean(short || exactShortValues.size || startFragments.size || endFragments.size);
   // Browser captures keep their own substitutions distinct from literal page text.
   const boundary = captureMarker ?? (literalMarkers ? '' : REDACTED);
 
+  // A property name counts when it is such a form as a whole and, unlike the words of a header, has letters and digits.
+  const apartNames = new Set([...apart].filter(form => form.length >= DISTINCTIVE_VALUE_LENGTH && /^(?=.*[a-z])(?=.*\d)\S+$/i.test(form)));
+  let compared = withApart;
   const scan = (text: string, allowShort: boolean): RedactionRange[] => {
     const normalized = allowShort && hasShortValues ? normalizeAriaText(text) : '';
     if (exactShortValues.has(normalized)) {
@@ -382,7 +451,7 @@ export function createCheckpointValueRanges(
     const initialLength = shortFragmentLength(normalized, startFragments, 'start');
     const finalLength = shortFragmentLength(normalized, endFragments, 'end');
     const matchContext = normalized ? short : undefined;
-    if (!long && !large.length && !matchContext && !initialLength && !finalLength) return [];
+    if (!long && !compared.length && !matchContext && !initialLength && !finalLength) return [];
     let matches: RedactionRange[] = [];
     let longState = 0;
     let shortState = 0;
@@ -426,20 +495,20 @@ export function createCheckpointValueRanges(
       }
       matches.push({ start, end });
     }
-    for (const scanLarge of large) {
-      const escapedMatches: RedactionRange[] = [];
+    for (const scanHashed of compared) {
+      const hashedMatches: RedactionRange[] = [];
       let start = 0;
       for (let marker = boundary ? text.indexOf(boundary) : -1; marker !== -1; marker = text.indexOf(boundary, start)) {
-        scanLarge(text, start, marker, escapedMatches);
+        scanHashed(text, start, marker, hashedMatches);
         start = marker + boundary.length;
       }
-      scanLarge(text, start, text.length, escapedMatches);
-      matches = mergeRedactions(matches, escapedMatches);
+      scanHashed(text, start, text.length, hashedMatches);
+      matches = mergeRedactions(matches, hashedMatches);
     }
     return matches;
   };
-  const hasLongValues = Boolean(long || large.length);
-  const hasSpacedValues = [...variants].some(value => value.includes(' '));
+  const hasLongValues = Boolean(long || withApart.length);
+  const hasSpacedValues = [...variants, ...apart].some(value => value.includes(' '));
 
   const scanEvenSpacing = (text: string): RedactionRange[] => {
     if (!ARIA_INVISIBLE.test(text) && !(hasSpacedValues && UNEVEN_SPACING.test(text))) return [];
@@ -447,8 +516,18 @@ export function createCheckpointValueRanges(
     return scan(value, false).map(({ start, end }) => ({ start: starts[start]!, end: starts[end]! }));
   };
 
-  return (text, allowShort = true) => {
+  const copies = (text: string, allowShort: boolean, propertyName: boolean) => {
+    compared = propertyName ? hashed : withApart;
     let matches = scan(text, allowShort);
+    if (shortWords.size && !propertyName) {
+      const words: RedactionRange[] = [];
+      for (const { 0: word, index } of text.matchAll(WORDS)) {
+        let end = word.length;
+        while (word[end - 1] === '-') end--;
+        if (end < DISTINCTIVE_VALUE_LENGTH && shortWords.has(word.slice(0, end))) words.push({ start: index, end: index + end });
+      }
+      matches = mergeRedactions(matches, words);
+    }
     if (!hasLongValues) return matches;
     matches = mergeRedactions(matches, scanEvenSpacing(text));
     const encoded = /%[0-9a-f]{2}/i.test(text);
@@ -461,6 +540,11 @@ export function createCheckpointValueRanges(
     }
     return matches;
   };
+  // A header can hold words that are also property names, so parts of its forms do not count there.
+  return (text, allowShort = true, propertyName = false) => {
+    if (propertyName) return apartNames.has(text) || (text.includes('%') && apartNames.has(decodeUrlText(text, false).value)) ? [{ start: 0, end: text.length }] : copies(text, allowShort, true);
+    return withCredentialsAfter(text, copies(text, allowShort, false));
+  };
 }
 
 export function createCheckpointValueRedactor(
@@ -469,9 +553,10 @@ export function createCheckpointValueRedactor(
 ): ValueRedactor {
   const ranges = createCheckpointValueRanges(formValues, textCredentials, options);
   const marker = options?.captureMarker;
-  if (!marker) return (text, allowShort) => redactSnapshotText(text, ranges(text, allowShort));
   // A credential pattern can match a mask that the capture already applied.
-  return (text, allowShort) => applyRedactions(text, snapshotTextRedactions(text, ranges(text, allowShort))
+  return (text, allowShort, propertyName) => applyRedactions(text, snapshotTextRedactions(
+    text, ranges(text, allowShort, propertyName), undefined, propertyName ? { ranges: undefined, line: () => undefined } : undefined,
+  )
     .filter(({ start, end }) => text.slice(start, end) !== marker));
 }
 

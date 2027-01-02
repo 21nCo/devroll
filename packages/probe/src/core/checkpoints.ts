@@ -8,7 +8,7 @@ import { createSuccessEnvelope } from '../contracts/envelopes.js';
 import { ArtifactStore, ArtifactCapTracker } from '../storage/index.js';
 
 import { collectAccessibilityCredentials, redactCheckpointHtml, type CheckpointLiveFormValue, type CheckpointTextCredential } from './checkpoint-html.js';
-import { createCheckpointValueRanges, createCheckpointValueRedactor, createSnapshotRedactor, serializeCheckpointSnapshot } from './checkpoint-redaction.js';
+import { CheckpointMatcherLimitError, createCheckpointValueRanges, createCheckpointValueRedactor, createSnapshotRedactor, serializeCheckpointSnapshot } from './checkpoint-redaction.js';
 import type { EventDeltaSummary } from './deltas.js';
 
 export { sensitiveCheckpointFormSelector } from './checkpoint-html.js';
@@ -188,7 +188,7 @@ export async function createCheckpoint(
           ? createCheckpointValueRedactor(formValues, textCredentials, { literalMarkers: true, captureMarker: marker })
           : redactValue;
         const redacted = serializeCheckpointSnapshot(
-          metadata?.marked?.snapshot ?? snapshot, createSnapshotRedactor(localRedact, kind), redactKeys, key => localRedact(key, false),
+          metadata?.marked?.snapshot ?? snapshot, createSnapshotRedactor(localRedact, kind), redactKeys, key => localRedact(key, false, true),
         );
         // A wider replacement can absorb a capture mask. Count only the masks still present.
         const parts = marker ? redacted.contents.split(marker) : [redacted.contents];
@@ -300,10 +300,14 @@ export async function createCheckpoint(
   } catch (error) {
     await cleanupArtifacts(options.artifactStore, writtenPaths);
     if (isProbefnError(error) && error.code === 'E_STORAGE_CAP_EXCEEDED') throw error;
+    // The same page reaches the limit again, so another try cannot help.
+    const limited = error instanceof CheckpointMatcherLimitError;
     throw createProbefnError({
       code: 'E_CHECKPOINT_CAPTURE_FAILED',
-      message: 'Required checkpoint artifacts could not be captured.',
-      retryable: true,
+      message: limited
+        ? 'The page holds more short secret values than Probe can mask in one checkpoint, so nothing was written. Show less of this data on the page, then create the checkpoint again.'
+        : 'Required checkpoint artifacts could not be captured.',
+      retryable: !limited,
       cause: error,
     });
   }

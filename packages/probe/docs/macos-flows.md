@@ -31,6 +31,11 @@ steps:
 Steps: `app.click`, `app.type`, `app.press`, `app.read`, `app.wait`, `app.screenshot`, `app.tree`, `app.quit`,
 `report.export`. Elements are matched by `AXIdentifier` only. Typed text is never written to the event log.
 
+`app.tree` writes the accessibility tree to `trees/<name>.json` with the values of the elements in it. Probe replaces
+the secrets it recognizes with `[REDACTED]`, and the whole text value of an element whose identifier or title names a
+login value, such as `password-field` or "API key". Text typed into any other field stays readable there. Screenshots
+are not masked.
+
 On macOS 14 or newer, Probe uses `helperPath` or `PROBEFN_MACOS_HELPER` when one is set. Otherwise it uses the installed `macos-helper/<arch>/probefn-macos-helper` for the machine's architecture. A failing step ends the run as
 `failed`, still writes the report, and throws a `ProbefnError` whose `details` carry `runId`, `failedStep` and
 `reportPath`. Helper `element_not_found` maps to `E_ACTION_TARGET_NOT_FOUND`, `timeout` to `E_ACTION_SETTLE_TIMEOUT`,
