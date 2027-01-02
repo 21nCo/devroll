@@ -2,8 +2,11 @@
 
 `@devroll/dev` and, below it, the `@devfn/*` packages it replaces.
 
-## Unreleased
+## @devroll/dev, unreleased
 
+### Fixed
+
+- Port 443 on macOS: `attach()` and `devroll dev forward-443 check` look at every listener that `netstat` or `lsof` reports. A program that listens on port 443 beyond this computer is named even when only `lsof` sees it.
 - Remote preview starts and reconnects report occupied proxy ports, including port 8445 on macOS, before activating the preview.
 - Recovering a remote preview after losing its checkout removes the stopped helper's route and preserves routes from a restored checkout running locally.
 - The startup cancellation tests stop their helper processes when an assertion fails.

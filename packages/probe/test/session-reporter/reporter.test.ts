@@ -258,6 +258,27 @@ it('exports stored checks in both full and artifact-only reports', async () => {
   }
 });
 
+it('keeps the measurement of an element whose name reads like a header, and masks a value in that name', async () => {
+  const sessionId = 'sess_element_names';
+  const names = ['Authorization: required', 'Authorization: ApiKey test-value-1', 'Password: required', 'Password: test-value-2'];
+  await seedSession({
+    sessionId, runId: 'run_element_names', url: 'http://127.0.0.1:4304/names', checkpointName: 'names', checkpointIdNow: '2026-04-16T04:44:00Z', includeTrace: true,
+    layoutElements: names.map((name, index) => ({
+      elementId: `el_${index}`, role: 'note', name, text: name, visible: true, disabled: false,
+      bounds: { x: 0, y: index * 100, width: 1464, height: 50 }, selectorHints: {},
+    })),
+  });
+  const manager = createSessionManager();
+  for (const format of ['json', 'markdown'] as const) {
+    const { reportPath } = await manager.exportReport({ sessionId, format });
+    const report = await readFile(path.join(projectRoot, reportPath), 'utf8');
+    for (const name of ['Authorization \\\\?\\[REDACTED\\\\?\\]', 'Password \\\\?\\[REDACTED\\\\?\\]']) {
+      expect(report).toMatch(new RegExp(`${name} overflows the viewport by 24px at 1440px width\\.`));
+    }
+    expect(report).not.toMatch(/test.value/i);
+  }
+});
+
 function createSessionManager(): SessionManager {
   const artifactStore = new ArtifactStore({
     repoRoot: projectRoot,
@@ -283,6 +304,7 @@ async function seedSession(input: {
   networkEvents?: Record<string, unknown>[];
   devServerStdoutEvents?: Record<string, unknown>[];
   devServerStderrEvents?: Record<string, unknown>[];
+  layoutElements?: Record<string, unknown>[];
 }): Promise<void> {
   const artifactStore = new ArtifactStore({
     repoRoot: projectRoot,
@@ -397,7 +419,7 @@ async function seedSession(input: {
       accessibilitySnapshot: async () => ({ snapshot: `- main "${input.runId}"` }),
       layoutSnapshot: async () => ({
         url: input.url,
-        elements: [
+        elements: input.layoutElements ?? [
           {
             elementId: 'el_submit_order_button',
             role: 'button',

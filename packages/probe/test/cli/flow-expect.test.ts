@@ -20,6 +20,10 @@ const app = createServer((request, response) => {
     // Nested labels around a sensitive control make the checkpoint refuse the page.
     response.writeHead(200, { 'content-type': 'text/html' })
       .end('<h1>Payment declined</h1><label>Card <label>PIN <input type="password" value="test-password"></label></label>');
+  } else if (request.url === '/crowded') {
+    // More distinct names in front of short values than one checkpoint can mask.
+    response.writeHead(200, { 'content-type': 'text/html' }).end('<h1>Payment declined</h1>'
+      + Array.from({ length: 4_200 }, (_, index) => `<!--${index}_${'a'.repeat(1_012)}_token=test-->`).join(''));
   } else {
     response.writeHead(200, { 'content-type': 'text/html' }).end(html);
   }
@@ -269,6 +273,25 @@ it('still reports the failed check when its page cannot be saved safely', async 
   expect(result.stderr).not.toContain('test-password');
   const persisted = await readFile(path.join(repoRoot, runRoot, 'events/assertions.ndjson'), 'utf8');
   expect(JSON.parse(persisted.trimEnd().split('\n').at(-1)!)).toMatchObject({ stepIndex: 3, passed: false });
+});
+
+it('says why a page with too many short secret values has no checkpoint', async () => {
+  const reason = 'The page holds more short secret values than Probe can mask in one checkpoint, so nothing was written.'
+    + ' Show less of this data on the page, then create the checkpoint again.';
+  const checked = await flow([
+    { command: 'page.open', url: '/crowded' },
+    { command: 'expect.text', selector: 'h1', equals: 'Order confirmed', timeoutMs: 250 },
+  ]);
+  expect(checked).toMatchObject({ code: 1, stdout: '' });
+  expect(JSON.parse(checked.stderr).error).toMatchObject({
+    code: 'E_ASSERTION_FAILED', retryable: false, details: { checkpointId: null },
+    message: `Step 2 (expect.text) failed: expected h1 to equal "Order confirmed", got "Payment declined". No checkpoint was saved: ${reason}`,
+  });
+  const requested = await flow([{ command: 'page.open', url: '/crowded' }, { command: 'checkpoint.create', name: 'crowded' }]);
+  expect(requested.stdout).toBe('');
+  expect(requested.code).not.toBe(0);
+  expect(JSON.parse(requested.stderr).error).toMatchObject({ code: 'E_CHECKPOINT_CAPTURE_FAILED', retryable: false, message: reason });
+  await expect(readFile(path.join(repoRoot, runRoot, 'checkpoints/crowded/checkpoint.json'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it('redacts the actual page text in the failure and persisted assertion', async () => {

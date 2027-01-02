@@ -1,4 +1,4 @@
-import { redactSnapshotText } from '../storage/index.js';
+import { redactLabel, redactSnapshotText } from '../storage/index.js';
 
 export type RegressionSeverity = 'low' | 'medium' | 'high' | 'critical';
 export type RegressionCategory =
@@ -74,8 +74,10 @@ export function diffSemanticLayouts(input: SemanticDiffInput): RegressionFinding
       !isProtected(identity) && !isProtected(baselineElement.elementId) &&
       semanticIdentity(currentElement) === identity && describeRegressionElement(currentElement) === label &&
       currentElement.elementId === baselineElement.elementId);
-    const segment = usePublicMetadata ? normalizeFindingSegment(identity) : `row_${index + 1}`;
-    const summaryLabel = usePublicMetadata ? label : `Element ${index + 1}`;
+    // The ID leaves out separators, so a credential is looked for in the texts that it is made from.
+    const named = usePublicMetadata && [identity, label].every(text => redactLabel(text) === text);
+    const segment = named ? normalizeFindingSegment(identity) : `row_${index + 1}`;
+    const summaryLabel = usePublicMetadata ? redactLabel(label) : `Element ${index + 1}`;
     if (!currentElement) {
       findings.push(createMissingFinding(input, baselineElement, segment, summaryLabel, usePublicMetadata));
       continue;

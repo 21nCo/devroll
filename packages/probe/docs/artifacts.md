@@ -114,12 +114,43 @@ a later release.
 Sensitive values are redacted before persistence/export where required by the contract.
 
 - secrets that Probe recognizes are replaced with `[REDACTED]`
+- in text, this includes the value after a name such as `password`, `api_key`, `client_secret` or `accessToken`:
+  `name=value`, `name: value`, a header line such as `X-Api-Key: value`, JSON such as `{"api_key": "value"}`, and a
+  `Cookie:` line
+- a `<meta>` tag or other element whose `name`, `property`, `itemprop` or `http-equiv` is such a name has its `content`
+  or `value` replaced
+- after a name with `authorization` and its `:` or `=`, event text hides the rest of the line and the indented lines
+  after it. A checkpoint masks the whole value after names such as `Authorization`, `Proxy-Authorization`,
+  `authorizationToken` or `authorization_code`, with any scheme, and its copies on the page with and without the scheme
+- in a checkpoint, a name with `authorization` that ends with a word such as `endpoint`, `url`, `status`, `type` or
+  `scope`, for example `authorization_endpoint: value`, is an ordinary field after a colon: its value stays readable
+  unless it holds a secret that Probe recognizes in another way. Directly after `=`, the value is masked when the name
+  has no hyphen, as in `authorization_type=value`. With a blank beside the `=`, the rule for a spaced equals sign below
+  holds for a name without a hyphen
+- names that code uses around an authorization value, such as `getItem('access_token')` or `toString('base64')`, stay
+  readable where the text of the page repeats them
+- in the findings of an audit and in visual comparisons, the name of an element is masked on its own, so the
+  measurement after it stays readable
 - auth-profile storage-state paths are omitted from exported structures by default
 - export warnings note when sensitive auth-profile references were omitted
 
+This reading of text has limits. After a colon, a value of one or two ordinary words is replaced too, because it cannot
+be told apart from a password (`Token: expired`), while a sentence stays readable (`Password: must be at least 8
+characters`), and so does a password that reads like a sentence. In a checkpoint, copies of a replaced value that is
+only ordinary words stay readable elsewhere on the page. Objects and lists inside a text (`"token": {"id": "value"}`)
+and values under general names such as `key: value` are not recognized. The rules and custom properties of a `<style>`
+element or a `style` attribute stay as they are. In other text, so do selectors such as `input[type="password"]:focus`
+and custom properties with a plain style value, such as `--token: 12px`. In a checkpoint, the code of a `<script>`
+element or of an attribute such as `onclick` is read as code: a value without quotes is replaced only when its
+expression holds a string, a longer number or a word of letters and digits (`token: "value"`, `token: a || "value"`),
+so `password: form.value` and `token: load("key")` stay, and so do the words of a condition or a `case` label. A mask
+after a name with `authorization` can still go on to the end of the script. In a checkpoint, a word without quotes
+after a spaced equals sign (`token = value`) is often code: it is replaced only at the end of its line, with at least
+eight characters and a digit or hyphen. Check a file before you share it.
+
 ### Checkpoint snapshots
 
-**Keep checkpoints private.** Checkpoint files can hold secrets: a password or token stays readable when the page writes it in an unusual form. Do not share or commit them.
+**Keep checkpoints private.** Probe hides the secrets it recognizes, but checkpoint files can still hold some: Probe looks for known names and forms, and a secret without them stays readable. Do not share or commit them.
 
 Checkpoint capture masks the form values and credentials it recognizes before it writes the DOM, accessibility, layout and style files:
 
@@ -127,8 +158,9 @@ Checkpoint capture masks the form values and credentials it recognizes before it
 - A sensitive value of eight or more characters is also masked where Probe recognizes it in surrounding snapshot text, including percent-encoded copies in URLs. A value of four to seven characters is masked where it is a whole text field, name or label.
 - Layout and styles leave out sensitive textarea content and mask matching labels before deriving text, names and IDs.
 - A credential recognized in page text or markup is masked where Probe recognizes it in the snapshot files.
+- A property name of a custom snapshot that holds a credential is masked too. When two names of an object would become the same, the later one is written as `[REDACTED]_2`, `[REDACTED]_3` and so on.
 
-Capture fails before writing any file when the snapshots cannot be masked safely, for example when literal markup in a sensitive textarea hides its end tag or when a property name looks like a credential. It also fails when a page holds many long values that share a long or repeating beginning, because comparing them has a fixed limit.
+Capture fails before writing any file when the snapshots cannot be masked safely, for example when literal markup in a sensitive textarea hides its end tag. The number and the length of the longer values on a page do not matter. Values of up to seven characters have a limit: all different ones on a page, each counted with up to 1,024 characters of the name in front of it, can have about four million characters together. Values after a colon (`name: value`) do not count towards it: they are replaced where they stand, and their copies next to the same name are looked for as far as there is room. When a page exceeds it, the error says so and has `retryable: false`, because the same page would fail again. Show less of this data on the page, then create the checkpoint again.
 
 Screenshots, videos and traces show the page as it is. They are not masked.
 
